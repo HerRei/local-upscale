@@ -824,6 +824,16 @@ describes the bundles and what they need.
 - **FLUX.2 klein 4B** — [Black Forest Labs](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B),
   Apache-2.0, with GGUF diffusion quantizations by leejet, the Qwen3-4B text encoder (Qwen,
   Apache-2.0, GGUF by Unsloth) and the FLUX.2 autoencoder as published by Comfy-Org (Apache-2.0).
+- **FLUX.2 klein 4B · Expand** (`flux2_klein_4b_expand`, Labs) — the outpaint LoRA published by
+  [fal](https://huggingface.co/fal/flux-2-klein-4B-outpaint-lora) (the card credits
+  [ilkerzgi](https://huggingface.co/ilkerzgi), trained with fal.ai), Apache-2.0 (the model card's
+  `license: apache-2.0`; the repository has no separate LICENSE file), a task add-on of FLUX.2
+  klein 4B that fills the new area when a photo is expanded. Pinned at revision
+  `b11770ac6a3cf9325dcf81742c12b1c4e257880f`:
+  `LyNiaZ53Tudg0J6sT8Xbx_pytorch_lora_weights_comfy_converted.safetensors`, `76,038,936` bytes,
+  SHA-256 `b8a5142b40f2e24aa1f5cfd0710323188836f49ea70b15b5f85b1e364316bc5b`. Downloaded on demand,
+  not included in installers. Attribution is required, commercial use is allowed. *Credit line:
+  FLUX.2 klein 4B outpaint LoRA by fal (Apache-2.0).*
 - **Mage-Flow-Edit-Turbo** - [Microsoft Mage](https://github.com/microsoft/Mage)
   ([LICENSE](https://github.com/microsoft/Mage/blob/main/LICENSE), MIT). The
   original `microsoft/Mage-Flow` and `microsoft/Mage-Flow-Edit-Turbo` Hugging Face repositories are

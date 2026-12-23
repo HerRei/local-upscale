@@ -145,7 +145,11 @@ datas += collect_data_files(
 )
 # These Ubuntu native libraries and flattened GTK modules are shipped in the
 # AppImage. Include the build host's exact package copyright files (which may
-# be symlinks into a common -base package) and the referenced LGPL texts.
+# be symlinks into a common -base package) and the common licence texts they
+# cite. The AppImage itself also carries the copyright file of every Ubuntu
+# package it bundles, in usr/share/doc (build_tauri_preview.py
+# stage_host_package_notices); this list is for the engine, which the .deb and
+# the engine updates ship on their own.
 if sys.platform == "linux":
     for package in (
         "libgtk-3-0",
@@ -166,7 +170,7 @@ if sys.platform == "linux":
         copyright_file = Path("/usr/share/doc") / package / "copyright"
         if copyright_file.is_file():
             datas.append((str(copyright_file.resolve()), f"ubuntu-notices/{package}"))
-    for licence in ("LGPL-2", "LGPL-2.1"):
+    for licence in ("Apache-2.0", "BSD", "GPL-2", "GPL-3", "LGPL-2", "LGPL-2.1", "LGPL-3"):
         licence_file = Path("/usr/share/common-licenses") / licence
         if licence_file.is_file():
             datas.append((str(licence_file.resolve()), "ubuntu-notices"))

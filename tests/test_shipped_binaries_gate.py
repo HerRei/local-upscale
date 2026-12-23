@@ -1115,7 +1115,6 @@ def test_linux_appimage_rc2_native_groups(tmp_path: Path, monkeypatch) -> None:
                 "pnm",
                 "qtif",
                 "tga",
-                "tiff",
                 "xbm",
                 "xpm",
             )

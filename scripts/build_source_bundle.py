@@ -93,6 +93,14 @@ DISTRIBUTION_ONLY_CANDIDATE = re.compile(r"^lib(numa|elf|dw)([.\-][^/]*)?\.so")
 # GStreamer, ...), so rather than naming a subset, every library Debian packages provided
 # gets its source package; libraries no package owns (those inside wheels) are skipped.
 HOST_SHARED_LIBRARY = re.compile(r"(^|/)(?:lib|im-)[^/]*\.so(\.[0-9]+)*$")
+# Where a Linux AppDir carries the Debian copyright file of every host package it bundles, and
+# the common licence texts those files refer to (stage_host_package_notices).
+HOST_DOC_ROOT = Path("/usr/share/doc")
+HOST_COMMON_LICENCES = Path("/usr/share/common-licenses")
+HOST_NOTICE_DIRECTORY = "usr/share/doc"
+HOST_LICENCE_DIRECTORY = "usr/share/common-licenses"
+REQUIRED_COMMON_LICENCES = ("Apache-2.0", "BSD", "GPL-2", "GPL-3", "LGPL-2", "LGPL-2.1", "LGPL-3")
+COMMON_LICENCE_REFERENCE = re.compile(r"/usr/share/common-licenses/([A-Za-z0-9][A-Za-z0-9.+_-]*)")
 
 
 def sha256(path: Path) -> str:
@@ -262,6 +270,90 @@ def _cached_apt_package_files(entry_dir: Path, spec: str) -> list[Path] | None:
     return files
 
 
+def host_library_packages(libraries: list[str]) -> set[str]:
+    """The Ubuntu packages that own bundled host libraries, as ``dpkg -S */<name>`` finds them.
+
+    The same set gets its source packages (``apt_sources``) and its copyright files
+    (``stage_host_package_notices``), so the notices and the sources cover the same packages.
+    """
+    packages: set[str] = set()
+    patterns = sorted({f"*/{Path(name).name}" for name in libraries})
+    # dpkg reads its file lists once per call, so ask for many names at a time; it exits 1
+    # when some name has no owner but still prints the owners it found.
+    for start in range(0, len(patterns), 200):
+        query = subprocess.run(
+            ["dpkg", "-S", *patterns[start : start + 200]],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        packages.update(owning_packages(query.stdout))
+    return packages
+
+
+def _copy_host_notice(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.unlink(missing_ok=True)
+    # The copyright file is often a symlink into a -base or -common package's directory.
+    shutil.copyfile(source.resolve(), destination)
+
+
+def stage_host_package_notices(
+    tree: Path,
+    *,
+    doc_root: Path = HOST_DOC_ROOT,
+    licence_root: Path = HOST_COMMON_LICENCES,
+) -> list[str]:
+    """Copy each bundled host package's Debian copyright file into a Linux AppDir.
+
+    Every package ``host_library_packages`` finds for the AppDir's host libraries gets
+    ``usr/share/doc/<package>/copyright``; the common licence texts those files point to
+    (``/usr/share/common-licenses/<name>``) and ``REQUIRED_COMMON_LICENCES`` go to
+    ``usr/share/common-licenses/``, the paths the copyright files name. Fails closed when the
+    build host lacks a copyright file or a required licence text. Returns the packages.
+    """
+    packages = sorted(host_library_packages(host_libraries(inventory(tree))))
+    missing = [name for name in packages if not (doc_root / name / "copyright").is_file()]
+    if missing:
+        raise SystemExit(
+            "the build host has no Debian copyright file for these bundled packages: "
+            + ", ".join(missing)
+        )
+    licences: set[str] = set(REQUIRED_COMMON_LICENCES)
+    for name in packages:
+        source = doc_root / name / "copyright"
+        _copy_host_notice(source, tree / HOST_NOTICE_DIRECTORY / name / "copyright")
+        text = source.resolve().read_text(encoding="utf-8", errors="replace")
+        licences.update(
+            match.rstrip(".,;:)'\"") for match in COMMON_LICENCE_REFERENCE.findall(text)
+        )
+    absent = sorted(
+        name for name in REQUIRED_COMMON_LICENCES if not (licence_root / name).is_file()
+    )
+    if absent:
+        raise SystemExit(f"the build host lacks {licence_root}/" + ", ".join(absent))
+    for name in sorted(licences):
+        source = licence_root / name
+        if source.is_file():
+            _copy_host_notice(source, tree / HOST_LICENCE_DIRECTORY / name)
+    return packages
+
+
+def missing_host_package_notices(tree: Path, libraries: list[str]) -> list[str]:
+    """Notices an AppDir should carry for its host packages but does not."""
+    missing = [
+        f"{HOST_NOTICE_DIRECTORY}/{name}/copyright"
+        for name in sorted(host_library_packages(libraries))
+        if not (tree / HOST_NOTICE_DIRECTORY / name / "copyright").is_file()
+    ]
+    missing += [
+        f"{HOST_LICENCE_DIRECTORY}/{name}"
+        for name in REQUIRED_COMMON_LICENCES
+        if not (tree / HOST_LICENCE_DIRECTORY / name).is_file()
+    ]
+    return missing
+
+
 def apt_sources(
     libraries: list[str],
     tree: Path,
@@ -274,12 +366,7 @@ def apt_sources(
     When ``cache_dir`` is given, each ``source=version`` package is stored and reused after
     verifying every file against its ``.dsc`` SHA-256 checksums.
     """
-    packages: set[str] = set()
-    for name in libraries:
-        query = subprocess.run(
-            ["dpkg", "-S", f"*/{Path(name).name}"], capture_output=True, text=True, check=False
-        )
-        packages.update(owning_packages(query.stdout))
+    packages = host_library_packages(libraries)
     specs: list[str] = []
     for package in sorted(packages):
         status = subprocess.run(
@@ -590,6 +677,18 @@ def build(arguments: argparse.Namespace) -> dict:
         report["components"]["host-libraries"] = host
         if arguments.apt_sources:
             report["components"]["distribution-copies"] = verify_distribution_copies(files, tree)
+            if (tree / "AppRun").exists():
+                # An AppImage carries each host package's copyright file itself
+                # (build_tauri_preview.py stages them with stage_host_package_notices).
+                missing_notices = missing_host_package_notices(tree, host)
+                if missing_notices:
+                    raise SystemExit(
+                        "the AppImage lacks the Debian notices of its host packages: "
+                        + ", ".join(missing_notices)
+                    )
+                report["components"]["host-package-notices"] = sorted(
+                    path.parent.name for path in (tree / HOST_NOTICE_DIRECTORY).glob("*/copyright")
+                )
             apt_cache = getattr(arguments, "apt_source_cache", None)
             report["components"]["ubuntu-source-packages"] = apt_sources(
                 host,

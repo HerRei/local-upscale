@@ -124,6 +124,17 @@ LINUX_FORBIDDEN_HOST_MEDIA_LIBRARIES = (
     "libdca",
     "libde265",
 )
+# gdk-pixbuf loaders the AppImage drops. The web view decodes its images with WebKit's own
+# decoders, and GTK itself only loads PNG and SVG icons; the TIFF loader is what pulls
+# libtiff5 and libjbig0 (GPL-2+) into the AppDir. The engine reads TIFF through its own
+# Python stack, which this does not touch.
+LINUX_DROPPED_PIXBUF_LOADERS = ("libpixbufloader-tiff.so",)
+# Where scripts/build_webkitgtk.sh install puts the pinned WebKitGTK's licence files (its
+# notice_dir); the AppDir gets a copy at the same path under usr/share/doc.
+WEBKITGTK_NOTICE_DIR = Path("/usr/share/doc/webkitgtk-localsr")
+# GPL-only host libraries that must never be in an AppImage, whatever pulls them in (the dpkg
+# gate refuses their packages too: scripts/verify_shipped_binaries.py FORBIDDEN_DPKG_PACKAGES).
+LINUX_FORBIDDEN_APPDIR_LIBRARY = re.compile(r"^lib(?:jbig|slang|caca|gpm|aa)\.so(?:\.|$)")
 # Mesa is supplied by the host. Bundling older Wayland libraries alongside it
 # makes WebKit abort on newer desktops with EGL_BAD_PARAMETER. These must come
 # from the same host graphics stack (reproduced on Fedora / RX 9060 XT).
@@ -553,6 +564,95 @@ def prune_patent_encumbered_media(appdir: Path) -> list[Path]:
     return removed
 
 
+def _drop_pixbuf_cache_entries(text: str, names: set[str]) -> str:
+    """``loaders.cache`` without the blocks of the named loader modules."""
+    blocks = text.split("\n\n")
+    kept = []
+    for block in blocks:
+        first = next(
+            (line for line in block.splitlines() if line.strip() and not line.startswith("#")),
+            "",
+        )
+        module = first.strip().strip('"')
+        if module and Path(module).name in names:
+            continue
+        kept.append(block)
+    return "\n\n".join(kept)
+
+
+def prune_unused_pixbuf_loaders(appdir: Path) -> list[Path]:
+    """Remove the gdk-pixbuf loaders the app does not need, and the libraries only they used.
+
+    linuxdeploy's GTK plugin copies every host loader into the AppDir (flattened into usr/lib
+    and under the loader directory) and lists them in ``loaders.cache``. The dropped loaders
+    leave the cache too, so gdk-pixbuf never tries to open a missing module.
+    """
+    names = set(LINUX_DROPPED_PIXBUF_LOADERS)
+    loaders = sorted(
+        path
+        for path in appdir.rglob("libpixbufloader-*.so")
+        if path.name in names and (path.is_file() or path.is_symlink())
+    )
+    needs: set[str] = set()
+    for loader in loaders:
+        if loader.exists():
+            needs |= _safe_elf_needed(loader)
+    for loader in loaders:
+        loader.unlink(missing_ok=True)
+    for cache in sorted(appdir.rglob("loaders.cache")):
+        if not cache.is_file() or cache.is_symlink():
+            continue
+        text = cache.read_text(encoding="utf-8", errors="surrogateescape")
+        pruned = _drop_pixbuf_cache_entries(text, names)
+        if pruned != text:
+            cache.write_text(pruned, encoding="utf-8", errors="surrogateescape")
+    return loaders + remove_orphaned_plugin_libraries(appdir, needs)
+
+
+def verify_no_forbidden_appdir_libraries(appdir: Path) -> None:
+    """Fail when a GPL-only host library is still in the AppDir after pruning."""
+    found = sorted(
+        path.relative_to(appdir).as_posix()
+        for path in appdir.rglob("lib*.so*")
+        if LINUX_FORBIDDEN_APPDIR_LIBRARY.match(path.name)
+    )
+    if found:
+        raise SystemExit(
+            "The AppImage would ship GPL-only host libraries (find what still needs them): "
+            + ", ".join(found)
+        )
+
+
+def stage_host_package_notices(appdir: Path) -> list[str]:
+    """Put each bundled Ubuntu package's copyright file and the licences they cite in the AppDir.
+
+    The package list is the one the corresponding-source bundle uses
+    (``build_source_bundle.host_library_packages``), so every package whose source ships also
+    has its notice inside the AppImage; build_source_bundle.py --apt-sources checks it. The
+    pinned WebKitGTK, which no package owns, brings its licence files from
+    ``WEBKITGTK_NOTICE_DIR`` (build_webkitgtk.sh check-appdir checks them).
+    """
+    if WEBKITGTK_NOTICE_DIR.is_dir():
+        shutil.copytree(
+            WEBKITGTK_NOTICE_DIR,
+            appdir / "usr" / "share" / "doc" / WEBKITGTK_NOTICE_DIR.name,
+            dirs_exist_ok=True,
+        )
+    if shutil.which("dpkg") is None:
+        print(
+            "warning: no dpkg on this build host, so the AppImage gets no Ubuntu package "
+            "notices; build_source_bundle.py --apt-sources refuses such an AppImage.",
+            flush=True,
+        )
+        return []
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import build_source_bundle
+    finally:
+        sys.path.pop(0)
+    return build_source_bundle.stage_host_package_notices(appdir)
+
+
 def _safe_elf_needed(path: Path) -> set[str]:
     """NEEDED entries of an ELF file; empty for non-ELF files or without readelf."""
     try:
@@ -631,7 +731,7 @@ def remove_orphaned_plugin_libraries(appdir: Path, pruned_needs: set[str]) -> li
             removed.append(alias)
         path.unlink()
         removed.append(path)
-        print(f"Removed orphaned library of pruned GStreamer plugins: {path}", flush=True)
+        print(f"Removed orphaned library of pruned plugins: {path}", flush=True)
     return removed
 
 
@@ -1189,6 +1289,8 @@ def _repack_linux_appimages_with_system_mksquashfs(
             f"Removed {len(removed)} patent-encumbered media plugin/library files from the AppDir.",
             flush=True,
         )
+    for path in prune_unused_pixbuf_loaders(appdir):
+        print(f"Removed unused image loader file {path.relative_to(appdir)}.", flush=True)
     for helper in remove_unused_gstreamer_helpers(appdir):
         print(
             f"Removed unused GStreamer helper {helper.relative_to(appdir)} from the AppDir.",
@@ -1238,6 +1340,14 @@ def _repack_linux_appimages_with_system_mksquashfs(
             "AppImage contents violate packaging/ffmpeg/codec-policy.json:\n"
             + verify.stdout
             + verify.stderr
+        )
+    verify_no_forbidden_appdir_libraries(appdir)
+    notices = stage_host_package_notices(appdir)
+    if notices:
+        print(
+            f"Staged the Debian copyright files of {len(notices)} bundled Ubuntu packages "
+            "in usr/share/doc.",
+            flush=True,
         )
     updated_desktops = inject_appimage_desktop_metadata(
         appdir,

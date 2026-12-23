@@ -322,9 +322,10 @@ notice, not a replacement for their license texts.
   https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker.
 - **LocalSR Faces** (`localsr_faces_x1`, Faces · Labs) — NAFNet width 32 weights trained by
   LocalSR on public-domain photographs of long-dead sitters and Z-Image-Turbo (Apache-2.0)
-  synthetic faces (no FFHQ or face-recognition model), recorded under Apache-2.0 (NAFNet
-  architecture MIT). Optional checksum-pinned download from `HerRei/localsr-app-models` release `v1`, not included
-  in installers. See `docs/model-licenses.md`.
+  synthetic faces (no FFHQ or face-recognition model), under the PolyForm Shield License 1.0.0
+  (see `HerRei/localsr-app-models` NOTICE.md; NAFNet architecture MIT). Optional
+  checksum-pinned download from `HerRei/localsr-app-models` release `v1`, not included in
+  installers. See `docs/model-licenses.md`.
 - **LocalSR Live ×2** (`localsr_live_x2_v1`, Video · Labs) — PULSE ×2 weights trained by
   LocalSR under the PolyForm Shield License 1.0.0, an optional checksum-pinned download from
   `HerRei/localsr-app-models` `v2`, not included in installers. Trained on frames from REDS by
@@ -527,6 +528,14 @@ commercial workflow.
   Qwen Image 2.1 is not offered: its Qwen Research License permits research and
   evaluation only.
   Source: https://huggingface.co/black-forest-labs/FLUX.2-klein-4B.
+- **FLUX.2 klein 4B outpaint LoRA** (`flux2_klein_4b_expand`, Expand · Labs) — published by fal
+  (https://huggingface.co/fal/flux-2-klein-4B-outpaint-lora; the card credits ilkerzgi, trained
+  with fal.ai), Apache-2.0 (the model card's `license: apache-2.0`; the repository has no
+  separate LICENSE file), a LoRA for FLUX.2 klein 4B. File
+  `LyNiaZ53Tudg0J6sT8Xbx_pytorch_lora_weights_comfy_converted.safetensors`, 76,038,936 bytes,
+  SHA-256 `b8a5142b40f2e24aa1f5cfd0710323188836f49ea70b15b5f85b1e364316bc5b`, at revision
+  `b11770ac6a3cf9325dcf81742c12b1c4e257880f`; an optional download on demand, not included in
+  installers.
 - **FLUX.3 Image Klein** — Black Forest Labs (FLUX Kommunity License v1.0,
   https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md).
   The model-library Colour example uses the Q4_K_M diffusion GGUF by Unsloth,
@@ -1404,8 +1413,47 @@ Much of JavaScriptCore, WTF and WebCore is under the following BSD license
     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
     SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-Third-party code inside WebKitGTK (for example ANGLE, Skia and xdgmime) keeps its own notices,
-which are in the source tarball under `Source/ThirdParty/`.
+Third-party code compiled into this WebKitGTK build keeps its own licence. With the GTK port's
+default options that is ANGLE (BSD-3-Clause, with xxHash, BSD-2-Clause), Skia (BSD-3-Clause,
+with skcms, BSD-3-Clause), pdf.js (Apache-2.0; built in with its CMaps, Adobe BSD-3-Clause, its
+standard fonts, Foxit/PDFium BSD-3-Clause and Liberation SIL Open Font License 1.1, its ICC
+profile, CC0-1.0, and its JBIG2 and OpenJPEG decoders: PDFium's JBIG2 code, BSD-3-Clause, and
+OpenJPEG, BSD-2-Clause, as built by Mozilla under Apache-2.0 and BSD-2-Clause), libsysprof-capture
+(BSD-2-Clause-Patent) and xdgmime (LGPL-2.0-or-later or AFL-2.0). Their licence files, copied
+unchanged from the pinned tarball together with WebKit's own, are in every AppImage under
+`usr/share/doc/webkitgtk-localsr/` (file names are the tarball paths with `/` replaced by `_`,
+for example `Source_ThirdParty_ANGLE_LICENSE`). ANGLE's zlib helper
+(`third_party/zlib/google/compression_utils_portable.cc`, Copyright 2019 The Chromium Authors)
+is under Chromium's BSD licence, which the tarball does not include
+(<https://chromium.googlesource.com/chromium/src/+/main/LICENSE>, verbatim):
+
+    Copyright 2015 The Chromium Authors
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are
+    met:
+
+       * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+       * Redistributions in binary form must reproduce the above
+    copyright notice, this list of conditions and the following disclaimer
+    in the documentation and/or other materials provided with the
+    distribution.
+       * Neither the name of Google LLC nor the names of its
+    contributors may be used to endorse or promote products derived from
+    this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+    A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+    OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+    SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+    LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+    DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## AppImageKit AppRun MIT notice
 
@@ -1810,8 +1858,19 @@ The frozen Linux engine includes the build host's package copyright files in
 libgdk-pixbuf-2.0-0, librsvg2-common, libpulse0, libdeflate0, libquadmath0,
 libibverbs1, ibverbs-providers, libgstreamer1.0-0, libnl-3-200,
 libnl-route-3-200, librdmacm1, libbz2-1.0 (bzip2) and libuuid1 (util-linux
-libuuid) when those packages are installed. The
-LGPL-2 and LGPL-2.1 texts are included in the same notice directory.
+libuuid) when those packages are installed. The Apache-2.0, BSD, GPL-2, GPL-3,
+LGPL-2, LGPL-2.1 and LGPL-3 texts from `/usr/share/common-licenses` are included
+in the same notice directory.
+
+Each Linux AppImage also carries the Debian copyright file of every Ubuntu
+package it bundles a library from, at `usr/share/doc/<package>/copyright`, and
+the common licence texts those files refer to, at `usr/share/common-licenses/`.
+The list of packages is the one the corresponding-source bundle uses, so every
+Ubuntu package whose source ships with an AppImage has its notice inside it.
+These packages keep their own licences (mostly LGPL-2.0, LGPL-2.1 or
+LGPL-3.0-or-later, plus MIT/X11, BSD, ICU, Apache-2.0 and, for libdb5.3, the
+Sleepycat licence); GPL-only packages are not bundled. The GDK Pixbuf TIFF
+loader is left out, and with it libtiff and JBIG-KIT's GPL-2.0-or-later libjbig.
 Corresponding Ubuntu source packages accompany the AppImage, including the
 GTK input modules, print modules and image loaders. For the Ubuntu
 libquadmath copy, the GCC source package is included alongside the separate
@@ -2527,4 +2586,30 @@ Subject to the License Terms for the software, you may copy and distribute with 
 ```
 
 The Microsoft Software License Terms for Visual Studio are published by Microsoft at
-<https://visualstudio.microsoft.com/license-terms/> and are not reproduced here.
+<https://visualstudio.microsoft.com/license-terms/> and are not reproduced here. Section 4
+("Distributable Code") of the Visual Studio 2022 terms
+(<https://visualstudio.microsoft.com/license-terms/vs2022-ga-community/>) requires, quoted
+verbatim:
+
+```text
+Distribution Requirements. For any Distributable Code you distribute, you must: add significant primary functionality to it in your applications; and require distributors and external end users to agree to terms that protect the Distributable Code at least as much as this agreement.
+```
+
+**Terms for the Visual C++ runtime files.** By installing or using LocalSR, and as a condition
+of redistributing it, you agree to the following terms for these Microsoft files, which protect
+them as Microsoft's terms do:
+
+- The files are licensed, not sold, and Microsoft and its suppliers keep all rights not
+  expressly granted. You may use them only as part of LocalSR.
+- You may not reverse engineer, decompile or disassemble them, or otherwise attempt to derive
+  their source code, except where applicable law permits it despite this limitation.
+- You may not modify them, remove or change Microsoft's notices in them, or share, publish,
+  rent, lease or distribute them separately or as a stand-alone offering. Anyone who
+  redistributes LocalSR must pass these terms on.
+- You may not use Microsoft's names or trademarks in a way that suggests LocalSR comes from or
+  is endorsed by Microsoft.
+- The files are provided "as is". Microsoft gives no express warranties, guarantees or
+  conditions, and provides no support for them. To the extent permitted under your local laws,
+  Microsoft excludes the implied warranties of merchantability, fitness for a particular
+  purpose and non-infringement, and you can recover from Microsoft and its suppliers only
+  direct damages up to U.S. $5.00.
