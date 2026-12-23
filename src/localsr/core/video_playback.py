@@ -10,6 +10,7 @@ import os
 import sys
 import time
 import wave
+from bisect import bisect_left
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -37,6 +38,8 @@ PLAYBACK_MAX_DIMENSION = 1280
 COMPARE_GUTTER = 4
 COMPARE_TIME_BASE = Fraction(1, 1000)
 PREVIEW_WINDOW_SECONDS = 10
+# Packets read past a section boundary, so that reordered (B-frame) timestamps sort into place.
+SECTION_REORDER_PACKETS = 32
 
 
 @dataclass(frozen=True)
@@ -128,6 +131,14 @@ def _section_times(item: CompareSource, info: dict, cancel_event=None) -> tuple[
                 else info["start_pts"] + info["duration"]
             )
             return start, end - start
+    try:
+        found = _seek_section_times(item.path, first, last, info, cancel_event)
+    except InterruptedError:
+        raise
+    except Exception:
+        found = None
+    if found is not None:
+        return found
     # The decoder's indices include actual displayed frames (including VFR).
     # Only the boundary frames are converted to RGB; intervening pictures
     # are skipped before the window is encoded.
@@ -156,6 +167,77 @@ def _section_times(item: CompareSource, info: dict, cancel_event=None) -> tuple[
             final = next(frames)
             end = float(final.timestamp + final.duration)
     return start, end - start
+
+
+def _seek_section_times(
+    path: Path, first: int, last: int | None, info: dict, cancel_event=None
+) -> tuple[float, float] | None:
+    """Section bounds without decoding the pictures before the section.
+
+    The packets' timestamps, read without decoding, give the time of each frame index. A
+    keyframe seek and a decode forward from that keyframe then check them at each boundary:
+    the decoder must show exactly those pictures at exactly those times. None when it does not
+    (a packet that holds no picture, or two), and the caller counts decoded frames instead.
+    """
+    end_index = last + 1 if last is not None else None
+    # Packets after the last needed one put reordered (B-frame) timestamps in place.
+    needed = (end_index if end_index is not None else first) + 1 + SECTION_REORDER_PACKETS
+    with av.open(
+        str(path), options={"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
+    ) as container:
+        stream = container.streams.video[0]
+        stamps: list[Fraction] = []
+        for packet in container.demux(stream):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("video job cancelled")
+            if packet.size == 0:
+                continue
+            if packet.pts is None or packet.time_base is None:
+                return None
+            stamps.append(packet.pts * packet.time_base)
+            if len(stamps) >= needed:
+                break
+        stamps.sort()
+        if first >= len(stamps):
+            return None
+        boundaries = [first]
+        if end_index is not None and end_index < len(stamps):
+            boundaries.append(end_index)
+        for index in boundaries:
+            if not _decoder_shows_packet_times(container, stream, stamps, index, cancel_event):
+                return None
+    start = stamps[first]
+    end = (
+        stamps[end_index]
+        if end_index is not None and end_index < len(stamps)
+        else Fraction(info["start_pts"]) + Fraction(info["duration"])
+    )
+    return float(start), float(end - start)
+
+
+def _decoder_shows_packet_times(container, stream, stamps, index, cancel_event) -> bool:
+    """Seek to the keyframe before frame ``index`` and decode forward to it: every picture
+    from the keyframe on must carry the next packet timestamp."""
+    target = stamps[index]
+    container.seek(int(target / stream.time_base), stream=stream)
+    position = None
+    for frame in container.decode(stream):
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("video job cancelled")
+        if frame.pts is None or frame.time_base is None:
+            return False
+        time = frame.pts * frame.time_base
+        if position is None:
+            # Where the seek landed: a keyframe at or before the target.
+            if time > target:
+                return False
+            position = bisect_left(stamps, time)
+        if position >= len(stamps) or stamps[position] != time:
+            return False
+        if position == index:
+            return True
+        position += 1
+    return False
 
 
 def probe_main(arguments):
@@ -657,12 +739,14 @@ def prepare_compare_playback(
         infos = [preview_stream_info(item.path) for item in sources]
         durations = []
         section_origins = []
+        own_lengths = []
         for info, item in zip(infos, sources, strict=True):
             fps = info["fps"]
             if fps <= 0:
                 raise ValueError("The preview source has no frame rate.")
             origin, available = _section_times(item, info, cancel_event)
             section_origins.append(origin)
+            own_lengths.append(available)
             if item.kept_frames:
                 available = min(available, item.kept_frames / fps)
             durations.append(available)
@@ -959,9 +1043,9 @@ def prepare_compare_playback(
                     "width": rect.width,
                     "height": rect.height,
                     "fps": probe.fps,
-                    "duration": float(total_duration)
-                    if windows is not None
-                    else probe.duration_seconds,
+                    # In a window, each side's own length on the timeline: Compare shows when
+                    # an unfinished side ends the timeline before the longest one does.
+                    "duration": own_lengths[idx] if windows is not None else probe.duration_seconds,
                     "frames": slot_counts[idx] if windows is not None else probe.frame_count,
                     "start_pts": float(origins[idx] or 0),
                     "has_audio": has_audio,

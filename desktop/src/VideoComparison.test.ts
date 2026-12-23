@@ -1318,6 +1318,67 @@ describe('finished video playback windows', () => {
     expect(screen.queryByText(/Loading the next 10 seconds/)).toBeNull();
   });
 
+  it('plays the source alone from a one-slot window, without a divider', async () => {
+    // Before a result exists, a source the webview cannot open plays from a 10 s window copy
+    // (lane 437, after issue #269), not from a copy of the whole clip.
+    const onWindowSeek = vi.fn();
+    const onWindowContinue = vi.fn();
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mkv',
+      enhancedSrc: '',
+      combined: {
+        video_url: 'asset://localhost/source-window-1200.webm',
+        width: 64,
+        height: 36,
+        duration: 10,
+        slots: [
+          {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 36,
+            fps: 24,
+            frames: 240,
+            duration: 10,
+            audio_url: 'asset://localhost/source-window-1200-audio.webm',
+          },
+        ],
+      },
+      windowStart: 1200,
+      fullDuration: 1500,
+      startTime: 1205,
+      onWindowSeek,
+      onWindowContinue,
+      useWebgl: false,
+    });
+    const videos = rendered.container.querySelectorAll('video');
+    expect(videos).toHaveLength(1);
+    const video = videos[0];
+    expect(video.getAttribute('src')).toBe('asset://localhost/source-window-1200.webm');
+    expect(rendered.container.querySelector('audio')?.getAttribute('src')).toBe(
+      'asset://localhost/source-window-1200-audio.webm',
+    );
+    expect(rendered.container.querySelector('canvas')).not.toBeNull();
+    expect(screen.queryByRole('slider', { name: /comparison/i })).toBeNull();
+    Object.defineProperty(video, 'duration', { value: 10, configurable: true });
+    await fireEvent.loadedMetadata(video);
+    const scrubber = screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement;
+    expect(scrubber.max).toBe('1500');
+    expect(scrubber.value).toBe('1205');
+    expect(video.currentTime).toBe(5);
+    await fireEvent.input(scrubber, { target: { value: '1208' } });
+    expect(video.currentTime).toBe(8);
+    expect(onWindowSeek).not.toHaveBeenCalled();
+    await fireEvent.input(scrubber, { target: { value: '30' } });
+    expect(onWindowSeek).toHaveBeenCalledWith(30, 1);
+    // Played to the end of the window, the source goes on in the next one.
+    await fireEvent.input(scrubber, { target: { value: '1209' } });
+    await fireEvent.play(video);
+    video.currentTime = 10;
+    await fireEvent.ended(video);
+    expect(onWindowContinue).toHaveBeenCalledWith(1210, 1);
+  });
+
   it('stops at the end of the last window', async () => {
     const onWindowContinue = vi.fn();
     const rendered = render(VideoComparison, {

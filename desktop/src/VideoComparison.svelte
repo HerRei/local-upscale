@@ -176,7 +176,12 @@
   );
   $: single = !enhancedSrc;
   $: displayView = view;
-  $: useCombined = Boolean(!single && combined && combined.video_url && combined.slots.length >= 2);
+  // A pair plays from its two slots; the source alone (no result yet) from a one-slot window.
+  $: useCombined = Boolean(
+    combined &&
+    combined.video_url &&
+    (single ? combined.slots.length === 1 : combined.slots.length >= 2),
+  );
   $: if ((combined?.video_url ?? '') !== lastCombinedUrl) {
     // The next window replaces this one in place: start again from the pane's start time.
     if (lastCombinedUrl && windowLoading) {
@@ -195,7 +200,7 @@
   }
   let combinedAudioFallback = false;
   let lastAudioSyncAt = 0;
-  $: primaryCombinedAudioUrl = useCombined ? combined?.slots[1]?.audio_url || '' : '';
+  $: primaryCombinedAudioUrl = useCombined ? combined?.slots[single ? 0 : 1]?.audio_url || '' : '';
   $: combinedAudioUrl =
     useCombined && primaryCombinedAudioUrl
       ? combinedAudioFallback && enhancedSrc && !windowed
@@ -447,7 +452,8 @@
   function drawCombinedFrame(): boolean {
     if (!useCombined || !combined || !enhancedLoaded) return false;
     const s0 = combined.slots[0];
-    const s1 = combined.slots[1];
+    // The source alone fills both sides of the (hidden) divider.
+    const s1 = combined.slots[1] ?? s0;
     if (!s0 || !s1 || s0.width <= 0 || s0.height <= 0 || s1.width <= 0 || s1.height <= 0)
       return false;
     const sourceFrame = combinedSourceFrame();

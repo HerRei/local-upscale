@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CompareVideoSync, SingleVideoCompareSync, type ComparePlayer } from './compare-video-sync';
+import {
+  CompareVideoSync,
+  SingleVideoCompareSync,
+  WindowedComparePlayer,
+  type ComparePlayer,
+} from './compare-video-sync';
 
 function player(duration = 10): ComparePlayer {
   const video: ComparePlayer = {
@@ -533,5 +538,65 @@ describe('SingleVideoCompareSync', () => {
     await sync.ready(video);
     expect(seeksIssued).toHaveLength(2);
     expect(seeksIssued[1]).toBeCloseTo(60.5 / 30);
+  });
+});
+
+describe('Compare playback windows (lane 437)', () => {
+  const element = (duration: number) => ({
+    currentTime: 0,
+    duration,
+    paused: true,
+    seeking: false,
+    readyState: 4,
+    playbackRate: 1,
+    muted: false,
+    play: vi.fn(async () => {}),
+    pause: vi.fn(),
+  });
+
+  it('shows the whole timeline and seeks inside the loaded window only', () => {
+    const video = element(10);
+    const outside = vi.fn();
+    const player = new WindowedComparePlayer(video, 1200, 1500, outside);
+    const sync = new SingleVideoCompareSync(player, [
+      { fps: 30, duration: 1500 },
+      { fps: 30, duration: 1500 },
+    ]);
+    expect(sync.duration).toBe(1500);
+    expect(sync.limited).toBe(false);
+    sync.seek(1205);
+    expect(video.currentTime).toBe(5);
+    expect(sync.time).toBe(1205);
+    expect(outside).not.toHaveBeenCalled();
+    sync.seek(30);
+    expect(outside).toHaveBeenCalledWith(30);
+    expect(video.currentTime).toBe(5);
+    sync.seek(1210);
+    expect(outside).toHaveBeenLastCalledWith(1210);
+  });
+
+  it('keeps a time just past a window that ends early, and the last window to its end', () => {
+    // A 29.97 fps window can end a few ms before 10 s; the host would serve the same window.
+    const short = element(9.977);
+    const outside = vi.fn();
+    new WindowedComparePlayer(short, 1200, 1500, outside).currentTime = 1209.99;
+    expect(outside).not.toHaveBeenCalled();
+    expect(short.currentTime).toBe(9.977);
+    const last = element(10);
+    const player = new WindowedComparePlayer(last, 1490, 1500, outside);
+    expect(player.continues).toBe(false);
+    player.currentTime = 1500;
+    expect(outside).not.toHaveBeenCalled();
+    expect(last.currentTime).toBe(10);
+  });
+
+  it('says an unfinished side ends the timeline early, from each side’s own length', () => {
+    const player = new WindowedComparePlayer(element(5), 20, 25);
+    const sync = new SingleVideoCompareSync(player, [
+      { fps: 1, duration: 40 },
+      { fps: 1, duration: 30, kept: { frames: 25 } },
+    ]);
+    expect(sync.duration).toBe(25);
+    expect(sync.limited).toBe(true);
   });
 });

@@ -1594,6 +1594,9 @@ export interface CompareVideoSources {
   width: number;
   height: number;
   duration: number;
+  /** A playback window: where it starts on the shared timeline, and that timeline's length. */
+  window_start?: number;
+  full_duration?: number;
   slots: CompareVideoSlot[];
 }
 

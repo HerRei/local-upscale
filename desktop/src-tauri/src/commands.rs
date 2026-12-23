@@ -8056,6 +8056,7 @@ pub async fn prepare_compare_video(
     request_id: String,
     force_compatible: bool,
     defer_conversion: Option<bool>,
+    playhead: Option<f64>,
 ) -> AppResult<CompareVideoSources> {
     let slot_inputs = {
         let database = lock(&state.database)?;
@@ -8072,6 +8073,7 @@ pub async fn prepare_compare_video(
             &slot_inputs,
             force_compatible,
             defer_conversion.unwrap_or(false),
+            playhead,
             cancel,
         )
     })
@@ -8213,8 +8215,7 @@ fn video_comparison_sources(
         }
     }
     // The request uses the result's timeline, including a section's relative time.
-    let window_start = (playhead.max(0.0) / 10.0).floor() as u64;
-    let window_start = Some(window_start.saturating_mul(10));
+    let window_start = Some(crate::video_preview::preview_window_start(playhead));
     if let Some(enhanced_path) = enhanced
         .as_ref()
         .filter(|_| crate::video_preview::finished_preview_needs_combined(true, both_supported))
@@ -8277,98 +8278,14 @@ fn video_comparison_sources(
                         ));
                     }
                 }
-                let scope = app.asset_protocol_scope();
-                scope.allow_file(&prepared.video_path).map_err(|error| {
-                    AppError::Config(format!(
-                        "could not authorize the combined video preview: {error}"
-                    ))
-                })?;
-                for slot in &prepared.slots {
-                    if let Some(audio) = &slot.audio_path {
-                        scope.allow_file(audio).map_err(|error| {
-                            AppError::Config(format!(
-                                "could not authorize the preview audio: {error}"
-                            ))
-                        })?;
-                    }
-                }
-                // When `combined` succeeded, VideoComparison plays `combined.video_url` directly;
-                // skip running a second redundant single-video conversion on `original`.
-                let original_playback = original.clone();
-                allow_video_preview_pair(
-                    &scope,
-                    &original_playback,
+                return windowed_comparison_sources(
+                    state,
+                    app,
+                    &prepared,
+                    &original,
                     Some(enhanced_path.as_path()),
-                )?;
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let (original_url, enhanced_url, combined_video_url, combined_audio_urls) =
-                    with_media_server(state, |server| {
-                        let orig_url = Some(server.url_for(&original_playback)?);
-                        let enh_url = Some(server.url_for(enhanced_path)?);
-                        let video_url = Some(server.url_for(&prepared.video_path)?);
-                        let audio_urls = prepared
-                            .slots
-                            .iter()
-                            .map(|slot| {
-                                slot.audio_path
-                                    .as_deref()
-                                    .map(|path| server.url_for(path))
-                                    .transpose()
-                            })
-                            .collect::<AppResult<Vec<_>>>()?;
-                        Ok((orig_url, enh_url, video_url, audio_urls))
-                    })?;
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                let (original_url, enhanced_url, combined_video_url, combined_audio_urls): (
-                    Option<String>,
-                    Option<String>,
-                    Option<String>,
-                    Vec<Option<String>>,
-                ) = (None, None, None, vec![None; prepared.slots.len()]);
-
-                let slots: Vec<CompareVideoSlot> = prepared
-                    .slots
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, p)| CompareVideoSlot {
-                        x: p.x,
-                        y: p.y,
-                        width: p.width,
-                        height: p.height,
-                        fps: p.fps,
-                        duration: p.duration,
-                        frames: p.frames,
-                        audio_path: p
-                            .audio_path
-                            .as_ref()
-                            .map(|path| path.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                        audio_url: combined_audio_urls[idx].clone(),
-                    })
-                    .collect();
-                let note = "Compatible SDR playback copy · up to 1280 px per side. Source and saved exports are unchanged.";
-                return Ok(VideoComparisonSources {
-                    playback_note: if force_compatible {
-                        note.into()
-                    } else {
-                        String::new()
-                    },
-                    original_path: original_playback.to_string_lossy().into_owned(),
-                    enhanced_path: enhanced_path.to_string_lossy().into_owned(),
-                    original_url,
-                    enhanced_url,
-                    window_start: prepared.window_start,
-                    full_duration: prepared.full_duration,
-                    combined: Some(CompareVideoSources {
-                        playback_note: note.into(),
-                        video_path: prepared.video_path.to_string_lossy().into_owned(),
-                        video_url: combined_video_url,
-                        width: prepared.width,
-                        height: prepared.height,
-                        duration: prepared.duration,
-                        slots,
-                    }),
-                });
+                    force_compatible,
+                );
             }
             // An odd stream or a helper error falls back to the two files side by side, as
             // before windowed playback, when both play as they are (no whole-clip copy, #269).
@@ -8384,6 +8301,89 @@ fn video_comparison_sources(
                 );
             }
             Err(error) => return Err(error),
+        }
+    }
+
+    if enhanced.is_none() {
+        // The source alone (no result yet). A file this webview plays as it is needs no copy;
+        // anything else plays from the 10 s window around the playhead, never from a copy of
+        // the whole clip (issue #269).
+        let directly_playable = !force_compatible
+            && crate::video_preview::needs_conversion(&original)
+            && crate::video_preview::may_play_directly(&original)
+            && state
+                .video_preview
+                .probe_finished_pair(
+                    &[original.as_path()],
+                    &state.paths.work_root,
+                    worker::codec_helper_command(state, app)?,
+                    Arc::clone(&cancel),
+                )
+                .is_ok_and(|info| {
+                    info.len() == 1
+                        && crate::video_preview::supports_direct_playback(
+                            &original,
+                            &info[0],
+                            &playback_codecs,
+                        )
+                });
+        match crate::video_preview::source_preview_plan(
+            &original,
+            force_compatible,
+            directly_playable,
+        ) {
+            crate::video_preview::SourcePreview::AsIs => both_supported = directly_playable,
+            crate::video_preview::SourcePreview::Window => {
+                let inputs = vec![crate::video_preview::ComparePlaybackInput {
+                    path: original.clone(),
+                    kept_frames: None,
+                    start_frame: None,
+                    end_frame: None,
+                }];
+                if defer_conversion
+                    && !state.video_preview.is_compare_cached(
+                        &inputs,
+                        &state.paths.work_root,
+                        prefer_mp4,
+                        window_start,
+                    )?
+                {
+                    return Err(AppError::Validation(
+                        "This video needs a playback conversion. It will load when the current video is done."
+                            .into(),
+                    ));
+                }
+                let reporter = app.clone();
+                let request = request_id.to_owned();
+                let media = media_id.to_owned();
+                let prepared = state.video_preview.convert_compare(
+                    &inputs,
+                    &state.paths.work_root,
+                    prefer_mp4,
+                    window_start,
+                    || worker::codec_helper_command(state, app),
+                    Arc::clone(&cancel),
+                    move |mut data| {
+                        data["request_id"] = json!(request);
+                        data["media_id"] = json!(media);
+                        let _ = reporter.emit("video-comparison-progress", data);
+                    },
+                );
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(AppError::Validation(
+                        crate::video_preview::PLAYBACK_CANCELLED_MESSAGE.into(),
+                    ));
+                }
+                // A failed window reports its error; nothing falls back to a whole-clip copy.
+                return windowed_comparison_sources(
+                    state,
+                    app,
+                    &prepared?,
+                    &original,
+                    None,
+                    force_compatible,
+                );
+            }
         }
     }
 
@@ -8461,6 +8461,117 @@ fn video_comparison_sources(
     ))
 }
 
+/// The sources of a windowed playback copy: two slots for a finished pair, one for the source
+/// alone. The real files stay authorized next to the copy.
+fn windowed_comparison_sources(
+    state: &AppState,
+    app: &AppHandle,
+    prepared: &crate::video_preview::PreparedComparePlayback,
+    original: &Path,
+    enhanced: Option<&Path>,
+    force_compatible: bool,
+) -> AppResult<VideoComparisonSources> {
+    let scope = app.asset_protocol_scope();
+    scope.allow_file(&prepared.video_path).map_err(|error| {
+        AppError::Config(format!(
+            "could not authorize the combined video preview: {error}"
+        ))
+    })?;
+    for slot in &prepared.slots {
+        if let Some(audio) = &slot.audio_path {
+            scope.allow_file(audio).map_err(|error| {
+                AppError::Config(format!("could not authorize the preview audio: {error}"))
+            })?;
+        }
+    }
+    // The player plays `combined.video_url`; the real files are authorized as before.
+    allow_video_preview_pair(&scope, original, enhanced)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let (original_url, enhanced_url, combined_video_url, combined_audio_urls) =
+        with_media_server(state, |server| {
+            let orig_url = Some(server.url_for(original)?);
+            let enh_url = enhanced.map(|path| server.url_for(path)).transpose()?;
+            let video_url = Some(server.url_for(&prepared.video_path)?);
+            let audio_urls = prepared
+                .slots
+                .iter()
+                .map(|slot| {
+                    slot.audio_path
+                        .as_deref()
+                        .map(|path| server.url_for(path))
+                        .transpose()
+                })
+                .collect::<AppResult<Vec<_>>>()?;
+            Ok((orig_url, enh_url, video_url, audio_urls))
+        })?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let (original_url, enhanced_url, combined_video_url, combined_audio_urls): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Vec<Option<String>>,
+    ) = (None, None, None, vec![None; prepared.slots.len()]);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = state;
+
+    let slots: Vec<CompareVideoSlot> = prepared
+        .slots
+        .iter()
+        .zip(combined_audio_urls)
+        .map(|(p, audio_url)| CompareVideoSlot {
+            x: p.x,
+            y: p.y,
+            width: p.width,
+            height: p.height,
+            fps: p.fps,
+            duration: p.duration,
+            frames: p.frames,
+            audio_path: p
+                .audio_path
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            audio_url,
+        })
+        .collect();
+    // The same notes as before windows: a pair names its sides, and the source alone keeps the
+    // note of its former whole-clip copy (shown when that copy was not an MP4/MOV as it is).
+    let (note, shown) = if enhanced.is_some() {
+        (
+            "Compatible SDR playback copy · up to 1280 px per side. Source and saved exports are unchanged.",
+            force_compatible,
+        )
+    } else {
+        (
+            "Compatible SDR playback copy · up to 1280 px. Source and saved export are unchanged.",
+            force_compatible || !crate::video_preview::is_native_playback_container(original),
+        )
+    };
+    Ok(VideoComparisonSources {
+        playback_note: if shown { note.into() } else { String::new() },
+        original_path: original.to_string_lossy().into_owned(),
+        enhanced_path: enhanced
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        original_url,
+        enhanced_url,
+        window_start: prepared.window_start,
+        full_duration: prepared.full_duration,
+        combined: Some(CompareVideoSources {
+            playback_note: note.into(),
+            video_path: prepared.video_path.to_string_lossy().into_owned(),
+            video_url: combined_video_url,
+            width: prepared.width,
+            height: prepared.height,
+            duration: prepared.duration,
+            window_start: None,
+            full_duration: None,
+            slots,
+        }),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn compare_video_sources(
     state: &AppState,
     app: &AppHandle,
@@ -8468,9 +8579,12 @@ fn compare_video_sources(
     slot_inputs: &[Option<crate::compare::CompareVideoInput>],
     force_compatible: bool,
     defer_conversion: bool,
+    playhead: Option<f64>,
     cancel: Arc<std::sync::atomic::AtomicBool>,
 ) -> AppResult<CompareVideoSources> {
     let prefer_mp4 = cfg!(target_os = "macos") && !force_compatible;
+    // Like the preview: the 10 s window around the playhead, never a copy of whole clips (#269).
+    let window_start = crate::video_preview::compare_preview_window(playhead);
     let mut ready_positions = Vec::new();
     let mut compare_inputs = Vec::new();
     for (index, maybe) in slot_inputs.iter().enumerate() {
@@ -8502,7 +8616,7 @@ fn compare_video_sources(
             &compare_inputs,
             &state.paths.work_root,
             prefer_mp4,
-            None,
+            window_start,
         )?
     {
         return Err(AppError::Validation(
@@ -8516,7 +8630,7 @@ fn compare_video_sources(
         &compare_inputs,
         &state.paths.work_root,
         prefer_mp4,
-        None,
+        window_start,
         || worker::codec_helper_command(state, app),
         Arc::clone(&cancel),
         move |mut data| {
@@ -8604,6 +8718,8 @@ fn compare_video_sources(
         width: prepared.width,
         height: prepared.height,
         duration: prepared.duration,
+        window_start: prepared.window_start,
+        full_duration: prepared.full_duration,
         slots,
     })
 }
