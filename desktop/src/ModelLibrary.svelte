@@ -3508,7 +3508,7 @@
           </div>
           {#if soonLic}
             <div>
-              <dt>{$t('modelLibrary.kv.license')}</dt>
+              <dt>{$t('modelLibrary.kv.plannedLicense')}</dt>
               <dd>{soonLic}</dd>
             </div>
           {/if}
@@ -4431,6 +4431,7 @@
             Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR
             ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
             OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.
+            Unsloth AI modified this FLUX Model: the transformer weights were quantized to GGUF.
           </p>
         {/if}
         <div class="actions pin-main">

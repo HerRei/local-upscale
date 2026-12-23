@@ -330,6 +330,22 @@ def test_webkitgtk_ships_the_licences_of_the_code_it_compiles_in():
         "Source/ThirdParty/pdfjs/web/standard_fonts/LICENSE_LIBERATION",
         "Source/ThirdParty/libsysprof-capture/COPYING",
         "Source/WebCore/LICENSE-APPLE",
+        "Source/WTF/wtf/dtoa/LICENSE",
+        "Source/WTF/wtf/fast_float/LICENSE",
+        "Source/WTF/LICENSE-dragonbox.txt",
+        "Source/WTF/wtf/simdutf/LICENSE-simdutf.txt",
+        "Source/WTF/LICENSE-simde.txt",
+        "Source/WTF/LICENSE-libc++.txt",
+        "Source/WTF/LICENSE-LLVM.txt",
+        "Source/WTF/icu/LICENSE",
+        "Source/JavaScriptCore/disassembler/zydis/LICENSE-zydis.txt",
+        "Source/JavaScriptCore/disassembler/zydis/LICENSE-zycore.txt",
+        "Source/JavaScriptCore/runtime/temporal/core/LICENSE-temporal_rs.txt",
+        "Source/JavaScriptCore/runtime/temporal/core/LICENSE-icu4x.txt",
+        "Source/WebInspectorUI/UserInterface/External/CodeMirror/LICENSE",
+        "Source/WebInspectorUI/UserInterface/External/CSSDocumentation/LICENSE",
+        "Source/WebInspectorUI/UserInterface/External/Esprima/LICENSE",
+        "Source/WebInspectorUI/UserInterface/External/three.js/LICENSE",
     ):
         assert required in files
     script = WEBKITGTK_SCRIPT.read_text(encoding="utf-8")
@@ -338,10 +354,15 @@ def test_webkitgtk_ships_the_licences_of_the_code_it_compiles_in():
     install = script.split("\n  install)\n", 1)[1].split("\n    ;;\n", 1)[0]
     assert '"${notice_files[@]/#/webkitgtk-$version/}"' in install
     assert 'sudo cp "$notices/$f" "$notice_dir/' in install
+    # The per-file notices come from the pinned tarball too, so a cached build needs no rebuild.
+    assert 'webkitgtk_file_notices.py" "$out/source/webkitgtk-$version.tar.xz"' in install
+    assert 'sudo cp "$notices/$file_notices" "$notice_dir/$file_notices"' in install
+    assert "file_notices=WebKitGTK-file-notices.txt" in script
     restore = script.split("\n  restore)\n", 1)[1].split("\n    ;;\n", 1)[0]
     assert 'sudo rm -rf "$notice_dir"' in restore
     check = script.split("\n  check-appdir)\n", 1)[1].split("\n    ;;\n", 1)[0]
-    assert 'for f in "${notice_files[@]}"; do' in check and "lacks the licence file" in check
+    assert 'for f in "${notice_files[@]}" "$file_notices"; do' in check
+    assert "lacks the licence file" in check
     # The pin, whose hash keys the two-hour CI build cache, is unchanged by the notice list.
     assert "notice" not in (ROOT / "packaging/linux/webkitgtk.json").read_text(encoding="utf-8")
 
@@ -354,6 +375,42 @@ def test_webkitgtk_notice_names_every_compiled_in_component():
     assert "usr/share/doc/webkitgtk-localsr/" in section
     assert "Copyright 2015 The Chromium Authors" in section
     assert "keeps its own notices,\nwhich are in the source tarball" not in section
+    flat = re.sub(r"\s+", " ", section)
+    for name in (
+        "double-conversion",
+        "fast_float",
+        "dragonbox",
+        "simdutf",
+        "SIMDe",
+        "libc++",
+        "LLVM-exception",
+        "Zydis",
+        "temporal_rs",
+        "ICU4X",
+        "CodeMirror",
+        "Esprima",
+        "three.js",
+        "Mozilla Public License 2.0",
+        "directory.js",
+        "WebKitGTK-file-notices.txt",
+    ):
+        assert name in flat, name
+
+
+def test_webkitgtk_notice_says_how_to_use_a_modified_webkitgtk():
+    """LGPL-2.1 section 6: the user must be able to swap in a modified library."""
+    text = NOTICES.read_text(encoding="utf-8")
+    section = re.sub(r"\s+", " ", text.split("## Linux AppImage WebKitGTK notice", 1)[1].split("\n## ", 1)[0])
+    for step in (
+        "--appimage-extract",
+        "scripts/build_webkitgtk.sh build OUT",
+        "squashfs-root/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/",
+        "s|/usr|././|g",
+        "squashfs-root/AppRun",
+    ):
+        assert step in section, step
+    readme = (ROOT / "scripts/build_source_bundle.py").read_text(encoding="utf-8")
+    assert "To use a modified WebKitGTK, rebuild it with that script" in readme
 
 
 def test_vcpp_runtime_notice_passes_on_microsofts_end_user_terms():

@@ -46,10 +46,27 @@ core_files=(libwebkit2gtk-4.1.so.0 libjavascriptcoregtk-4.1.so.0 WebKitWebProces
 # resources) and libsysprof-capture (USE_SYSPROF_CAPTURE, the build host's static copy or
 # WebKit's own). xdgmime is LGPL-2.0-or-later like WebCore. ANGLE's Chromium zlib wrapper
 # points to Chromium's LICENSE, which is not in the tarball; THIRD_PARTY_NOTICES.md quotes it.
-# gtest and unifdef are build and test tools only. "install" copies these to $notice_dir and
-# build_tauri_preview.py copies that folder into the AppDir; check-appdir checks it is there.
+# gtest and unifdef are build and test tools only. Outside Source/ThirdParty, WTF compiles in
+# double-conversion (dtoa), fast_float, dragonbox, simdutf, SIMDe and code from libc++ and LLVM,
+# with ICU's headers; JavaScriptCore compiles in Zydis and Zycore (the x86_64 JIT disassembler)
+# and Temporal code from temporal_rs and ICU4X; and the Web Inspector, which WebKitGTK builds in
+# as resources, carries CodeMirror, Esprima, three.js and Microsoft's CSS documentation data.
+# "install" copies these to $notice_dir, with $file_notices (every source file's own copyright
+# lines, see webkitgtk_file_notices.py), and build_tauri_preview.py copies that folder into the
+# AppDir; check-appdir checks it is there.
 notice_files=(Source/WebCore/LICENSE-LGPL-2.1 Source/WebCore/LICENSE-LGPL-2 Source/WebCore/LICENSE-APPLE
   Source/JavaScriptCore/COPYING.LIB
+  Source/WTF/LICENSE-dragonbox.txt Source/WTF/LICENSE-libc++.txt Source/WTF/LICENSE-LLVM.txt
+  Source/WTF/LICENSE-simde.txt Source/WTF/icu/LICENSE Source/WTF/wtf/dtoa/LICENSE
+  Source/WTF/wtf/fast_float/LICENSE Source/WTF/wtf/simdutf/LICENSE-simdutf.txt
+  Source/JavaScriptCore/disassembler/zydis/LICENSE-zydis.txt
+  Source/JavaScriptCore/disassembler/zydis/LICENSE-zycore.txt
+  Source/JavaScriptCore/runtime/temporal/core/LICENSE-icu4x.txt
+  Source/JavaScriptCore/runtime/temporal/core/LICENSE-temporal_rs.txt
+  Source/WebInspectorUI/UserInterface/External/CodeMirror/LICENSE
+  Source/WebInspectorUI/UserInterface/External/CSSDocumentation/LICENSE
+  Source/WebInspectorUI/UserInterface/External/Esprima/LICENSE
+  Source/WebInspectorUI/UserInterface/External/three.js/LICENSE
   Source/ThirdParty/ANGLE/LICENSE Source/ThirdParty/ANGLE/src/common/third_party/xxhash/LICENSE
   Source/ThirdParty/skia/LICENSE Source/ThirdParty/skia/modules/skcms/LICENSE
   Source/ThirdParty/pdfjs/LICENSE Source/ThirdParty/pdfjs/web/cmaps/LICENSE
@@ -60,6 +77,7 @@ notice_files=(Source/WebCore/LICENSE-LGPL-2.1 Source/WebCore/LICENSE-LGPL-2 Sour
   Source/ThirdParty/pdfjs/web/wasm/LICENSE_OPENJPEG Source/ThirdParty/pdfjs/web/wasm/LICENSE_PDFJS_OPENJPEG
   Source/ThirdParty/libsysprof-capture/COPYING)
 notice_dir=/usr/share/doc/webkitgtk-localsr
+file_notices=WebKitGTK-file-notices.txt
 # Ubuntu 22.04's packages that own the files the pinned build replaces.
 ubuntu_packages=(libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0
   gir1.2-webkit2-4.1 gir1.2-javascriptcoregtk-4.1)
@@ -143,6 +161,8 @@ case "${1:-}" in
     for f in "${notice_files[@]}"; do
       cp "$work/src/$f" "$out/source/licences/$(echo "$f" | tr / _)"
     done
+    python3 "$root/scripts/webkitgtk_file_notices.py" "$out/source/webkitgtk-$version.tar.xz" \
+      "$out/source/licences/$file_notices"
     {
       echo "WebKitGTK $version for the LocalSR Linux AppImages"
       echo "Source: $url (SHA-256 $sha), patched with: ${patches[*]##*/}"
@@ -211,6 +231,8 @@ case "${1:-}" in
     for f in "${notice_files[@]}"; do
       sudo cp "$notices/$f" "$notice_dir/$(echo "$f" | tr / _)"
     done
+    python3 "$root/scripts/webkitgtk_file_notices.py" "$out/source/webkitgtk-$version.tar.xz" "$notices/$file_notices"
+    sudo cp "$notices/$file_notices" "$notice_dir/$file_notices"
     rm -rf "$notices"
     got=$(pkg-config --modversion webkit2gtk-4.1)
     [[ "$got" == "$version" ]] || die "pkg-config reports WebKitGTK $got after the install, pinned $version"
@@ -288,7 +310,7 @@ case "${1:-}" in
     for name in "${core_files[@]}"; do
       [[ -n "${seen[$name]:-}" ]] || { echo "::error::build_webkitgtk: the AppImage bundles no $name" >&2; status=1; }
     done
-    for f in "${notice_files[@]}"; do
+    for f in "${notice_files[@]}" "$file_notices"; do
       notice="usr/share/doc/${notice_dir##*/}/$(echo "$f" | tr / _)"
       [[ -s "$appdir/$notice" ]] || { echo "::error::build_webkitgtk: the AppImage lacks the licence file $notice" >&2; status=1; }
     done

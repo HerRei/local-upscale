@@ -220,7 +220,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     expect(downloadBtn.disabled).toBe(true);
 
     const checkbox = within(detail).getByRole('checkbox', {
-      name: /I reviewed the FLUX Kommunity v1\.0 and Acceptable Use Policy and accept them\./,
+      name: /I reviewed the FLUX Kommunity v1\.0, including its content-filtering, output-review and AI-disclosure duties \(Section 2\.e\) and its restrictions \(Section 4\), and accept it\./,
     });
     await user.click(checkbox);
     expect(downloadBtn.disabled).toBe(false);

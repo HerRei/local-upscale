@@ -771,6 +771,9 @@ def build(arguments: argparse.Namespace) -> dict:
         "`extra-sources/webkitgtk/` holds the exact WebKitGTK release tarball the AppImage's\n"
         "WebKitGTK was built from, the patches, the build script with its pin\n"
         "(`webkitgtk.json`, including the CMake options), `BUILD-INFO.txt` and the licence texts.\n"
+        "To use a modified WebKitGTK, rebuild it with that script, copy the libraries and helper\n"
+        "processes into the unpacked AppImage (`--appimage-extract`) and apply the `/usr` to `././`\n"
+        "path rewrite, as THIRD_PARTY_NOTICES.md (Linux AppImage WebKitGTK notice) describes.\n"
         if "webkitgtk" in report["components"]
         else ""
     )

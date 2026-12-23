@@ -208,6 +208,20 @@ def smoke_macos(artifact: Path, report: Path, env: dict[str, str], timeout: floa
         detach_dmg(device, env, min(timeout, 30.0))
 
 
+# The licence files the Windows installer puts beside LocalSR.exe. LICENSE-WINDOWS.txt is also
+# the installer's licence page, with the end-user terms of the Microsoft Visual C++ runtime.
+WINDOWS_LICENCE_FILES = ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md", "LICENSE-WINDOWS.txt")
+
+
+def check_installed_windows_licences(install_dir: Path) -> None:
+    missing = [name for name in WINDOWS_LICENCE_FILES if not (install_dir / name).is_file()]
+    if missing:
+        raise RuntimeError(f"the installer did not install {', '.join(missing)} in {install_dir}")
+    terms = (install_dir / "LICENSE-WINDOWS.txt").read_text(encoding="utf-8-sig")
+    if "Microsoft Visual C++ runtime files" not in terms or "AGPL-3.0-only" not in terms:
+        raise RuntimeError("the installed LICENSE-WINDOWS.txt is not LocalSR's licence page")
+
+
 def installed_windows_executable(directory: Path) -> Path:
     candidates = sorted(
         path
@@ -590,6 +604,7 @@ def _smoke_windows_install(
     else:
         run(install_cmd, env=env, timeout=timeout)
     executable = installed_windows_executable(install_dir)
+    check_installed_windows_licences(install_dir)
     # A Windows service or CI runner may run in Session 0, with no
     # interactive desktop. Exercise the installed Rust host and bundled worker before
     # WebView initialization so this acceptance test does not require an

@@ -22,7 +22,7 @@ leaderboard.localsr.com {
 
 	@write not method GET HEAD POST
 	respond @write 405
-	@paths not path / /healthz /v1/leaderboard /v1/submissions
+	@paths not path / /healthz /source /v1/leaderboard /v1/submissions
 	respond @paths 404
 
 	reverse_proxy 127.0.0.1:8794 {

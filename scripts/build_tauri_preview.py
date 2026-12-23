@@ -132,6 +132,10 @@ LINUX_DROPPED_PIXBUF_LOADERS = ("libpixbufloader-tiff.so",)
 # Where scripts/build_webkitgtk.sh install puts the pinned WebKitGTK's licence files (its
 # notice_dir); the AppDir gets a copy at the same path under usr/share/doc.
 WEBKITGTK_NOTICE_DIR = Path("/usr/share/doc/webkitgtk-localsr")
+# The licence page of the Windows installers, also installed and put in the portable zips: LocalSR
+# is AGPL-3.0-only, third-party parts keep their licences, and the end-user terms Microsoft's
+# Visual C++ runtime licence requires (THIRD_PARTY_NOTICES.md, Microsoft Visual C++ runtime).
+WINDOWS_LICENCE_TERMS = ROOT / "packaging" / "windows" / "LICENSE-WINDOWS.txt"
 # GPL-only host libraries that must never be in an AppImage, whatever pulls them in (the dpkg
 # gate refuses their packages too: scripts/verify_shipped_binaries.py FORBIDDEN_DPKG_PACKAGES).
 LINUX_FORBIDDEN_APPDIR_LIBRARY = re.compile(r"^lib(?:jbig|slang|caca|gpm|aa)\.so(?:\.|$)")
@@ -2078,9 +2082,16 @@ def write_bundle_overlay(
         (ROOT / "LICENSE-EXCEPTIONS").as_posix(): "LICENSE-EXCEPTIONS",
         (ROOT / "THIRD_PARTY_NOTICES.md").as_posix(): "THIRD_PARTY_NOTICES.md",
     }
+    if windows_host():
+        # The Windows engine carries Microsoft's Visual C++ runtime, whose licence asks that end
+        # users agree to terms protecting it: the installer shows this file as its licence page
+        # (Tauri's bundle > licenseFile; only NSIS is built on Windows), and it is installed too.
+        resources[WINDOWS_LICENCE_TERMS.as_posix()] = WINDOWS_LICENCE_TERMS.name
     if include_engine and payload is None:
         resources = {f"{ENGINE_DIR.as_posix()}/": "engine/", **resources}
     bundle: dict[str, object] = {"resources": resources}
+    if windows_host():
+        bundle["licenseFile"] = WINDOWS_LICENCE_TERMS.as_posix()
     if payload is not None:
         resources[payload.as_posix()] = "engine-payload.json"
         bundle["windows"] = {
