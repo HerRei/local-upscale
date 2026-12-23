@@ -8,6 +8,7 @@
   import { formatNumber, t } from './lib/i18n';
   import {
     applyShape,
+    atSideLimit,
     fieldRange,
     isEmpty,
     newSize,
@@ -179,6 +180,8 @@
 
 {#if isEmpty(sides)}
   <p class="viewer-note expand-hint">{$t('expand.hint.start')}</p>
+{:else if atSideLimit(media, sides)}
+  <p class="viewer-note expand-hint">{$t('expand.hint.cap')}</p>
 {:else if photoModelMissing}
   <p class="viewer-note expand-hint">{$t('expand.hint.bicubic')}</p>
 {/if}

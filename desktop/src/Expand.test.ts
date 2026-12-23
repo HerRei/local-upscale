@@ -422,3 +422,53 @@ describe('round 3: the new area without LocalSR Photo S', () => {
     ).toBeTruthy();
   });
 });
+
+describe('the cap hint', () => {
+  const props = {
+    media: { width: 4000, height: 3000 },
+    shape: 'free' as const,
+    onShape: vi.fn(),
+    onSides: vi.fn(),
+    onDone: vi.fn(),
+  };
+  const line = "Limit reached: Expand adds at most half the photo's size on each side.";
+  it('shows once a side reaches half the photo, replacing the other hints, and goes again', async () => {
+    const { rerender } = render(ExpandBar, {
+      ...props,
+      sides: { left: 1999, top: 0, right: 0, bottom: 0 },
+      photoModelMissing: true,
+    });
+    expect(screen.queryByText(line)).toBeNull();
+    await rerender({ sides: { left: 2000, top: 0, right: 0, bottom: 0 } });
+    expect(screen.getByText(line)).toBeTruthy();
+    expect(screen.queryByText(/install Photo S/)).toBeNull();
+    await rerender({ sides: { left: 0, top: 1500, right: 0, bottom: 0 } });
+    expect(screen.getByText(line)).toBeTruthy();
+    await rerender({ sides: { left: 100, top: 0, right: 0, bottom: 0 } });
+    expect(screen.queryByText(line)).toBeNull();
+  });
+  it('shows after a typed size beyond the range was cut to the limit', async () => {
+    const onSides = vi.fn();
+    render(ExpandBar, { ...props, onSides, sides: NO_SIDES });
+    const width = screen.getByLabelText('Width in pixels') as HTMLInputElement;
+    await fireEvent.input(width, { target: { value: '99999' } });
+    await fireEvent.change(width);
+    cleanup();
+    render(ExpandBar, { ...props, sides: onSides.mock.calls.at(-1)![0] as Sides });
+    expect(screen.getByText(line)).toBeTruthy();
+  });
+  it('speaks German with du and ß, and Chinese', () => {
+    const sides = { left: 2000, top: 0, right: 0, bottom: 0 };
+    setLocalePreference('de');
+    render(ExpandBar, { ...props, sides });
+    expect(
+      screen.getByText(
+        'Grenze erreicht: Auf jeder Seite kommt höchstens die Hälfte der Fotogröße dazu.',
+      ),
+    ).toBeTruthy();
+    cleanup();
+    setLocalePreference('zh-CN');
+    render(ExpandBar, { ...props, sides });
+    expect(screen.getByText('已达上限：每一边最多扩展照片尺寸的一半。')).toBeTruthy();
+  });
+});

@@ -1554,6 +1554,7 @@
   "expand.handle.top": "上边缘",
   "expand.handle.valueText": "已增加 {{pixels}} 像素",
   "expand.hint.bicubic": "新区域以双三次插值放大；安装 Photo S 可获得更清晰的填充。",
+  "expand.hint.cap": "已达上限：每一边最多扩展照片尺寸的一半。",
   "expand.hint.start": "向外拖动边缘，或选择一种比例。",
   "expand.photo.aria": "照片位置。方向键可在新尺寸内移动照片。",
   "expand.status.newSize": "新尺寸 {{width}} × {{height}} 像素",
