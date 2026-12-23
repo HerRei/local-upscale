@@ -67,3 +67,38 @@ def test_a_huge_save_is_refused_up_front_under_a_6_gib_cap(monkeypatch):
         disk_space.require_save_memory("png", native, 48_000, 33_600)
     # A usual photo still fits the same cap.
     disk_space.require_save_memory("png", 4_000 * 3_000 * 16, 16_000, 12_000)
+
+
+def test_a_cgroup_cap_below_the_computers_memory_is_the_memory_used(monkeypatch, tmp_path):
+    """The engine's own cgroup (read through the default paths, as on Linux) caps what the
+    memory checks see; a cap above the computer's memory changes nothing."""
+    import psutil
+
+    from localsr.worker import image_batch
+
+    root, proc = _group(tmp_path, "/app.scope", {"": "max", "app.scope": str(6 * GIB)})
+    monkeypatch.setattr(system_memory, "_LINUX", True)
+    monkeypatch.setattr(system_memory, "CGROUP_ROOT", root)
+    monkeypatch.setattr(system_memory, "PROC_SELF_CGROUP", proc)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=64 * GIB))
+
+    assert system_memory.cgroup_memory_limit() == 6 * GIB
+    assert system_memory.total_memory_bytes() == 6 * GIB
+    assert image_batch.default_memory_budget() == 6 * GIB // 4
+    native = 48_000 * 33_600
+    with pytest.raises(ValueError, match=r"needs about 8 GB.*has 6 GB"):
+        disk_space.require_save_memory("png", native, 48_000, 33_600)
+
+    (root / "app.scope" / "memory.max").write_text(str(128 * GIB), encoding="utf-8")
+    assert system_memory.total_memory_bytes() == 64 * GIB
+    assert image_batch.default_memory_budget() == 16 * GIB
+
+
+def test_only_linux_reads_its_own_cgroup(monkeypatch, tmp_path):
+    root, proc = _group(tmp_path, "/", {"": str(6 * GIB)})
+    monkeypatch.setattr(system_memory, "_LINUX", False)
+    monkeypatch.setattr(system_memory, "CGROUP_ROOT", root)
+    monkeypatch.setattr(system_memory, "PROC_SELF_CGROUP", proc)
+    assert system_memory.cgroup_memory_limit() is None
+    # Given paths are read on every platform.
+    assert system_memory.cgroup_memory_limit(root, proc) == 6 * GIB

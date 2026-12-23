@@ -11,8 +11,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+# Read at call time, so the test suite can point them away from the machine it runs on.
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 PROC_SELF_CGROUP = Path("/proc/self/cgroup")
+_LINUX = sys.platform.startswith("linux")
 # A limit at or above this means none (cgroup v1 writes a huge page-aligned number).
 _NO_LIMIT = 1 << 60
 
@@ -43,16 +45,19 @@ def _own_cgroup_v2(root: Path, proc_cgroup: Path) -> Path | None:
     return None
 
 
-def cgroup_memory_limit(
-    root: Path = CGROUP_ROOT, proc_cgroup: Path = PROC_SELF_CGROUP
-) -> int | None:
+def cgroup_memory_limit(root: Path | None = None, proc_cgroup: Path | None = None) -> int | None:
     """The tightest memory cap on this process's cgroup and its parents, or None when uncapped.
 
     Reads cgroup v2 (`memory.max` from the process's own group up to the root, which is the
     container's own root inside a cgroup namespace) and else cgroup v1
-    (`memory/memory.limit_in_bytes`). Never raises: an unreadable file counts as no cap."""
-    if not sys.platform.startswith("linux") and root == CGROUP_ROOT:
-        return None
+    (`memory/memory.limit_in_bytes`). Without paths it reads this process's own, on Linux only.
+    Never raises: an unreadable file counts as no cap."""
+    if root is None:
+        if not _LINUX:
+            return None
+        root = CGROUP_ROOT
+    if proc_cgroup is None:
+        proc_cgroup = PROC_SELF_CGROUP
     limits: list[int] = []
     group = _own_cgroup_v2(root, proc_cgroup)
     if group is not None:
