@@ -95,8 +95,49 @@ def add_converted_audio_stream(
     return converted
 
 
-def opus_packets(source, stream_index, output, start_seconds, end_seconds, cancel_event=None):
+# Decoding starts this long before a seek target, so the decoder has settled (Opus pre-roll,
+# MP3 bit reservoir) before the first sample that is kept.
+AUDIO_SEEK_PREROLL = Fraction(1)
+
+
+def decode_audio_from(container, stream, start: Fraction):
+    """Decoded frames of ``stream`` from shortly before ``start``.
+
+    A preview window late in a long video would otherwise decode the whole soundtrack before
+    it. Frames keep their source times, so callers trim exactly as before. A container that
+    cannot seek, or lands after ``start``, is decoded from its beginning instead.
+    """
+    if start > 2 * AUDIO_SEEK_PREROLL and stream.time_base:
+        try:
+            container.seek(
+                int((start - AUDIO_SEEK_PREROLL) / stream.time_base), stream=stream, backward=True
+            )
+        except (av.FFmpegError, OverflowError, ValueError):
+            pass
+        else:
+            frames = container.decode(stream)
+            first = next(frames, None)
+            if (
+                first is not None
+                and first.pts is not None
+                and first.time_base is not None
+                and first.pts * first.time_base <= start
+            ):
+                yield first
+                yield from frames
+                return
+            frames.close()
+            container.seek(0)
+    yield from container.decode(stream)
+
+
+def opus_packets(
+    source, stream_index, output, start_seconds, end_seconds, cancel_event=None, *, seek=False
+):
     """Trim decoded samples, preserving their source times, and encode one track.
+
+    ``seek`` starts decoding shortly before ``start_seconds`` (a preview window) instead of
+    at the beginning of the file.
 
     Each iterator owns its decoder. The muxer holds one packet per track, so a
     long recording does not require buffering its soundtrack in memory.
@@ -129,7 +170,8 @@ def opus_packets(source, stream_index, output, start_seconds, end_seconds, cance
             trimmed.pts = round((timestamp - start) * rate) + left
             yield from output.encode(trimmed)
 
-        for frame in container.decode(stream):
+        decoded = decode_audio_from(container, stream, start) if seek else container.decode(stream)
+        for frame in decoded:
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
             # WMA decoders can flush a final frame without PTS. Continue the
