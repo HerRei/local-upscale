@@ -15,6 +15,7 @@ mod database;
 mod dereflect;
 #[cfg(feature = "devdiag")]
 mod devdiag;
+mod device_identity;
 #[cfg(not(feature = "devdiag"))]
 mod devdiag {
     macro_rules! record {

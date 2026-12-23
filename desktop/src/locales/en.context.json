@@ -3119,6 +3119,7 @@
   "settings.performance.hardware.npuDefaultNote": "Note under Hardware when an NPU is selected and the host did not list specific architectures. Keep model family names untranslated.",
   "settings.performance.hardware.npuDynamicNote": "Note under Hardware when an NPU is selected. {{models}} is a formatted list of supported model family names.",
   "settings.performance.hardware.openvinoNote": "Note under Hardware when an OpenVINO GPU is selected.",
+  "settings.performance.hardware.pickLostNote": "Note under Hardware when the graphics card the user picked is gone after a driver update or an unplugged GPU; LocalSR switched to Automatic. {{device}} is the card's name.",
   "settings.performance.hardware.refresh": "Button label to re-detect available hardware devices.",
   "settings.performance.hardware.refreshed": "Brief confirmation label shown after hardware detection finishes.",
   "settings.performance.hardware.refreshing": "Button label while hardware detection is running.",

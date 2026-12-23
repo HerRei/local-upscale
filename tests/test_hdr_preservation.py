@@ -291,9 +291,22 @@ def test_hdr_anchor_runs_row_bands_in_parallel_with_the_serial_bytes(
 
     threads: set[int] = set()
     decode = hdr.hdr_to_working_linear
+    # Bands this small can finish before the next is submitted, and then one pool thread does
+    # them all (a fast runner did exactly that). So the first two decodes wait for each other:
+    # they pass only if two bands really run at the same time.
+    meet = threading.Barrier(2)
+    arrivals = iter(range(2))
+    arrivals_lock = threading.Lock()
 
     def watched(rgb, transfer):
         threads.add(threading.get_ident())
+        with arrivals_lock:
+            first_two = next(arrivals, None) is not None
+        if first_two and height > 64 and hdr._ANCHOR_THREADS >= 2:
+            try:
+                meet.wait(timeout=20)
+            except threading.BrokenBarrierError:
+                pass  # no second band ran alongside: the thread count below fails the test
         return decode(rgb, transfer)
 
     monkeypatch.setattr(hdr, "hdr_to_working_linear", watched)

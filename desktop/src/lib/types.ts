@@ -542,6 +542,8 @@ export interface DeviceInfo {
   recommended_tile_sizes: number[];
   /** Apple GPU entries: supported models can also run through Core ML on the Neural Engine. */
   neural_engine?: boolean;
+  /** DirectML adapters: a name that stays when Windows changes the `directml:N` order. */
+  identity?: string;
 }
 
 /** Weight-free planner preview returned by the worker for one candidate model. */
@@ -839,6 +841,10 @@ export interface UiSettings {
   automatic_device?: boolean;
   /** Host-owned marker for the saved hardware default migration. */
   automatic_device_migrated?: boolean;
+  /** Host-owned: the identity of the hand-picked DirectML adapter, so the pick follows it. */
+  device_identity?: string;
+  /** Host-owned: the name of a picked graphics card that is gone (LocalSR switched to Automatic). */
+  device_pick_lost?: string;
   tile_size: number;
   halo: number;
   precision: string;

@@ -3119,6 +3119,7 @@
   "settings.performance.hardware.npuDefaultNote": "Die NPU führt Modelle der Familien SPAN, PULSE, Real-ESRGAN, FBCNN und NAFNet aus; andere laufen auf der CPU. LocalSR kompiliert ein Modell einmalig für die NPU – das kann eine Minute dauern – und prüft einmalig, ob das Ergebnis mit der CPU übereinstimmt.",
   "settings.performance.hardware.npuDynamicNote": "Die NPU führt Modelle der Familien {{models}} aus; andere laufen auf der CPU. LocalSR bereitet ein Modell einmalig für die NPU vor – das kann einige Minuten dauern – und prüft einmalig, ob das Ergebnis mit der CPU übereinstimmt.",
   "settings.performance.hardware.openvinoNote": "Wenn ein Modell erstmals auf dieser GPU läuft, prüft LocalSR einmalig, ob es dasselbe Ergebnis wie die CPU liefert.",
+  "settings.performance.hardware.pickLostNote": "Die gewählte Grafikkarte {{device}} ist nicht mehr verfügbar, deshalb hat LocalSR wieder auf „Automatisch“ umgestellt.",
   "settings.performance.hardware.refresh": "Aktualisieren",
   "settings.performance.hardware.refreshed": "Aktualisiert",
   "settings.performance.hardware.refreshing": "Wird aktualisiert …",

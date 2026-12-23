@@ -561,6 +561,12 @@ const patterns: readonly DetailPattern[] = [
     }),
   },
   {
+    // A hand-picked GPU gave a different result for this model, so it ran on the CPU.
+    pattern: /^(.+?) runs on the CPU because (.+) gives different results\.$/,
+    key: 'worker.detail.automaticCpuParity',
+    params: (m) => ({ model: m[1], device: m[2] }),
+  },
+  {
     pattern: /^Resized to (.+); no model ran\.$/,
     key: 'backend.format.resized',
     params: (m) => ({ size: m[1] }),

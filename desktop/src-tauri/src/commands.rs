@@ -3003,10 +3003,13 @@ pub(crate) fn save_settings_checked(state: &AppState, settings: UiSettings) -> A
 /// previous settings stay, so the window never uses what the file does not hold.
 fn replace_settings(state: &AppState, mut settings: UiSettings) -> AppResult<()> {
     let io = lock(&state.settings_io)?;
+    // Taken before the settings guard: resolve_device holds the capabilities, then the settings.
+    let capabilities = lock(&state.capabilities)?.clone();
     let previous = {
         // Read and replace under one guard, so a switch saved in between is kept.
         let mut current = lock(&state.settings)?;
         keep_update_switches(&current, &mut settings);
+        crate::device_identity::carry_device_identity(&current, &mut settings, &capabilities);
         state.resolve_portable_output_mode(&current, &mut settings);
         std::mem::replace(&mut *current, settings)
     };
@@ -8368,8 +8371,14 @@ fn video_comparison_sources(
                 });
             }
             // An odd stream or a helper error falls back to the two files side by side, as
-            // before windowed playback; the dual path converts what this webview cannot play.
-            Err(error) if crate::video_preview::combined_preview_falls_back(&error) => {
+            // before windowed playback, when both play as they are (no whole-clip copy, #269).
+            Err(error)
+                if crate::video_preview::combined_preview_falls_back(
+                    &error,
+                    force_compatible,
+                    &[original.as_path(), enhanced_path.as_path()],
+                ) =>
+            {
                 eprintln!(
                     "LocalSR: combined preview conversion failed, falling back to dual video sources: {error}"
                 );

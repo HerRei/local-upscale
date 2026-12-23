@@ -1489,6 +1489,8 @@ def test_linux_deb_and_appimage_prune_gstreamer_plugins_with_same_allowlist(
     dpkg_commands: list[list[str]] = []
 
     def fake_run(command, **kwargs):
+        if command[0] == "readelf":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         dpkg_commands.append(list(command))
         if command[1] == "-R":
             dest = Path(command[3])
@@ -1564,6 +1566,8 @@ def test_linux_deb_and_appimage_prune_gstreamer_plugins_with_same_allowlist(
     mixed_trees: list[list[str]] = []
 
     def fake_run_mixed(command, **kwargs):
+        if command[0] == "readelf":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if command[1] == "-R":
             dest = Path(command[3])
             plugin_dir = dest / "usr" / "lib" / "LocalSR" / "gstreamer-1.0"

@@ -420,6 +420,11 @@ def _run_intel_release(tmp_path: Path, stop_at: str):
     return result, _logged_argvs(log), env, out_dir
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs the macOS-only release shell scripts under bash with POSIX fakes on PATH; the "
+    "Windows runner's bash is the WSL stub and has no distribution installed",
+)
 def test_release_macos_intel_real_run_verifies_the_x86_venv_platlib(tmp_path: Path) -> None:
     """The non-dry-run path passes no dry-run placeholder, and checks the real x86 platlib."""
     result, argvs, env, _out = _run_intel_release(tmp_path, "build_tauri_preview.py")
@@ -431,6 +436,11 @@ def test_release_macos_intel_real_run_verifies_the_x86_venv_platlib(tmp_path: Pa
     assert deployment and deployment[0][deployment[0].index("--tree") + 1] == env["FAKE_PLATLIB"]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs the macOS-only release shell scripts under bash with POSIX fakes on PATH; the "
+    "Windows runner's bash is the WSL stub and has no distribution installed",
+)
 def test_release_macos_intel_real_run_writes_the_environment_file(tmp_path: Path) -> None:
     """build_source_bundle.py --environment reads mac-x86_64-environment.txt: the freeze
     step must write it, not print it."""
@@ -482,6 +492,11 @@ def _run_macos_labs_hook(
     return result, calls
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs the macOS-only release shell scripts under bash with POSIX fakes on PATH; the "
+    "Windows runner's bash is the WSL stub and has no distribution installed",
+)
 def test_release_macos_beta_labs_hook_runs_the_intel_release_script(tmp_path: Path) -> None:
     result, calls = _run_macos_labs_hook(tmp_path, intel_exit=0)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -489,6 +504,11 @@ def test_release_macos_beta_labs_hook_runs_the_intel_release_script(tmp_path: Pa
     assert calls.read_text(encoding="utf-8").split() == ["--feed", f"{out}/beta.json"]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs the macOS-only release shell scripts under bash with POSIX fakes on PATH; the "
+    "Windows runner's bash is the WSL stub and has no distribution installed",
+)
 def test_release_macos_beta_labs_hook_failure_never_blocks_the_arm64_release(
     tmp_path: Path,
 ) -> None:

@@ -3119,6 +3119,7 @@
   "settings.performance.hardware.npuDefaultNote": "The NPU runs SPAN, PULSE, Real-ESRGAN, FBCNN and NAFNet models; others run on the CPU. LocalSR compiles a model once for the NPU, which can take a minute, and checks once that its result matches the CPU's.",
   "settings.performance.hardware.npuDynamicNote": "The NPU runs {{models}} models; others run on the CPU. LocalSR prepares a model once for the NPU, which can take a few minutes, and checks once that its result matches the CPU's.",
   "settings.performance.hardware.openvinoNote": "The first time a model runs on this GPU, LocalSR checks once that it gives the same result as the CPU.",
+  "settings.performance.hardware.pickLostNote": "The graphics card you picked, {{device}}, is no longer available, so LocalSR switched back to Automatic.",
   "settings.performance.hardware.refresh": "Refresh",
   "settings.performance.hardware.refreshed": "Refreshed",
   "settings.performance.hardware.refreshing": "Refreshing…",
