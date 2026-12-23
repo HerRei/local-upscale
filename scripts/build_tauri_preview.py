@@ -589,7 +589,11 @@ def remove_orphaned_plugin_libraries(appdir: Path, pruned_needs: set[str]) -> li
         if not path.is_file() or not _is_elf(path):
             continue
         relative_parents = {parent.name for parent in path.relative_to(appdir).parents}
-        if ".so" in path.name and path.parent.name != "gstreamer-1.0" and "engine" not in relative_parents:
+        if (
+            ".so" in path.name
+            and path.parent.name != "gstreamer-1.0"
+            and "engine" not in relative_parents
+        ):
             soname, needed = None, set()
             try:
                 soname, needed = _elf_dynamic(path)
@@ -608,9 +612,7 @@ def remove_orphaned_plugin_libraries(appdir: Path, pruned_needs: set[str]) -> li
         reached: set[Path] = set()
         needed = set(seed)
         while True:
-            more = {
-                path for path in allowed if path not in reached and libraries[path][0] & needed
-            }
+            more = {path for path in allowed if path not in reached and libraries[path][0] & needed}
             if not more:
                 return reached
             reached |= more
