@@ -1928,6 +1928,7 @@ def _user_stream_export(
             )
             final, muxed = muxed, final
             muxed.unlink(missing_ok=True)
+            muxed = None  # the name is free now; a later step reserves its own
         if video_codec == "prores_hq" and abs(written_seconds(str(final)) - last_end) > 0.0005:
             muxed = _owned_output_temporary(destination, "mux", temporary_directory)
             _restore_prores_last_duration(

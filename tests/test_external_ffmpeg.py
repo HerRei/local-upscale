@@ -2069,6 +2069,43 @@ def test_late_measured_pq_stream_matches_master(
     assert b"cll=65535" not in text
 
 
+def test_late_measured_pq_stream_muxes_its_tracks_into_a_reserved_name(
+    tmp_path, user_ffmpeg, monkeypatch
+):
+    # After the light levels are written, the first encode's file is deleted. The muxing of
+    # the source tracks must then get a newly reserved name, not that deleted one.
+    from localsr.core import external_ffmpeg as user_ffmpeg_module
+
+    source = make_h264_aac(tmp_path / "source.mp4", user_ffmpeg)
+    software = ExternalFFmpeg(user_ffmpeg.path, user_ffmpeg.version, frozenset({"libx265", "aac"}))
+    original = user_ffmpeg_module.mux_streamed_auxiliary
+    targets = []
+
+    def observe(ffmpeg, video, auxiliary, output, **kwargs):
+        targets.append(Path(output).exists())
+        return original(ffmpeg, video, auxiliary, output, **kwargs)
+
+    monkeypatch.setattr(user_ffmpeg_module, "mux_streamed_auxiliary", observe)
+    frames, metadata = _late_light_frames([(200, 100), (620, 150), (300, 90)])
+    output = tmp_path / "streamed.mp4"
+    encode_video(
+        frames,
+        str(output),
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="hevc",
+        container_format="mp4",
+        hdr_format="PQ",
+        hdr_metadata=metadata,
+        audio_source=str(source),
+        external_ffmpeg=software,
+        stream_to_system=True,
+    )
+    assert targets == [True]
+    assert [stream["codec_type"] for stream in ffprobe_streams(output)] == ["video", "audio"]
+
+
 def test_stream_request_preserves_late_measured_pq_metadata(tmp_path, user_ffmpeg, monkeypatch):
     from localsr.core import video_io
     from localsr.core.sdr_to_hdr import ContentLight, HdrMetadata
