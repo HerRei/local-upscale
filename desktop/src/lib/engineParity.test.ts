@@ -19,9 +19,9 @@ const catalog = JSON.parse(
 /** The engine reads the architecture from the checkpoint, where the catalog's two names for a design are one. */
 const aliases = Object.fromEntries(
   [
-    ...(/_GATE_ARCH_ALIASES = \{([^}]*)\}/.exec(engineSource('inference.py'))?.[1] ?? '').matchAll(
-      /"(\w+)": "(\w+)"/g,
-    ),
+    ...(
+      /^GATE_ARCH_ALIASES = \{([^}]*)\}/m.exec(engineSource('coreml_units.py'))?.[1] ?? ''
+    ).matchAll(/"(\w+)": "(\w+)"/g),
   ].map((match) => [match[1], match[2]]),
 );
 const engineName = (model: CatalogModel) => aliases[model.architecture] ?? model.architecture;
@@ -74,9 +74,10 @@ describe('architectures the engine treats alike', () => {
   } as CapabilityInfo;
 
   it('offers the Neural Engine for the models Core ML runs on it, as the engine lists them', () => {
-    // COMPUTE_UNITS (by architecture) and COMPUTE_UNITS_BY_CHECKPOINT (by model id) alike.
+    // COMPUTE_UNITS (by architecture) and COMPUTE_UNITS_BY_CHECKPOINT (by model id) alike,
+    // from coreml_units.py, which coreml_runtime and inference import them from.
     const units = Object.fromEntries(
-      [...engineSource('coreml_runtime.py').matchAll(/^ {4}"(\w+)": \((\w+),/gm)].map((match) => [
+      [...engineSource('coreml_units.py').matchAll(/^ {4}"(\w+)": \((\w+),/gm)].map((match) => [
         match[1],
         match[2],
       ]),

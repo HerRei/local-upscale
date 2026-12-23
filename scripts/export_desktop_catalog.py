@@ -15,7 +15,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from localsr.core.coreml_runtime import catalog_coreml_units  # noqa: E402
+from localsr.core.coreml_units import catalog_coreml_units  # noqa: E402
 from localsr.core.model_catalog import (  # noqa: E402
     AUDIO_MODEL_CATALOG,
     CATALOG_REVISION,

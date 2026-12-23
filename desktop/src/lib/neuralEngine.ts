@@ -9,9 +9,9 @@ import type { CapabilityInfo, CatalogModel, DeviceInfo, UiSettings } from './typ
 export const NEURAL_ENGINE_ID = 'neural-engine';
 
 // Catalog architectures that Core ML runs, mirroring COMPUTE_UNITS in
-// src/localsr/core/coreml_runtime.py (tests/test_coreml_runtime.py and engineParity.test.ts
+// src/localsr/core/coreml_units.py (tests/test_coreml_runtime.py and engineParity.test.ts
 // check it). The engine reads the architecture from the checkpoint, where `ESRGAN` and
-// `RealESRGAN` are one (`_GATE_ARCH_ALIASES`); the catalog uses both names.
+// `RealESRGAN` are one (`GATE_ARCH_ALIASES`, same file); the catalog uses both names.
 const NEURAL_ENGINE_ARCHITECTURES = new Set([
   'SPAN',
   'ESRGAN',

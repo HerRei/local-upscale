@@ -19,6 +19,7 @@ import torch
 import torch.nn.functional as F
 
 from . import cpu_threads, fast_cnn, speed_modes
+from .coreml_units import GATE_ARCH_ALIASES
 from .memory_errors import DeviceOutOfMemoryError, is_out_of_memory
 from .model_catalog import file_stamp
 from .mps_quantise import quantise_core, quantise_core_hwc
@@ -1285,7 +1286,7 @@ AUTO_FP16_NOTE_GPU = "Ran in FP16 on the GPU (verified for this model on this ba
 # Models that run whole in PyTorch and have no ONNX, DirectML or OpenVINO path: on those
 # devices they run on the CPU (DDColor, BiRefNet, and HVI-CIDNet for Low light).
 CPU_ONLY_ON_OTHER_BACKENDS = frozenset({"DDColor", "BiRefNet", "HVI-CIDNet"})
-_GATE_ARCH_ALIASES = {"RealESRGAN": "ESRGAN", "RealPLKSR": "PLKSR"}
+_GATE_ARCH_ALIASES = GATE_ARCH_ALIASES
 
 # The FP16 gate's pass bar (scripts/fp16_gate.py measures it per backend).
 FP16_PASS_PSNR_DB = 45.0
