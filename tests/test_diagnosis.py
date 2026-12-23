@@ -1719,3 +1719,22 @@ def test_site_noise_cat_and_shop_report_sensor_noise_and_not_blur(tmp_path):
     )
     blurred_noisy = diagnosis.check_photo(save(tmp_path / "blurred_noisy.png", blurred_noisy_arr))
     assert blurred_noisy["defects"]["blur"]["level"] in ("clear", "strong")
+
+
+def test_pixel_scale_fabric_in_shadows_is_not_a_sure_noise_finding(tmp_path):
+    """A clean madras fabric (ladder fabric-madras, fit split) has a weave at pixel scale in its
+    dark checks. The shadow-noise path read it as about 20 levels of sensor noise, past the end of
+    the calibrated noise curve, and turned it into a sure strong noise finding; real shadow noise
+    (site_noise cat and shop, 6 to 8 levels) must still be found. The check is the one with a
+    network: the rules alone also read this crop as noise (texture ratio 0.21), a known limit of
+    candidate R, which is only the fallback."""
+    path = Path(__file__).parent / "fixtures" / "photo_check" / "fabric_madras_clean.png"
+    # A network that reads no noise, as v7 does on this fabric: only the shadow path can add one.
+    model_path, sha256 = write_model(
+        tmp_path / "zero_noise.onnx", tiny_onnx(np.zeros((3, 2)), log_variance=-5.0)
+    )
+    with calibrated(sha256):
+        hybrid = diagnosis.check_photo(path, model_path=model_path, model_sha256=sha256)
+    assert hybrid["model_id"] == "zero_noise"
+    hybrid_noise = hybrid["defects"]["noise"]
+    assert not (hybrid_noise["sure"] and hybrid_noise["level"] != "none"), hybrid_noise

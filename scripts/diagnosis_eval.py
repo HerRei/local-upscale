@@ -1013,6 +1013,28 @@ def _sure_finding(p: dict[str, Any], name: str) -> bool:
     return bool(p["defects"][name]["sure"]) and p["defects"][name]["level"] != "none"
 
 
+def sure_bar(
+    main: list[tuple[dict[str, Any], dict[str, Any]]], clean: list[dict[str, Any]], name: str
+) -> dict[str, Any]:
+    """The second bar, reported beside 7.1 and never deciding it: how often a sure finding
+    (above none) is right (the picture has the defect), how many clear or strong pictures get a
+    sure clear or strong finding, and how many clean pictures get a sure finding."""
+    labelled = [(i, p) for i, p in main if name in i.get("labels", {})]
+    findings = [(i, p) for i, p in labelled if _sure_finding(p, name)]
+    right = sum(1 for i, _ in findings if i["labels"][name] != "none")
+    target = [(i, p) for i, p in labelled if LEVELS.index(i["labels"][name]) >= 2]
+    found = sum(1 for _, p in target if _sure_finding(p, name) and _level(p, name) >= 2)
+    clean_false = sum(1 for p in clean if _sure_finding(p, name))
+    return {
+        "findings": len(findings),
+        "right": right,
+        "precision": round(right / len(findings), 4) if findings else None,
+        "found": f"{found}/{len(target)}",
+        "found_share": round(found / max(1, len(target)), 4),
+        "clean_false": f"{clean_false}/{len(clean)}",
+    }
+
+
 def gate_71(
     rows: list[tuple[dict[str, Any], dict[str, Any] | None]],
 ) -> tuple[bool, dict[str, Any]]:
@@ -1059,6 +1081,8 @@ def gate_71(
             confusion[LEVELS.index(i["labels"][name]), _level(p, name)] += 1
         result[f"{name}_levels_rows_label_columns_found"] = confusion.tolist()
     clean = [p for i, p in main if set(i.get("labels", {}).values()) == {"none"}]
+    for name in diagnosis.DEFECTS:
+        result[f"{name}_sure"] = sure_bar(main, clean, name)
     clean_ok = sum(1 for p in clean if not any(_sure_finding(p, n) for n in diagnosis.DEFECTS))
     share = clean_ok / max(1, len(clean))
     low, high = wilson(clean_ok, len(clean))
