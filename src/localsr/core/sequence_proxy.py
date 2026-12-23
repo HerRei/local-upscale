@@ -27,6 +27,7 @@ from .child_processes import stop as stop_child
 from .external_ffmpeg import (
     ExternalFFmpeg,
     load_external_ffmpeg,
+    local_inputs_only,
 )
 from .image_formats import oriented_pillow_size
 from .image_sequence import ImageSequence, _frame_key, open_sequence, read_frame, rgb8
@@ -213,7 +214,7 @@ def _encode_via_ffmpeg_image2(
         ]
         with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as errors:
             process = start_child(
-                command,
+                local_inputs_only(command),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=errors,

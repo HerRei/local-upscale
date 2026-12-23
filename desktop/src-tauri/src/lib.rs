@@ -45,6 +45,7 @@ mod headless_smoke;
 mod host_contracts_a_tests;
 #[cfg(test)]
 mod host_contracts_b_tests;
+mod host_open;
 mod integrations;
 mod job_plan;
 mod launch;
