@@ -18377,7 +18377,7 @@ fn extended_prepare_supports_video_and_generative_photo_bundles() {
     );
 
     // The shipped catalog decides: Best (RealPLKSR, Core ML on the Neural Engine) and the face
-    // model are compiled at install; the 1x RealPLKSR denoiser (PyTorch) and HAT are not.
+    // model are compiled at install; the 1x RealPLKSR denoiser and SwinIR (PyTorch) are not.
     {
         let mut catalog = lock(&state.catalog).unwrap();
         for model in &mut catalog.models {
@@ -18386,7 +18386,7 @@ fn extended_prepare_supports_video_and_generative_photo_bundles() {
                 "realplksr_nomoswebphoto_x4"
                     | "localsr_faces_x1"
                     | "denoise_realplksr_1x"
-                    | "hat_s_x4"
+                    | "swinir_m_real_x4_gan"
             ) {
                 model.installed = true;
             }
@@ -18396,7 +18396,7 @@ fn extended_prepare_supports_video_and_generative_photo_bundles() {
         ("realplksr_nomoswebphoto_x4", true),
         ("localsr_faces_x1", true),
         ("denoise_realplksr_1x", false),
-        ("hat_s_x4", false),
+        ("swinir_m_real_x4_gan", false),
     ] {
         let request = install_prepare_request(&state, id).unwrap();
         assert_eq!(request.is_some(), prepared, "{id}");
