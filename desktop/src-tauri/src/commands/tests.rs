@@ -10341,6 +10341,42 @@ mod lowlight {
     }
 
     #[test]
+    fn the_memory_check_of_an_expand_counts_localsr_photo_s_when_it_is_installed() {
+        let (directory, state) = estimate_state();
+        let set = |installed: bool, path: Option<String>| {
+            for model in &mut lock(&state.catalog).unwrap().models {
+                if model.model_id == EXPAND_PHOTO_MODEL_ID {
+                    model.installed = installed;
+                    model.installed_path = path.clone();
+                }
+            }
+        };
+        let path = directory
+            .path()
+            .join("4xLocalSRPhoto_PULSE-64x8.safetensors");
+        fs::write(&path, "weights").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        set(true, Some(path.clone()));
+        // The window says only that the candidate expands; the host adds the installed path.
+        let mut input = serde_json::json!({"model_id": "flux2_klein_4b_q4_0", "expand": true});
+        expand_preview_input(&state, &mut input).unwrap();
+        assert_eq!(
+            input,
+            serde_json::json!({"model_id": "flux2_klein_4b_q4_0", "expand_upscale_model_path": path})
+        );
+        // Not an expand: no path, whatever the window sent.
+        let mut input =
+            serde_json::json!({"model_id": "m", "expand_upscale_model_path": "/elsewhere"});
+        expand_preview_input(&state, &mut input).unwrap();
+        assert_eq!(input, serde_json::json!({"model_id": "m"}));
+        // Photo S not installed: the expand is checked without it.
+        set(false, None);
+        let mut input = serde_json::json!({"model_id": "m", "expand": true});
+        expand_preview_input(&state, &mut input).unwrap();
+        assert_eq!(input, serde_json::json!({"model_id": "m"}));
+    }
+
+    #[test]
     fn expand_only_goes_to_engines_that_list_the_feature() {
         let (_directory, state) = estimate_state();
         let request = serde_json::json!({

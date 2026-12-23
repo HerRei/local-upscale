@@ -907,3 +907,55 @@ def test_the_photo_model_path_comes_only_with_expand():
         }
     )
     assert EditJobRequest(**{**base, "expand": None}).expand_upscale_model_path
+
+
+def fake_rocm_torch(*arches: str):
+    """A ROCm torch that reports these GPUs (``gcnArchName``), as the engine's checks read it."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        version=SimpleNamespace(hip="7.2"),
+        cuda=SimpleNamespace(
+            is_available=lambda: bool(arches),
+            device_count=lambda: len(arches),
+            current_device=lambda: 0,
+            get_device_properties=lambda index: SimpleNamespace(gcnArchName=arches[index]),
+        ),
+    )
+
+
+def test_photo_s_never_runs_on_a_radeon_vii():
+    # The app's ROCm torch has no rocBLAS kernels for gfx906 and aborts the whole process there
+    # (ddp, 22 Dec 2026), which the bicubic fallback cannot catch: the CPU enlarges instead.
+    from localsr.core.image_expand import photo_model_device
+
+    vii = fake_rocm_torch("gfx906:sramecc+:xnack-")
+    assert photo_model_device("cuda", torch_module=vii) == "cpu"
+    assert photo_model_device("cuda:0", torch_module=vii) == "cpu"
+    both = fake_rocm_torch("gfx1200", "gfx906:sramecc+:xnack-")
+    assert photo_model_device("cuda:0", torch_module=both) == "cuda:0"
+    assert photo_model_device("cuda:1", torch_module=both) == "cpu"
+    assert photo_model_device("cuda", torch_module=fake_rocm_torch("gfx1200")) == "cuda"
+    assert photo_model_device("mps", torch_module=vii) == "mps"
+
+
+def test_on_a_radeon_vii_photo_s_is_loaded_on_the_cpu(monkeypatch, tmp_path):
+    import torch
+
+    from localsr.core import image_expand, rocm_env
+    from localsr.core.model_adapter import ModelAdapter
+
+    monkeypatch.setattr(rocm_env, "target_device_is_gfx906", lambda device, **_: True)
+    loads, notes = [], []
+    real = ModelAdapter.load
+
+    def load(self, path, device, dtype):
+        loads.append((torch.device(device).type, dtype))
+        return real(self, path, torch.device("cpu"), dtype)
+
+    monkeypatch.setattr(ModelAdapter, "load", load)
+    path = tiny_photo_model(tmp_path)
+    upscale = image_expand.model_upscaler(str(path), "cuda:0", log=notes.append)
+    assert loads == [("cpu", torch.float32)]
+    assert upscale(Image.fromarray(scene(60, 40)), (240, 160)).size == (240, 160)
+    assert any("CPU" in note for note in notes), notes

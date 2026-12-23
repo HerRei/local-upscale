@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { PlanStage } from './plan';
 import type { EditModel } from './types';
 import {
+  expandPhotoModelMissing,
+  expandPreviewFlag,
   expandAddonOf,
   expandCannotLine,
   expandRunKey,
@@ -118,5 +120,27 @@ describe('the room the viewer keeps for a set expansion', () => {
     expect(plannedRoom(photo, { left: 0, top: 0, right: 0, bottom: 0 })).toBe(1);
     expect(plannedRoom(photo, { left: 400, top: 0, right: 400, bottom: 0 })).toBeCloseTo(1.2);
     expect(plannedRoom(photo, { left: 0, top: 600, right: 0, bottom: 600 })).toBeCloseTo(1.4);
+  });
+});
+
+describe('round 3: is LocalSR Photo S there for the new area', () => {
+  const photoS = (installed: boolean) => ({ model_id: 'localsr_quick_x4_v1', installed });
+  it('is missing when the catalogue lists it but it is not installed', () => {
+    expect(expandPhotoModelMissing([photoS(false)])).toBe(true);
+    expect(expandPhotoModelMissing([photoS(true)])).toBe(false);
+    expect(expandPhotoModelMissing([{ model_id: 'other', installed: true }, photoS(false)])).toBe(
+      true,
+    );
+  });
+  it('says nothing before the catalogue is known', () => {
+    expect(expandPhotoModelMissing([])).toBe(false);
+  });
+});
+
+describe('round 3: the memory check of an expand', () => {
+  it('marks a candidate that will expand, so the host can count Photo S', () => {
+    expect(expandPreviewFlag(true, { family: 'flux2-klein-4b' })).toEqual({ expand: true });
+    expect(expandPreviewFlag(false, { family: 'flux2-klein-4b' })).toEqual({});
+    expect(expandPreviewFlag(true, { family: 'qwen-image-edit-2511' })).toEqual({});
   });
 });

@@ -161,6 +161,7 @@ pub async fn preview_edit_memory(
                 object.remove("family");
             }
         }
+        expand_preview_input(&state, &mut input)?;
         inputs.push(input);
     }
     let request_id = Uuid::new_v4().to_string();
@@ -866,6 +867,23 @@ pub(crate) fn expand_upscale_model_path(state: &AppState) -> AppResult<Option<St
         .find(|model| model.model_id == EXPAND_PHOTO_MODEL_ID && model.installed)
         .and_then(|model| model.installed_path.clone())
         .filter(|path| !path.is_empty()))
+}
+
+/// The memory check of an edit candidate: one that expands (the window sends `"expand": true`)
+/// carries LocalSR Photo S's installed path, so the engine counts what the photo model needs;
+/// any other candidate carries none, whatever the window sent.
+pub(crate) fn expand_preview_input(state: &AppState, input: &mut Value) -> AppResult<()> {
+    let expanding = input.get("expand").and_then(Value::as_bool) == Some(true);
+    if let Some(object) = input.as_object_mut() {
+        object.remove("expand");
+        object.remove("expand_upscale_model_path");
+        if expanding {
+            if let Some(path) = expand_upscale_model_path(state)? {
+                object.insert("expand_upscale_model_path".into(), json!(path));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The installed Expand add-on for a model family. Refused while Settings › Labs › Expand is

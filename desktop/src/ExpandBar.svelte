@@ -24,6 +24,8 @@
   export let shape: Shape;
   /** The add-on is not downloaded: the tip says what the first expand downloads. */
   export let downloadSize = '';
+  /** LocalSR Photo S is not installed: the new area is enlarged bicubic (softer). */
+  export let photoModelMissing = false;
   export let onShape: (shape: Shape, sides: Sides) => void;
   export let onSides: (sides: Sides) => void;
   export let onDone: () => void;
@@ -177,6 +179,8 @@
 
 {#if isEmpty(sides)}
   <p class="viewer-note expand-hint">{$t('expand.hint.start')}</p>
+{:else if photoModelMissing}
+  <p class="viewer-note expand-hint">{$t('expand.hint.bicubic')}</p>
 {/if}
 
 <div class="visually-hidden" role="status" aria-live="polite">{announced}</div>

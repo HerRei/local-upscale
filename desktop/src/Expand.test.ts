@@ -385,3 +385,40 @@ describe('round 2: the new area never covers the photo', () => {
     expect(style('bottom').cssText).toContain('height: 0%');
   });
 });
+
+describe('round 3: the new area without LocalSR Photo S', () => {
+  const props = {
+    media: { width: 4000, height: 3000 },
+    shape: 'free' as const,
+    onShape: vi.fn(),
+    onSides: vi.fn(),
+    onDone: vi.fn(),
+  };
+  const line = 'New area enlarged with bicubic; install Photo S for a sharper fill.';
+  it('says so once an expansion is set, and not while the start hint shows', async () => {
+    const { rerender } = render(ExpandBar, { ...props, sides: NO_SIDES, photoModelMissing: true });
+    expect(screen.queryByText(line)).toBeNull();
+    await rerender({ sides: { left: 40, top: 0, right: 0, bottom: 0 } });
+    expect(screen.getByText(line)).toBeTruthy();
+  });
+  it('says nothing when Photo S is installed', () => {
+    render(ExpandBar, { ...props, sides: { left: 40, top: 0, right: 0, bottom: 0 } });
+    expect(screen.queryByText(line)).toBeNull();
+  });
+  it('speaks German with du and ß, and Chinese', () => {
+    setLocalePreference('de');
+    const sides = { left: 40, top: 0, right: 0, bottom: 0 };
+    render(ExpandBar, { ...props, sides, photoModelMissing: true });
+    expect(
+      screen.getByText(
+        'Der neue Bereich wird bikubisch vergrößert; installiere Photo S für eine schärfere Füllung.',
+      ),
+    ).toBeTruthy();
+    cleanup();
+    setLocalePreference('zh-CN');
+    render(ExpandBar, { ...props, sides, photoModelMissing: true });
+    expect(
+      screen.getByText('新区域以双三次插值放大；安装 Photo S 可获得更清晰的填充。'),
+    ).toBeTruthy();
+  });
+});

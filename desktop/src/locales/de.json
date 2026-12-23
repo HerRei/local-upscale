@@ -1585,6 +1585,7 @@
   "expand.handle.right": "Rechte Kante",
   "expand.handle.top": "Obere Kante",
   "expand.handle.valueText": "{{pixels}} px hinzugefügt",
+  "expand.hint.bicubic": "Der neue Bereich wird bikubisch vergrößert; installiere Photo S für eine schärfere Füllung.",
   "expand.hint.start": "Ziehe eine Kante nach außen oder wähle ein Format.",
   "expand.photo.aria": "Position des Fotos. Pfeiltasten verschieben das Foto innerhalb der neuen Größe.",
   "expand.status.newSize": "Neue Größe {{width}} × {{height}} Pixel",

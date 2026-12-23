@@ -1585,6 +1585,7 @@
   "expand.handle.right": "Name of the right handle of the Expand frame.",
   "expand.handle.top": "Name of the top handle of the Expand frame.",
   "expand.handle.valueText": "Spoken value of an Expand handle.",
+  "expand.hint.bicubic": "One line under the Expand bar while an expansion is set and LocalSR Photo S (an upscale model) is not installed: the new area is then softer. \"Photo S\" is the model name; keep it.",
   "expand.hint.start": "One line under the Expand bar while nothing is added yet.",
   "expand.photo.aria": "Accessible name of the draggable photo in Expand mode.",
   "expand.status.newSize": "Polite announcement of the new size in Expand mode.",

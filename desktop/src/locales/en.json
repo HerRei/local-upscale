@@ -1585,6 +1585,7 @@
   "expand.handle.right": "Right edge",
   "expand.handle.top": "Top edge",
   "expand.handle.valueText": "{{pixels}} px added",
+  "expand.hint.bicubic": "New area enlarged with bicubic; install Photo S for a sharper fill.",
   "expand.hint.start": "Drag an edge outward, or choose a shape.",
   "expand.photo.aria": "Photo position. Arrow keys move the photo inside the new size.",
   "expand.status.newSize": "New size {{width}} × {{height}} pixels",

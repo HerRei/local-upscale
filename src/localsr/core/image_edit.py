@@ -40,6 +40,7 @@ from localsr.core.edit_memory import (
     read_edit_memory,
     runs_on_cpu,
     with_addon,
+    with_expand_photo_model,
 )
 from localsr.core.face_compositing import load_mask
 from localsr.core.image_formats import (
@@ -432,6 +433,8 @@ def preview_edits(
                     if isinstance(error, EditAdmissionError):
                         result.update(reason=error.reason, required_bytes=error.required_bytes)
                 else:
+                    if candidate.get("expand_upscale_model_path"):
+                        plan = with_expand_photo_model(plan)
                     result.update(
                         plan=asdict(plan), required_bytes=plan.required_ram + plan.reserve_ram
                     )
@@ -1378,15 +1381,18 @@ class EditPlanChanged(MemoryError):
 def _admit_edit_load(model: dict, addon: dict | None, memory: EditMemory, data: dict) -> EditPlan:
     try:
         if not data.get("edit_exact_size"):
-            return plan_or_suggest_alternative(
+            plan = plan_or_suggest_alternative(
                 model, addon, memory, data, bundle_dir=data.get("bundle_dir")
             )
-        return plan_edit(
-            with_addon(model, addon) if addon else model,
-            memory,
-            data.get("max_dimension", 512),
-            **_edit_plan_options(data),
-        )
+        else:
+            plan = plan_edit(
+                with_addon(model, addon) if addon else model,
+                memory,
+                data.get("max_dimension", 512),
+                **_edit_plan_options(data),
+            )
+        # Expand's new area is enlarged by LocalSR Photo S when the host sends it.
+        return with_expand_photo_model(plan) if data.get("expand_upscale_model_path") else plan
     except MemoryError as error:
         if not data.get("edit_exact_size"):
             raise

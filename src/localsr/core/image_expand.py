@@ -311,6 +311,18 @@ def _torch_device(device: str):
     return torch.device("cpu")
 
 
+def photo_model_device(device: str, *, torch_module=None) -> str:
+    """Where the photo model runs for a job on ``device``: there, except on a ROCm gfx906 GPU
+    (Radeon VII), which the engine already knows by ``rocm_env.target_device_is_gfx906``. The
+    app's ROCm torch ships no rocBLAS kernels for gfx906 and aborts the whole process at the
+    first such call (ddp, 22 Dec 2026), which no fallback can catch; the CPU enlarges instead."""
+    from localsr.core import rocm_env
+
+    if rocm_env.target_device_is_gfx906(device, torch_module=torch_module):
+        return "cpu"
+    return device
+
+
 def model_upscaler(path: str, device: str, *, log: Callable[[str], None] | None = None):
     """``compose``'s ``upscale`` through the app's photo model at ``path``: the model picture is
     enlarged by the network (in tiles), then brought to the canvas size with Lanczos. The file
@@ -321,7 +333,12 @@ def model_upscaler(path: str, device: str, *, log: Callable[[str], None] | None 
 
     from localsr.core.model_adapter import ModelAdapter
 
-    torch_device = _torch_device(device)
+    chosen = photo_model_device(device)
+    if chosen != device and log is not None:
+        log(
+            "The new area is enlarged on the CPU: this GPU (Radeon VII) cannot run the photo model."
+        )
+    torch_device = _torch_device(chosen)
     dtype = torch.float16 if torch_device.type == "cuda" else torch.float32
     adapter = ModelAdapter(allow_unverified_checkpoints=False)
     network, parsed = adapter.load(path, torch_device, dtype)

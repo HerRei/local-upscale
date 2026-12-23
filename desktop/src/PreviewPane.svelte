@@ -13,7 +13,7 @@
   import ExpandBar from './ExpandBar.svelte';
   import ExpandOverlay from './ExpandOverlay.svelte';
   import { NO_SIDES } from './lib/expand';
-  import { plannedRoom, viewMargin } from './lib/expandUi';
+  import { expandPhotoModelMissing, plannedRoom, viewMargin } from './lib/expandUi';
   import {
     closeExpand,
     expandOpenFor,
@@ -3389,6 +3389,7 @@
                 refreshExpandMargin();
               }}
               onDone={closeExpand}
+              photoModelMissing={expandPhotoModelMissing(catalogModels)}
             />
           {/if}
         {/if}

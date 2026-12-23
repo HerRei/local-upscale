@@ -95,6 +95,7 @@
   import {
     expandAddonOf,
     expandCannotLine,
+    expandPreviewFlag,
     expandRunKey,
     expandSizeLine,
     modelCanExpand,
@@ -1589,6 +1590,7 @@
     snapshot.edit.addons,
     editFeatures,
     snapshot.edit.references?.length ?? 0,
+    Boolean(editExpandNow),
   );
   $: editRequestKey = editProbeDevice
     ? JSON.stringify([
@@ -1654,6 +1656,7 @@
     addons: EditModel[] | undefined,
     features: string[],
     references: number,
+    expanding: boolean,
   ): EditPreviewCandidate[] {
     return [...models, ...(custom?.installed ? [custom] : [])]
       .filter(
@@ -1673,6 +1676,7 @@
           edit_allow_any_size: expert.allowAnySize && current.edit_max_dimension > 0,
           edit_allow_over_minimum:
             expert.allowOverMinimum && model.model_id === current.edit_model_id,
+          ...expandPreviewFlag(expanding, model),
         };
       });
   }

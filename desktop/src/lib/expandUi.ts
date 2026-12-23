@@ -23,8 +23,32 @@ export function expandAddonOf(
   );
 }
 
+/** LocalSR Photo S: the engine enlarges Expand's new area with it when it is installed. */
+export const EXPAND_PHOTO_MODEL_ID = 'localsr_quick_x4_v1';
+
+/** The catalogue lists Photo S but it is not installed: the new area is enlarged bicubic. */
+export function expandPhotoModelMissing(
+  models: readonly { model_id: string; installed: boolean }[],
+): boolean {
+  return (
+    models.length > 0 &&
+    !models.some((model) => model.model_id === EXPAND_PHOTO_MODEL_ID && model.installed)
+  );
+}
+
 export function modelCanExpand(model: Pick<EditModel, 'family'> | undefined): boolean {
   return model?.family === EXPAND_FAMILY;
+}
+
+/**
+ * The memory check of a candidate that will expand: the host then adds LocalSR Photo S's path
+ * when it is installed, and the engine counts what the photo model needs.
+ */
+export function expandPreviewFlag(
+  expanding: boolean,
+  model: Pick<EditModel, 'family'>,
+): { expand?: true } {
+  return expanding && modelCanExpand(model) ? { expand: true } : {};
 }
 
 /** The chosen model cannot expand: the foot says which one can. */
