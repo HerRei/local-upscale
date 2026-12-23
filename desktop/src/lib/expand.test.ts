@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   applyShape,
+  atSideLimit,
   canSlide,
   clampSides,
   fieldRange,
@@ -131,5 +132,28 @@ describe('request', () => {
   it('is absent for nothing added', () => {
     expect(toRequest(none)).toBeUndefined();
     expect(toRequest({ ...none, top: 5 })).toEqual({ ...none, top: 5 });
+  });
+});
+
+describe('the cap: half the photo per side, two passes', () => {
+  it('reaches the cap in two passes on odd sizes, none over the other pass limit', () => {
+    for (const width of [64, 99, 101, 103, 1003]) {
+      const p = { width, height: 200 };
+      const limit = sideLimit(p, 'left');
+      const passes = planPasses(p, { left: limit, top: 0, right: limit, bottom: 0 });
+      expect(passes.length).toBeLessThanOrEqual(2);
+      expect(passes.reduce((sum, pass) => sum + pass.left, 0)).toBe(limit);
+      expect(Math.max(...passes.map((pass) => pass.left))).toBeLessThanOrEqual(
+        Math.ceil(limit / 2),
+      );
+    }
+  });
+  it('knows which sides sit at the cap', () => {
+    const p = { width: 4000, height: 3000 };
+    expect(atSideLimit(p, { left: 0, top: 0, right: 0, bottom: 0 })).toBe(false);
+    expect(atSideLimit(p, { left: 1999, top: 0, right: 0, bottom: 0 })).toBe(false);
+    expect(atSideLimit(p, { left: 2000, top: 0, right: 0, bottom: 0 })).toBe(true);
+    expect(atSideLimit(p, { left: 0, top: 0, right: 0, bottom: 1500 })).toBe(true);
+    expect(atSideLimit(p, { left: 0, top: 1500, right: 0, bottom: 0 })).toBe(true);
   });
 });

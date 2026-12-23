@@ -367,6 +367,13 @@ pub(crate) fn start_edit_checked(
     // Every photo is checked before anything is queued: one that cannot run refuses the batch.
     let photo_ids = input.photo_ids();
     let photos = edit_photos(state, &photo_ids)?;
+    if let Some(expand) = &input.expand {
+        for photo in &photos {
+            expand
+                .check_against_photo(photo.width, photo.height)
+                .map_err(AppError::Validation)?;
+        }
+    }
     let (launch_bindings, launch_media_paths) =
         validate_launch_outputs(state, &photo_ids, &input.launch_ids)?;
     let destinations = Destinations::resolve(

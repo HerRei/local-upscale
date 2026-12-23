@@ -31,6 +31,7 @@ from localsr.core.image_expand import (
     plan_passes,
     png_with_tag,
     seam_metric,
+    side_limit,
 )
 from localsr.protocol.messages import EditJobRequest
 from localsr.worker.request_validation import InvalidRequest, validate_edit_job
@@ -94,6 +95,21 @@ def test_passes_are_capped_at_two_and_add_up():
         limit = (1000 if side in ("left", "right") else 600) // 4
         assert all(getattr(p, side) <= limit for p in passes)
     assert all(p.left + p.top + p.right + p.bottom > 0 for p in passes)
+
+
+def test_the_cap_is_two_passes_for_every_photo_size_even_odd_ones():
+    # The side cap (half) must always fit in two passes, and no pass may add more than the
+    # other pass's limit (a quarter, rounded up by at most one pixel on odd sizes).
+    for width in (64, 99, 101, 103, 1003):
+        limit = side_limit(width)
+        assert limit == width // 2
+        add = parse_expand({"left": limit, "top": 0, "right": limit, "bottom": 0}, width, 200)
+        passes = plan_passes(add, width, 200)
+        assert len(passes) <= MAX_PASSES
+        assert sum(p.left for p in passes) == limit
+        assert max(p.left for p in passes) <= (limit + 1) // 2
+        with pytest.raises(ValueError, match="half"):
+            parse_expand({"left": limit + 1, "top": 0, "right": 0, "bottom": 0}, width, 200)
 
 
 def test_the_reference_is_a_green_canvas_with_the_photo_in_place():

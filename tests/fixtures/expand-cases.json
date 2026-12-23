@@ -6,6 +6,7 @@
     {"photo": [1000, 600], "sides": [0, 0, 0, 0], "valid": false},
     {"photo": [40, 600], "sides": [10, 0, 0, 0], "valid": false},
     {"photo": [6000, 6000], "sides": [1000, 1000, 1000, 1000], "valid": false},
-    {"photo": [6000, 6000], "sides": [500, 0, 500, 0], "valid": true, "passes": [[500, 0, 500, 0]]}
+    {"photo": [6000, 6000], "sides": [500, 0, 500, 0], "valid": true, "passes": [[500, 0, 500, 0]]},
+    {"photo": [103, 200], "sides": [51, 0, 51, 0], "valid": true, "passes": [[26, 0, 26, 0], [25, 0, 25, 0]]}
   ]
 }

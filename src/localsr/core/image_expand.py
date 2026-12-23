@@ -36,7 +36,6 @@ from PIL import Image, PngImagePlugin
 
 # Limits of the prototype (Hermes + council, 22 Dec 2026). Each is one constant on purpose.
 SIDE_SHARE_LIMIT = 0.5  # at most half of the photo's width / height on each side
-PASS_SHARE = 0.25  # a pass adds at most a quarter of the photo's side (the LoRA's training range)
 MAX_PASSES = 2
 MAX_TOTAL_PIXELS = 50_000_000  # the expanded picture, in pixels
 MIN_SIDE = 64  # a photo smaller than this is too small to expand
@@ -98,6 +97,12 @@ def _million(value: int) -> str:
     return f"{value // 1_000_000} million"
 
 
+def side_limit(extent: int) -> int:
+    """The most Expand adds on one side of a photo ``extent`` px long: half of it. The one place
+    the cap is worked out; two passes of at most a quarter (rounded up) always reach it."""
+    return math.floor(extent * SIDE_SHARE_LIMIT)
+
+
 def parse_expand(raw: object, width: int, height: int) -> Expand:
     """The request's ``expand`` as an Expand, or a ValueError a person can read."""
     if not isinstance(raw, dict) or set(raw) != set(SIDES):
@@ -115,10 +120,10 @@ def parse_expand(raw: object, width: int, height: int) -> Expand:
         raise ValueError(f"This photo is too small to expand (under {MIN_SIDE} px on a side).")
     for side in SIDES:
         dimension = width if side in ("left", "right") else height
-        if values[side] > math.floor(dimension * SIDE_SHARE_LIMIT):
+        if values[side] > side_limit(dimension):
             raise ValueError(
                 f"Expand adds at most half of the photo on each side: {side} is "
-                f"{values[side]} px, the limit is {math.floor(dimension * SIDE_SHARE_LIMIT)} px."
+                f"{values[side]} px, the limit is {side_limit(dimension)} px."
             )
     canvas_w, canvas_h = add.canvas(width, height)
     if canvas_w * canvas_h > MAX_TOTAL_PIXELS:
@@ -133,11 +138,12 @@ def plan_passes(add: Expand, width: int, height: int) -> list[Expand]:
     """Split the expansion into passes of at most a quarter of the photo per side (the add-on
     is trained on 5-25 % per side). More than MAX_PASSES is never needed: the sides are limited
     to half the photo."""
+    # Half the side limit, rounded up: two passes then always reach the cap, also on odd sizes.
     limits = {
-        "left": int(width * PASS_SHARE),
-        "right": int(width * PASS_SHARE),
-        "top": int(height * PASS_SHARE),
-        "bottom": int(height * PASS_SHARE),
+        "left": (side_limit(width) + 1) // 2,
+        "right": (side_limit(width) + 1) // 2,
+        "top": (side_limit(height) + 1) // 2,
+        "bottom": (side_limit(height) + 1) // 2,
     }
     first = {side: min(getattr(add, side), limits[side]) for side in SIDES}
     rest = {side: getattr(add, side) - first[side] for side in SIDES}

@@ -18,8 +18,6 @@ export interface Size {
 
 /** At most this share of the photo's width / height on each side. */
 export const SIDE_SHARE_LIMIT = 0.5;
-/** A pass adds at most this share per side; two passes are the cap. */
-export const PASS_SHARE = 0.25;
 export const MAX_PASSES = 2;
 /** The expanded picture, in pixels. */
 export const MAX_TOTAL_PIXELS = 50_000_000;
@@ -36,6 +34,13 @@ const extent = (photo: Size, edge: Edge): number => (horizontal(edge) ? photo.wi
 
 export function sideLimit(photo: Size, edge: Edge): number {
   return Math.floor(extent(photo, edge) * SIDE_SHARE_LIMIT);
+}
+
+/** Some side is at its limit (half of the photo): the bar says so. */
+export function atSideLimit(photo: Size, sides: Sides): boolean {
+  return (['left', 'top', 'right', 'bottom'] as const).some(
+    (edge) => sides[edge] > 0 && sides[edge] >= sideLimit(photo, edge),
+  );
 }
 
 export function newSize(photo: Size, sides: Sides): Size {
@@ -78,9 +83,9 @@ export function clampSides(photo: Size, sides: Sides): Sides {
   return out;
 }
 
-/** The passes the engine runs: a quarter of the photo per side each, at most two. */
+/** The passes the engine runs: half the side limit (rounded up) each, so two always reach it. */
 export function planPasses(photo: Size, sides: Sides): Sides[] {
-  const limit = (edge: Edge): number => Math.floor(extent(photo, edge) * PASS_SHARE);
+  const limit = (edge: Edge): number => Math.ceil(sideLimit(photo, edge) / 2);
   const first = { left: 0, top: 0, right: 0, bottom: 0 };
   const rest = { left: 0, top: 0, right: 0, bottom: 0 };
   for (const edge of ['left', 'top', 'right', 'bottom'] as const) {

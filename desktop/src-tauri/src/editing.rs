@@ -376,6 +376,35 @@ impl ExpandInput {
     pub fn total(&self) -> u64 {
         u64::from(self.left) + u64::from(self.top) + u64::from(self.right) + u64::from(self.bottom)
     }
+
+    /// The most Expand adds on one side of a photo `extent` px long: half of it (the two-pass
+    /// cap; the engine and the window compute the same).
+    pub fn side_limit(extent: u32) -> u32 {
+        extent / 2
+    }
+
+    /// Refuses a side that adds more than half of the photo. Unknown sizes (0) are left to the
+    /// engine, which checks against the decoded photo.
+    pub fn check_against_photo(&self, width: u32, height: u32) -> Result<(), String> {
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        for (name, value, extent) in [
+            ("left", self.left, width),
+            ("right", self.right, width),
+            ("top", self.top, height),
+            ("bottom", self.bottom, height),
+        ] {
+            let limit = Self::side_limit(extent);
+            if value > limit {
+                return Err(format!(
+                    "Expand adds at most half of the photo on each side: {name} is {value} px, \
+                     the limit is {limit} px."
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl StartEditInput {
@@ -2177,6 +2206,35 @@ mod tests {
             bottom: 0,
         });
         assert!(validate(&input, &klein).unwrap_err().contains("nothing"));
+    }
+
+    #[test]
+    fn expand_sides_are_capped_at_half_the_photo_like_the_engine_and_the_window() {
+        let sides = |left, top, right, bottom| ExpandInput {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        // 4000 x 3000: half is 2000 wide, 1500 high.
+        assert!(sides(2000, 1500, 2000, 1500)
+            .check_against_photo(4000, 3000)
+            .is_ok());
+        for over in [
+            sides(2001, 0, 0, 0),
+            sides(0, 1501, 0, 0),
+            sides(0, 0, 2001, 0),
+            sides(0, 0, 0, 1501),
+        ] {
+            let message = over.check_against_photo(4000, 3000).unwrap_err();
+            assert!(message.contains("half of the photo"), "{message}");
+        }
+        // Odd sizes round down, as in the engine (103 px: 51) and the window.
+        assert_eq!(ExpandInput::side_limit(103), 51);
+        assert!(sides(51, 0, 51, 0).check_against_photo(103, 200).is_ok());
+        assert!(sides(52, 0, 0, 0).check_against_photo(103, 200).is_err());
+        // An unknown size is left to the engine.
+        assert!(sides(9_999, 0, 0, 0).check_against_photo(0, 0).is_ok());
     }
 
     fn write_gguf_header(path: &Path, tensor_names: &[&str], model_name_meta: Option<&str>) {
