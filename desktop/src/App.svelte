@@ -6820,7 +6820,7 @@
       | NonNullable<UiSettings['stopped_job_result']>
       | NonNullable<UiSettings['folder_frames']>
       | NonNullable<UiSettings['language']>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!api.isTauri()) {
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [name]: value } };
       if (name === 'language') {
@@ -6837,7 +6837,7 @@
       ) {
         themeForRefresh(snapshot.settings);
       }
-      return;
+      return true;
     }
     try {
       await api.setPreference(name, value);
@@ -6861,8 +6861,10 @@
       ) {
         themeForRefresh(snapshot.settings);
       }
+      return true;
     } catch (error) {
       reportError($t('app.error.saveSettings'), error);
+      return false;
     } finally {
       scheduleRefresh();
       if (name === 'crash_reports') void refreshCrashReports();
@@ -12327,7 +12329,7 @@
     {actionError}
     onShowErrorDetails={openDetailsDialog}
     portable={snapshot.portable ?? null}
-    setPreference={(name, value) => void setPreference(name, value)}
+    setPreference={(name, value) => setPreference(name, value)}
     updateSettings={updateDefaults}
     {chooseModelFolder}
     {resetModelFolder}

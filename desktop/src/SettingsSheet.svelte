@@ -113,8 +113,23 @@
       | NonNullable<UiSettings['stopped_job_result']>
       | NonNullable<UiSettings['folder_frames']>
       | NonNullable<UiSettings['language']>,
-  ) => void;
+  ) => void | Promise<boolean>;
   export let updateSettings: (patch: Partial<UiSettings>) => void;
+
+  // A switch the user just flipped. When its setting is not saved, it goes back, so it never
+  // shows a value the settings file does not hold (GUI campaign D-06).
+  let lastSwitch: HTMLInputElement | null = null;
+  function noteSwitch(event: Event): void {
+    const target = event.target;
+    lastSwitch =
+      target instanceof HTMLInputElement && target.type === 'checkbox' ? target : null;
+  }
+  async function savePreference(...args: Parameters<typeof setPreference>): Promise<void> {
+    const flipped = lastSwitch;
+    lastSwitch = null;
+    const saved = await setPreference(...args);
+    if (saved === false && flipped && flipped.checked === args[1]) flipped.checked = !flipped.checked;
+  }
   export let chooseModelFolder: () => Promise<void> = async () => undefined;
   export let resetModelFolder: () => Promise<void> = async () => undefined;
   export let clearCache: () => Promise<void> = async () => undefined;
@@ -160,7 +175,7 @@
       return;
     }
     setLocalePreference(value);
-    setPreference('language', value);
+    savePreference('language', value);
   }
 
   $: armLabsBuild = isWindowsArmLabsEdition(snapshot?.build);
@@ -189,11 +204,11 @@
     const hex = normalizeAccentHex(raw);
     if (!hex) return;
     if (settings.accent !== 'custom') {
-      setPreference('accent', 'custom');
+      savePreference('accent', 'custom');
     }
     if (hex !== lastCustomAccentSent) {
       lastCustomAccentSent = hex;
-      setPreference('accent_custom', hex);
+      savePreference('accent_custom', hex);
     }
   }
 
@@ -477,7 +492,7 @@
   canClose={!movingModels}
   onClose={requestClose}
 >
-  <div class="settings-body">
+  <div class="settings-body" on:change|capture={noteSwitch}>
     <div
       class="rail settings-rail"
       role="tablist"
@@ -584,7 +599,7 @@
             role="switch"
             aria-describedby="settings-menu-bar-desc"
             checked={menuBarOn}
-            on:change={(event) => setPreference('show_in_menu_bar', event.currentTarget.checked)}
+            on:change={(event) => savePreference('show_in_menu_bar', event.currentTarget.checked)}
           />
         </div>
 
@@ -607,7 +622,7 @@
               disabled={!menuBarOn}
               checked={settings.menu_bar_icon_monochrome ?? true}
               on:change={(event) =>
-                setPreference('menu_bar_icon_monochrome', event.currentTarget.checked)}
+                savePreference('menu_bar_icon_monochrome', event.currentTarget.checked)}
             />
           </div>
         {/if}
@@ -628,7 +643,7 @@
             role="switch"
             aria-describedby="settings-notify-finish-desc"
             checked={notifyOn}
-            on:change={(event) => setPreference('notify_on_finish', event.currentTarget.checked)}
+            on:change={(event) => savePreference('notify_on_finish', event.currentTarget.checked)}
           />
         </div>
 
@@ -651,7 +666,7 @@
             aria-describedby="settings-completion-sound-desc"
             disabled={!notifyOn}
             checked={settings.completion_sound ?? false}
-            on:change={(event) => setPreference('completion_sound', event.currentTarget.checked)}
+            on:change={(event) => savePreference('completion_sound', event.currentTarget.checked)}
           />
         </div>
 
@@ -671,7 +686,7 @@
             role="switch"
             aria-describedby="settings-auto-content-desc"
             checked={settings.auto_detect_content ?? true}
-            on:change={(event) => setPreference('auto_detect_content', event.currentTarget.checked)}
+            on:change={(event) => savePreference('auto_detect_content', event.currentTarget.checked)}
           />
         </div>
 
@@ -714,7 +729,7 @@
             aria-describedby="settings-open-output-finish-desc"
             checked={settings.open_output_on_finish ?? false}
             on:change={(event) =>
-              setPreference('open_output_on_finish', event.currentTarget.checked)}
+              savePreference('open_output_on_finish', event.currentTarget.checked)}
           />
         </div>
 
@@ -759,7 +774,7 @@
                 ? 'manual'
                 : 'auto'}
               on:change={(event) =>
-                setPreference(
+                savePreference(
                   'preview_patch',
                   event.currentTarget.value as NonNullable<UiSettings['preview_patch']>,
                 )}
@@ -785,7 +800,7 @@
               aria-describedby="settings-stopped-job-result-desc"
               value={settings.stopped_job_result ?? 'ask'}
               on:change={(event) =>
-                setPreference(
+                savePreference(
                   'stopped_job_result',
                   event.currentTarget.value as NonNullable<UiSettings['stopped_job_result']>,
                 )}
@@ -814,7 +829,7 @@
             aria-describedby="settings-confirm-trash-output-desc"
             checked={settings.confirm_trash_output ?? true}
             on:change={(event) =>
-              setPreference('confirm_trash_output', event.currentTarget.checked)}
+              savePreference('confirm_trash_output', event.currentTarget.checked)}
           />
         </div>
 
@@ -833,7 +848,7 @@
               aria-describedby="settings-folder-frames-desc"
               value={settings.folder_frames ?? 'ask'}
               on:change={(event) =>
-                setPreference(
+                savePreference(
                   'folder_frames',
                   event.currentTarget.value as NonNullable<UiSettings['folder_frames']>,
                 )}
@@ -901,7 +916,7 @@
             appearance={settings.appearance}
             colourBlind={settings.colour_blind_palette}
             labelledBy="settings-theme-heading"
-            on:choose={(event) => setPreference('appearance', event.detail)}
+            on:choose={(event) => savePreference('appearance', event.detail)}
           />
         </div>
 
@@ -922,7 +937,7 @@
               role="switch"
               aria-describedby="settings-festive-snow-desc"
               checked={settings.festive_snow ?? true}
-              on:change={(event) => setPreference('festive_snow', event.currentTarget.checked)}
+              on:change={(event) => savePreference('festive_snow', event.currentTarget.checked)}
             />
           </div>
         {/if}
@@ -949,7 +964,7 @@
                 aria-describedby="settings-accent-desc"
                 value={accentMode}
                 on:change={(event) =>
-                  setPreference(
+                  savePreference(
                     'accent',
                     event.currentTarget.value as NonNullable<UiSettings['accent']>,
                   )}
@@ -1016,7 +1031,7 @@
               id="settings-viewer-background"
               value={settings.viewer_background ?? 'checker'}
               on:change={(event) =>
-                setPreference('viewer_background', event.currentTarget.value as ViewerBackground)}
+                savePreference('viewer_background', event.currentTarget.value as ViewerBackground)}
             >
               {#each VIEWER_BACKGROUNDS as option}
                 <option value={option.id}>{backgroundLabel(option.id, $t)}</option>
@@ -1043,7 +1058,7 @@
             aria-describedby="settings-colour-blind-desc"
             checked={settings.colour_blind_palette}
             on:change={(event) =>
-              setPreference('colour_blind_palette', event.currentTarget.checked)}
+              savePreference('colour_blind_palette', event.currentTarget.checked)}
           />
         </div>
 
@@ -1064,7 +1079,7 @@
             aria-describedby="settings-contrast-desc"
             checked={settings.contrast === 'high'}
             on:change={(event) =>
-              setPreference('contrast', event.currentTarget.checked ? 'high' : 'system')}
+              savePreference('contrast', event.currentTarget.checked ? 'high' : 'system')}
           />
         </div>
 
@@ -1083,7 +1098,7 @@
               aria-describedby="settings-interface-scale-desc"
               value={String(settings.interface_scale)}
               on:change={(event) =>
-                setPreference(
+                savePreference(
                   'interface_scale',
                   Number(event.currentTarget.value) as UiSettings['interface_scale'],
                 )}
@@ -1124,7 +1139,7 @@
                 : 'settings-interface-font-desc'}
               value={settings.interface_font ?? 'plex'}
               on:change={(event) =>
-                setPreference(
+                savePreference(
                   'interface_font',
                   event.currentTarget.value as NonNullable<UiSettings['interface_font']>,
                 )}
@@ -1345,7 +1360,7 @@
             aria-describedby="settings-hardware-presets-desc"
             checked={settings.hardware_aware_presets ?? true}
             on:change={(event) =>
-              setPreference('hardware_aware_presets', event.currentTarget.checked)}
+              savePreference('hardware_aware_presets', event.currentTarget.checked)}
           />
         </div>
 
@@ -1365,7 +1380,7 @@
             role="switch"
             aria-describedby="settings-video-webgl-desc"
             checked={settings.video_compare_webgl ?? true}
-            on:change={(event) => setPreference('video_compare_webgl', event.currentTarget.checked)}
+            on:change={(event) => savePreference('video_compare_webgl', event.currentTarget.checked)}
           />
         </div>
 
@@ -1412,7 +1427,7 @@
             role="switch"
             aria-describedby="settings-low-priority-desc"
             checked={Boolean(settings.low_priority)}
-            on:change={(event) => setPreference('low_priority', event.currentTarget.checked)}
+            on:change={(event) => savePreference('low_priority', event.currentTarget.checked)}
           />
         </div>
 
@@ -1433,7 +1448,7 @@
             role="switch"
             aria-describedby="settings-keep-awake-desc"
             checked={settings.keep_awake ?? true}
-            on:change={(event) => setPreference('keep_awake', event.currentTarget.checked)}
+            on:change={(event) => savePreference('keep_awake', event.currentTarget.checked)}
           />
         </div>
       {:else if section === 'benchmark'}
@@ -1668,7 +1683,7 @@
             role="switch"
             aria-describedby="settings-auto-cache-desc"
             checked={settings.auto_cache_cleanup ?? true}
-            on:change={(event) => setPreference('auto_cache_cleanup', event.currentTarget.checked)}
+            on:change={(event) => savePreference('auto_cache_cleanup', event.currentTarget.checked)}
           />
         </div>
       {:else if section === 'privacy'}
@@ -1702,7 +1717,7 @@
               disabled={!activeUpdateStatus.configured}
               checked={activeUpdateStatus.configured && (settings.check_updates_at_launch ?? true)}
               on:change={(event) =>
-                setPreference('check_updates_at_launch', event.currentTarget.checked)}
+                savePreference('check_updates_at_launch', event.currentTarget.checked)}
             />
           </div>
 
@@ -1732,7 +1747,7 @@
               disabled={!activeUpdateStatus.configured}
               checked={activeUpdateStatus.configured && (settings.anonymous_update_count ?? false)}
               on:change={(event) =>
-                setPreference('anonymous_update_count', event.currentTarget.checked)}
+                savePreference('anonymous_update_count', event.currentTarget.checked)}
             />
           </div>
           {#if !activeUpdateStatus.configured}
@@ -1787,7 +1802,7 @@
             role="switch"
             aria-describedby="settings-crash-reports-desc"
             checked={settings.crash_reports ?? false}
-            on:change={(event) => setPreference('crash_reports', event.currentTarget.checked)}
+            on:change={(event) => savePreference('crash_reports', event.currentTarget.checked)}
           />
         </div>
 
@@ -1826,7 +1841,7 @@
               aria-label={$t('settings.labs.photoRecover.label')}
               aria-describedby="settings-photo-recover-desc"
               checked={settings.photo_recover ?? false}
-              on:change={(event) => setPreference('photo_recover', event.currentTarget.checked)}
+              on:change={(event) => savePreference('photo_recover', event.currentTarget.checked)}
             />
           </div>
         {/if}
@@ -1849,7 +1864,7 @@
               aria-describedby="settings-hardware-video-encode-desc"
               checked={settings.hardware_video_encode ?? false}
               on:change={(event) =>
-                setPreference('hardware_video_encode', event.currentTarget.checked)}
+                savePreference('hardware_video_encode', event.currentTarget.checked)}
             />
           </div>
         {/if}
@@ -1872,7 +1887,7 @@
               aria-describedby="settings-hardware-video-decode-desc"
               checked={settings.hardware_video_decode ?? false}
               on:change={(event) =>
-                setPreference('hardware_video_decode', event.currentTarget.checked)}
+                savePreference('hardware_video_decode', event.currentTarget.checked)}
             />
           </div>
         {/if}
@@ -1894,7 +1909,7 @@
               aria-label={$t('settings.labs.expand.label')}
               aria-describedby="settings-expand-desc"
               checked={settings.expand ?? false}
-              on:change={(event) => setPreference('expand', event.currentTarget.checked)}
+              on:change={(event) => savePreference('expand', event.currentTarget.checked)}
             />
           </div>
         {/if}
@@ -1916,7 +1931,7 @@
               aria-label={$t('settings.labs.suggestions.label')}
               aria-describedby="settings-suggestions-desc"
               checked={settings.suggestions ?? false}
-              on:change={(event) => setPreference('suggestions', event.currentTarget.checked)}
+              on:change={(event) => savePreference('suggestions', event.currentTarget.checked)}
             />
           </div>
 
@@ -1941,7 +1956,7 @@
               disabled={!settings.suggestions}
               checked={Boolean(settings.suggestions && settings.auto_recipe_on_open)}
               on:change={(event) =>
-                setPreference('auto_recipe_on_open', event.currentTarget.checked)}
+                savePreference('auto_recipe_on_open', event.currentTarget.checked)}
             />
           </div>
         {/if}

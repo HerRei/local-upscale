@@ -907,6 +907,26 @@ describe('Completion sound switch', () => {
   });
 });
 
+describe('A refused settings save (GUI campaign D-06)', () => {
+  it('puts the switch back, so it shows what the settings file holds', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    await chooseMenuItem('app.settings');
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' });
+    api.setPreference.mockRejectedValueOnce(
+      new Error('Could not write settings.json: Permission denied (os error 13)'),
+    );
+    const sound = within(dialog).getByRole('switch', {
+      name: 'Play a sound with the notification',
+    }) as HTMLInputElement;
+    const before = sound.checked;
+    await user.click(sound);
+    expect(api.setPreference).toHaveBeenCalledWith('completion_sound', !before);
+    await waitFor(() => expect(document.body.textContent).toContain('Could not save settings'));
+    await waitFor(() => expect(sound.checked).toBe(before));
+  });
+});
+
 describe('Update switches', () => {
   it('go to the host on their own, even during a job, and never through a full save', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
@@ -21939,6 +21959,17 @@ describe('Kandinsky ImageSR', () => {
     expect(screen.getByRole('radio', { name: 'Same size' }).getAttribute('aria-checked')).toBe(
       'true',
     );
+  });
+
+  it('says why a model cannot run once, in the warning, not again under the Model row (GUI C13)', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = BF16;
+    await mountWith(snapshot);
+    const reason = 'Kandinsky ImageSR 2.0 BF16 needs 24 GB of memory. This Mac has 16 GB.';
+    expect(document.querySelector('.inline-warning')?.textContent?.trim()).toBe(reason);
+    const note = document.querySelector('.upscale-model-row .plan-note')?.textContent ?? '';
+    expect(note).not.toContain('needs 24 GB');
   });
 
   it('says why BF16 cannot run on a 16 GB Mac and keeps Start off until Q8 is taken', async () => {
