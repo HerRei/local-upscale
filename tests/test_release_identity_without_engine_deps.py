@@ -14,14 +14,17 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Installs an import hook that refuses every top-level module outside the standard library
-# and LocalSR, then runs the script as `python <script> <args>` would.
+# Installs an import hook that refuses every top-level module outside the standard library,
+# LocalSR and the script's sibling scripts (check_release_version imports check_public_beta),
+# then runs the script as `python <script> <args>` would.
 _RUNNER = r"""
 import importlib.abc
+import pathlib
 import runpy
 import sys
 
-ALLOWED = set(sys.stdlib_module_names) | {"localsr"}
+SCRIPT_DIR = pathlib.Path(sys.argv[1]).resolve().parent
+ALLOWED = set(sys.stdlib_module_names) | {"localsr"} | {p.stem for p in SCRIPT_DIR.glob("*.py")}
 
 
 class RefuseThirdParty(importlib.abc.MetaPathFinder):
@@ -38,7 +41,7 @@ for loaded in [name for name in sys.modules if name.partition(".")[0] not in ALL
 sys.meta_path.insert(0, RefuseThirdParty())
 script, *args = sys.argv[1:]
 sys.argv = [script, *args]
-sys.path.insert(0, str(__import__("pathlib").Path(script).resolve().parent))
+sys.path.insert(0, str(SCRIPT_DIR))
 runpy.run_path(script, run_name="__main__")
 """
 
@@ -46,6 +49,7 @@ runpy.run_path(script, run_name="__main__")
 @pytest.mark.parametrize(
     "command",
     [
+        ("scripts/check_release_version.py",),
         ("scripts/export_desktop_catalog.py", "--check"),
         ("scripts/check_desktop_architecture.py",),
     ],

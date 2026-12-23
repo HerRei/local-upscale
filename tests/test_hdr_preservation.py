@@ -289,6 +289,9 @@ def test_hdr_anchor_runs_row_bands_in_parallel_with_the_serial_bytes(
     enhanced = rng.uniform(0, 1, (height * scale, width * scale, 3)).astype(np.float32)
     expected = _serial_anchor_reference(source, enhanced, transfer)
 
+    # The pool size follows os.cpu_count(); a one- or two-core runner must test the same
+    # parallel path as a laptop, so the test fixes it.
+    monkeypatch.setattr(hdr, "_ANCHOR_THREADS", 4)
     threads: set[int] = set()
     decode = hdr.hdr_to_working_linear
     # Bands this small can finish before the next is submitted, and then one pool thread does
@@ -302,7 +305,7 @@ def test_hdr_anchor_runs_row_bands_in_parallel_with_the_serial_bytes(
         threads.add(threading.get_ident())
         with arrivals_lock:
             first_two = next(arrivals, None) is not None
-        if first_two and height > 64 and hdr._ANCHOR_THREADS >= 2:
+        if first_two and height > 64:
             try:
                 meet.wait(timeout=20)
             except threading.BrokenBarrierError:
