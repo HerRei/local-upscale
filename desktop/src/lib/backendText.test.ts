@@ -28,7 +28,7 @@ describe('backend text in German', () => {
       'Frame 1 of 24 · ETA: measuring first tile…',
       'Frame 1 von 24 · Restzeit: erste Kachel wird gemessen …',
     ],
-    ['Writing a 6,400 × 4,800 PNG (31 MP).', 'PNG mit 6.400 × 4.800 (31 MP) wird geschrieben.'],
+    ['Writing a 6,400 × 4,800 PNG (31 MP).', 'PNG mit 6400 × 4800 (31 MP) wird geschrieben.'],
     ['The LZW TIFF was read at 8 bits.', 'Die LZW-TIFF-Datei wurde mit 8 Bit eingelesen.'],
     [
       'Trying another video encoder because the hardware encoder is unavailable.',
@@ -257,6 +257,14 @@ describe('status titles of a run with one stage (lane 457, R1-05)', () => {
     expect(backendTitle('Upscaling · stage 1/1')).toBe('Upscaling');
     expect(backendTitle('Removing JPEG artifacts · stage 1/2')).toBe(
       'Removing JPEG artifacts · stage 1/2',
+    );
+  });
+});
+
+describe('the size in the writing line (lane 457, R1-06)', () => {
+  it('is written as the panel, the rows and the compare label write it', () => {
+    expect(backendDetail('Writing a 3,200 × 2,400 PNG (7.7 MP).')).toBe(
+      'Writing a 3200 × 2400 PNG (7.7 MP).',
     );
   });
 });

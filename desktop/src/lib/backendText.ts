@@ -574,9 +574,10 @@ const patterns: readonly DetailPattern[] = [
   {
     pattern: /^Writing a ([\d,]+) × ([\d,]+) (\w+) \(([\d.]+) MP\)\.$/,
     key: 'backend.format.writing',
+    // Sizes without separators, as the panel, the rows and the compare label write them (R1-06).
     params: (m) => ({
-      width: decimal(m[1].replaceAll(',', '')),
-      height: decimal(m[2].replaceAll(',', '')),
+      width: m[1].replaceAll(',', ''),
+      height: m[2].replaceAll(',', ''),
       format: m[3],
       mp: decimal(m[4]),
     }),
