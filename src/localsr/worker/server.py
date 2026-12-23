@@ -1904,8 +1904,16 @@ class WorkerServer:
         total_ram, free_ram = _system_memory()
         if isinstance(data.get("total_ram_bytes"), int) and data["total_ram_bytes"] > 0:
             total_ram = data["total_ram_bytes"]
+        seedvr2_free_ram = free_ram
         if isinstance(data.get("free_ram_bytes"), int) and data["free_ram_bytes"] > 0:
-            free_ram = data["free_ram_bytes"]
+            free_ram = seedvr2_free_ram = data["free_ram_bytes"]
+        elif device_id.startswith("mps"):
+            from localsr.core.hardware import macos_obtainable_memory
+
+            # SeedVR2's engine gate reads what macOS can free (hardware.macos_obtainable).
+            obtainable = macos_obtainable_memory()
+            if obtainable is not None:
+                seedvr2_free_ram = obtainable
         total_gpu = int(data.get("total_gpu_bytes") or 0)
         free_gpu = int(data.get("free_gpu_bytes") or 0)
         if total_gpu <= 0 and device_id.startswith("cuda"):
@@ -1925,7 +1933,7 @@ class WorkerServer:
                 total_gpu_bytes=total_gpu,
                 free_gpu_bytes=free_gpu,
                 total_ram_bytes=total_ram,
-                free_ram_bytes=free_ram,
+                free_ram_bytes=seedvr2_free_ram if model.engine_kind == "seedvr2" else free_ram,
                 low_memory=low_memory,
                 target_resolution=target_resolution,
                 installed_files=installed_files,

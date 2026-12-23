@@ -1155,6 +1155,9 @@ def preview_photo_plans(
             continue
 
         if is_recover:
+            if kind == "mps" and device_free is _UNSET and ram_free is None:
+                # A live reading: the same figure the job's gate reads (seedvr2_photo).
+                budget = seedvr2_photo.device_memory(device)[1]
             results.append(
                 seedvr2_photo.preview_entry(
                     model,

@@ -47,6 +47,12 @@ MIN_TILE_PIXELS = 512 * 512
 # The largest pass measured on CUDA (Tesla T4: 7.96 MP in 11.3 GiB reserved, time still linear;
 # the Radeon VII also ran 12 MP in 12.5 GiB, at 23.5 s per MP against 20.1 at 8 MP).
 MAX_TILE_PIXELS = 8 * MP
+# Macs with 16 GB: the largest pass that fits leaves ~1.5 GiB, macOS compresses and swaps, and
+# the VAE slows ~4x per tile (lane 441, M1 Pro: a 4 MP result took 420 s in 1.1 MP passes and
+# 186 s in 0.5 MP passes; 12 MP in 1.1 MP passes pushed swap past 6.7 GB, 601 s in 0.5 MP
+# passes). Larger Macs keep the largest pass that fits.
+MPS_16GB_MAX_TILE_PIXELS = MP // 2
+MPS_SMALL_MAC_GB = 16
 # Output overlap between neighbouring tiles (pixels of the result).
 DEFAULT_OVERLAP = 128
 
@@ -133,8 +139,8 @@ def need_bytes(backend: str, tile_pixels: int) -> int:
 
 def admit(backend: str, *, total_bytes: int, free_bytes: int, output_pixels: int) -> Plan:
     """The largest pass that fits ``free_bytes`` (unified memory on a Mac, device memory on a
-    graphics card), capped at the output's size and MAX_TILE_PIXELS; refuses below
-    MIN_TILE_PIXELS."""
+    graphics card), capped at the output's size and MAX_TILE_PIXELS (MPS_16GB_MAX_TILE_PIXELS
+    on Macs with 16 GB); refuses below MIN_TILE_PIXELS."""
     if backend not in BASE_BYTES:
         raise RecoverRefused(
             "Recover needs an Apple, NVIDIA CUDA or AMD ROCm graphics processor. "
@@ -149,7 +155,10 @@ def admit(backend: str, *, total_bytes: int, free_bytes: int, output_pixels: int
     else:
         budget = free_bytes - GPU_RESERVE
     fits = (budget - BASE_BYTES[backend]) / PER_MP_BYTES[backend] * MP
-    tile = int(min(fits, MAX_TILE_PIXELS, max(output_pixels, MIN_TILE_PIXELS)))
+    largest = MAX_TILE_PIXELS
+    if backend == "mps" and round(total_bytes / GIB) <= MPS_SMALL_MAC_GB:
+        largest = MPS_16GB_MAX_TILE_PIXELS
+    tile = int(min(fits, largest, max(output_pixels, MIN_TILE_PIXELS)))
     if tile < MIN_TILE_PIXELS:
         smallest = need_bytes(backend, MIN_TILE_PIXELS)
         where = "memory" if backend == "mps" else "graphics memory"
@@ -316,15 +325,19 @@ def backend_for(device: str) -> str:
 
 
 def device_memory(device: str) -> tuple[int, int]:
-    """(total, free) bytes of the pool the gate checks: unified memory on a Mac, device
-    memory on a graphics card."""
+    """(total, free) bytes of the pool the gate checks: unified memory macOS can free on a
+    Mac, device memory on a graphics card."""
     import psutil
 
     from localsr.core.video_memory import read_memory
 
     if device.startswith("mps"):
+        from localsr.core import hardware
+
         ram = psutil.virtual_memory()
-        return int(ram.total), int(ram.available)
+        # What macOS can free for the job (hardware.macos_obtainable), not psutil's "available".
+        obtainable = hardware.macos_obtainable_memory()
+        return int(ram.total), int(ram.available if obtainable is None else obtainable)
     values = read_memory(device)
     return int(values.get("device_total_memory", 0)), int(values.get("device_free_memory", 0))
 
@@ -368,6 +381,8 @@ def recover_photo(
     )
     try:
         run = engine_runner(engine, scale, seed=seed, cancel_event=cancel_event)
+        if backend_for(device) == "mps":
+            run = _stop_past_swap_ceiling(run)
         return recover(
             image,
             scale,
@@ -380,6 +395,26 @@ def recover_photo(
         )
     finally:
         engine.close()
+
+
+SWAP_STOP = (
+    "Recover stopped: the Mac is short of memory and has swapped more than 6 GiB to the "
+    "startup disk. Close other apps and try again, or use Photo M."
+)
+
+
+def _stop_past_swap_ceiling(run: Callable[[np.ndarray], np.ndarray]) -> Callable:
+    """``run`` that refuses the next pass once swap is past hardware.MACOS_SWAP_CEILING: the
+    gate reads memory once, at the start, and other apps can keep growing."""
+    from localsr.core import hardware
+
+    def guarded(tile: np.ndarray) -> np.ndarray:
+        used = hardware.macos_swap_used()
+        if used is not None and used > hardware.MACOS_SWAP_CEILING:
+            raise RecoverRefused(SWAP_STOP)
+        return run(tile)
+
+    return guarded
 
 
 def _engine_class() -> Callable[..., Any]:

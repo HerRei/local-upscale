@@ -151,6 +151,23 @@ def test_preview_says_busy_mac_from_unified_memory(seedvr2_runtime):
     assert fine["admitted"] and fine["pool"] == "unified"
 
 
+def test_live_mac_preview_reads_the_same_figure_as_the_job(seedvr2_runtime, monkeypatch):
+    """Lane 447: the plan preview read psutil's "available" (4.6 GiB on a 16 GB Mac with a
+    browser open) and showed busy_mac while the job's gate reads what macOS can free."""
+    from localsr.core import kandinsky_sr
+    from localsr.core.kandinsky_sr import preview_photo_plans
+
+    monkeypatch.setattr(
+        kandinsky_sr, "memory_reading", lambda device, held_bytes=0: (int(4.6 * GIB), "RAM")
+    )
+    monkeypatch.setattr(sp, "device_memory", lambda device: (16 * GIB, 7 * GIB))
+    (entry,) = preview_photo_plans(
+        "mps", output_shape=(2000, 2000), model_ids=[sp.PHOTO_MODEL_ID], total_ram=16 * GIB
+    )
+    assert entry["admitted"] and entry["available_bytes"] == 7 * GIB
+    assert entry["runs_in_parts"]  # 4 MP in passes of at most 0.5 MP on a 16 GB Mac
+
+
 def test_preview_without_the_seedvr2_runtime(monkeypatch):
     monkeypatch.setattr(sp, "runtime_issue", lambda: "SeedVR2 needs PyTorch 2.5")
     assert _preview("cuda:0", total=8 * GIB, free=7 * GIB)["reason_code"] == "runtime_unavailable"

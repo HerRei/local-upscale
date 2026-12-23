@@ -159,6 +159,65 @@ def test_mac_16_gb_runs_in_tiles_that_fit_its_free_memory():
     assert busy.tile_pixels < plan.tile_pixels
 
 
+def test_16_gb_mac_runs_passes_of_at_most_half_a_megapixel():
+    """Lane 441 (M1 Pro, 16 GB): a 4 MP result took 420 s in 1.1 MP passes and 186 s in 0.5 MP
+    passes (the large passes left ~1.5 GiB and the VAE slowed ~4x per tile); 12 MP in 1.1 MP
+    passes swapped past 6.7 GB."""
+    for free in (8.5, 10, 14):
+        plan = sp.admit(
+            "mps", total_bytes=16 * GIB, free_bytes=int(free * GIB), output_pixels=4_000_000
+        )
+        assert plan.tile_pixels == sp.MPS_16GB_MAX_TILE_PIXELS == 500_000
+    # A 0.4 MP result still runs in one pass of its own size.
+    small = sp.admit("mps", total_bytes=16 * GIB, free_bytes=10 * GIB, output_pixels=400_000)
+    assert small.tile_pixels == 400_000
+
+
+def test_bigger_macs_keep_the_largest_pass_that_fits():
+    plan = sp.admit("mps", total_bytes=32 * GIB, free_bytes=14 * GIB, output_pixels=4_000_000)
+    assert plan.tile_pixels > 2_000_000
+
+
+def test_16_gb_mac_with_a_browser_open_runs_recover():
+    """The gate on the M1 Pro with Firefox, Thunderbird and Chrome open (lane 447): psutil said
+    4.65 GiB, which refused; what macOS can free without passing the swap ceiling admits."""
+    from localsr.core import hardware
+
+    free = hardware.macos_obtainable(
+        reclaimable=int(4.74 * GIB),
+        app_bytes=int(4.43 * GIB),
+        swap_used=int(3.78 * GIB),
+        pressure_level=1,
+        disk_free=52 * GIB,
+    )
+    with pytest.raises(sp.RecoverRefused):
+        sp.admit("mps", total_bytes=16 * GIB, free_bytes=int(4.65 * GIB), output_pixels=4_000_000)
+    plan = sp.admit("mps", total_bytes=16 * GIB, free_bytes=free, output_pixels=4_000_000)
+    assert sp.MIN_TILE_PIXELS <= plan.tile_pixels <= sp.MPS_16GB_MAX_TILE_PIXELS
+    # Swap at 5.3 GiB with the same apps open: macOS cannot free enough below the ceiling.
+    tight = hardware.macos_obtainable(
+        reclaimable=int(4.74 * GIB),
+        app_bytes=int(4.43 * GIB),
+        swap_used=int(5.3 * GIB),
+        pressure_level=1,
+        disk_free=52 * GIB,
+    )
+    with pytest.raises(sp.RecoverRefused, match="[Cc]lose"):
+        sp.admit("mps", total_bytes=16 * GIB, free_bytes=tight, output_pixels=4_000_000)
+
+
+def test_mac_gate_reads_what_macos_can_free(monkeypatch):
+    from localsr.core import hardware
+
+    monkeypatch.setattr(hardware, "macos_obtainable_memory", lambda: 7 * GIB)
+    assert sp.device_memory("mps")[1] == 7 * GIB
+    import psutil
+
+    monkeypatch.setattr(hardware, "macos_obtainable_memory", lambda: None)
+    available = psutil.virtual_memory().available
+    assert abs(sp.device_memory("mps")[1] - available) < GIB
+
+
 def test_busy_mac_is_refused_with_what_to_do():
     with pytest.raises(sp.RecoverRefused, match="[Cc]lose"):
         sp.admit("mps", total_bytes=16 * GIB, free_bytes=3 * GIB, output_pixels=2_000_000)
@@ -217,6 +276,38 @@ def test_recover_photo_admits_loads_once_runs_tiles_and_releases():
     w, h = made[0]["output_size"]
     plan = sp.admit("mps", total_bytes=16 * GIB, free_bytes=9 * GIB, output_pixels=2400 * 3200)
     assert w * h <= plan.tile_pixels
+
+
+def test_recover_stops_between_passes_once_swap_passes_the_ceiling(monkeypatch):
+    """Lane 447: the gate admits from a reading at the start; other apps can keep growing.
+    Swap past the ceiling (mac-mem-guard's danger line) stops Recover before the next pass."""
+    from localsr.core import hardware
+
+    made: list[dict] = []
+
+    class FakeEngine:
+        def __init__(self, bundle_dir, device, precision, **kwargs):
+            made.append({"frames": 0, "closed": False})
+
+        def process_frames(self, frames, **kwargs):
+            made[-1]["frames"] += 1
+            return [np.repeat(np.repeat(frames[0], 4, 0), 4, 1)]
+
+        def close(self):
+            made[-1]["closed"] = True
+
+    readings = iter([4 * GIB, 5 * GIB, 6 * GIB + 1])
+    monkeypatch.setattr(hardware, "macos_swap_used", lambda: next(readings))
+    with pytest.raises(sp.RecoverRefused, match="swap"):
+        sp.recover_photo(
+            _photo(600, 800),
+            4,
+            bundle_dir="/b",
+            device="mps",
+            engine_factory=FakeEngine,
+            memory=(16 * GIB, 9 * GIB),
+        )
+    assert made[0]["frames"] == 2 and made[0]["closed"]
 
 
 def test_recover_photo_refuses_before_loading_anything():
