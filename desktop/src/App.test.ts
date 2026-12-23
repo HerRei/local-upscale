@@ -17089,7 +17089,9 @@ describe('Download, then start: only what Start was pressed for', () => {
     );
     const user = await mountWith(snapshot);
     const host = followingHost(snapshot);
-    const only = screen.queryByRole('button', { name: /^Upscale this one$/ });
+    const only = screen.queryByRole('button', {
+      name: /^(Upscale this one|Download [\d.]+ MB, then upscale this one)$/,
+    });
     if (only) await user.click(only);
     else
       await user.click(screen.getByRole('button', { name: /^Download [\d.]+ MB, then upscale$/ }));
@@ -21674,7 +21676,9 @@ describe('Dust & scratches', () => {
     }
     const rowTitle = () => box()!.closest('.fix-row')!.getAttribute('title');
     const startButton = () =>
-      screen.queryByRole('button', { name: /^Download [\d.]+ MB, then (?!preview$)/ });
+      screen.queryByRole('button', {
+        name: /^Download [\d.]+ MB, then (?!preview$)(?!.* this one$)/,
+      });
     const tip = () => toolbar()!.querySelector<HTMLElement>('.help-tip-text')!.textContent ?? '';
     const tipParagraphs = () =>
       [...toolbar()!.querySelectorAll<HTMLElement>('.help-tip-para')].map(
