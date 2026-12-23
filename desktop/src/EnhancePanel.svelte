@@ -4110,13 +4110,14 @@
     line-height: 1.35;
   }
   .upscale-model-row {
-    grid-template-columns: 76px minmax(0, 1fr);
+    /* The key column grows with the interface scale, as in the shared rows (styles.css). */
+    grid-template-columns: calc(76px + var(--panel-key-extra, 0px)) minmax(0, 1fr);
     margin-top: var(--space-4);
     padding: 0;
     gap: 0;
   }
   .edit-model-row {
-    grid-template-columns: 68px minmax(0, 1fr);
+    grid-template-columns: calc(68px + var(--panel-key-extra, 0px)) minmax(0, 1fr);
   }
   .upscale-model-control {
     display: flex;

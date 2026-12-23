@@ -3027,6 +3027,10 @@ select:focus-visible {
 .canvas-well:has(.patch-bar) .step-label {
   top: 52px;
 }
+/* A finished section preview: the Original and Result labels sit below the Section bar. */
+.canvas-well:has(.patch-bar) .video-comparison .divider-labels {
+  top: 52px;
+}
 .step-label span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4201,6 +4205,8 @@ select {
   right: 0;
   z-index: 25;
   width: auto;
+  /* Not the Model library's cap (100vw − 40 px): in the one-pane layout the pane is the window. */
+  max-width: none;
   height: auto;
   display: block;
   grid-template-rows: none;
@@ -4658,16 +4664,15 @@ select {
 .status-bar {
   position: relative;
   height: 54px;
+  /* The status copy shrinks (and ellipsises) instead of widening the window's grid column:
+     a long error line or the section command must not push the panes off-screen. */
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--space-6);
   padding: 0 var(--space-6);
   border-top: 1px solid var(--divider);
   background: var(--chrome);
-}
-/* Let the status copy shrink for the longer section command at the minimum window width. */
-.status-bar[data-section-open] {
-  min-width: 0;
 }
 .status-copy {
   min-width: 0;
@@ -5814,6 +5819,11 @@ select {
   ),
 .video-comparison:has(.video-hud) :is(.viewer-banner, .viewer-inline-message, .video-error) {
   bottom: 58px;
+}
+/* Without a video bar (an image sequence shown by its first frame) the banner sits above the
+   Original / Split / Result switch instead of on it. */
+.canvas-well:has(.comparison-view-pill):not(:has(.video-hud)) .viewer-banner {
+  bottom: calc(max(16px, var(--notice-room, 0px)) + 42px);
 }
 
 @media (max-width: 700px) {
@@ -7724,6 +7734,8 @@ select {
 }
 
 .field-row .field-label {
+  /* In a row the label is centred on its control like the <label> rows (Format). */
+  margin: 0;
   color: var(--secondary);
   font-size: var(--text-sm);
 }
@@ -10170,10 +10182,16 @@ label.setting-label {
 }
 
 .save-to-field {
-  padding: var(--space-5);
+  padding: var(--space-5) 9px;
 }
+/* The folder line continues the Save to row: no box of its own, so the path starts under the
+   label and Choose… ends under the menu, as the Name row below does. */
 .save-to-field .directory-field {
+  min-height: 0;
   padding: var(--space-4) 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 .destination > .save-to-field + .directory-field,
 .destination > .save-to-field + .name-editor {
