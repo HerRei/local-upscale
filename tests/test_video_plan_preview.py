@@ -247,3 +247,33 @@ def test_seedvr2_cuda_floors_follow_the_output_size():
     full = _q4_preview(7.2, 11.2, (1920, 1080))
     assert small.required_gpu_bytes < full.required_gpu_bytes
     assert small.required_host_bytes < full.required_host_bytes
+
+
+def test_mac_plan_preview_gives_seedvr2_what_its_engine_gate_reads(monkeypatch):
+    """Lane 447: on a 16 GB Mac with a browser open the preview read the reclaimable pages
+    (4.6 GiB) and said SeedVR2 is short of memory, while the engine gate reads what macOS can
+    free (hardware.macos_obtainable_memory) and runs it. Other engines keep their reading."""
+    from localsr.core import hardware
+    from localsr.worker import server as server_mod
+
+    monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * GIB, int(4.6 * GIB)))
+    sent = []
+    monkeypatch.setattr(server_mod, "send_message", sent.append)
+    monkeypatch.setattr(server_mod, "_video_engines", lambda: list(FULL_ENGINES))
+
+    def candidates(obtainable):
+        monkeypatch.setattr(hardware, "macos_obtainable_memory", lambda: obtainable)
+        sent.clear()
+        server_mod.WorkerServer()._answer_plan_preview(
+            {"request_id": 1, "device_id": "mps", "target_resolution": 540}
+        )
+        (info,) = sent
+        return {entry["model_id"]: entry for entry in info.candidates}
+
+    tight = candidates(None)["seedvr2_3b_q4"]
+    assert not tight["admitted"] and tight["reason_code"] == "host_shortage"
+    entries = candidates(int(7.5 * GIB))
+    assert entries["seedvr2_3b_q4"]["admitted"]
+    # FlashVSR needs 5 GB and still reads the 4.6 GiB.
+    flashvsr = entries["flashvsr_v11"]
+    assert not flashvsr["admitted"] and flashvsr["reason_code"] == "host_shortage"
