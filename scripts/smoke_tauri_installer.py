@@ -86,7 +86,7 @@ def _grant_windows_temp_dir_dacl(path: str) -> None:
     Under an elevated CI administrator, the creator owner resolves to BUILTIN\\Administrators,
     which is deny-only in the de-elevated LUA token used by _run_windows_normal_user().
     """
-    if os.name != "nt" or sys.platform != "win32" or not _windows_is_elevated():
+    if not windows_host() or sys.platform != "win32" or not _windows_is_elevated():
         return
     sid = _windows_current_user_sid()
     subprocess.run(
@@ -103,7 +103,7 @@ def temporary_directory(prefix: str, dir: Path | str | None = None) -> Iterator[
         _grant_windows_temp_dir_dacl(path)
         yield path
     finally:
-        shutil.rmtree(path, ignore_errors=os.name == "nt")
+        shutil.rmtree(path, ignore_errors=windows_host())
 
 
 def run(
@@ -295,8 +295,14 @@ def record_windows_payload_architectures(
     report.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def windows_host() -> bool:
+    """True when the smoke runs on Windows. Tests patch this, never the global ``os.name``:
+    with ``os.name`` changed, every ``Path()`` in the process (pytest's own included) raises."""
+    return os.name == "nt"
+
+
 def _windows_is_elevated() -> bool:
-    if os.name != "nt":
+    if not windows_host():
         return False
     import ctypes
     from ctypes import wintypes
@@ -351,7 +357,7 @@ def _pack_token_mandatory_label(
 
 
 def _hklm_uninstall_key_exists() -> bool:
-    if os.name != "nt" or sys.platform != "win32":
+    if not windows_host() or sys.platform != "win32":
         return False
     import winreg
 
@@ -365,7 +371,7 @@ def _hklm_uninstall_key_exists() -> bool:
 
 
 def _pending_file_rename_operations() -> list[str]:
-    if os.name != "nt" or sys.platform != "win32":
+    if not windows_host() or sys.platform != "win32":
         return []
     import winreg
 
@@ -687,7 +693,7 @@ def _files_and_folders(root: Path) -> tuple[set[Path], set[Path]]:
 
 def _registered_install_location() -> str | None:
     """Where the per-user uninstall entry says LocalSR is, or None without one."""
-    if os.name != "nt":
+    if not windows_host():
         return None
     import winreg
 
