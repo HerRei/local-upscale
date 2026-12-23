@@ -535,7 +535,7 @@ pub(crate) fn stop_at_start() -> Option<i32> {
                 ))
                 .show();
             if answer == rfd::MessageDialogResult::Custom(SHOW_FOLDER.into()) {
-                if let Err(error) = open::that_detached(folder) {
+                if let Err(error) = crate::host_open::that_detached(folder) {
                     eprintln!("LocalSR could not show {}: {error}", folder.display());
                 }
             }
