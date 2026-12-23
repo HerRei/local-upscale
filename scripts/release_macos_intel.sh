@@ -195,27 +195,11 @@ run_x86_py scripts/check_desktop_architecture.py
 run_x86_py scripts/export_desktop_catalog.py --check
 run_x86_py scripts/export_desktop_steps.py --check
 
-if [[ "$DRY_RUN" == "1" ]]; then
-  echo "+ verify installed torch/torchvision/numpy/onnxruntime/rawpy in $X86_VENV match $LOCK_FILE"
-else
-  arch -x86_64 "$X86_PY" - "$LOCK_FILE" <<'PYTHON'
-import re
-import sys
-from importlib.metadata import version
-from pathlib import Path
-
-lock_text = Path(sys.argv[1]).read_text(encoding="utf-8")
-wanted = {}
-for line in lock_text.splitlines():
-    match = re.match(r"^([A-Za-z0-9_.-]+)==([^\\\s]+)", line)
-    if match and match.group(1).lower() in {"torch", "torchvision", "numpy", "onnxruntime", "rawpy"}:
-        wanted[match.group(1).lower()] = match.group(2)
-for package, expected in sorted(wanted.items()):
-    installed = version(package)
-    if installed != expected:
-        raise SystemExit(f"{package} {installed} is installed, {sys.argv[1]} requires {expected}")
-PYTHON
-fi
+# Every package of the x86_64 venv must be the locked release: same names, same versions,
+# nothing missing and nothing extra. dmgbuild and its two dependencies only build the DMG
+# and are not shipped; localsr is this checkout.
+LOCK_ALLOW=(--allow localsr --allow dmgbuild --allow ds-store --allow mac-alias)
+run_x86_py scripts/check_locked_environment.py --lock "$LOCK_FILE" "${LOCK_ALLOW[@]}"
 
 thin_snapshots
 require_free_gb "${LOCALSR_MIN_FREE_GB:-40}" "Intel Mac x86_64 release build"
@@ -281,6 +265,9 @@ if [[ "$DRY_RUN" == "1" ]]; then
 else
   uv pip freeze --python "$X86_PY" > "$OUT/mac-x86_64-environment.txt"
 fi
+# The recorded environment ships in the source bundle: it must be the lock too.
+run_x86_py scripts/check_locked_environment.py --lock "$LOCK_FILE" \
+  --freeze "$OUT/mac-x86_64-environment.txt" "${LOCK_ALLOW[@]}"
 
 step "build x86_64 worker and app (no edit runtime)"
 run_x86_py scripts/build_tauri_preview.py --target "$RUST_TARGET" --skip-checks --bundles app
