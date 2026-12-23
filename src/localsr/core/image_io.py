@@ -2058,6 +2058,7 @@ class ImageManager:
         expected_scratch_dir_identity: dict[str, int] | None = None,
         on_picture: Callable[[Image.Image, bytes | None], None] | None = None,
         strip_precompressor: png_writer.StripPrecompressor | None = None,
+        composite_tag: bool = False,
     ):
         """
         Saves the memory-mapped numpy array to the final destination.
@@ -2100,6 +2101,7 @@ class ImageManager:
             **({"ppi": ppi} if ppi is not None else {}),
             **({"on_picture": on_picture} if on_picture is not None else {}),
             **({"strip_precompressor": precompressed} if precompressed is not None else {}),
+            **({"composite_tag": True} if composite_tag else {}),
         )
 
     def _alpha_at(self, size: tuple[int, int]) -> Image.Image:
@@ -2140,6 +2142,24 @@ class ImageManager:
                 "was left out."
             )
 
+    def _mark_composite(self, fmt: str, tmp_path: Path, tmp_handle: Any) -> None:
+        """Embed the AI-composite marker in the staged file, before it gets its final name.
+
+        ``tmp_handle`` is the open staged file (read and write) when the save writes through
+        a verified handle; otherwise the staged file is opened by name, never through a link."""
+        if not getattr(self, "_composite_tag", False):
+            return
+        from localsr.core.image_expand import embed_composite_tag
+
+        if tmp_handle is not None:
+            note = embed_composite_tag(tmp_handle, fmt)
+        else:
+            flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(tmp_path, flags), "r+b") as handle:
+                note = embed_composite_tag(handle, fmt)
+        if note:
+            self.notes.append(note)
+
     def save_from_writer(
         self,
         writer_mmap: np.ndarray,
@@ -2165,11 +2185,24 @@ class ImageManager:
         expected_scratch_dir_identity: dict[str, int] | None = None,
         on_picture: Callable[[Image.Image, bytes | None], None] | None = None,
         strip_precompressor: png_writer.StripPrecompressor | None = None,
+        composite_tag: bool = False,
     ):
         """Write the result. ``on_picture`` gets the 8-bit picture as it is about to be
         encoded (upright, RGB or RGBA) and the ICC profile written with it, and must not
-        change it; the file is not complete or in place when it is called."""
+        change it; the file is not complete or in place when it is called.
+
+        ``composite_tag`` writes the AI-composite marker (XMP DigitalSourceType) into the
+        staged file before it is published, or adds a note when the format cannot hold it."""
         self.last_published_sha256: str | None = None
+        self._composite_tag = False
+        if composite_tag:
+            from localsr.core.image_expand import composite_tag_unsupported_note
+
+            note = composite_tag_unsupported_note(format)
+            if note:
+                self.notes.append(note)
+            else:
+                self._composite_tag = True
         self.wrote_in_strips = False
         require_output_bit_depth(format, output_bit_depth)
         # A target size is exact pixels and replaces the output scale.
@@ -2351,7 +2384,10 @@ class ImageManager:
         staged_identity: dict[str, int] | None = None
         if stage_identity is not None:
             tmp_path, tmp_handle = open_owned_temporary_verified(
-                stage_dir, "image", expected_dir_identity=stage_identity
+                stage_dir,
+                "image",
+                expected_dir_identity=stage_identity,
+                mode="w+b" if getattr(self, "_composite_tag", False) else "wb",
             )
             staged_identity = file_identity_of_open_file(tmp_handle)
             if staged_identity is not None:
@@ -2398,6 +2434,7 @@ class ImageManager:
                     else:
                         out_img.save(tmp_handle, format=fmt, **kwargs)
                     tmp_handle.flush()
+                    self._mark_composite(fmt, tmp_path, tmp_handle)
                     # FAT32 and exFAT number a file by its first cluster: pin it as written.
                     staged_identity = file_identity_of_open_file(tmp_handle)
                     if staged_identity is not None:
@@ -2432,6 +2469,7 @@ class ImageManager:
                     _encode_with_macos(out_img, tmp_path, quality, **kwargs)
                 else:
                     out_img.save(tmp_path, format=fmt, **kwargs)
+                self._mark_composite(fmt, tmp_path, None)
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
@@ -2650,7 +2688,10 @@ class ImageManager:
         staged_identity: dict[str, int] | None = None
         if stage_identity is not None:
             tmp_path, tmp_handle = open_owned_temporary_verified(
-                stage_dir, "image", expected_dir_identity=stage_identity
+                stage_dir,
+                "image",
+                expected_dir_identity=stage_identity,
+                mode="w+b" if getattr(self, "_composite_tag", False) else "wb",
             )
             staged_identity = file_identity_of_open_file(tmp_handle)
             if staged_identity is not None:
@@ -2774,12 +2815,14 @@ class ImageManager:
                 with tmp_handle:
                     _write_16bit_target(tmp_handle)
                     tmp_handle.flush()
+                    self._mark_composite(fmt, tmp_path, tmp_handle)
                     # FAT32 and exFAT number a file by its first cluster: pin it as written.
                     staged_identity = file_identity_of_open_file(tmp_handle)
                     if staged_identity is not None:
                         publish_kw["expected_staged_file_identity"] = staged_identity
             else:
                 _write_16bit_target(tmp_path)
+                self._mark_composite(fmt, tmp_path, None)
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")

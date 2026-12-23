@@ -26,10 +26,11 @@ import io
 import math
 import os
 import struct
+import sys
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import BinaryIO, Callable
 
 import numpy as np
 from PIL import Image, PngImagePlugin
@@ -549,6 +550,23 @@ def _tag_jpeg(data: bytes) -> bytes:
     return data[:position] + segment + data[position:]
 
 
+def _webp_shape(data: bytes) -> tuple[bool, tuple[int, int]]:
+    """Alpha and size of a simple WebP from its first chunk, without decoding it (so no
+    decompression-bomb limit applies to a large result). A VP8X file needs neither."""
+    if data[:4] != b"RIFF" or data[8:12] != b"WEBP" or len(data) < 30:
+        raise ValueError("not a WebP")
+    kind, body = data[12:16], data[20:]
+    if kind == b"VP8X":
+        return False, (1, 1)
+    if kind == b"VP8 " and body[3:6] == b"\x9d\x01\x2a":
+        width, height = struct.unpack("<HH", body[6:10])
+        return False, (width & 0x3FFF, height & 0x3FFF)
+    if kind == b"VP8L" and body[:1] == b"\x2f":
+        bits = int.from_bytes(body[1:5], "little")
+        return bool(bits >> 28 & 1), ((bits & 0x3FFF) + 1, (bits >> 14 & 0x3FFF) + 1)
+    raise ValueError("an unknown WebP layout")
+
+
 def _tag_webp(data: bytes, has_alpha: bool, size: tuple[int, int]) -> bytes:
     if data[:4] != b"RIFF" or data[8:12] != b"WEBP":
         raise ValueError("not a WebP")
@@ -577,69 +595,113 @@ def _tag_webp(data: bytes, has_alpha: bool, size: tuple[int, int]) -> bytes:
     return b"RIFF" + struct.pack("<I", len(body)) + body
 
 
-def _tag_tiff(data: bytes) -> bytes:
+def _tag_tiff_in_place(handle: BinaryIO, size: int) -> None:
     """Add the XMP tag (700) to the first image file directory of a classic TIFF, leaving every
-    byte of the picture where it is: the directory is written again at the end of the file."""
-    order = {b"II": "<", b"MM": ">"}.get(data[:2])
-    if order is None or struct.unpack(order + "H", data[2:4])[0] != 42:
+    byte of the picture where it is: the XMP and the directory are appended at the end of the
+    file and the header points at the new directory. Reads only the header and the directory,
+    so a multi-GB TIFF is never held in memory. Raises ValueError, before writing anything,
+    for a file that is not a classic TIFF or whose new offsets would not fit 32 bits."""
+    handle.seek(0)
+    header = handle.read(8)
+    order = {b"II": "<", b"MM": ">"}.get(header[:2])
+    if order is None or len(header) < 8 or struct.unpack(order + "H", header[2:4])[0] != 42:
         raise ValueError("not a classic TIFF")
-    ifd = struct.unpack(order + "I", data[4:8])[0]
-    count = struct.unpack(order + "H", data[ifd : ifd + 2])[0]
-    entries = [data[ifd + 2 + 12 * index : ifd + 14 + 12 * index] for index in range(count)]
+    ifd = struct.unpack(order + "I", header[4:8])[0]
+    handle.seek(ifd)
+    raw_count = handle.read(2)
+    if len(raw_count) < 2:
+        raise ValueError("the TIFF directory is cut off")
+    count = struct.unpack(order + "H", raw_count)[0]
+    table = handle.read(12 * count + 4)
+    if len(table) < 12 * count + 4:
+        raise ValueError("the TIFF directory is cut off")
+    entries = [table[12 * index : 12 * index + 12] for index in range(count)]
     entries = [entry for entry in entries if struct.unpack(order + "H", entry[:2])[0] != 700]
-    following = data[ifd + 2 + 12 * count : ifd + 6 + 12 * count]
-    out = bytearray(data)
-    if len(out) & 1:
-        out.append(0)
-    xmp_offset = len(out)
-    out += _XMP_BYTES
-    if len(out) & 1:
-        out.append(0)
+    following = table[12 * count :]
+    xmp_offset = size + (size & 1)
+    after_xmp = xmp_offset + len(_XMP_BYTES)
+    new_ifd = after_xmp + (after_xmp & 1)
     entries.append(struct.pack(order + "HHII", 700, 1, len(_XMP_BYTES), xmp_offset))
     entries.sort(key=lambda entry: struct.unpack(order + "H", entry[:2])[0])
-    new_ifd = len(out)
-    out += struct.pack(order + "H", len(entries)) + b"".join(entries) + following
-    out[4:8] = struct.pack(order + "I", new_ifd)
-    return bytes(out)
+    if new_ifd + 2 + 12 * len(entries) + 4 > 0xFFFFFFFF:
+        raise ValueError("the TIFF is too close to 4 GiB to take the marker")
+    handle.seek(size)
+    tail = b"\0" * (xmp_offset - size) + _XMP_BYTES + b"\0" * (new_ifd - after_xmp)
+    tail += struct.pack(order + "H", len(entries)) + b"".join(entries) + following
+    handle.write(tail)
+    handle.seek(4)
+    handle.write(struct.pack(order + "I", new_ifd))
+    handle.flush()
 
 
-def embed_composite_tag(path: str | os.PathLike, fmt: str) -> str | None:
-    """Write the AI-composite marker into the finished file at ``path``.
+COMPOSITE_TAG_FORMATS = frozenset({"png", "jpg", "jpeg", "tif", "tiff", "webp"})
+# PNG, JPEG and WebP are read and written whole to take the marker; a larger file is saved
+# without it (a TIFF takes it in place at any size below 4 GiB).
+COMPOSITE_TAG_MAX_BYTES = 1 << 30
 
-    PNG, JPEG, TIFF and WebP hold it (as XMP) and are rewritten in place, atomically, with the
-    picture bytes untouched. Returns ``None`` then. A format that cannot hold it (HEIC, DNG,
-    FITS, or a BigTIFF) is left alone and a sentence says so."""
+
+def composite_tag_unsupported_note(fmt: str) -> str | None:
+    """The sentence for a format that cannot hold the AI marker; ``None`` when it can."""
     kind = fmt.lower().lstrip(".")
-    target = Path(path)
-    if kind not in {"png", "jpg", "jpeg", "tif", "tiff", "webp"}:
-        return (
-            f"{kind.upper()} cannot hold the AI marker (XMP DigitalSourceType); "
-            "this file does not carry it."
+    if kind in COMPOSITE_TAG_FORMATS:
+        return None
+    return (
+        f"{kind.upper()} cannot hold the AI marker (XMP DigitalSourceType); "
+        "this file does not carry it."
+    )
+
+
+def embed_composite_tag(handle: BinaryIO, fmt: str) -> str | None:
+    """Write the AI-composite marker into the staged file open (read and write) as ``handle``.
+
+    The save calls it on its own temporary file before that file gets its final name, so a
+    published result is never written again. PNG, JPEG, TIFF and WebP hold it (as XMP), with
+    the picture bytes untouched; returns ``None`` then. A format that cannot hold it (HEIC,
+    DNG, FITS, or a BigTIFF) is left alone and a sentence says so."""
+    kind = fmt.lower().lstrip(".")
+    if note := composite_tag_unsupported_note(kind):
+        return note
+    handle.flush()
+    size = os.fstat(handle.fileno()).st_size
+    skipped = (
+        f"This {kind.upper()} file cannot hold the AI marker (XMP DigitalSourceType); "
+        "it is saved without it."
+    )
+    if kind in ("tif", "tiff"):
+        try:
+            _tag_tiff_in_place(handle, size)
+        except (ValueError, struct.error) as error:
+            print(f"AI marker left out of the {kind.upper()} file: {error}", file=sys.stderr)
+            return skipped
+        return None
+    if size > COMPOSITE_TAG_MAX_BYTES:
+        # The whole file is read and written again: past this size that costs too much memory.
+        print(
+            f"AI marker left out of a {size}-byte {kind.upper()} file "
+            f"(the limit is {COMPOSITE_TAG_MAX_BYTES} bytes)",
+            file=sys.stderr,
         )
-    data = target.read_bytes()
-    if _MARK in data and kind in {"png", "jpg", "jpeg", "webp"}:
+        return (
+            f"This {kind.upper()} file is too large to take the AI marker "
+            "(XMP DigitalSourceType); it is saved without it."
+        )
+    handle.seek(0)
+    data = handle.read()
+    if _MARK in data:
         return None
     try:
         if kind == "png":
             tagged = _tag_png(data)
         elif kind in ("jpg", "jpeg"):
             tagged = _tag_jpeg(data)
-        elif kind == "webp":
-            with Image.open(io.BytesIO(data)) as probe:
-                tagged = _tag_webp(
-                    data, probe.mode in ("RGBA", "LA") or "A" in probe.getbands(), probe.size
-                )
         else:
-            tagged = _tag_tiff(data)
-    except ValueError:
-        return (
-            f"This {kind.upper()} file cannot hold the AI marker (XMP DigitalSourceType); "
-            "it is saved without it."
-        )
-    staged = target.with_name(f".{target.name}.tag")
-    try:
-        staged.write_bytes(tagged)
-        os.replace(staged, target)
-    finally:
-        staged.unlink(missing_ok=True)
+            has_alpha, shape = _webp_shape(data)
+            tagged = _tag_webp(data, has_alpha, shape)
+    except (ValueError, struct.error, IndexError) as error:
+        print(f"AI marker left out of the {kind.upper()} file: {error}", file=sys.stderr)
+        return skipped
+    handle.seek(0)
+    handle.write(tagged)
+    handle.truncate()
+    handle.flush()
     return None
