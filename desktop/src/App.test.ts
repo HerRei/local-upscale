@@ -1759,6 +1759,10 @@ describe('Edit task', () => {
     expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim()).toBe(
       'Your edit model needs about 21 GB of system memory; this computer has 16 GB. Choose a smaller model.',
     );
+    // The warning card says it in full: the model row does not say "Too heavy" a second time (C10).
+    expect(screen.getByRole('list', { name: 'Stages' }).textContent).not.toContain(
+      'Too heavy for this computer',
+    );
     expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
 
     // Re-opening the custom modal pre-populates the saved file sizes and memory warning.

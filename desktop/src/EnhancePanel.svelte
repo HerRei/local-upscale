@@ -3261,7 +3261,10 @@
                     : ''}
                 {@const fitText =
                   editFit === 'too_heavy' && (!editOverMinimum || editSysState?.minimumExceedsTotal)
-                    ? editFitLabel('too_heavy', $t)
+                    ? // The warning card below gives the reason in full: not "Too heavy" twice.
+                      editNote
+                      ? ''
+                      : editFitLabel('too_heavy', $t)
                     : editOverMinimum
                       ? $t('enhance.panel.edit.largerThanGpu')
                       : editFit !== 'unknown' && editFit !== 'runs'
