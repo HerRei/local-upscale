@@ -94,16 +94,20 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   `localsr_faces_x1` checkpoint exception. On Apple M1 Pro with at least 16 GiB of memory,
   `RealESRGAN Compact` at 4× also auto-routes to the Neural Engine for sustained video
   (frames at least 1920×1080, clips of at least 60 frames, 256 px tiles with a 32 px halo).
-  The RealPLKSR upscalers run on the GPU through Core ML, whose program is faster than MPS
-  for them. The RealPLKSR denoiser keeps MPS, because its tiles share the whole photo's
-  group-norm statistics, which a compiled program cannot take. Every other model keeps MPS:
+  The RealPLKSR upscalers (Best) also run on the Neural Engine: their 17×17 kernels do not
+  run there, so the program is converted from an exact rewrite that splits each kernel into
+  9×9 blocks over shifted inputs (`core/plksr_neural_engine.py`), and the GPU program is
+  only the fallback unit. The RealPLKSR denoiser keeps MPS, because its tiles share the
+  whole photo's group-norm statistics, which a compiled program cannot take. Every other
+  model keeps MPS:
   HAT, SwinIR and general NAFNet checkpoints produce broken FP16 output and SCUNet does not
   convert.
-  The first job with a model and tile size converts the checkpoint into an FP16 Core
+  The first job with a model and tile size does not wait for Core ML: the photo runs on
+  PyTorch while a child process of the engine converts the checkpoint into an FP16 Core
   ML program (1 to 40 seconds and up to about 4 GB of memory for RealPLKSR on an M1
   Pro), compiles it and caches it in
-  `~/Library/Caches/LocalSR/coreml`; the program never leaves the Mac. Its first tile
-  then runs both ways. Core ML is kept only if it matches the PyTorch result (at
+  `~/Library/Caches/LocalSR/coreml`; the program never leaves the Mac. The next photos
+  use it, and its first tile then runs both ways. Core ML is kept only if it matches the PyTorch result (at
   least 45 dB PSNR) and is not more than 1.3× slower than MPS, or not slower at all
   for the GPU program; the verdict is stored per Mac, macOS version and toolchain,
   and anything that fails, times out or errors keeps MPS. Each model runs at one
@@ -125,11 +129,14 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   The cleanup keeps Core ML verdicts and GPU crash records. The next model run may
   take longer while its compiled program is rebuilt.
   Measured on the M1 Pro (2026-10-24, 256 px tiles): per tile, SPAN ran 2.0× as
-  fast as MPS FP32, Real-ESRGAN anime 6B 3.4×, FBCNN 2.4× and RealPLKSR 1.3×.
-  Whole images match the MPS output at 52 to 62 dB for SPAN, Real-ESRGAN and FBCNN
-  (FP16 rounding) and 46 dB for RealPLKSR, where the edge windows differ most. Against
+  fast as MPS FP32, Real-ESRGAN anime 6B 3.4× and FBCNN 2.4×. RealPLKSR was measured
+  later on the Neural Engine (December 2026): whole photos ran about 1.2 to 1.6× as fast
+  as on MPS. Whole images match the MPS output at 52 to 62 dB for SPAN, Real-ESRGAN and
+  FBCNN (FP16 rounding) and at 56 to 59 dB for RealPLKSR on the Neural Engine. Against
   an untiled reference the Core ML path is the closer one for RealPLKSR and
   Real-ESRGAN, because their receptive field exceeds the halo.
+  The **Speed** setting changes this route: *Finest* keeps every model on the GPU in
+  PyTorch instead of the Neural Engine, which computes in FP16.
 - **Video on the Neural Engine.** Frames of a video share one size, so SPAN runs
   each frame in one Core ML call (a rectangular program converted once per frame
   size) instead of overlapping tiles. Programs run through Core ML's Objective-C

@@ -42,7 +42,7 @@ When both a discrete GPU and an integrated GPU are present, LocalSR's **Automati
 
 | iGPU family | OS | Tier | Backend | Workarounds and limits |
 | --- | --- | --- | --- | --- |
-| Apple Silicon GPU (M1–M5 unified memory) | macOS arm64 | Tier A | Metal (MPS), Core ML GPU (`RealPLKSR`), MLX (`FlashVSR`, `Kandinsky`) | Uses Apple unified memory (`recommended_max_memory`). SeedVR2 FP8 is disabled on MPS (use Q4 or full FP16 on 48 GB+ Macs). |
+| Apple Silicon GPU (M1–M5 unified memory) | macOS arm64 | Tier A | Metal (MPS), Core ML GPU (fallback unit), MLX (`FlashVSR`, `Kandinsky`) | Uses Apple unified memory (`recommended_max_memory`). SeedVR2 FP8 is disabled on MPS (use Q4 or full FP16 on 48 GB+ Macs). |
 | Intel UHD / Iris Xe / Arc iGPU | Windows x64 | Tier A | DirectML and OpenVINO | DirectML reads DXGI local + shared memory budgets (D3D12 UMA). OpenVINO requires Intel's graphics driver and runs FP32 with a >= 50 dB PSNR check against CPU. |
 | Intel Iris Xe / Arc iGPU (Core Ultra / Arrow Lake) | Linux x64 | Tier A (OpenVINO) / Tier B (XPU Labs) | OpenVINO (standard builds) or Intel XPU (`linux-x86_64-xpu`) | OpenVINO requires the host Intel compute runtime (`intel-opencl-icd`) and uses a 60–300 s per-tile watchdog. Intel XPU requires the host Intel compute driver + `libze_loader.so.1`. |
 | AMD APUs (Radeon 780M / 890M / RDNA 2–3.5 integrated) | Windows x64 | Tier A | DirectML | D3D12 UMA detection and combined local + shared memory budgets prevent a large BIOS VRAM carve-out from being misread as a small discrete GPU. |
@@ -52,7 +52,7 @@ When both a discrete GPU and an integrated GPU are present, LocalSR's **Automati
 
 | NPU | OS | Tier | Backend | Status and limits |
 | --- | --- | --- | --- | --- |
-| Apple Neural Engine (ANE, M1–M5) | macOS arm64 | Tier A | Core ML (`CPU_AND_NE`) | Runs `SPAN`, `ESRGAN`/`RealESRGAN`, `FBCNN`, `PULSE`, `localsr_faces_x1`, and scoped sustained-video `RealESRGAN Compact` (M1 Pro 16 GB+). FP16 accuracy gate >= 45 dB PSNR; other models stay on MPS. |
+| Apple Neural Engine (ANE, M1–M5) | macOS arm64 | Tier A | Core ML (`CPU_AND_NE`) | Runs `SPAN`, `ESRGAN`/`RealESRGAN`, `RealPLKSR` (the ×4 upscalers, not the 1× denoiser), `FBCNN`, `PULSE`, `localsr_faces_x1`, and scoped sustained-video `RealESRGAN Compact` (M1 Pro 16 GB+). FP16 accuracy gate >= 45 dB PSNR; other models stay on MPS. |
 | Intel NPU (Core Ultra "AI Boost") | Windows x64, Linux x64 | Tier B (best effort) | OpenVINO (`onnxruntime-ep-openvino` 1.8.1) | Runs `SPAN`, `PULSE`, `ESRGAN`, `FBCNN`, `NAFNet` in FP16 (>= 45 dB PSNR gate); other models fall back to CPU. Requires the host NPU compiler (on Linux, ONNX Runtime >= 1.28 reads `/sys/class/accel`; missing compiler shows a setup hint). |
 | Qualcomm Hexagon NPU (Snapdragon X) | Windows ARM64 | **Withheld** | QNN (`onnxruntime-qnn` 2.9.0) | Source and lockfile exist for `SPAN`, `PULSE`, `ESRGAN`, `FBCNN`, `NAFNet`, but packages are withheld for licensing reasons. Not accessible under x64 emulation. |
 | AMD XDNA / Ryzen AI NPU | Windows x64, Linux x64 | **Unsupported** | None | Not implemented; no XDNA/VitisAI execution provider is included. |

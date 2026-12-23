@@ -25,10 +25,14 @@
 - **Measured job time estimates across the app.** LocalSR records local stage timings, probes
   installed models while the queue is idle, and uses Benchmark v4 model-type timings to show
   per-model and whole-job time estimates, including for models you have not downloaded yet.
-- **Complete German translation and new accessibility options.** Settings adds a Language picker
-  with a complete German (`de-DE`) translation, an Atkinson Hyperlegible font option, a Black
-  theme, 150% interface text scaling, and keyboard navigation improvements (`F6` pane cycling,
-  arrow-key lists, and a Skip to Start link).
+- **German and Simplified Chinese interface, and new accessibility options.** Settings adds a
+  Language picker with a German translation (`de-DE`) and a Simplified Chinese translation
+  (`zh-CN`), both machine translated and labelled that way in the picker, an Atkinson
+  Hyperlegible font option, a Black theme, 150% interface text scaling, and keyboard navigation
+  improvements (`F6` pane cycling, arrow-key lists, and a Skip to Start link).
+- **A Speed setting, a faster first photo on a Mac, and Best on the Neural Engine.** Choose
+  Faster, Balanced or Finest for each run. On a Mac, the first photo with a new model no longer
+  waits for Core ML to be prepared, and the Best preset (RealPLKSR) now runs on the Neural Engine.
 - **Faster startup, exports and hardware acceleration.** Startup skips loading heavy libraries
   until needed, image exports and video pipelines run faster across Apple Silicon, NVIDIA CUDA,
   AMD ROCm, Intel NPU and Linux CPUs, and new low-memory plans bring Kandinsky ImageSR Q8,
@@ -63,6 +67,36 @@
   `v2` under the PolyForm Shield License 1.0.0; trained on frames from REDS (Nah et al., CC BY
   4.0) and public-domain NTIA and NASA video. Photo S's measured whole-frame Neural Engine rule is now a table of checkpoint and
   frame shape (`coreml_runtime.MEASURED_PULSE_WHOLE_FRAMES`).
+- **Recover damaged photos (Labs).** Turn on Recover in Settings › Labs to list it among the
+  photo models. It restores scratched, faded and blurred single photos in one step with
+  SeedVR2-3B Q4 (Apache-2.0) and draws fine detail of its own, so faces and lettering can change.
+  It needs a Mac with 16 GB of memory or a Windows or Linux graphics card with 6 GB. It is slow
+  on a Mac: about 50 s per megapixel on a 16 GB M1 Pro (a 4 MP photo takes about 3 minutes), and a
+  run stops itself once swap use passes about 6 GB.
+- **Expand (Labs).** Turn on Expand in Settings › Labs to add **Expand** to the Edit task's Mode.
+  It makes a photo larger and fills the new area with FLUX.2 klein 4B and an outpaint LoRA (76 MB
+  download). The original pixels stay byte-exact; the new area is tone-matched and, when Photo S
+  is installed, enlarged with it (otherwise it is bicubic and soft). Expand works on one photo at
+  a time, up to half the photo per side, with no painted mask and no reference images, and the
+  file is marked as an AI composite.
+- **FlashVSR+ Turbo and Base (Labs).** Adds the FlashVSR+ video models (Apache-2.0, 7.0 GB) for
+  NVIDIA CUDA and AMD ROCm graphics cards. They are not available on a Mac.
+- **Kandinsky ImageSR 2.0 INT8 on AMD (Labs).** Adds an INT8 variant of Kandinsky ImageSR 2.0,
+  offered on AMD graphics cards only. It is 12.5 % faster per tile than Q8 on an RX 9060 XT, within
+  0.4 dB of it.
+- **Speed setting: Faster, Balanced or Finest.** Balanced is the default and behaves as before.
+  Faster lets Automatic use FP16 for a few more models on Apple and AMD graphics, and some pixels
+  may change slightly. Finest keeps FP32 on every graphics card and, on a Mac, skips the Neural
+  Engine, which computes in FP16. On NVIDIA (apart from Turing), CPU, DirectML, OpenVINO and NPU
+  routes all three give the same result, and the row says so.
+- **Optional NVIDIA TensorRT pack.** Settings › Performance can install TensorRT FP16 acceleration
+  for PULSE models on Windows and Linux PCs with an NVIDIA Turing or newer graphics card. LocalSR
+  downloads it from NVIDIA only after you accept NVIDIA's licence agreements, and it works offline
+  afterwards. Not yet measured on NVIDIA hardware.
+- **Hardware video codecs.** Windows ships its own media helper (Media Foundation) for H.264, HEVC
+  and AAC, so exports no longer need a separate FFmpeg. Two Labs switches in Settings › Labs add
+  hardware AV1 encoding (Windows and Linux) and hardware video decoding, which probe the device
+  first and fall back to the CPU codec. They take effect after a restart.
 - **Kandinsky 5.0 I2I Lite INT8 prompt editing (Labs).** Adds Kandinsky 5.0 I2I Lite (INT8) for
   prompt-based photo editing, with live GPU memory planning and 32-row VAE decode bands.
 - **Look control with Strict and More detail modes.** Choose **Strict** or **More detail** in the
@@ -91,9 +125,11 @@
 - **Coming soon stand-ins in the Model library.** Planned models still in training appear under a
   **Coming soon** heading at the end of each group with a Soon pill, licence and expected size,
   and cannot be downloaded or selected for jobs.
-- **German translation, Language setting and offline translation page.** Adds a Language setting
-  with a complete German (`de-DE`, informal `du`) translation, plus a standalone offline
-  translation page for submitting translations.
+- **German and Simplified Chinese translations, Language setting and offline translation page.**
+  Adds a Language setting with a German (`de-DE`, informal `du`) and a Simplified Chinese
+  (`zh-CN`) translation. Both are machine translated and the picker shows them as
+  "Deutsch (maschinell übersetzt)" and "简体中文（机器翻译）". A standalone offline translation
+  page lets you submit translations.
 - **Atkinson Hyperlegible font, Black theme and 150% text scale.** Settings adds an Atkinson
   Hyperlegible font choice, a Black theme, and a 150% interface text scale.
 - **About dialog on Windows and Linux.** Adds an About dialog on Windows and Linux and unifies
@@ -125,6 +161,17 @@
   photos while a job is running, and skips panel model preloads while another job is waiting.
   The window uses revisioned state deltas, lazy-loaded dialog chunks, faster job history queries,
   and a windowed queue list.
+- **The first photo with a new model on a Mac starts at once.** It runs on PyTorch while a helper
+  process prepares the Core ML program for the next photos, instead of waiting for it. With
+  Real-ESRGAN the first result arrived after about 12 s instead of 33 s on an M1 Pro, with the
+  same output as with Core ML off.
+- **Best runs on the Neural Engine.** On Apple silicon, RealPLKSR upscalers such as the Best
+  preset use the Neural Engine through an exact rewrite of their 17×17 kernels instead of the GPU.
+  The RealPLKSR denoiser stays on the GPU.
+- **Faster PNG export on Windows and Linux.** PNG export is 4 to 6 times faster with identical
+  pixels (12 MP 1.31 s to 0.31 s, 48 MP 6.29 s to 1.13 s on 4 cores of a desktop CPU); files are
+  5-7 % larger. macOS is unchanged. Set `LOCALSR_PNG_FAST=0` to restore the
+  old compression level.
 - **Faster image export and resizing.** Building 8-bit images from planes without a numpy
   transpose writes identical bytes while reducing save time (measured on M1 Pro: 192 MP JPEG
   save -35 %, 192 MP TIFF -16 %, PNG -8 %, video CHW-to-HWC 6x faster). PNG, TIFF, HEIC and WebP
@@ -161,8 +208,20 @@
   supported ONNX routes use the CPU if the accelerator is measured slower than the CPU, fails
   the initial accuracy check, or crashed or stopped responding in an earlier test run, and show
   the device actually used.
+- **FP16 on NVIDIA Turing cards.** GTX 16, RTX 20 and T4 graphics cards now run Real-ESRGAN
+  Compact and SPAN in FP16 under Automatic, up to 1.9× per tile on a T4. Other NVIDIA
+  architectures stay on FP32.
 - **Faster FlashVSR on NVIDIA without Triton.** Packaged NVIDIA engines use a faster
   compilation-free FlashVSR attention path and skip model compilation when Triton is unavailable.
+- **Video export through your own FFmpeg streams to the encoder.** Whole SDR clips, and now
+  10-bit, HDR (PQ and HLG with metadata), trimmed and retimed videos, are streamed straight
+  to the encoder instead of through a lossless master file, and LocalSR prefers working NVENC,
+  QSV, AMF, Media Foundation and VideoToolbox encoders (#267). Builds without the NUT muxer keep
+  the master file.
+- **Video previews play from a 10 s window.** Finished-video and source previews that the viewer
+  cannot open directly now convert a 10-second window instead of copying the whole clip (#269).
+- **Repeat edits are faster.** Editing the same photo again with the same prompt skips the text
+  conditioning step on Apple silicon, so only the first run pays for it.
 - **Less free disk space needed on Windows.** Small photo jobs can run with less free system disk
   space because LocalSR now reserves 3 GB plus the estimated job size, down from an 8 GB reserve.
 - **Shared model files downloaded once.** When two model families share a file (such as the
@@ -197,7 +256,7 @@
   "Edit is for photos."; unpainted Dust & scratches reads `Paint…`; Clear uses singular wording
   for a single item; disabled buttons on the engine card, zoom bar and report dialog explain why
   they are off; and `KNOWN_LIMITATIONS.md` is shortened to a single user-facing page.
-- **De-flicker steadies pans and camera shake.** The shimmer blend now follows the original's
+- **De-flicker steadies pans and camera shake (Labs).** The shimmer blend now follows the original's
   optical flow, so a slow pan or a shaky shot is blended with the previous frame where the picture
   is now, not where it was (which softened pans). With LocalSR Quick on test clips: 36 % less
   shimmer on a slow pan (was 20 %), 31 % under camera shake with grain (was 13 %), still shots
@@ -371,8 +430,12 @@
 ### Known limits
 
 - **Labs features remain experimental.** TreeNet RAW denoise, VOSR 2.0, Kandinsky VSR 2.0,
-  Kandinsky 5.0 I2I Lite (INT8), and the anime upscaler `RealPLKSR HFA2k` (known softening and
-  colour shifts, #97, #122) stay marked Labs.
+  Kandinsky 5.0 I2I Lite (INT8), Recover, Expand, Live ×2, FlashVSR+, de-flicker, hardware AV1
+  encoding and hardware video decoding, and the anime upscaler `RealPLKSR HFA2k` (known softening
+  and colour shifts, #97, #122) stay marked Labs.
+- **Recover and Expand are limited.** Recover is slow on a Mac and may refuse or stop on low
+  memory. Expand handles one photo at a time and is capped at half the photo per side; peak memory
+  on a 16 GB Mac has not been measured.
 - **Coming-soon models and Astro mode are stand-ins.** Catalog entries marked Coming soon and the
   Astro content option are placeholders and cannot be downloaded or run yet.
 - **Hardware and size gates on generative models.** SeedVR2 is gated by device, memory minimums
