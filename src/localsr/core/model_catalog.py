@@ -998,8 +998,8 @@ MODEL_CATALOG = (
         filename="4xBHI_dat2_real.pth",
         description=(
             "Philip Hofmann's DAT2 transformer trained on his BHI photo set. Sharpest on "
-            "lettering, masonry and clean photos; foliage and fur can come out soft. Roughly "
-            "twenty times slower than Best, so no preset picks it on its own."
+            "lettering, masonry and clean photos; foliage and fur can come out soft. Much "
+            "slower than Best, so no preset picks it on its own."
         ),
         size_bytes=140_196_334,
         sha256="14d85e754935332e289d04ab9c29ca2ebaf33dcc8ead4a637d92fe3fbbaaa0b0",
@@ -1032,8 +1032,7 @@ MODEL_CATALOG = (
         filename="4xRealWebPhoto_v4_dat2.pth",
         description=(
             "Philip Hofmann's DAT2 transformer trained for photos that were resized, compressed "
-            "and noisy before upscaling. Roughly twelve times slower than Best, so no preset picks it "
-            "on its own."
+            "and noisy before upscaling. Much slower than Best, so no preset picks it on its own."
         ),
         size_bytes=140_299_118,
         sha256="9b82f8f60826e59b9d2e56a6e6ad9a842b84d57a9ec5ed7377bf120032b2c4c9",
@@ -2287,9 +2286,8 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
             "(MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take "
             "hours. Needs 8 GB unified or 12 GB GPU memory. "
             "FlashVSR on 8 GB Apple silicon Macs needs 5 GB of free memory. It upscales 480p "
-            "and 720p inputs up to 2160p, but much more slowly than with 16 GB: about two to "
-            "three minutes per 2160p frame on an M1 Pro held to the 8 GB memory budget. SDR "
-            "output only."
+            "and 720p up to 2160p, but much more slowly than with 16 GB: two to three minutes "
+            "per 2160p frame on an M1 Pro limited to 8 GB. SDR output only."
         ),
         summary="Video upscaling in one diffusion step",
         family="flashvsr_v11",
