@@ -818,9 +818,11 @@ def test_committed_table_is_keyed_by_backend_and_apple_decisions_are_unchanged()
 TURING_DECISIONS = {
     "RealESRGAN Compact": True,
     "SPAN": True,
-    # Passed the gate (max error 11), but RealESRGAN-style models stay FP32 off Apple.
-    "ESRGAN": False,
-    "RealESRGAN": False,
+    # Passed the gate on the T4 (max error 11 over the checkpoints and the real photos): its
+    # own passed entry lets Balanced take FP16 here although RealESRGAN-style models stay FP32
+    # on every other non-Apple backend.
+    "ESRGAN": True,
+    "RealESRGAN": True,
     "PLKSR": False,
     "RealPLKSR": False,
     "DAT": False,
@@ -941,19 +943,79 @@ def test_non_apple_entry_needs_the_measured_bar_not_just_passed():
     assert auto({}) == fp32
 
 
-def test_realesrgan_never_runs_fp16_off_apple():
+def test_realesrgan_runs_fp16_off_apple_only_where_its_own_backend_entry_passed():
     from localsr.core.inference import resolve_precision
 
+    fp16 = (torch.float16, True)
+    fp32 = (torch.float32, False)
     gate = {
-        "rocm-gfx1200": {"ESRGAN": _entry(), "RealESRGAN": _entry()},
-        "cuda-sm89": {"ESRGAN": _entry()},
+        "cuda-sm75": {"ESRGAN": _entry()},
+        # ROCm as measured: fails the strict bar (max error 24-25), Faster's floor still passes.
+        "rocm-gfx1200": {"ESRGAN": _entry(passed=False, min_psnr=46.06, max_abs_error=25)},
+        "rocm-gfx906": {"ESRGAN": _entry(passed=False, min_psnr=45.61, max_abs_error=24)},
+        # A bare "passed" without the numbers is not a pass.
+        "cuda-sm89": {"ESRGAN": {"passed": True}},
+        # An entry for another architecture says nothing about ESRGAN.
+        "cuda-sm86": {"SPAN": _entry()},
     }
-    for backend in gate:
-        for arch in ("ESRGAN", "RealESRGAN"):
-            assert resolve_precision("auto", "cuda", arch, True, gate=gate, backend=backend) == (
-                torch.float32,
-                False,
-            )
+
+    def auto(arch, backend, device="cuda", speed_mode="balanced"):
+        return resolve_precision(
+            "auto", device, arch, True, gate=gate, backend=backend, speed_mode=speed_mode
+        )
+
+    for arch in ("ESRGAN", "RealESRGAN"):
+        assert auto(arch, "cuda-sm75") == fp16, arch
+        for backend in ("rocm-gfx1200", "rocm-gfx906", "cuda-sm89", "cuda-sm86", "cuda-sm61"):
+            assert auto(arch, backend) == fp32, (arch, backend)
+        # DirectML, XPU and the CPU have no backend key: FP32 whatever the table holds.
+        for device in ("privateuseone", "xpu", "cpu"):
+            assert auto(arch, None, device=device) == fp32, (arch, device)
+            assert auto(arch, "cuda-sm75", device=device) == fp32, (arch, device)
+        # Faster is unchanged: its floor checks PSNR and speed-up, so ROCm takes FP16 there.
+        assert auto(arch, "cuda-sm75", speed_mode="faster") == fp16
+        assert auto(arch, "rocm-gfx1200", speed_mode="faster") == fp16
+        assert auto(arch, "rocm-gfx906", speed_mode="faster") == fp16
+        assert auto(arch, "cuda-sm89", speed_mode="faster") == fp32
+        assert auto(arch, "cuda-sm75", speed_mode="finest") == fp32
+        assert resolve_precision("auto", "cuda", arch, False, gate=gate, backend="cuda-sm75") == fp32
+
+
+def test_committed_gate_turns_on_esrgan_fp16_only_on_turing():
+    from localsr.core.inference import load_fp16_gate, resolve_precision
+
+    fp16 = (torch.float16, True)
+    fp32 = (torch.float32, False)
+    table = load_fp16_gate()
+    passed_off_apple = {
+        backend
+        for backend, entries in table.items()
+        if backend != "mps-apple" and entries.get("ESRGAN", {}).get("passed") is True
+    }
+    assert passed_off_apple == {"cuda-sm75"}
+    for arch in ("ESRGAN", "RealESRGAN"):
+        assert resolve_precision("auto", "cuda", arch, True, backend="cuda-sm75") == fp16
+        for backend in (
+            "cuda-sm61",
+            "cuda-sm70",
+            "cuda-sm80",
+            "cuda-sm86",
+            "cuda-sm89",
+            "cuda-sm90",
+            "cuda-sm120",
+            "rocm-gfx1200",
+            "rocm-gfx906",
+            "rocm-gfx1100",
+        ):
+            assert resolve_precision("auto", "cuda", arch, True, backend=backend) == fp32, backend
+        for device in ("privateuseone", "xpu", "cpu"):
+            assert resolve_precision("auto", device, arch, True) == fp32, device
+        # Apple keeps its own decision, and Faster on ROCm is as before.
+        assert resolve_precision("auto", "mps", arch, True) == fp16
+        for backend in ("rocm-gfx1200", "rocm-gfx906"):
+            assert resolve_precision(
+                "auto", "cuda", arch, True, backend=backend, speed_mode="faster"
+            ) == fp16
 
 
 def _fake_cuda(monkeypatch, *, hip, name="gfx1200", major=12, minor=0, index=0):

@@ -1293,10 +1293,11 @@ FP16_PASS_PSNR_DB = 45.0
 FP16_PASS_MAX_ABS_ERROR = 16
 FP16_PASS_SPEEDUP = 1.15
 APPLE_FP16_BACKEND = "mps-apple"
-# RealESRGAN-style models are off by up to 54 levels in FP16 on the GPUs measured after
-# Apple, so Auto keeps them FP32 on every backend but the Apple one (whose committed
-# decision predates this rule and stays as measured).
-_FP32_OFF_APPLE = frozenset({"ESRGAN", "RealESRGAN"})
+# RealESRGAN-style models were off by up to 54 levels in FP16 on ROCm (lane 362), and both
+# ROCm entries fail the bar above (max error 24-25), so they stay FP32 there in Balanced. Off
+# Apple they take FP16 only where their own backend's entry passed with the numbers: today
+# the T4 (cuda-sm75, max error 11 over the checkpoints and the real photos). Until 0.8.0
+# a separate rule kept them FP32 on every non-Apple backend even with a passed entry.
 _GFX906_FP16_BACKEND = "rocm-gfx906"
 
 
@@ -1469,12 +1470,6 @@ def resolve_precision(
             backend_table = table.get(backend) if backend else None
             if isinstance(backend_table, Mapping):
                 canonical = _GATE_ARCH_ALIASES.get(architecture, architecture)
-                if (
-                    backend != APPLE_FP16_BACKEND
-                    and canonical in _FP32_OFF_APPLE
-                    and speed_mode != speed_modes.FASTER
-                ):
-                    return torch.float32, False
                 entry = backend_table.get(architecture) or backend_table.get(canonical)
                 if _entry_allows_fp16(entry, backend):
                     return torch.float16, True
