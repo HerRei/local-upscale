@@ -3245,9 +3245,15 @@ fn finished_notice_names_the_completed_file_and_respects_the_notification_settin
         finished_notice(&state, &done).as_deref(),
         Some("a is ready.")
     );
+    // Notes alone are information (a target size's resize, the route taken); a skipped fix
+    // comes in the job's skipped list.
     assert_eq!(
-        finished_notice(&state, &json!({"job_id": "a", "notes": "Blur fix skipped"})).as_deref(),
-        Some("a is ready. A fix was skipped; open LocalSR for details.")
+        finished_notice(
+            &state,
+            &json!({"job_id": "a", "notes": "Upscaled 4×, then resized to 3000 × 2000."})
+        )
+        .as_deref(),
+        Some("a is ready.")
     );
     // An edit's notes only say where it ran; that is not a skipped fix.
     assert_eq!(
@@ -3283,10 +3289,6 @@ fn finished_notice_uses_localized_native_strings_when_set() {
                 "{{name}} ist fertig.".into(),
             ),
             (
-                "native.notification.skippedSuffix".into(),
-                "{{base}} Eine Korrektur wurde übersprungen.".into(),
-            ),
-            (
                 "native.notification.doneSkippedOne".into(),
                 "{{subject}}: fertig. {{step}} übersprungen: {{reason}}".into(),
             ),
@@ -3297,7 +3299,7 @@ fn finished_notice_uses_localized_native_strings_when_set() {
     );
     assert_eq!(
         finished_notice(&state, &json!({"job_id": "a", "notes": "Blur skipped"})).as_deref(),
-        Some("a ist fertig. Eine Korrektur wurde übersprungen.")
+        Some("a ist fertig.")
     );
     assert_eq!(
         finished_notice(

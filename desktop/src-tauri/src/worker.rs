@@ -5831,15 +5831,8 @@ pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> 
             )
             .to_owned(),
     };
-    Some(if string(data, "notes").is_empty() || notes_are_info {
-        base
-    } else {
-        strings.format(
-            "native.notification.skippedSuffix",
-            "{{base}} A fix was skipped; open LocalSR for details.",
-            &[("base", base.as_str())],
-        )
-    })
+    // Notes without a skipped step are information (a target size's resize, the route taken).
+    Some(base)
 }
 
 /// The start of the status the engine sends as a photo's or an edit's result begins to be

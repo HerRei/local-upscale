@@ -169,7 +169,7 @@ for example `v=0.1.6-beta&t=darwin-aarch64-mps-native&c=beta` or
 times out after five seconds and never affects the check. The app keeps only the date of the last count it sent, in
 `update-count-day` beside the settings; a failed send is tried again at the next check. The usage counter counts active
 installs per day without storing the IP address (see `packaging/hosting/stats/`).
-Turn it off with **Send an anonymous count with each update check** in
+Turn it off with **Send an anonymous daily count with update checks** in
 **Settings → Privacy & updates** (setting `anonymous_update_count`). With the launch check off, the count is
 sent only after a check you ask for. Store editions and loopback test feeds never
 send it; `LOCALSR_USAGE_PING` points a build at another HTTPS endpoint.

@@ -1847,9 +1847,11 @@ class InferenceEngine:
             )
         from . import pulse_tensorrt
 
+        # TensorRT builds FP16 engines, so Finest (FP32) stays on PyTorch.
         use_tensorrt = (
             onnx_route is None
             and not coreml_units
+            and self.speed_mode != speed_modes.FINEST
             and pulse_tensorrt.eligible(architecture, device, precision_str)
         )
         backend_id = (

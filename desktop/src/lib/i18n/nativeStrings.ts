@@ -133,7 +133,6 @@ const TEMPLATE_NATIVE_KEYS: readonly MessageKey[] = [
   'native.notification.doneSkippedMany',
   'native.notification.doneSkippedOne',
   'native.notification.fileReady',
-  'native.notification.skippedSuffix',
 ];
 
 /** Build the localized native-chrome string table sent to the Rust host via `set_native_strings`. */

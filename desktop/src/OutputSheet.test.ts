@@ -564,8 +564,8 @@ describe('SDR to HDR in Colour output', () => {
       hdrPreservationAvailable: true,
     });
     expect(optionTexts(colour()!)).toEqual([
-      'Preserve HLG · 10-bit HEVC · Labs',
-      'Convert to SDR · 8-bit H.264',
+      'Preserve HLG · 10-bit · Labs',
+      'Convert to SDR · 8-bit',
     ]);
   });
 
@@ -741,7 +741,7 @@ describe('Bit depth row', () => {
     ).toBeTruthy();
     expect(row()!.compareDocumentPosition(crf) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(document.getElementById('help-bit-depth')?.textContent).toBe(
-      '10-bit keeps smoother gradients and needs more time and memory. It needs AV1, VP9, FFV1 or HEVC, and turns off De-flicker, added frames and Colour.',
+      '10-bit keeps smoother gradients and needs more time and memory. It needs AV1, VP9, FFV1, HEVC or ProRes 422 HQ, and turns off De-flicker, Temporal denoise, added frames and Colour.',
     );
   });
 
@@ -941,6 +941,25 @@ describe('HDR colour output and audio cleanup', () => {
       mac,
       { features: ['video_sdr_to_hdr'] },
     );
+    const select = screen.getByLabelText('Video format') as HTMLSelectElement;
+    const auto = Array.from(select.options).find((entry) => entry.value === 'auto')!;
+    expect(auto.textContent).toBe('Automatic · AV1');
+  });
+
+  it('labels Automatic as AV1 when the system codecs cannot encode HEVC (Windows without the extensions)', () => {
+    const windows: CapabilityInfo = {
+      ...mac,
+      media: {
+        ...mac.media!,
+        system_codecs: {
+          label: 'Windows',
+          decode: ['h264', 'hevc', 'aac'],
+          encode: ['h264', 'aac'],
+          containers: ['mp4'],
+        },
+      },
+    };
+    renderSheet({ task: 'video', video_container: 'mp4', video_codec: 'auto' }, windows);
     const select = screen.getByLabelText('Video format') as HTMLSelectElement;
     const auto = Array.from(select.options).find((entry) => entry.value === 'auto')!;
     expect(auto.textContent).toBe('Automatic · AV1');

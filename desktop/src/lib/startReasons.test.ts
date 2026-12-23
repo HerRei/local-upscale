@@ -834,6 +834,22 @@ cases(
     ['needs fix models', { fixesReady: false }, requiredModels],
     ['needs interpolation models', { interpolationReady: false }, requiredModels],
     ['needs step models', { stepsReady: false }, requiredModels],
+    [
+      'names why an installed model cannot run instead of asking for a download',
+      { modelReady: false, modelReason: 'Recover needs a Mac with 16 GB of memory.' },
+      'Recover needs a Mac with 16 GB of memory.',
+    ],
+    ['still asks for a download without a model reason', { modelReady: false }, requiredModels],
+    [
+      'names the HDR conflict',
+      { hdrReason: 'Choose a HAT model for HDR preservation.' },
+      'Choose a HAT model for HDR preservation.',
+    ],
+    [
+      'names the missing Clean up audio model',
+      { audioReady: false },
+      'Download the Clean up audio model before starting.',
+    ],
     ['reports the general starting blocker', {}, 'The current settings are not ready to start.'],
   ],
 );

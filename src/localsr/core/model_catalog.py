@@ -664,7 +664,9 @@ MODEL_CATALOG = (
         stage="upscale",
         name="SPAN 4x NomosUni — Quick",
         filename="4xNomosUni_span_multijpg.pth",
-        description="Ultra-lightweight SPAN photo upscaler used by the Quick Start preset.",
+        description=(
+            "Ultra-lightweight SPAN photo upscaler. Quick used it before LocalSR Photo S."
+        ),
         size_bytes=4_546_346,
         sha256="3a9037c36de90e7825c030176c8e193dfd7897ef4b5df91b8bdc59ffb6ab65ca",
         download_url=(
@@ -692,7 +694,9 @@ MODEL_CATALOG = (
         stage="upscale",
         name="RealPLKSR 4x NomosWebPhoto — Best",
         filename="4xNomosWebPhoto_RealPLKSR.pth",
-        description="High-fidelity RealPLKSR photo upscaler used by the Best Quality preset.",
+        description=(
+            "High-fidelity RealPLKSR photo upscaler. Best uses it on graphics cards and Macs."
+        ),
         size_bytes=29_683_482,
         sha256="a9db66c9b674c6a5025b6ef3bee71a57c33b8605d8a2de0980470f89002efbbe",
         download_url=(
@@ -1223,9 +1227,9 @@ MODEL_CATALOG = (
         stage="rawdenoise",
         filename="treenet_denoise.onnx",
         description=(
-            "The TreeNet denoiser for RAW denoise: it cleans the sensor data of a camera RAW "
+            "The TreeNet denoiser for the RAW noise step: it cleans the sensor data of a camera RAW "
             "file before the photo is developed, and keeps more shadow and fine detail than "
-            f"denoising the developed picture. Used for Quick and Best. {_RAWFORGE_CREDIT}."
+            f"denoising the developed picture. Quick and Best both use it. {_RAWFORGE_CREDIT}."
         ),
         size_bytes=10_073_980,
         sha256="76a07047a33dba3fa27330cec483b43bb57ecb1c1f10db8d979355ce110e34c9",
@@ -1252,7 +1256,7 @@ MODEL_CATALOG = (
         stage="rawdenoise",
         filename="treenet_denoise_xtrans.onnx",
         description=(
-            "The TreeNet denoiser for Fujifilm X-Trans RAW files, which RAW denoise uses for "
+            "The TreeNet denoiser for Fujifilm X-Trans RAW files, which the RAW noise step uses for "
             f"them in place of the Bayer model. {_RAWFORGE_CREDIT}."
         ),
         size_bytes=9_996_092,
@@ -1632,11 +1636,12 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
         detail=ModelDetail.GENERATIVE,
         name="LocalSR Face Realistic",
         filename="",
-        role="Stage 2 realistic face restoration in the Faces step",
+        role="Realistic face restoration in the Faces step",
         stage="face_recovery",
         description=(
-            "Stage 2 face restoration model (~30M pure-conv, 512 px aligned face crops) for the "
-            "Faces step. Planned model; weights are not published yet."
+            "Realistic face restoration model (~30M pure-conv, 512 px aligned face crops) for the "
+            "Faces step, a second face model next to LocalSR Faces. Planned model; weights are "
+            "not published yet."
         ),
         size_bytes=0,
         sha256="",
@@ -2165,7 +2170,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         description=(
             "Experimental 3B Q4 video restoration for powerful hardware. Supports "
             "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the smallest download "
-            "and needs the least memory of the three, and gave the same result as Full "
+            "and needs the least memory of the three 3B sizes, and gave the same result as Full "
             "detail in our tests. Video jobs can still take hours or days, and working "
             "memory depends on output size, clip length and offloading. SDR output only."
         ),
@@ -2196,6 +2201,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         detail=ModelDetail.GENERATIVE,
         variant="Balanced",
         name="SeedVR2-7B Q4 — Labs",
+        summary="Video restoration over several frames",
         description=(
             "Experimental 7B Q4 video restoration for powerful hardware. Supports "
             "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the larger SeedVR2 model, "
@@ -2230,6 +2236,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         detail=ModelDetail.GENERATIVE,
         variant="High detail",
         name="SeedVR2-7B Sharp Q4 — Labs",
+        summary="Video restoration over several frames",
         description=(
             "Experimental 7B Sharp Q4 video restoration for powerful hardware. Supports "
             "NVIDIA CUDA, AMD ROCm and Apple Metal. It is ByteDance's crisper variant of "
@@ -2270,8 +2277,9 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
             "(MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take "
             "hours. Needs 8 GB unified or 12 GB GPU memory. "
             "FlashVSR on 8 GB Apple silicon Macs needs 5 GB of free memory. It upscales 480p "
-            "and 720p inputs up to 2160p but is much slower than on 16 GB: about two to three "
-            "minutes per 2160p frame on an M1 Pro. SDR output only."
+            "and 720p inputs up to 2160p, but much more slowly than with 16 GB: with the 8 GB "
+            "memory budget, an M1 Pro took about two to three minutes per 2160p frame. SDR "
+            "output only."
         ),
         summary="Video upscaling in one diffusion step",
         family="flashvsr_v11",

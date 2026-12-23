@@ -355,3 +355,34 @@ def test_a_job_sets_the_mode_and_the_engine_returns_to_balanced(monkeypatch):
         worker._run_job("j", {"speed_mode": "finest"})
     assert seen == ["finest"]
     assert engine.speed_mode == "balanced"
+
+
+def test_finest_does_not_take_the_tensorrt_fp16_route(monkeypatch):
+    # TensorRT builds FP16 engines; Finest keeps FP32, so it must not even be considered.
+    import localsr.core.coreml_runtime as coreml_runtime
+    import localsr.core.inference as inference
+    import localsr.core.pulse_tensorrt as pulse_tensorrt
+
+    fake_cuda = SimpleNamespace(
+        type="cuda", index=0, __eq__=lambda s, o: getattr(o, "type", None) == "cuda"
+    )
+    monkeypatch.setattr(inference, "_resolve_torch_device", lambda _d: fake_cuda)
+    monkeypatch.setattr(inference, "_apply_gpu_memory_limit", lambda _d, _s: None)
+    monkeypatch.setattr(inference, "load_fp16_gate", lambda: GATE)
+    monkeypatch.setattr(coreml_runtime, "coreml_units_for", lambda _arch: ())
+    asked = []
+
+    def eligible(*args):
+        asked.append(args)
+        return False
+
+    monkeypatch.setattr(pulse_tensorrt, "eligible", eligible)
+    adapter = _Adapter("PULSE")
+    engine = InferenceEngine(adapter)
+    engine.speed_mode = "finest"
+    _dev, precision = engine.load_model("pulse.pth", "cuda:0", "auto", adapter.model_info)
+    assert precision == torch.float32
+    assert asked == []
+    engine.speed_mode = "balanced"
+    engine.load_model("pulse.pth", "cuda:0", "auto", adapter.model_info)
+    assert len(asked) == 1

@@ -417,7 +417,9 @@ def read_edit_memory(device: str) -> EditMemory:
         import torch
 
         if getattr(torch.cuda.get_device_properties(device), "is_integrated", False):
-            raise ValueError("Editing on this device needs a CPU model. Use Mage-Flow or use Fix.")
+            raise ValueError(
+                "Editing on this device needs a CPU model. Use Mage-Flow or Upscale & restore."
+            )
         free, total = torch.cuda.mem_get_info(device)
         return replace(memory, gpu_total=int(total), gpu_free=int(free))
     raise ValueError("Editing requires Apple Silicon Metal or a CUDA/ROCm GPU.")

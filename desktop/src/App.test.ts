@@ -936,7 +936,7 @@ describe('Update switches', () => {
     await user.click(within(dialog).getByRole('tab', { name: 'Privacy & updates' }));
     await user.click(
       await within(dialog).findByRole('switch', {
-        name: 'Send an anonymous count with each update check',
+        name: 'Send an anonymous daily count with update checks',
       }),
     );
     await user.click(
@@ -2083,7 +2083,7 @@ it.each(['realplksr_nomoswebphoto_x4', 'realplksr_hfa2k_anime_x4'])(
     snapshot.settings.selected_model_id = modelId;
     snapshot.catalog.models.find((model) => model.model_id === modelId)!.installed = false;
     const user = await mountWith(snapshot);
-    expect(screen.getByRole('note', { name: 'Model license' }).textContent).toContain('CC BY 4.0');
+    expect(screen.getByRole('note', { name: 'Model licence' }).textContent).toContain('CC BY 4.0');
     await user.click(screen.getByRole('button', { name: /Model source/ }));
     await user.click(screen.getByRole('button', { name: /Licence terms/ }));
     expect(api.openModelSource).toHaveBeenCalledWith(modelId);
@@ -4133,7 +4133,7 @@ describe('LocalSR desktop interface', () => {
 
     const memory = screen.getByLabelText('FlashVSR memory');
     expect(memory.textContent).toMatch(
-      /windows of 37 frames; each starts with 8\s+frames of run-up/,
+      /windows of up to 37 frames, each with up to 8\s+frames of run-up/,
     );
     expect(memory.textContent).not.toMatch(/SeedVR2|VAE|per clip|offload/);
     expect(screen.queryByRole('checkbox', { name: 'Reduce GPU memory' })).toBeNull();
@@ -4533,7 +4533,7 @@ describe('LocalSR desktop interface', () => {
     ],
     [
       { name: 'Intel graphics', download: 'intel-driver' },
-      /Runs on the CPU\. Intel graphics can run models once Intel's compute driver, the intel-opencl-icd package, is installed\./,
+      /Runs on the CPU\. Intel graphics can run models once Intel's compute runtime is installed \(intel-opencl-icd on Debian and Ubuntu, intel-compute-runtime on Fedora\)\./,
       false,
     ],
   ] as const)(
@@ -8742,7 +8742,7 @@ describe('Several fixes in one pass', () => {
     await openFixOptions(user, 'JPEG artifacts');
     await user.click(screen.getByRole('button', { name: LIBRARY_LINK_NOW }));
     const library = await screen.findByRole('dialog', { name: 'Model library' });
-    await user.click(within(library).getByRole('checkbox', { name: /reviewed.*license/i }));
+    await user.click(within(library).getByRole('checkbox', { name: /reviewed.*licence/i }));
     await user.click(within(library).getByRole('button', { name: /^Download/ }));
     await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith('fbcnn_color', true));
     await user.click(screen.getByRole('button', { name: 'Close model library' }));
@@ -11389,7 +11389,7 @@ describe('crash reports', () => {
     ).toBe('Crash: Failed while reading ~/<path>');
   });
 
-  it("Don't send deletes the report without opening an issue", async () => {
+  it('Delete report deletes the report without opening an issue', async () => {
     const snap = readySnapshot();
     snap.settings.crash_reports = true;
     api.listCrashReports.mockResolvedValueOnce([sampleReport]).mockResolvedValue([]);
@@ -11398,7 +11398,7 @@ describe('crash reports', () => {
     const notice = await screen.findByRole('dialog', {
       name: 'LocalSR quit unexpectedly last time.',
     });
-    await user.click(within(notice).getByRole('button', { name: "Don't send" }));
+    await user.click(within(notice).getByRole('button', { name: 'Delete report' }));
     await waitFor(() => expect(api.deleteCrashReport).toHaveBeenCalledWith(sampleReport.id));
     expect(api.openBugReport).not.toHaveBeenCalled();
     expect(
@@ -11774,7 +11774,7 @@ describe('Concurrent model downloads in the Model Library', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(dialog).getByRole('button', { name: /^Upscale photos/ }));
     await user.click(within(dialog).getByRole('button', { name: /HAT-S ×4/ }));
-    await user.click(within(dialog).getByRole('checkbox', { name: /reviewed.*license/i }));
+    await user.click(within(dialog).getByRole('checkbox', { name: /reviewed.*licence/i }));
     await user.click(within(dialog).getByRole('button', { name: /^Download / }));
     await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith('hat_s_x4', true));
 
@@ -11965,7 +11965,7 @@ describe('Concurrent model downloads in the Model Library', () => {
     expect(screen.queryByRole('button', { name: 'Edit when downloaded' })).toBeNull();
 
     // Accept the model license in the Edit panel: now Edit when downloaded becomes available.
-    await user.click(screen.getByRole('checkbox', { name: /reviewed.*license/i }));
+    await user.click(screen.getByRole('checkbox', { name: /reviewed.*licence/i }));
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Edit when downloaded' })).toBeTruthy(),
     );
@@ -12196,7 +12196,7 @@ describe('video Same size, Fix, and Output resolution', () => {
     );
     expect(
       screen.getByText(
-        'Nothing to run. Pick what to fix, or turn on De-flicker, Frame rate or Clean up audio.',
+        'Nothing to run. Pick what to fix, or turn on De-flicker, Frames or Clean up audio.',
       ),
     ).toBeTruthy();
     const startBtn = screen.getByRole('button', {
@@ -12936,7 +12936,7 @@ describe('Engine manager UI and recommendation card', () => {
     ).toBeTruthy();
     await user.click(within(dialog).getByRole('button', { name: 'About Engine' }));
     expect(within(dialog).getByRole('tooltip').textContent).toBe(
-      'NVIDIA CUDA is fastest on NVIDIA cards. DirectML runs on AMD, Intel, and NVIDIA cards on Windows, and CPU runs everywhere at the slowest speed.',
+      'NVIDIA CUDA is fastest on NVIDIA cards. DirectML runs on AMD, Intel, and NVIDIA cards on Windows. On Linux, AMD ROCm runs on AMD cards and Intel XPU on Intel Arc. CPU runs everywhere at the slowest speed.',
     );
   });
 
@@ -14951,7 +14951,7 @@ describe('Size decides', () => {
     expect(startBtn.disabled).toBe(true);
     expect(
       screen.getByText(
-        'Nothing to run. Pick what to fix, or turn on De-flicker, Frame rate or Clean up audio.',
+        'Nothing to run. Pick what to fix, or turn on De-flicker, Frames or Clean up audio.',
       ),
     ).toBeTruthy();
 
@@ -15073,7 +15073,7 @@ describe('Size decides', () => {
     await waitFor(() => expect(lastSaved()).toMatchObject({ video_target_resolution: 512 }));
     expect(
       screen.getAllByTitle(
-        'Chosen by you. Fix, Same size, De-flicker and Frame rate need a frame-by-frame model: pick Quick or Best to go back.',
+        'Chosen by you. Clean up, Same size, De-flicker and Frames need a frame-by-frame model: pick Quick or Best to go back.',
       ),
     ).toHaveLength(2);
   });
@@ -15557,7 +15557,7 @@ describe('Enhance panel foot', () => {
     const foot = document.querySelector('.panel-foot') as HTMLElement;
     expect(within(foot).getByText('Upscale · HAT-S ×4')).toBeTruthy();
     const terms = within(foot).getByRole('checkbox', {
-      name: 'I reviewed the model license and restrictions.',
+      name: 'I reviewed the model licence and restrictions.',
     }) as HTMLInputElement;
     expect(terms.checked).toBe(false);
     expect(within(foot).queryByRole('button', { name: /^Download model/ })).toBeNull();
@@ -16986,12 +16986,12 @@ describe('Download, then start: only what Start was pressed for', () => {
     await waitFor(() =>
       expect(
         api.startJobs.mock.calls.length + api.startEdit.mock.calls.length > 0 ||
-          note() === 'Downloaded. Press Start.',
+          note() === 'Downloaded. Ready to start.',
       ).toBe(true),
     );
     expect(api.startJobs).not.toHaveBeenCalled();
     expect(api.startEdit).not.toHaveBeenCalled();
-    expect(note()).toBe('Downloaded. Press Start.');
+    expect(note()).toBe('Downloaded. Ready to start.');
     expect(document.querySelector('.status-detail')?.getAttribute('role')).toBe('status');
   }
 
@@ -17003,7 +17003,7 @@ describe('Download, then start: only what Start was pressed for', () => {
     expect(input.task).toBe('upscale');
     expect(input.media_ids).toEqual(['first']);
     expect(document.querySelector('.status-detail')?.textContent).not.toBe(
-      'Downloaded. Press Start.',
+      'Downloaded. Ready to start.',
     );
   });
 
@@ -19176,7 +19176,7 @@ describe('Backgr.', () => {
     expect(fixList.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'About Remove background' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
-      'Makes everything behind the main subject transparent with BiRefNet and saves a PNG.',
+      'Makes everything behind the main subject transparent with BiRefNet. Formats without transparency are saved as PNG.',
     );
   });
 
@@ -19994,6 +19994,8 @@ describe('Stabilise', () => {
 
   it('HDR kept: disabled and unticked with its title; choosing it drops the stored step', async () => {
     const kept = shakySnapshot();
+    // Keep HDR greys the row only on an HDR clip; an SDR clip keeps it (FixList.test.ts).
+    kept.media = [{ ...kept.media[0], hdr_format: 'HLG' }];
     kept.settings.selected_model_id = 'hat_s_x4';
     kept.settings.video_hdr_mode = 'preserve';
     kept.settings.step_stages = [stage('medium')];
@@ -22649,7 +22651,7 @@ describe('SDR to HDR', () => {
     const options = Array.from(
       (within(sheet).getByLabelText('Colour output') as HTMLSelectElement).options,
     ).map((option) => option.textContent);
-    expect(options[1]).toBe('Convert to SDR · 8-bit H.264');
+    expect(options[1]).toBe('Convert to SDR · 8-bit');
     expect(options).toHaveLength(2);
   });
 });
@@ -23335,7 +23337,7 @@ describe('The section preview of a video', () => {
     await waitFor(() => expect(head().disabled).toBe(true));
     expect(head().textContent?.trim()).toBe('Preview');
     expect(head().title).toBe(
-      'Nothing to run. Pick what to fix, or turn on De-flicker, Frame rate or Clean up audio.',
+      'Nothing to run. Pick what to fix, or turn on De-flicker, Frames or Clean up audio.',
     );
     expect(head().classList.contains('active')).toBe(false);
     expect(head().hasAttribute('aria-pressed')).toBe(false);
@@ -29943,7 +29945,7 @@ describe('W-25 per-photo settings in plan, Start, recipes and Suggest', () => {
     acknowledgeBatch();
     await waitFor(() => {
       expect(
-        screen.queryByText('Start cancelled because the settings changed. Press Start again.'),
+        screen.queryByText('Start cancelled because the settings changed. Start it again.'),
       ).toBeNull();
       expect(api.startJobs).toHaveBeenCalledTimes(1);
     });

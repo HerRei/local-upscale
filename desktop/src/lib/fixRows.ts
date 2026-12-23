@@ -412,13 +412,48 @@ export function shownFit(
  * Where Low light cannot run and what it needs there, for the row's title and the Fix tip:
  * `this Mac` and `16 GB of memory` on a Mac; on the CPU `about 8 GB of memory`; on discrete
  * CUDA/ROCm `6 GB of graphics memory`; on another GPU (such as XPU) the catalog's need,
- * `about 7.8 GB of graphics memory`. ``device`` is the device it runs on.
+ * `about 7.8 GB of graphics memory`. ``device`` is the device it runs on. Where the memory is
+ * installed but too little of it is free (`lowLightFit`'s free checks), the need names free memory.
  */
 export function lowLightNeed(
   model: CatalogModel | undefined,
   device: DeviceInfo | undefined,
   tr: Translator = translate,
 ): { where: string; need: string } {
+  const freeShort = (bytes: number) =>
+    Boolean(device?.free_memory && device.free_memory > 0 && device.free_memory < bytes);
+  const gb = (bytes: number) => formatNumber(bytes / 1024 ** 3, { maximumFractionDigits: 1 });
+  if (
+    device?.type === 'mps' &&
+    model &&
+    fitFor(model, device) !== 'too_heavy' &&
+    freeShort(LOWLIGHT_LIGHT_GPU_BYTES)
+  ) {
+    return {
+      where: tr('modelLibrary.dereflect.whereMac'),
+      need: tr('enhance.fix.lowlight.needFree', { gb: gb(LOWLIGHT_LIGHT_GPU_BYTES) }),
+    };
+  }
+  if (
+    device?.type === 'cpu' &&
+    device.total_memory >= LOWLIGHT_CPU_MEMORY &&
+    freeShort(LOWLIGHT_CPU_PEAK_BYTES)
+  ) {
+    return {
+      where: tr('modelLibrary.device.thisDevice'),
+      need: tr('enhance.fix.lowlight.needFree', { gb: gb(LOWLIGHT_CPU_PEAK_BYTES) }),
+    };
+  }
+  if (
+    isDiscreteCudaOrRocm(device) &&
+    device!.total_memory >= LOWLIGHT_DISCRETE_GPU_MEMORY &&
+    freeShort(LOWLIGHT_DISCRETE_GPU_MEMORY)
+  ) {
+    return {
+      where: tr('modelLibrary.device.thisDevice'),
+      need: tr('enhance.fix.lowlight.needFreeGpu', { gb: gb(LOWLIGHT_DISCRETE_GPU_MEMORY) }),
+    };
+  }
   if (device?.type === 'mps') {
     return {
       where: tr('modelLibrary.dereflect.whereMac'),

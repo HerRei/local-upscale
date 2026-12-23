@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import rawCatalog from '../../src-tauri/resources/model-catalog.json';
 import { available, comingSoon } from './comingSoon';
+import type { Translator } from './i18n';
 import type { CatalogManifest, CatalogVideoModel, DeviceInfo } from './types';
 import {
   videoAvailability,
   videoEngineName,
+  videoFamilySummary,
   videoModelShortName,
   videoModelSummary,
   videoModelUnavailable,
@@ -75,9 +77,10 @@ describe('FlashVSR availability', () => {
       unsupported_backends: ['mps'],
     };
     expect(videoModelUnavailable(plus, macEngine, pc, 'cuda:0')).toBeUndefined();
+    // Turbo and Base are one-size families, so there is no other size to choose.
     const expected = {
       reason:
-        'This checkpoint needs an NVIDIA or AMD graphics card. Choose another size or a frame-by-frame model.',
+        'This model needs an NVIDIA or AMD graphics card. Choose another model or a frame-by-frame model.',
       tag: 'Not on Mac',
     };
     expect(videoModelUnavailable(plus, macEngine, mac(64), 'mps')).toEqual(expected);
@@ -469,4 +472,29 @@ it('lowers Kandinsky VSR to 8 GB on CUDA while keeping unmeasured ROCm at 16 GB'
     system_ram_available: Math.floor(11.2 * GIB),
   };
   expect(videoModelUnavailable(kvsr, engines, rocm16, 'cuda:0')).toBeUndefined();
+});
+
+describe('video family row summaries', () => {
+  const zh: Record<string, string> = {
+    'modelCatalog.seedvr2_7b_q4.description':
+      '面向高性能硬件的实验性 7B 视频修复模型。支持 NVIDIA CUDA、AMD ROCm 和 Apple Metal。',
+    'modelCatalog.kandinsky_imagesr_2_q8.summary': '照片一步扩散重绘，Q8',
+  };
+  const zhTr = ((key: string) => zh[key] ?? key) as Translator;
+
+  it('ends the first sentence at a Chinese full stop', () => {
+    expect(
+      videoModelSummary({ model_id: 'seedvr2_7b_q4', summary: '', description: 'x' }, zhTr),
+    ).toBe('面向高性能硬件的实验性 7B 视频修复模型。');
+  });
+
+  it('drops the quantisation after a full-width comma from a family row', () => {
+    const member = {
+      model_id: 'kandinsky_imagesr_2_q8',
+      summary: 'One-step diffusion for photos, Q8',
+      description: '',
+    };
+    expect(videoFamilySummary([member], zhTr)).toBe('照片一步扩散重绘');
+    expect(videoFamilySummary([member])).toBe('One-step diffusion for photos');
+  });
 });

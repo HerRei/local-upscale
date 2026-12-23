@@ -2465,6 +2465,16 @@
               ? Boolean(settings.custom_model_path) &&
                 (!customModelNeedsOptIn || (!intelMacEdition && settings.allow_unsafe_pickle_model))
               : Boolean(selectedModel?.installed);
+  // Why the chosen model, downloaded or not, cannot run here (device, memory, Labs off): the
+  // reason to show instead of asking for a download that would change nothing.
+  $: modelBlockReason =
+    settings.task === 'edit' || noRestoreModel
+      ? ''
+      : usingTemporalVideo
+        ? temporalUnavailableReason
+        : chosenPhotoModel
+          ? photoModelReason
+          : '';
   $: interpolationStage = plan.find((stage) => stage.kind === 'interpolate');
   $: interpolationReady = !interpolationStage || interpolationStage.installed;
   $: audioStage = plan.find((stage) => stage.kind === 'audio_denoise');
@@ -2990,9 +3000,11 @@
       : editBlockReason ||
         editReferenceReason ||
         videoFormatBlockReason ||
-        (!modelReady || !fixesReady || !interpolationReady || !stepsReady
-          ? $t('app.queue.needsDownload')
-          : '');
+        (!modelReady && modelBlockReason
+          ? modelBlockReason
+          : !modelReady || !fixesReady || !interpolationReady || !stepsReady
+            ? $t('app.queue.needsDownload')
+            : '');
   $: addSizeProblem = targetSizeProblemFor(
     sizeTarget,
     $targetSizeDraftProblem,
@@ -4869,6 +4881,12 @@
       fixesReady,
       interpolationReady,
       stepsReady,
+      modelReason: modelBlockReason,
+      hdrReason:
+        settings.task === 'video' && preservingHdr && !hdrModelCompatible
+          ? $t('enhance.panel.hdr.chooseHat', { model: 'HAT' })
+          : '',
+      audioReady,
     },
     $t,
   );

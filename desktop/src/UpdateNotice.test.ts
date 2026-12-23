@@ -6,6 +6,7 @@ import UpdateNotice from './UpdateNotice.svelte';
 import UpdatePanel from './UpdatePanel.svelte';
 import {
   emptyUpdateStatus,
+  invalidateUpdateAttempt,
   startUpdateWatcher,
   updateDialogOpen,
   updateError,
@@ -67,6 +68,17 @@ it('announces an available update at launch and updates now', async () => {
   await user.click(screen.getByRole('button', { name: 'Update' }));
   await waitFor(() => expect(api.installUpdate).toHaveBeenCalledTimes(1));
   expect(api.downloadUpdate).toHaveBeenCalledTimes(1);
+});
+
+it('does not promise an install by itself for a download that Update did not start', async () => {
+  // Downloaded from Settings or an earlier session: nothing installs it when the queue ends.
+  invalidateUpdateAttempt();
+  updateState.set({ ...available, stage: 'downloaded', downloaded: available.size });
+  render(UpdateNotice, { processing: true });
+  expect(
+    await screen.findByText('Restart to Update once the current queue finishes.'),
+  ).toBeTruthy();
+  expect(screen.queryByText('It installs as soon as the current queue finishes.')).toBeNull();
 });
 
 it('downloads during processing and installs once the queue finishes', async () => {

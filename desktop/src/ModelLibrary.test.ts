@@ -182,7 +182,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
 
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByRole('heading', { name: 'FLUX.2 klein 4B' })).toBeTruthy();
-    expect(within(detail).getByText(/8 GB Mac: 512 px when about 5\.5 GB is free\./)).toBeTruthy();
+    expect(within(detail).getByText(/On an 8 GB Mac it edits at 512 px when about 5\.5 GB of memory is free\./)).toBeTruthy();
     expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
 
     await user.click(within(detail).getByRole('button', { name: 'Apache-2.0 ↗' }));
@@ -476,6 +476,16 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     expect(facts).toContain('10 GB memory');
     expect(facts).toContain('stable-diffusion.cpp · CPU');
     expect(text(detail)).toContain('Fits this computer · this computer has 16 GB of memory');
+  });
+
+  it('has one size, so its description says nothing about smaller sizes', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => pc(snapshot, 16));
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }));
+    const description = text(screen.getByLabelText('Model details'));
+    expect(description).toContain('4-step editor (CPU only).');
+    expect(description).not.toContain('smaller sizes download faster');
   });
 
   it('calls it too heavy when the system memory is short, whatever the card holds', async () => {

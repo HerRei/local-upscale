@@ -2813,3 +2813,28 @@ def test_cuda_quality_gate_rejects_outlier_despite_high_psnr(monkeypatch, tmp_pa
     }
     outcome, _ = model._judge(state, image, pixels)
     assert outcome == "rejected"
+
+
+def test_the_route_test_status_says_what_happens_at_its_time_limit(monkeypatch, tmp_path):
+    # Under Automatic a test that runs out of time moves the job to the CPU; a hand-picked
+    # device stops it.
+    from localsr.core import gpu_guard
+
+    def preflight(device, cancel_event=None, status=None):
+        status(40, 260)
+        return "passed"
+
+    monkeypatch.setattr(gpu_guard, "run", preflight)
+    for automatic, expected in (
+        (True, "40 s so far; LocalSR continues on the CPU in 260 s if the test is not finished."),
+        (False, "40 s so far; the job stops in 260 s if the test is not finished."),
+    ):
+        monkeypatch.setattr(gpu_guard, "_PREFLIGHT_TRIED", set())
+        monkeypatch.setattr(gpu_guard, "_PREFLIGHT_TIMEOUTS", set())
+        monkeypatch.setattr(gpu_guard, "_CRASHED", {})
+        converted, _ = gated(monkeypatch, tmp_path, ("a",), device="gpu:0", persist=False)
+        converted.set_automatic_device(automatic)
+        statuses = []
+        converted.set_status_callback(statuses.append)
+        converted(torch.rand(1, 3, 8, 8))
+        assert any(status.endswith(expected) for status in statuses), statuses

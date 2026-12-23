@@ -817,13 +817,16 @@ class _OnnxImage(torch.nn.Module):
             f"Testing {self._label()} in a separate process before its first use (once per "
             "graphics driver)."
         )
+        # A test that runs out of time moves an Automatic job to the CPU (_rejected).
+        at_limit = "LocalSR continues on the CPU" if self.automatic_device else "the job stops"
         try:
             outcome = gpu_guard.run(
                 self.route.device,
                 self.cancel_event,
                 lambda elapsed, left: self._status(
                     f"Testing {self._label()} in a separate process before its first use (once per "
-                    f"graphics driver). {elapsed} s so far; the job stops in {left} s if the test is not finished."
+                    f"graphics driver). {elapsed} s so far; {at_limit} in {left} s if the test is not "
+                    "finished."
                 ),
             )
         finally:

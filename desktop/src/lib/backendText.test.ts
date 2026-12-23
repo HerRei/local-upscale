@@ -67,6 +67,22 @@ describe('backend text in German', () => {
       'Der Standardpfad wird verwendet: Der schnellere Pfad wird im Hintergrund für die nächsten Fotos vorbereitet.',
     ],
     [
+      'Install FFmpeg on this computer and select it under Settings › Storage › External FFmpeg, or convert the video to AV1, VP9 or FFV1 first.',
+      'Installiere FFmpeg auf diesem Computer und wähle es unter Einstellungen › Speicher › Externes FFmpeg aus, oder wandle das Video zuerst in AV1, VP9 oder FFV1 um.',
+    ],
+    [
+      'Lightning editing isn’t available with this runtime. Turn Lightning off.',
+      'Bearbeiten mit Lightning ist mit dieser Laufzeitumgebung nicht verfügbar. Schalte Lightning aus.',
+    ],
+    [
+      "Windows cannot encode the video's 44100 Hz audio as AAC. Choose AV1 under Output › Video format.",
+      'Windows kann den Ton dieses Videos mit 44.100 Hz nicht als AAC kodieren. Wähle AV1 unter Ausgabe › Videoformat.',
+    ],
+    [
+      '40 s so far; LocalSR continues on the CPU in 260 s if the test is not finished.',
+      'Bisher 40 s. LocalSR macht in 260 s auf der CPU weiter, falls der Test noch läuft.',
+    ],
+    [
       'Unrecognized technical failure. details follow',
       'Unrecognized technical failure. details follow',
     ],
@@ -78,9 +94,9 @@ describe('backend text in German', () => {
         'Edit needs 32 GB of memory on this Mac. Qwen Image Edit 2511 · Q2_K would fit at 512 px. Pick it under Change…, then retry.',
       ),
     ).toBe(
-      'Bearbeiten benötigt auf diesem Mac 32 GB Speicher. Qwen Image Edit 2511 · Q2_K würde mit 512 px passen. Wähle das Modell unter „Ändern…“ und versuche es erneut.',
+      'Bearbeiten benötigt auf diesem Mac 32 GB Speicher. Qwen Image Edit 2511 · Q2_K würde mit 512 px passen. Wähle das Modell in der Liste „Bearbeitungsmodell“ und versuche es erneut.',
     );
-    expect(backendDetail('Use Fix.')).toBe('Verwende „Korrektur“.');
+    expect(backendDetail('Use Fix.')).toBe('Verwende „Hochskalieren“.');
   });
 
   it('uses the host phase code even if the engine supplies no English detail', () => {

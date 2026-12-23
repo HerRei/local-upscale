@@ -79,6 +79,7 @@ export const backendTitleKeys: Readonly<Record<string, MessageKey>> = {
 
 const detailKeys: Readonly<Record<string, MessageKey>> = {
   'Use Fix.': 'backend.detail.useFix',
+  'Close GPU apps or use Per frame.': 'backend.detail.closeGpuAppsOrPerFrame',
   'Use Faithful.': 'backend.detail.useFaithful',
   'Use Per frame.': 'backend.detail.usePerFrame',
   'Pick it under Change…, then retry.': 'backend.detail.pickEditAlternative',
@@ -158,7 +159,7 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'The source audio stays unchanged.': 'backend.detail.audioUnchanged',
   'Trying another video encoder because the hardware encoder is unavailable.':
     'backend.detail.hardwareEncoderFallback',
-  'Install FFmpeg on this computer — LocalSR then uses it automatically — or convert the video to AV1, VP9 or FFV1 first.':
+  'Install FFmpeg on this computer and select it under Settings › Storage › External FFmpeg, or convert the video to AV1, VP9 or FFV1 first.':
     'backend.detail.ffmpegHint',
   'An additional audio track uses a format LocalSR does not include and will be omitted.':
     'backend.detail.extraAudio',
@@ -238,7 +239,8 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'The GPU device was lost; restarting the engine to recover it.': 'backend.detail.gpuLost',
   'FPS override changes playback speed; source audio and subtitles are omitted.':
     'backend.detail.fpsOverride',
-  'Quick editing isn’t available with this runtime. Choose Best.': 'backend.detail.editQuick',
+  'Lightning editing isn’t available with this runtime. Turn Lightning off.':
+    'backend.detail.editQuick',
   'Editing isn’t available in this build. Use Fix.': 'backend.detail.editUnavailable',
   'This model needs an Apple or NVIDIA/AMD GPU.': 'backend.detail.editGpu',
   'Memory pressure is high. Close other apps and check again, or use Fix.':
@@ -369,7 +371,7 @@ const patterns: readonly DetailPattern[] = [
   },
   {
     pattern:
-      /^Windows cannot encode the video's (\d+) Hz audio as AAC\. Choose AV1 under Advanced > Video format\.$/,
+      /^Windows cannot encode the video's (\d+) Hz audio as AAC\. Choose AV1 under Output › Video format\.$/,
     key: 'backend.format.windowsAac',
     params: (m) => ({ rate: decimal(m[1]) }),
   },
@@ -702,6 +704,12 @@ const patterns: readonly DetailPattern[] = [
   {
     pattern: /^(\d+) s so far; the job stops in (\d+) s if the test is not finished\.$/,
     key: 'backend.format.routeTestingTime',
+    params: (m) => ({ elapsed: decimal(m[1]), left: decimal(m[2]) }),
+  },
+  {
+    pattern:
+      /^(\d+) s so far; LocalSR continues on the CPU in (\d+) s if the test is not finished\.$/,
+    key: 'backend.format.routeTestingTimeCpu',
     params: (m) => ({ elapsed: decimal(m[1]), left: decimal(m[2]) }),
   },
   {

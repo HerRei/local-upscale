@@ -234,7 +234,7 @@ describe('benchmark v4 in the window', () => {
     const note = screen.getByText(/Takes about 5 min/).closest('.benchmark-hw-note');
     const tips = note?.querySelectorAll('.help-tip-text') ?? [];
     expect(tips).toHaveLength(1);
-    expect(tips[0].textContent).toMatch(/each kind of model/);
+    expect(tips[0].textContent).toMatch(/each kind of upscale and fix model/);
     expect(tips[0].textContent).toMatch(/does not change the score/);
   });
 

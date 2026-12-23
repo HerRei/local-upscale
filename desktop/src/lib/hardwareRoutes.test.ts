@@ -129,7 +129,7 @@ describe('hardware routes', () => {
     // Intel's compute driver is a system package: named, not linked.
     capabilities.gpu_suggestion = { name: 'Intel graphics', download: 'intel-driver' };
     expect(cpuHint(capabilities, 'linux')).toEqual({
-      text: "Runs on the CPU. Intel graphics can run models once Intel's compute driver, the intel-opencl-icd package, is installed.",
+      text: "Runs on the CPU. Intel graphics can run models once Intel's compute runtime is installed (intel-opencl-icd on Debian and Ubuntu, intel-compute-runtime on Fedora).",
       downloads: false,
     });
 

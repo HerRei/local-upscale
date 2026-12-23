@@ -454,8 +454,10 @@ def admit(
 
     kind = device.split(":", 1)[0]
     if kind not in SUPPORTED_DEVICES:
+        # A GPU-only size is refused on the CPU just below, so it is not pointed there.
+        where = "" if model.gpu_only else " or on the CPU"
         raise KandinskyRefused(
-            f"{shown_name(model)} runs on Apple, NVIDIA and AMD graphics or on the CPU. "
+            f"{shown_name(model)} runs on Apple, NVIDIA and AMD graphics{where}. "
             "Choose one of those devices, or another model."
         )
     if kind == "cpu" and model.gpu_only:

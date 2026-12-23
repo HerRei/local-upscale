@@ -851,7 +851,11 @@
               {$t('settings.general.integrations.label')}
             </span>
             <p class="setting-desc" id="settings-integrations-desc">
-              {$t('settings.general.integrations.desc')}
+              {$t(
+                portable
+                  ? 'settings.general.integrations.descPortable'
+                  : 'settings.general.integrations.desc',
+              )}
             </p>
           </div>
           <button

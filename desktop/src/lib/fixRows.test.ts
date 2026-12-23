@@ -873,6 +873,26 @@ describe('fixRows, low light', () => {
     });
   });
 
+  it('names free memory when the memory is installed but not free', () => {
+    const busy = (id: string, type: string, gib: number, freeGib: number): DeviceInfo => ({
+      ...unit(id, type, gib),
+      free_memory: freeGib * 1024 ** 3,
+    });
+    expect(lowLightFit(model, busy('mps', 'mps', 32, 3))).toBe('too_heavy');
+    expect(lowLightNeed(model, busy('mps', 'mps', 32, 3))).toEqual({
+      where: 'this Mac',
+      need: 'about 4.5 GB of free memory',
+    });
+    expect(lowLightNeed(model, busy('cuda:0', 'cuda', 12, 3))).toEqual({
+      where: 'this device',
+      need: 'about 5 GB of free graphics memory',
+    });
+    expect(lowLightNeed(model, busy('cpu', 'cpu', 16, 2))).toEqual({
+      where: 'this device',
+      need: 'about 4 GB of free memory',
+    });
+  });
+
   it('agrees with core/lowlight.py on thresholds, lighter analysis, blocked copy, and Fix row gating', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
@@ -931,7 +951,7 @@ describe('fixRows, low light', () => {
     expect(fixRowFits('jpeg', catalog, unit('cuda:0', 'cuda', 3))).toBe(true);
     expect(fixRowFits('noise', catalog, unit('cuda:0', 'cuda', 2))).toBe(true);
     expect(fixRowBlockedReason('jpeg', unit('cuda:0', 'cuda', 1))).toBe(
-      'Fix JPEG needs more GPU memory. Continue without Fix JPEG.',
+      'JPEG artifacts needs more GPU memory. Continue without JPEG artifacts.',
     );
   });
 });

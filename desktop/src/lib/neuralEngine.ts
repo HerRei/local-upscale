@@ -145,14 +145,17 @@ export function withListedDevice<T extends Pick<UiSettings, 'device_id' | 'autom
 }
 
 export function selectedHardware(
-  settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
+  settings: Pick<UiSettings, 'device_id' | 'neural_engine'> &
+    Partial<Pick<UiSettings, 'speed_mode'>>,
   capabilities: CapabilityInfo,
   model?: RouteModel,
 ): string {
   if (isNpu(capabilities, settings.device_id) && !npuRuns(capabilities, architectureOf(model)))
     return 'cpu';
+  // Finest keeps FP32 and never takes the Core ML route (core/speed_modes.py uses_neural_engine).
   return settings.device_id === 'mps' &&
     settings.neural_engine !== false &&
+    settings.speed_mode !== 'finest' &&
     neuralEngineAvailable(capabilities) &&
     neuralEngineRuns(model)
     ? NEURAL_ENGINE_ID
