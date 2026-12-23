@@ -7541,6 +7541,13 @@ select {
     grid-column: 1 / -1;
     border-top: 1px solid var(--hairline);
   }
+  /* 880 × 640 is the smallest window: the card spans the strip, and the nine entries fit. */
+  .library-downloads-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rail:not(.settings-rail) .rail-item {
+    min-height: 26px;
+  }
 }
 
 /* The FFmpeg notice: royalty-free codecs only; the user installs FFmpeg. */
