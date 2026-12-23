@@ -1220,6 +1220,17 @@ class _CoreMLImage(torch.nn.Module):
             if units and state["program"] is not None:
                 self._compile_aside(state["program"], shape, units)
 
+    def _export_copy(self) -> torch.nn.Module:
+        from .onnx_runtime import _RawImage
+
+        with _without_runtime_patches(self.source_descriptor.model):
+            raw = _RawImage(self.source_descriptor).eval()
+        if self.architecture == "PLKSR":
+            from .plksr_neural_engine import prepare_for_neural_engine
+
+            prepare_for_neural_engine(raw.model)
+        return raw
+
     def _compile_aside(self, program: _Program, shape: tuple[int, int], units) -> bool:
         """Convert the program on the background helper, then load it there once so the system
         compiles it for its first unit. False, starting nothing, when it is converted already,
@@ -1232,12 +1243,9 @@ class _CoreMLImage(torch.nn.Module):
         ):
             return False
         key = (self.identity, shape)
-        from .onnx_runtime import _RawImage
-
         # The copy is made on the caller's thread: the model must not change under a tile
         # while the helper traces.
-        with _without_runtime_patches(self.source_descriptor.model):
-            raw = _RawImage(self.source_descriptor).eval()
+        raw = self._export_copy()
         architecture, channels, all_units = self.architecture, self.input_channels, self.units
 
         def work() -> None:
@@ -1678,15 +1686,9 @@ class _CoreMLImage(torch.nn.Module):
 
     def _convert(self, state: dict, unit: str) -> None:
         program: _Program = state["program"]
-        from .onnx_runtime import _RawImage
 
         def convert() -> None:
-            with _without_runtime_patches(self.source_descriptor.model):
-                raw = _RawImage(self.source_descriptor).eval()
-            if self.architecture == "PLKSR":
-                from .plksr_neural_engine import prepare_for_neural_engine
-
-                prepare_for_neural_engine(raw.model)
+            raw = self._export_copy()
             program.ensure_compiled(raw, self.input_channels)
 
         def finished_late(kind: str, _value) -> None:

@@ -91,11 +91,44 @@ def test_conversion_traces_the_rewritten_network(monkeypatch):
     traced = {}
 
     class Program:
+        shape = (32, 32)
+
         def ensure_compiled(self, source, channels):
             traced["source"] = source
 
     image._bounded = lambda unit, work, on_late=None: work()
     image._convert({"program": Program()}, NEURAL_ENGINE)
+    source = traced["source"]
+    assert any(type(m).__name__ == "SplitLargeKernel" for m in source.modules())
+    # The live PyTorch fallback (the gate's reference) keeps the original 17x17 kernels.
+    assert all(type(m).__name__ != "SplitLargeKernel" for m in image.fallback.modules())
+    x = torch.rand(1, 3, 32, 32)
+    with torch.no_grad():
+        assert torch.allclose(source(x.clone()), network(x.clone()), atol=1e-5)
+
+
+def test_background_conversion_traces_the_rewritten_network(tmp_path, monkeypatch):
+    network = _network()
+    descriptor = spandrel.ModelLoader().load_from_state_dict(network.state_dict()).eval()
+    image = coreml_runtime._CoreMLImage(descriptor, (NEURAL_ENGINE,), "bg-convert-check")
+    traced = {}
+
+    class Program:
+        compiled = tmp_path / "model.mlmodelc"
+
+        def verdict(self, unit):
+            return None
+
+        def compile_in_child(self, source, channels):
+            traced["source"] = source
+
+        def clear_timeouts(self, units):
+            pass
+
+    monkeypatch.setattr(coreml_runtime, "busy_slot", lambda slot: False)
+    monkeypatch.setattr(coreml_runtime, "_load_compiled", lambda path, unit: object())
+    monkeypatch.setattr(coreml_runtime, "start_in_background", lambda slot, work: (work(), True)[1])
+    assert image._compile_aside(Program(), (32, 32), [NEURAL_ENGINE])
     source = traced["source"]
     assert any(type(m).__name__ == "SplitLargeKernel" for m in source.modules())
     # The live PyTorch fallback (the gate's reference) keeps the original 17x17 kernels.
