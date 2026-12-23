@@ -435,6 +435,10 @@ pub struct JobRecord {
     /// "path_not_allowed" or "cannot_run" (`commands::queued_refusal_code`); None otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    /// Whether the job ran a part of a video (a section preview), read from the recorded
+    /// request, so a failed or stopped preview that left no clip is still told apart.
+    #[serde(default)]
+    pub section: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

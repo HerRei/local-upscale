@@ -1250,6 +1250,9 @@ impl Database {
                     request["data"]["output_scale"].as_u64() == Some(1)
                         && crate::catalog::photo_bundle_scales(&model_id).is_some()
                 });
+            let section = request
+                .as_ref()
+                .is_some_and(crate::results::is_section_request);
             let status: String = row.get(4)?;
             let planned_output_path = matches!(
                 status.as_str(),
@@ -1301,6 +1304,7 @@ impl Database {
                     model_name: None,
                     enhance,
                     error_code,
+                    section,
                 },
             ))
         })?;

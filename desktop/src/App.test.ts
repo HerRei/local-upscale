@@ -26186,6 +26186,31 @@ describe('Status line and row state after stops and damaged batches', () => {
     );
   });
 
+  it('a failed section preview the window never saw leaves the video row unmarked (B19, host flag)', async () => {
+    const state = readySnapshot([video('clip', true)]);
+    state.settings.task = 'video';
+    const base = {
+      media_id: 'clip',
+      media_name: 'clip.mp4',
+      media_kind: 'video' as const,
+      progress: 0,
+      output_path: '',
+      created_at: 20,
+    };
+    state.jobs = [
+      { ...base, id: 'job-section', status: 'failed', error: 'Preview failed.', section: true },
+      { ...base, id: 'job-whole', status: 'failed', error: 'Export failed.', created_at: 10 },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+    await waitFor(() => expect(document.querySelector('.media-row')).not.toBeNull());
+    // The whole-video failure shows; the section preview, flagged by the host, does not.
+    const failed = document.querySelectorAll('.media-row .queue-state.failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0].getAttribute('title')).toBe('Export failed.');
+  });
+
   it('refuses WebP above 16383 px at native 4× scale per scope and counts failures when a batch finishes with a failed item', async () => {
     const small = { ...image('small', true), width: 1000, height: 1000 };
     const big = { ...image('big', false), width: 6000, height: 4000 };

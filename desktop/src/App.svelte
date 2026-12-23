@@ -4466,6 +4466,8 @@
   }
   $: sectionJobIds = (() => {
     const ids = new Set<string>(seenSectionJobIds);
+    // The host marks every job that ran a part of a video, also one that left no clip.
+    for (const job of snapshot.jobs) if (job.section) ids.add(job.id);
     for (const list of Object.values(sectionClips)) {
       for (const row of list) ids.add(row.job_id);
     }
