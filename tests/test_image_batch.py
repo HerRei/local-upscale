@@ -303,14 +303,16 @@ def test_save_memory_counts_the_copies_pillow_holds():
 
 
 def test_the_default_memory_budget_is_a_quarter_of_the_memory(monkeypatch):
+    import psutil
+
     memory = SimpleNamespace(total=16 * 2**30)
-    monkeypatch.setattr(image_batch.psutil, "virtual_memory", lambda: memory)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: memory)
     assert image_batch.default_memory_budget() == 4 * 2**30
 
     def unavailable():
         raise OSError("no memory information")
 
-    monkeypatch.setattr(image_batch.psutil, "virtual_memory", unavailable)
+    monkeypatch.setattr(psutil, "virtual_memory", unavailable)
     assert image_batch.default_memory_budget() == 2 * 2**30
 
 
