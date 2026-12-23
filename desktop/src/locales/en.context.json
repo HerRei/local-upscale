@@ -2888,7 +2888,7 @@
   "queue.row.interruptedClosed": "Tooltip explaining an interrupted job when the desktop host stopped before finishing.",
   "queue.row.moreWaiting": "Folded summary line on an Inputs row when a file has more than four waiting jobs; {{count}} is the remaining job count.",
   "queue.row.moveAria": "Accessible label for the drag grip handle on a waiting Inputs row; {{name}} is the file name.",
-  "queue.row.notInQueue": "Subtle status line on idle Inputs rows while other files in the list are running in a queue.",
+  "queue.row.notInQueue": "Subtle status line on idle Inputs rows while other files in the list are running in a queue. It only says the row is not part of the current run, not that anything is wrong; the Add buttons put it in.",
   "queue.row.outOfMemory": "Status badge on an Inputs row whose latest job stopped because the engine ran out of memory (the system ended it). The tooltip gives the advice.",
   "queue.row.progressAria": "Accessible label for the bottom progress bar on a running Inputs row; {{name}} is the file name.",
   "queue.row.removeAria": "Accessible label for the × button removing a media item from the Inputs list; {{name}} is the file name.",

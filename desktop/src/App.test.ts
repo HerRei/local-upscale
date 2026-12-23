@@ -28508,7 +28508,7 @@ describe('W-23 queue add while running', () => {
     expect(api.startJobs).not.toHaveBeenCalled();
 
     const rows = document.querySelectorAll<HTMLElement>('.media-row');
-    expect(rows[2]?.querySelector('.queue-state')?.textContent).toBe('Not in the queue');
+    expect(rows[2]?.querySelector('.queue-state')?.textContent).toBe('Not in this run');
 
     const addBtn = screen.getByRole('button', { name: 'Add 1 to queue' }) as HTMLButtonElement;
     expect(addBtn.disabled).toBe(false);

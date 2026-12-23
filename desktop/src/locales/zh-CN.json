@@ -2816,7 +2816,7 @@
   "queue.row.interruptedClosed": "LocalSR 在此任务完成前关闭。",
   "queue.row.moreWaiting": "另有 {{count}} 个任务等待中",
   "queue.row.moveAria": "移动 {{name}}",
-  "queue.row.notInQueue": "未在队列中",
+  "queue.row.notInQueue": "不在本次运行中",
   "queue.row.outOfMemory": "内存不足",
   "queue.row.progressAria": "{{name}} 的进度",
   "queue.row.removeAria": "移除 {{name}}",

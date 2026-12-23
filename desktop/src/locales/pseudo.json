@@ -2888,7 +2888,7 @@
   "queue.row.interruptedClosed": "[ĹöçåĺŠŔ çĺöšëð ƀëƒöŕë ţĥïš ĵöƀ ƒïñïšĥëð. ~åëïöü~åëïöü~]",
   "queue.row.moreWaiting": "[åñð {{count}} ɱöŕë ŵåïţïñĝ ~åëïö]",
   "queue.row.moveAria": "[Ɱöṽë {{name}} ~]",
-  "queue.row.notInQueue": "[Ñöţ ïñ ţĥë ɋüëüë ~åëïö]",
+  "queue.row.notInQueue": "[Ñöţ ïñ ţĥïš ŕüñ ~åëï]",
   "queue.row.outOfMemory": "[Öüţ öƒ ɱëɱöŕÿ ~åëï]",
   "queue.row.progressAria": "[Þŕöĝŕëšš öƒ {{name}} ~åë]",
   "queue.row.removeAria": "[Ŕëɱöṽë {{name}} ~]",
