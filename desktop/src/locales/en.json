@@ -3452,6 +3452,7 @@
   "statusBar.useAsInputTitle": "Add this result to Inputs so it can be processed again",
   "stopPrompt.dontAskAgain": "Don't ask again",
   "stopPrompt.keepFinishedPart": "Keep finished part",
+  "stopPrompt.keepsRunning": "LocalSR keeps working while you choose, so Keep finished part keeps what is done by then.",
   "stopPrompt.photoMainModelDone": "The main model is done. If you keep it, the photo is saved without the steps still to run.",
   "stopPrompt.photoPartFinished": "Part of the photo is finished. If you keep it, the photo is saved at full size with the rest left as in the original.",
   "stopPrompt.photoTilesFinished_one": "{{tiles}} is finished. If you keep it, the photo is saved at full size with the rest left as in the original.",

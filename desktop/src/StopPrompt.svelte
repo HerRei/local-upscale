@@ -17,6 +17,7 @@
 <Dialog dialogClass="stop-modal" titleId="stop-modal-title" {onClose}>
   <h2 id="stop-modal-title">{$t('stopPrompt.title', { name: stopPrompt.fileName })}</h2>
   <p class="modal-message">{stopPromptBody}</p>
+  <p class="modal-message">{$t('stopPrompt.keepsRunning')}</p>
   <label class="stop-dont-ask">
     <input type="checkbox" bind:checked={stopDontAskAgain} />
     <span>{$t('stopPrompt.dontAskAgain')}</span>

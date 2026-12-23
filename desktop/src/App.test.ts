@@ -14019,6 +14019,19 @@ describe('Stopping a running photo', () => {
     expect(api.setPreference).not.toHaveBeenCalled();
   });
 
+  it('keeps the count in the stop question live and says the job runs on meanwhile (R1-07, R2-07)', async () => {
+    const user = await mountWith(runningPhotoSnapshot());
+    await reportTiles(12, 40);
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Stop photo.png?' });
+    expect(dialog.textContent).toContain('12 of 40 tiles are finished.');
+    expect(dialog.textContent).toContain(
+      'LocalSR keeps working while you choose, so Keep finished part keeps what is done by then.',
+    );
+    await reportTiles(15, 40);
+    await waitFor(() => expect(dialog.textContent).toContain('15 of 40 tiles are finished.'));
+  });
+
   it.each(['job_completed', 'job_failed', 'job_cancelled'])(
     'closes the stop question and explains why when %s arrives before the answer',
     async (type) => {

@@ -3452,6 +3452,7 @@
   "statusBar.useAsInputTitle": "Dieses Ergebnis zu „Eingaben“ hinzufügen, um es erneut zu verarbeiten",
   "stopPrompt.dontAskAgain": "Nicht erneut fragen",
   "stopPrompt.keepFinishedPart": "Fertigen Teil behalten",
+  "stopPrompt.keepsRunning": "LocalSR arbeitet weiter, während du wählst. „Fertigen Teil behalten“ behält, was bis dahin fertig ist.",
   "stopPrompt.photoMainModelDone": "Das Hauptmodell ist fertig. Beim Behalten wird das Foto ohne die noch ausstehenden Schritte gespeichert.",
   "stopPrompt.photoPartFinished": "Ein Teil des Fotos ist fertig. Beim Behalten wird das Foto in voller Größe gespeichert; der Rest bleibt wie im Original.",
   "stopPrompt.photoTilesFinished_one": "{{tiles}} ist fertig. Beim Behalten wird das Foto in voller Größe gespeichert; der Rest bleibt wie im Original.",

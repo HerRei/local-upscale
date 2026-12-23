@@ -3363,6 +3363,7 @@
   "statusBar.useAsInputTitle": "将此结果添加到“输入”以便再次处理",
   "stopPrompt.dontAskAgain": "不再询问",
   "stopPrompt.keepFinishedPart": "保留已完成部分",
+  "stopPrompt.keepsRunning": "在你选择期间 LocalSR 会继续处理，因此“保留已完成部分”会保留到那时为止完成的内容。",
   "stopPrompt.photoMainModelDone": "主模型已运行完成。如果保留，将直接保存照片，不再执行其余步骤。",
   "stopPrompt.photoPartFinished": "照片已处理完成一部分。如果保留，将按完整尺寸保存，其余部分保持原图内容。",
   "stopPrompt.photoTilesFinished_other": "已完成 {{tiles}}。如果保留，将按完整尺寸保存照片，其余部分保持原图内容。",

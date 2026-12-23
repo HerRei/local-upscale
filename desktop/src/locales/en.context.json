@@ -3452,6 +3452,7 @@
   "statusBar.useAsInputTitle": "Tooltip on the Use as input menu item.",
   "stopPrompt.dontAskAgain": "Checkbox in the stop-job prompt to remember the chosen discard/keep action.",
   "stopPrompt.keepFinishedPart": "Primary button in the stop-job prompt that saves finished tiles or frames.",
+  "stopPrompt.keepsRunning": "Second line of the stop question (Discard / Keep finished part) while a job runs: the job does not pause while the question is open, so the finished count grows and Keep keeps what is done when the button is clicked. 'Keep finished part' is the button stopPrompt.keepFinishedPart; use its translation.",
   "stopPrompt.photoMainModelDone": "Body text in the stop-job prompt when stopping a photo after its main model has already completed.",
   "stopPrompt.photoPartFinished": "Body text in the stop-job prompt when stopping a photo whose exact finished tile count is unknown.",
   "stopPrompt.photoTilesFinished_one": "Body text in the stop-job prompt when 1 tile of a photo is finished; {{tiles}} is a formatted tile count (e.g. 1 of 4 tiles or 1 tile).",
