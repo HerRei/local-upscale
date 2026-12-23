@@ -3993,6 +3993,7 @@
   "viewer.patch.useB": "[Üšë Ɓ ~]",
   "viewer.patch.useBDisabledTitle": "[Åṽåïĺåƀĺë ŵĥëñ ƀöţĥ šïðëš šĥöŵ ţĥëïŕ ĺåšţ šţëþ. ~åëïöü~åëïöü~åë]",
   "viewer.patch.useBTitle": "[Üšëš {{name}} ƒöŕ ţĥë ĵöƀ ~åëïö]",
+  "viewer.patch.videoPlaybackFailed": "[Þĺåÿƀåçķ ƒåïĺëð, åñð å šëçţïöñ þŕëṽïëŵ ñëëðš ţĥë ṽïðëö ţö þĺåÿ. Üšë Ţŕÿ åĝåïñ ïñ ţĥë ṽïëŵëŕ. ~åëïöü~åëïöü~åëïöü~åëïöü~åëïöü~]",
   "viewer.patch.videoPlaybackLoads": "[Åṽåïĺåƀĺë öñçë ṽïðëö þĺåÿƀåçķ ĺöåðš. ~åëïöü~åëïöü]",
   "viewer.patch.working": "[Ŵöŕķïñĝ… ~å]",
   "viewer.previewOfAlt": "[Þŕëṽïëŵ öƒ {{name}} ~åë]",

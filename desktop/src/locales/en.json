@@ -3993,6 +3993,7 @@
   "viewer.patch.useB": "Use B",
   "viewer.patch.useBDisabledTitle": "Available when both sides show their last step.",
   "viewer.patch.useBTitle": "Uses {{name}} for the job",
+  "viewer.patch.videoPlaybackFailed": "Playback failed, and a section preview needs the video to play. Use Try again in the viewer.",
   "viewer.patch.videoPlaybackLoads": "Available once video playback loads.",
   "viewer.patch.working": "Working…",
   "viewer.previewOfAlt": "Preview of {{name}}",

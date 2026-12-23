@@ -8528,6 +8528,7 @@
   let previewMenuBtn: HTMLButtonElement | undefined;
   let previewVideoReady = false;
   let previewVideoWaiting = false;
+  let previewVideoFailed = false;
   $: previewMediaReason = previewMediaReasonFor(selectedMedia, preparingNote);
   $: squareOffered = isSquareOffered({
     task: settings.task,
@@ -8574,6 +8575,7 @@
     sectionSequence,
     previewVideoWaiting,
     previewVideoReady,
+    previewVideoFailed,
     hasNothingToRun,
   });
   $: footPreviewDisabled = isFootPreviewDisabled({
@@ -12118,6 +12120,7 @@
           {patchJobBusy}
           bind:videoPlayerReady={previewVideoReady}
           bind:videoWaiting={previewVideoWaiting}
+          bind:videoFailed={previewVideoFailed}
           patch={patchAnswerA}
           patchB={(!patchOwnerId || patchOn) && patchCompare ? patchAnswerB : null}
           {patchPending}

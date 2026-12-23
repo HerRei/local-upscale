@@ -3993,6 +3993,7 @@
   "viewer.patch.useB": "Action button label in the preview square pill to adopt model B for the job.",
   "viewer.patch.useBDisabledTitle": "Tooltip for the disabled Use B button while either side is still rendering.",
   "viewer.patch.useBTitle": "Tooltip for the enabled Use B button; {{name}} is model B display name.",
+  "viewer.patch.videoPlaybackFailed": "Tooltip of the disabled Preview (section) button when the viewer could not play the video; 'Try again' is the button on the viewer's error bar.",
   "viewer.patch.videoPlaybackLoads": "Disabled tooltip for Preview section before the video player finishes loading.",
   "viewer.patch.working": "Fallback progress headline in the preview square long-run pill when percentage is not yet determinate.",
   "viewer.previewOfAlt": "Image alt text for the source media preview; {{name}} is the file name.",

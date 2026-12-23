@@ -3899,6 +3899,7 @@
   "viewer.patch.useB": "采用 B",
   "viewer.patch.useBDisabledTitle": "两侧均显示最后一步后可用。",
   "viewer.patch.useBTitle": "为任务使用 {{name}}",
+  "viewer.patch.videoPlaybackFailed": "视频播放失败，而片段预览需要视频能够播放。请在查看器中点按“重试”。",
   "viewer.patch.videoPlaybackLoads": "视频播放器加载完成后可用。",
   "viewer.patch.working": "正在处理…",
   "viewer.previewOfAlt": "{{name}} 的预览",

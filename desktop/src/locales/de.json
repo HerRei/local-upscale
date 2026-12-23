@@ -3993,6 +3993,7 @@
   "viewer.patch.useB": "B übernehmen",
   "viewer.patch.useBDisabledTitle": "Verfügbar, sobald beide Seiten ihren letzten Schritt zeigen.",
   "viewer.patch.useBTitle": "Verwendet {{name}} für den Auftrag",
+  "viewer.patch.videoPlaybackFailed": "Die Wiedergabe ist fehlgeschlagen, und eine Ausschnitt-Vorschau braucht das laufende Video. Nutze „Erneut versuchen“ in der Ansicht.",
   "viewer.patch.videoPlaybackLoads": "Verfügbar, sobald die Videowiedergabe geladen ist.",
   "viewer.patch.working": "Arbeitet …",
   "viewer.previewOfAlt": "Vorschau von {{name}}",
