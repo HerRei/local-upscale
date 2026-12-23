@@ -660,7 +660,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="span_photo_x4",
-        role="Everyday photos, also without a GPU",
+        role="Older model for everyday photos",
         stage="upscale",
         name="SPAN 4x NomosUni — Quick",
         filename="4xNomosUni_span_multijpg.pth",
@@ -1147,7 +1147,7 @@ MODEL_CATALOG = (
         description=(
             "Brightens photos taken in too little light, for the Low light fix. It looks at a "
             "reduced copy of the whole photo and carries brightness and colour back to full "
-            "size. Needs 6 GB of graphics memory on CUDA or ROCm (lighter analysis under "
+            "size. Needs 6 GB of GPU memory on CUDA or ROCm (lighter analysis under "
             "8 GB); on a Mac, 16 GB of memory or more."
         ),
         size_bytes=7_920_332,
@@ -2050,7 +2050,8 @@ KVSR_MIN_ROCM_VRAM_GB = 16
 KVSR_DESCRIPTION = (
     "Experimental two-step diffusion video upscaling by Kandinsky Lab. Supports 2× and 2.25× "
     "on Apple Metal, NVIDIA CUDA and AMD ROCm, with native 4× on CUDA and ROCm. "
-    "Other sizes use a final resize. SDR output only."
+    "Other sizes use a final resize. Needs a Mac with 16 GB of memory, an NVIDIA card with "
+    "8 GB or an AMD card with 16 GB. SDR output only."
 )
 
 # Immutable revision-pinned URLs: ruchangyao/FlashVSR_plus at commit
@@ -3038,7 +3039,8 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         description=(
             "Generative upscaling that keeps faces and text closer to the original than the "
             "other generative models. It can soften smooth skies and invent lettering on maps "
-            "and dense diagrams. It keeps sensor noise."
+            "and dense diagrams. It keeps sensor noise. It needs a Mac with 16 GB of memory or "
+            "a graphics card with 4 GB; small cards also need 8 GB of free RAM."
         ),
         summary="Generative upscaling for photos",
         family="vosr_2",
@@ -3097,8 +3099,9 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         description=(
             "Restores damaged photos in one diffusion step: scratches, fading, blur and noise "
             "of old prints and scans, at the same size or enlarged 2× or 4×. In our blind "
-            "comparison on 40 damaged scans, SeedVR2-3B was preferred over LocalSR Photo M 33 "
-            "times. "
+            "comparison on 40 damaged scans, the full-precision SeedVR2-3B was preferred over "
+            "LocalSR Photo M 33 times; the Q4 version used here was not part of that "
+            "comparison. "
             "It draws fine detail of its own, so faces and small lettering can change. It "
             "runs the SeedVR2-3B Q4 video model on the photo and uses the same download, so "
             "with SeedVR2-3B Q4 installed there is nothing more to download; removing one "

@@ -191,4 +191,41 @@ describe('the best-model sentence', () => {
       'Photo M: the best model at Best that runs well here.',
     );
   });
+
+  it('translates the content word in every explanation sentence (V7)', () => {
+    // A translator that renders the content words in "German" and leaves the rest as keys.
+    const words: Record<string, string> = {
+      'recipes.media.photo': 'Foto',
+      'modelLibrary.group.illustration': 'Illustration',
+    };
+    const de: Translator = (key, params) =>
+      words[key] ?? `${key}${params ? JSON.stringify(params) : ''}`;
+    const rows = explainPlan(
+      plan([
+        {
+          element: 'content',
+          action: 'keep',
+          chosen: 'illustration',
+          because: [{ code: 'kept_setting', args: {} }],
+          rejected: [],
+        },
+        {
+          element: 'upscaler',
+          action: 'set',
+          chosen: 'a',
+          because: [{ code: 'content_fit', args: { content: 'illustration' } }],
+          rejected: [
+            { id: 'b', reason: { code: 'not_for_content', args: { content: ['illustration', 'photo'] } } },
+            { id: 'c', reason: { code: 'lower_quality', args: {} } },
+          ],
+        },
+      ]),
+      modelName,
+      de,
+    );
+    expect(rows[0].text).toContain('"content":"Illustration"');
+    expect(rows[1].text).toContain('"content":"Illustration"');
+    expect(rows[1].rejected.join(' ')).toContain('"content":"Illustration, Foto"');
+    expect(rows[1].rejected.join(' ')).not.toContain('illustration');
+  });
 });
