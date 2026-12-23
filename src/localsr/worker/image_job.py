@@ -637,6 +637,7 @@ def save_output(
     if preview is not None:
         preview.keep()
     notes = list(manager.notes)
+    notes.extend(tag_saved_output(manager, data))
     if data.get("target_pixels"):
         width, height = data["target_pixels"]
         size = f"{width} \N{MULTIPLICATION SIGN} {height} px"
@@ -648,6 +649,26 @@ def save_output(
                 f"{width} \N{MULTIPLICATION SIGN} {height}."
             )
     return notes
+
+
+def tag_saved_output(manager, data: Mapping[str, Any]) -> list[str]:
+    """Mark the published file as an AI composite when the job asks for it (``composite_tag``).
+
+    The photo of an Expand edit carries the IPTC DigitalSourceType; After: Upscale and every
+    other export writes a new file, so the marker is written again here. A format that cannot
+    hold it says so in the job's notes. Without the flag nothing is touched."""
+    if not data.get("composite_tag"):
+        return []
+    import hashlib
+
+    from localsr.core.image_expand import embed_composite_tag
+
+    path = Path(str(data["output_path"]))
+    note = embed_composite_tag(path, str(data["output_format"]))
+    if note is None:
+        manager.last_published_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        return []
+    return [note]
 
 
 def _save_picture(manager, writer, image, info, data, cancel_event, bit_depth, preview):

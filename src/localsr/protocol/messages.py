@@ -108,9 +108,13 @@ class JobRequest:
     # C5/C6 optional photo settings: left out of the wire message when None.
     fits_stretch: str = "auto"
     photo_bit_depth: str | None = None
+    # Mark the finished file as an AI composite (the picture of an Expand edit); left out when off.
+    composite_tag: bool = False
 
     def to_json(self) -> str:
         data = asdict(self)
+        if not data["composite_tag"]:
+            del data["composite_tag"]
         if data["photo_bit_depth"] is None:
             del data["photo_bit_depth"]
         if not data["automatic_device"]:
@@ -163,6 +167,11 @@ class EditJobRequest:
     mask_path: str | None = None
     # Reference images, in order: each one is passed as a further -r after the photo.
     reference_paths: list[str] | None = None
+    # Generative Expand (Labs): pixels added on each side, and the installed add-on file.
+    expand: dict[str, int] | None = None
+    expand_lora_path: str | None = None
+    # The app's photo model for the new area (optional; bicubic without it).
+    expand_upscale_model_path: str | None = None
 
     def to_json(self) -> str:
         # An optional field left at None is left out: the schema takes its absence, and

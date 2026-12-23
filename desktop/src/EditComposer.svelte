@@ -1,7 +1,15 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { referenceNote, referenceToolTip } from './lib/editReferences';
-  import { t } from './lib/i18n';
+  import { formatNumber, t } from './lib/i18n';
+  import { newSize } from './lib/expand';
+  import {
+    clearExpand,
+    expandAvailable,
+    expandOpenFor,
+    expandSides,
+    openExpand,
+  } from './lib/expandStore';
   import type { EditModel, EditReference, MediaItem } from './lib/types';
 
   export let value: string;
@@ -17,6 +25,8 @@
   export let masked = false;
   export let painting = false;
   export let locked = false;
+  /** Settings › Labs › Expand is on. */
+  export let labsExpand = false;
   /** The photo is the one a running job works on: painting waits until that job is done. */
   export let paintClosed = false;
   export let dropCount = 0;
@@ -32,12 +42,40 @@
 
   $: hasMask = features.includes('edit_mask');
   $: hasReferences = features.includes('edit_references');
-  $: hasFoot = hasMask || hasReferences;
+  $: hasExpand = expandAvailable(features, labsExpand);
+  $: expandSet = photo ? $expandSides[photo.id] : undefined;
+  $: expandBarOpen = Boolean(photo && $expandOpenFor === photo.id);
+  $: expandSize = photo && expandSet ? newSize(photo, expandSet) : null;
+  $: expandTitle = expandBarOpen
+    ? $t('edit.composer.expand.finishTitle')
+    : !photo
+      ? $t('modelLibrary.tryOn.openPhotoFirst')
+      : several
+        ? $t('edit.composer.expand.onePhotoTitle')
+        : paintClosed
+          ? $t('edit.composer.expand.closedTitle')
+          : expandSet
+            ? $t('edit.composer.expand.changeTitle')
+            : $t('edit.composer.expand.title');
+  $: hasFoot = hasMask || hasReferences || hasExpand;
   $: hasRoom = limit > 0 && references.length < limit;
   $: shelfOpen = hasReferences && (references.length > 0 || (dropCount > 0 && hasRoom));
-  $: note = hasReferences ? referenceNote(references, limit, $t) : null;
-  $: refDisabled = locked || limit <= 0 || references.length >= limit;
-  $: refTitle = referenceToolTip(model, references, limit, $t);
+  // Expand uses the photo only: attached references are named, with one way to drop them.
+  $: expanding = hasExpand && (Boolean(expandSet) || expandBarOpen);
+  $: note =
+    hasReferences && expanding && references.length > 0
+      ? {
+          text: $t('edit.composer.expand.noReferences'),
+          action: $t('edit.references.actionRemoveThem'),
+          ids: references.map((ref) => ref.id),
+        }
+      : hasReferences
+        ? referenceNote(references, limit, $t)
+        : null;
+  $: refDisabled = locked || limit <= 0 || references.length >= limit || expanding;
+  $: refTitle = expanding
+    ? $t('edit.composer.expand.referenceOffTitle')
+    : referenceToolTip(model, references, limit, $t);
   $: maskTitle = painting
     ? $t('edit.composer.mask.finishTitle')
     : !photo
@@ -99,7 +137,9 @@
     aria-label={$t('enhance.panel.edit.whatToChange')}
     rows="4"
     maxlength="4000"
-    placeholder={$t('edit.composer.placeholder')}
+    placeholder={hasExpand && expandSet
+      ? $t('edit.composer.expand.placeholder')
+      : $t('edit.composer.placeholder')}
     bind:value
     on:input={syncPromptHeight}></textarea>
   {#if shelfOpen}
@@ -237,7 +277,7 @@
   {/if}
   {#if hasFoot}
     <div class="composer-foot">
-      {#if hasMask}
+      {#if hasMask && !expandSet}
         {#if masked}
           <button
             type="button"
@@ -288,8 +328,12 @@
             class="composer-tool"
             data-paints="edit"
             aria-pressed={painting}
-            disabled={locked || paintClosed || !photo}
-            title={paintClosed ? $t('paint.closed') : maskTitle}
+            disabled={locked || paintClosed || !photo || expandBarOpen}
+            title={expandBarOpen
+              ? $t('edit.composer.expand.maskOffTitle')
+              : paintClosed
+                ? $t('paint.closed')
+                : maskTitle}
             on:click={paintMask}
           >
             <svg
@@ -307,6 +351,63 @@
                 d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"
               />
             </svg><span>{$t('edit.composer.mask.paintLabel')}</span>
+          </button>
+        {/if}
+      {/if}
+      {#if hasExpand && !masked && photo}
+        {#if expandSet && expandSize}
+          <button
+            type="button"
+            class="composer-tool painted"
+            aria-pressed={expandBarOpen}
+            disabled={paintClosed || several}
+            title={expandTitle}
+            aria-label={$t('edit.composer.expand.setAria', {
+              width: formatNumber(expandSize.width, { useGrouping: false }),
+              height: formatNumber(expandSize.height, { useGrouping: false }),
+            })}
+            on:click={() => openExpand(photo.id)}
+          >
+            <span aria-hidden="true">⤢</span><span class="expand-chip-size">
+              {$t('edit.composer.expand.setLabel', {
+                width: formatNumber(expandSize.width, { useGrouping: false }),
+                height: formatNumber(expandSize.height, { useGrouping: false }),
+              })}
+            </span>
+          </button>
+          {#if !locked}
+            <button
+              type="button"
+              class="composer-tool icon"
+              aria-label={$t('edit.composer.expand.clearAria')}
+              title={$t('edit.composer.expand.clearTitle')}
+              on:click={() => clearExpand(photo.id)}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          {/if}
+        {:else}
+          <button
+            type="button"
+            class="composer-tool"
+            aria-pressed={expandBarOpen}
+            disabled={locked || paintClosed || several}
+            title={expandTitle}
+            on:click={() => openExpand(photo.id)}
+          >
+            <span aria-hidden="true">⤢</span><span>{$t('edit.composer.expand.label')}</span>
           </button>
         {/if}
       {/if}

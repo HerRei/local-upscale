@@ -4459,6 +4459,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     edit_allow_over_minimum: None,
                     speed: "full".into(),
                     reference_ids: Vec::new(),
+                    expand: None,
                 },
             ),
         ),
@@ -4489,6 +4490,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     edit_allow_over_minimum: None,
                     speed: "full".into(),
                     reference_ids: Vec::new(),
+                    expand: None,
                 },
             ),
         ),
@@ -5404,6 +5406,7 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
             edit_allow_over_minimum: None,
             speed: "full".into(),
             reference_ids: Vec::new(),
+            expand: None,
         },
     )
     .unwrap();
@@ -5496,6 +5499,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
         edit_allow_over_minimum: None,
         speed: "full".into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
 
     // Old engine without edit_placement: auto succeeds and omits placement fields from the wire.
@@ -5654,6 +5658,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
         edit_allow_over_minimum: None,
         speed: speed.into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
 
@@ -5805,6 +5810,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
         edit_allow_over_minimum: None,
         speed: speed.into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
 
@@ -5839,7 +5845,13 @@ fn a_queued_quick_edit_of_your_own_model_is_sent_as_best() {
     };
     // A queue row that asks for Quick with your own files runs them in Best.
     let mut own = queued(crate::editing::CUSTOM_EDIT_MODEL_ID);
+    // An ordinary edit never carries Expand's photo model, whatever the row holds.
+    own["data"]["expand_upscale_model_path"] = json!("/elsewhere/photo.safetensors");
     use_current_programs(&state, &mut own).unwrap();
+    assert!(
+        own["data"].get("expand_upscale_model_path").is_none(),
+        "{own}"
+    );
     assert!(own["data"].get("speed").is_none(), "{own}");
     assert!(own["data"].get("lightning_lora_path").is_none(), "{own}");
     // A Qwen bundle of the catalog keeps Quick, with the file installed now.
@@ -6056,6 +6068,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         edit_allow_over_minimum: None,
         speed: "full".into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
 
     // Old engine without edit_expert refuses non-default settings overrides.
@@ -8069,6 +8082,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         edit_allow_over_minimum: None,
         speed: "full".into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
     let custom_edit_model = crate::editing::EditModel {
         model_id: "__custom__".into(),
@@ -8098,6 +8112,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         edit_allow_over_minimum: None,
         speed: "full".into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
     let custom_files = std::collections::BTreeMap::from([
         ("diffusion".into(), "/custom/flux.gguf".into()),
@@ -8220,6 +8235,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 None,
                 Vec::new(),
+                None,
             ))
             .unwrap(),
         ),
@@ -8245,6 +8261,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 )),
                 None,
                 Vec::new(),
+                None,
             ))
             .unwrap(),
         ),
@@ -8265,6 +8282,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 None,
                 Vec::new(),
+                None,
             ))
             .unwrap(),
         ),
@@ -9068,6 +9086,7 @@ fn estimate_edit_needs_two_runs() {
         edit_allow_over_minimum: None,
         speed: speed.into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
     let ask =
         |speed: &str, steps: u32| estimate_edit_checked(&state, &input(speed, steps)).unwrap();
@@ -10253,6 +10272,140 @@ mod lowlight {
         (directory, state, path)
     }
 
+    #[test]
+    fn expand_is_refused_until_labs_has_it_on_the_engine_lists_it_and_the_add_on_is_there() {
+        let (_directory, state) = estimate_state();
+        let family = "flux2-klein-4b";
+        // 1. Settings > Labs > Expand is off by default: nothing resolves, whatever else is true.
+        assert!(!lock(&state.settings).unwrap().expand);
+        let error = expand_lora_path(&state, family).unwrap_err().to_string();
+        assert!(error.contains("Expand is off"), "{error}");
+        // 2. On, but an engine without the feature.
+        lock(&state.settings).unwrap().expand = true;
+        let error = expand_lora_path(&state, family).unwrap_err().to_string();
+        assert!(error.contains("cannot expand"), "{error}");
+        // 3. Engine lists it, add-on not downloaded.
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push(EDIT_EXPAND_FEATURE.into());
+        let error = expand_lora_path(&state, family).unwrap_err().to_string();
+        assert!(error.contains("not downloaded"), "{error}");
+        // 4. Downloaded: the file where the downloader puts it.
+        let addon = crate::editing::task_addons_in(&state.model_root())
+            .unwrap()
+            .into_iter()
+            .find(|addon| addon.task.as_deref() == Some("expand"))
+            .unwrap();
+        let file = &addon.files[0];
+        let folder = state.model_root().join(family);
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(&file.filename);
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(file.size_bytes)
+            .unwrap();
+        assert_eq!(expand_lora_path(&state, family).unwrap(), path);
+        // 5. Switched off again: refused again, the file does not matter.
+        lock(&state.settings).unwrap().expand = false;
+        assert!(expand_lora_path(&state, family).is_err());
+    }
+
+    #[test]
+    fn expand_enlarges_its_new_area_with_localsr_photo_s_when_it_is_installed() {
+        let (directory, state) = estimate_state();
+        let set = |installed: bool, path: Option<String>| {
+            for model in &mut lock(&state.catalog).unwrap().models {
+                if model.model_id == EXPAND_PHOTO_MODEL_ID {
+                    model.installed = installed;
+                    model.installed_path = path.clone();
+                }
+            }
+        };
+        assert!(lock(&state.catalog)
+            .unwrap()
+            .models
+            .iter()
+            .any(|model| model.model_id == EXPAND_PHOTO_MODEL_ID));
+        set(false, None);
+        assert_eq!(expand_upscale_model_path(&state).unwrap(), None);
+        let path = directory
+            .path()
+            .join("4xLocalSRPhoto_PULSE-64x8.safetensors");
+        fs::write(&path, "weights").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        set(true, Some(path.clone()));
+        assert_eq!(expand_upscale_model_path(&state).unwrap(), Some(path));
+        set(true, Some(String::new()));
+        assert_eq!(expand_upscale_model_path(&state).unwrap(), None);
+    }
+
+    #[test]
+    fn the_memory_check_of_an_expand_counts_localsr_photo_s_when_it_is_installed() {
+        let (directory, state) = estimate_state();
+        let set = |installed: bool, path: Option<String>| {
+            for model in &mut lock(&state.catalog).unwrap().models {
+                if model.model_id == EXPAND_PHOTO_MODEL_ID {
+                    model.installed = installed;
+                    model.installed_path = path.clone();
+                }
+            }
+        };
+        let path = directory
+            .path()
+            .join("4xLocalSRPhoto_PULSE-64x8.safetensors");
+        fs::write(&path, "weights").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        set(true, Some(path.clone()));
+        // The window says only that the candidate expands; the host adds the installed path.
+        let mut input = serde_json::json!({"model_id": "flux2_klein_4b_q4_0", "expand": true});
+        expand_preview_input(&state, &mut input).unwrap();
+        assert_eq!(
+            input,
+            serde_json::json!({"model_id": "flux2_klein_4b_q4_0", "expand_upscale_model_path": path})
+        );
+        // Not an expand: no path, whatever the window sent.
+        let mut input =
+            serde_json::json!({"model_id": "m", "expand_upscale_model_path": "/elsewhere"});
+        expand_preview_input(&state, &mut input).unwrap();
+        assert_eq!(input, serde_json::json!({"model_id": "m"}));
+        // Photo S not installed: the expand is checked without it.
+        set(false, None);
+        let mut input = serde_json::json!({"model_id": "m", "expand": true});
+        expand_preview_input(&state, &mut input).unwrap();
+        assert_eq!(input, serde_json::json!({"model_id": "m"}));
+    }
+
+    #[test]
+    fn expand_only_goes_to_engines_that_list_the_feature() {
+        let (_directory, state) = estimate_state();
+        let request = serde_json::json!({
+            "type": "edit_job_request",
+            "data": {"expand": {"left": 1, "top": 0, "right": 0, "bottom": 0}}
+        });
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != EDIT_EXPAND_FEATURE);
+        assert_eq!(
+            queued_engine_refusal(&state, &request),
+            Some(EDIT_EXPAND_UNSUPPORTED)
+        );
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push(EDIT_EXPAND_FEATURE.into());
+        assert_eq!(queued_engine_refusal(&state, &request), None);
+        let plain = serde_json::json!({"type": "edit_job_request", "data": {}});
+        assert_eq!(queued_engine_refusal(&state, &plain), None);
+    }
+
     /// Restore at Same size with nothing but Low light.
     fn brightened_alone(ids: &[&str]) -> StartBatchInput {
         StartBatchInput {
@@ -10884,6 +11037,7 @@ pub(crate) mod edit_batches {
             edit_allow_over_minimum: None,
             speed: "full".into(),
             reference_ids: Vec::new(),
+            expand: None,
         }
     }
 

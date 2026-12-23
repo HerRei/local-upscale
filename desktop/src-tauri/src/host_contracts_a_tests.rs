@@ -436,6 +436,7 @@ fn c9_cpu_ram_and_custom_gguf_refusal_before_start() {
         edit_allow_over_minimum: Some(allow_over),
         speed: "full".into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
 
     let err = commands::start_edit_checked(&state, make_input(1024, false))

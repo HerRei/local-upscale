@@ -184,6 +184,7 @@ export interface PlanStage {
     | 'video'
     | 'edit'
     | 'edit_addon'
+    | 'expand_addon'
     | 'deflicker'
     | 'interpolate'
     | 'audio_denoise'

@@ -1187,6 +1187,7 @@ describe('Examples', () => {
     expect(ownless.map(([id]) => id).sort()).toEqual([
       'deepfilternet3', // audio: nothing to show
       'dpdfnet8_48khz_hr', // audio
+      'flux2_klein_4b_expand', // Labs add-on: no picture of its own
       'flux3_image_klein_q8_0', // borrows Q4_K_M's picture
       'kandinsky_5_i2i_lite_int8', // new 0.8.0 Labs Kandinsky 5.0 I2I Lite: no own picture yet
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture

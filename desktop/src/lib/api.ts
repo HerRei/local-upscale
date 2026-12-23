@@ -380,6 +380,7 @@ export type PreferenceName =
   | 'preview_patch'
   | 'preview_patch_shown'
   | 'suggestions'
+  | 'expand'
   | 'hardware_video_encode'
   | 'hardware_video_decode'
   | 'auto_detect_content'

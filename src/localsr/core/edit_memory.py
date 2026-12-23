@@ -11,7 +11,7 @@ import math
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from localsr.core.disk_space import format_size
@@ -206,6 +206,26 @@ def lora_footprint(model: dict, unified: bool) -> int:
     """What the speed LoRA adds to the transformer's memory while it samples."""
     size = lora_size(model)
     return int(size * LORA_UNIFIED_SHARE) if unified else size
+
+
+# Expand (Labs) enlarges its new area with LocalSR Photo S (image_expand.model_upscaler). The
+# engine loads it before the model runs and keeps it while the model runs (RESIDENT, beside
+# the model process); it enlarges after each model pass, when the model process has exited
+# (PEAK, the whole enlargement of a 1024 x 768 model picture for a 4400 x 5846 canvas).
+# Measured on a 16 GB M1 Pro (MPS, 23 Dec 2026, peak physical footprint by /usr/bin/time -l
+# above a process with torch and MPS started, 177 MB): loaded +107 MiB, enlarging +1.31 GB
+# in 1.9 s (CPU: +0.99 GB in 3.7 s). Rounded up.
+EXPAND_PHOTO_MODEL_RESIDENT_BYTES = 128 * 1024**2
+EXPAND_PHOTO_MODEL_PEAK_BYTES = int(1.25 * GIB)
+
+
+def with_expand_photo_model(plan: EditPlan) -> EditPlan:
+    """``plan`` for an Expand that LocalSR Photo S enlarges: its resident part adds to the
+    edit's need, its peak counts only where it is larger than the edit's own."""
+    required = max(
+        plan.required_ram + EXPAND_PHOTO_MODEL_RESIDENT_BYTES, EXPAND_PHOTO_MODEL_PEAK_BYTES
+    )
+    return replace(plan, required_ram=required)
 
 
 def with_addon(model: dict, addon: dict) -> dict:

@@ -54,6 +54,7 @@ import type {
   AppSnapshot,
   ComparePick,
   DeviceInfo,
+  EditModel,
   EngineDownloadStatus,
   EnhanceSettings,
   JobRecord,
@@ -31020,5 +31021,252 @@ describe('per-photo paint-only batch eligibility', () => {
       model_id: 'denoise_realplksr_1x',
       fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
     });
+  });
+});
+
+describe('Expand (Labs) from the window', () => {
+  const sides = { left: 80, top: 0, right: 80, bottom: 0 };
+  const EXPAND_BYTES = 76_038_936;
+
+  /** A 16 GB Mac, FLUX.2 klein 4B chosen, the engine lists `edit_expand`, Labs › Expand is on. */
+  function expandSnapshot(
+    installed: { model?: boolean; addon?: boolean } = { model: true, addon: true },
+    modelId = 'flux2_klein_4b_q4_0',
+  ): AppSnapshot {
+    const snapshot = qualitySnapshot(16, [], modelId);
+    snapshot.engine!.features.push('edit_expand');
+    snapshot.settings.expand = true;
+    snapshot.edit.models.forEach((model) => (model.installed = Boolean(installed.model)));
+    const addon = snapshot.edit.addons!.find(
+      (entry) => entry.model_id === 'flux2_klein_4b_expand',
+    )!;
+    addon.installed = Boolean(installed.addon);
+    return snapshot;
+  }
+  async function withExpand(snapshot: AppSnapshot) {
+    const { setExpand, expandSides } = await import('./lib/expandStore');
+    expandSides.set({});
+    setExpand('photo', sides);
+    return mountWith(snapshot);
+  }
+  beforeEach(() => {
+    // Earlier tests leave their own implementations on the shared mocks.
+    api.startEdit.mockReset().mockResolvedValue(undefined);
+    api.downloadModel.mockReset().mockResolvedValue(undefined);
+    resetLocaleForTests();
+  });
+  afterEach(async () => {
+    resetLocaleForTests();
+    const { expandSides, expandOpenFor } = await import('./lib/expandStore');
+    expandSides.set({});
+    expandOpenFor.set(null);
+  });
+
+  it('puts Expand on the primary button, without a prompt, and the size line under Ready', async () => {
+    await withExpand(expandSnapshot());
+    const start = (await screen.findByRole('button', { name: 'Expand' })) as HTMLButtonElement;
+    expect(start.disabled).toBe(false);
+    expect(document.querySelector('.status-line-2')?.textContent).toContain(
+      '640 × 480 → 800 × 480',
+    );
+  });
+  it('says Download 76 MB, then expand while only the add-on is missing, and fetches just it', async () => {
+    const user = await withExpand(expandSnapshot({ model: true, addon: false }));
+    const start = await screen.findByRole('button', { name: 'Download 76 MB, then expand' });
+    await user.click(start);
+    expect(api.downloadModel.mock.calls.map((call) => call[0])).toEqual(['flux2_klein_4b_expand']);
+  });
+  it('adds the base model to the size when it is missing too (5.0 GB)', async () => {
+    const user = await withExpand(expandSnapshot({ model: false, addon: false }));
+    const start = await screen.findByRole('button', {
+      name: `Download ${formatBytes(5_293_871_164 + EXPAND_BYTES)}, then expand`,
+    });
+    await user.click(start);
+    expect(api.downloadModel.mock.calls.map((call) => call[0]).sort()).toEqual([
+      'flux2_klein_4b_expand',
+      'flux2_klein_4b_q4_0',
+    ]);
+  });
+  it('keeps Quick out of an expand: no Lightning file is asked for', async () => {
+    const snapshot = expandSnapshot({ model: true, addon: false });
+    await withExpand(snapshot);
+    await screen.findByRole('button', { name: 'Download 76 MB, then expand' });
+    expect(screen.queryByRole('switch', { name: 'Lightning' })).toBeNull();
+  });
+  it('sends the expansion with the full speed, the add-on’s four steps and no prompt', async () => {
+    const user = await withExpand(expandSnapshot());
+    await user.click(await screen.findByRole('button', { name: 'Expand' }));
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+    expect((api.startEdit.mock.calls as unknown[][])[0][0]).toMatchObject({
+      model_id: 'flux2_klein_4b_q4_0',
+      prompt: '',
+      speed: 'full',
+      steps: 4,
+      expand: sides,
+    });
+  });
+  it('warns that Expand needs FLUX.2 klein 4B on another model, with Use it and its size, and holds Start', async () => {
+    const snapshot = expandSnapshot({ model: true, addon: true }, 'qwen_edit_2511_q2_k');
+    snapshot.edit.models.forEach((model) => {
+      if (model.family === 'flux2-klein-4b') model.installed = false;
+    });
+    const user = await withExpand(snapshot);
+    expect(await screen.findByText('Expand needs FLUX.2 klein 4B.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Expand' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    await user.click(screen.getByRole('button', { name: /^Use it · [\d.]+ GB$/ }));
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ edit_model_id: expect.stringMatching(/^flux2_klein_4b/) }),
+      ),
+    );
+  });
+  it('says Use it without a size when the model is installed already', async () => {
+    const snapshot = expandSnapshot({ model: true, addon: true }, 'qwen_edit_2511_q2_k');
+    await withExpand(snapshot);
+    expect(await screen.findByRole('button', { name: 'Use it' })).toBeTruthy();
+  });
+  it('shows no Expand wording with Labs off', async () => {
+    const snapshot = expandSnapshot();
+    snapshot.settings.expand = false;
+    await withExpand(snapshot);
+    expect(screen.queryByRole('button', { name: 'Expand' })).toBeNull();
+    expect(document.querySelector('.status-line-2')?.textContent ?? '').not.toContain('→');
+  });
+  it('names the run in the status bar: Expanding, then the size and step', async () => {
+    const snapshot = expandSnapshot();
+    snapshot.runtime.active_job_id = 'job1';
+    snapshot.runtime.status_title = 'Editing';
+    snapshot.runtime.status_detail = 'Editing · pass 1 of 2 · step 3 of 4';
+    snapshot.runtime.progress = 38;
+    snapshot.jobs = [
+      {
+        id: 'job1',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 38,
+        output_path: '',
+        error: '',
+        created_at: 1,
+        kind: 'edit',
+      } as JobRecord,
+    ];
+    const { setExpand, expandSides } = await import('./lib/expandStore');
+    expandSides.set({});
+    setExpand('photo', sides);
+    api.bootstrap.mockResolvedValue(structuredClone(snapshot));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toMatch(/^Expanding/),
+    );
+    expect(document.querySelector('.status-line-2')?.textContent).toContain(
+      'Expand to 800 × 480 · pass 1 of 2 · step 3 of 4',
+    );
+  });
+  it('offers Try another after a finished expand, raises the seed and keeps the expansion', async () => {
+    const snapshot = expandSnapshot();
+    const user = await withExpand(snapshot);
+    const done = structuredClone(snapshot);
+    done.jobs = [
+      {
+        id: 'job-1',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/photo_expanded.png',
+        error: '',
+        created_at: 2,
+        kind: 'edit',
+      } as JobRecord,
+    ];
+    api.refreshSnapshot.mockResolvedValue(structuredClone(done));
+    await user.click(await screen.findByRole('button', { name: 'Expand' }));
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+    const another = await screen.findByRole('button', { name: 'Try another' });
+    expect(another.getAttribute('title')).toBe('Expands again with seed 43. This result is kept.');
+    await user.click(another);
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(2));
+    expect((api.startEdit.mock.calls as unknown[][])[1][0]).toMatchObject({
+      seed: 43,
+      expand: sides,
+    });
+    expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ edit_seed: 43 }));
+  });
+  it('takes Try another back when the expansion changes', async () => {
+    const snapshot = expandSnapshot();
+    const user = await withExpand(snapshot);
+    const done = structuredClone(snapshot);
+    done.jobs = [
+      {
+        id: 'job-1',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/photo_expanded.png',
+        error: '',
+        created_at: 2,
+        kind: 'edit',
+      } as JobRecord,
+    ];
+    api.refreshSnapshot.mockResolvedValue(structuredClone(done));
+    await user.click(await screen.findByRole('button', { name: 'Expand' }));
+    await screen.findByRole('button', { name: 'Try another' });
+    const { setExpand } = await import('./lib/expandStore');
+    setExpand('photo', { ...sides, left: 81 });
+    expect(await screen.findByRole('button', { name: 'Expand' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Try another' })).toBeNull();
+  });
+  it('lists the Expand add-on with FLUX.2 klein 4B in the Model library: Labs pill, size, download', async () => {
+    const snapshot = expandSnapshot({ model: true, addon: false });
+    const user = await withExpand(snapshot);
+    const library = await openEditLibrary(user);
+    const row = within(library).getByRole('button', { name: /FLUX\.2 klein 4B/ });
+    expect(row.textContent).toContain('Expand · Labs');
+    await user.click(row);
+    const card = library.querySelector('.expand-addon-card') as HTMLElement;
+    expect(card).toBeTruthy();
+    expect(within(card).getByText('Labs')).toBeTruthy();
+    expect(
+      within(card).getByText('Fills the new area when a photo is expanded (Labs)'),
+    ).toBeTruthy();
+    expect(within(card).getByText('76 MB')).toBeTruthy();
+    await user.click(within(card).getByRole('button', { name: 'Download 76 MB' }));
+    expect(api.downloadModel).toHaveBeenCalledWith('flux2_klein_4b_expand', false);
+  });
+  it('does not list the Expand add-on with Labs off, and never mistakes it for Quick', async () => {
+    const snapshot = expandSnapshot({ model: true, addon: false });
+    snapshot.settings.expand = false;
+    const user = await withExpand(snapshot);
+    const library = await openEditLibrary(user);
+    const row = within(library).getByRole('button', { name: /FLUX\.2 klein 4B/ });
+    expect(row.textContent).not.toContain('Expand');
+    await user.click(row);
+    expect(library.querySelector('.expand-addon-card')).toBeNull();
+    expect(row.textContent).not.toMatch(/Lightning/);
+  });
+  it('speaks German in the status bar', async () => {
+    const snapshot = expandSnapshot({ model: true, addon: false });
+    snapshot.settings.language = 'de';
+    const { setExpand, expandSides } = await import('./lib/expandStore');
+    expandSides.set({});
+    setExpand('photo', sides);
+    api.bootstrap.mockResolvedValue(structuredClone(snapshot));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toMatch(/^Bereit/),
+    );
+    expect(await screen.findByRole('button', { name: '76 MB laden, dann erweitern' })).toBeTruthy();
+    expect(document.querySelector('.status-line-2')?.textContent).toContain(
+      '640 × 480 → 800 × 480',
+    );
   });
 });

@@ -126,6 +126,17 @@ export interface StatusBarView {
   queueSelection: readonly MediaItem[];
   startAfterDownload: string;
   canStart: boolean;
+  /**
+   * Expand (Labs): an expansion is set on the open photo. Its sizes make the Ready line;
+   * `tryAnotherSeed` is set while the last finished expand equals the settings now.
+   */
+  expand?: {
+    width: number;
+    height: number;
+    newWidth: number;
+    newHeight: number;
+    tryAnotherSeed: number | null;
+  } | null;
 }
 
 export interface StatusBarActions {
@@ -157,6 +168,8 @@ export interface StatusBarActions {
   prepareAndStart: () => Promise<void>;
   armStartAfterDownload: () => Promise<void>;
   start: () => Promise<boolean>;
+  /** Expand: the next seed, same settings. */
+  tryAnother?: () => Promise<boolean>;
 }
 
 export function sectionNeedsDownload(phase: SectionPhase): boolean {

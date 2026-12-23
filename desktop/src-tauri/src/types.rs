@@ -974,6 +974,10 @@ pub struct UiSettings {
     /// the user turns it on.
     #[serde(default)]
     pub suggestions: bool,
+    /// Expand (Settings › Labs): make a photo larger and let the editing model fill the new
+    /// area. Off until the user turns it on; nothing of it runs or shows while it is off.
+    #[serde(default)]
+    pub expand: bool,
     /// Opt into driver-probed AV1 encoding and royalty-free hardware decoding.
     #[serde(default)]
     pub hardware_video_encode: bool,
@@ -1347,6 +1351,7 @@ impl Default for UiSettings {
             preview_patch: default_preview_patch(),
             preview_patch_shown: false,
             suggestions: false,
+            expand: false,
             hardware_video_encode: false,
             hardware_video_decode: false,
             suggest_look: SuggestLook::Natural,

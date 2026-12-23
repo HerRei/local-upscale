@@ -161,6 +161,7 @@ pub async fn preview_edit_memory(
                 object.remove("family");
             }
         }
+        expand_preview_input(&state, &mut input)?;
         inputs.push(input);
     }
     let request_id = Uuid::new_v4().to_string();
@@ -309,6 +310,11 @@ pub(crate) fn start_edit_checked(
     let lightning_lora = match input.speed.parse::<crate::protocol::EditSpeed>()? {
         crate::protocol::EditSpeed::Lightning => Some(lightning_lora_path(state, &model.family)?),
         crate::protocol::EditSpeed::Full => None,
+    };
+    // Expand (Labs) is refused here, not only hidden in the window: off means off.
+    let expand_lora = match input.expand {
+        Some(_) => Some(expand_lora_path(state, &model.family)?),
+        None => None,
     };
     let (edit_vram_limit_mb, edit_allow_any_size, edit_allow_over_minimum) =
         edit_expert_options(state, &input)?;
@@ -472,6 +478,7 @@ pub(crate) fn start_edit_checked(
                     lightning_lora.as_deref(),
                     mask_paths.get(&media.id).cloned(),
                     reference_paths.to_vec(),
+                    input.expand.map(|expand| (expand, expand_lora.as_deref())),
                 );
                 if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
                     edit.edit_exact_size = has_live_edit_plan;
@@ -528,6 +535,10 @@ pub(crate) fn start_edit_checked(
                     )?;
                     request["data"]["expected_output_dir_identity"] =
                         serde_json::to_value(destination.identity)?;
+                    // The upscaled file is a new file: it carries the AI-composite marker too.
+                    if input.expand.is_some() {
+                        request["data"]["composite_tag"] = serde_json::Value::Bool(true);
+                    }
                     let ModelSelection::Image { native_scale, .. } = selection else {
                         return Err(AppError::Validation(
                             "Choose a photo model for the upscale.".into(),
@@ -779,6 +790,7 @@ pub(crate) fn edit_estimate_items(
         None,
         None,
         reference_placeholders,
+        input.expand.map(|expand| (expand, None)),
     );
     Ok(Some((serde_json::to_value(request)?, photos)))
 }
@@ -799,6 +811,7 @@ fn build_edit_request(
     lightning_lora: Option<&Path>,
     mask_path: Option<String>,
     reference_paths: Vec<String>,
+    expand: Option<(crate::editing::ExpandInput, Option<&Path>)>,
 ) -> crate::protocol::WorkerJobRequest {
     crate::protocol::WorkerJobRequest::Edit(crate::protocol::EditJobRequest {
         job_id: job_id.to_owned(),
@@ -830,6 +843,77 @@ fn build_edit_request(
         lightning_lora_path: lightning_lora.map(|path| path.to_string_lossy().into_owned()),
         mask_path,
         reference_paths,
+        expand: expand.map(|(expand, _)| expand),
+        expand_lora_path: expand
+            .and_then(|(_, path)| path)
+            .map(|path| path.to_string_lossy().into_owned()),
+        // Resolved when the job is sent (`use_current_programs`), like the add-on.
+        expand_upscale_model_path: None,
+    })
+}
+
+/// The engine feature for `expand` and `expand_lora_path` on an edit request.
+pub(crate) const EDIT_EXPAND_FEATURE: &str = "edit_expand";
+
+/// The photo model that enlarges Expand's new area: the app's own small photo upscaler.
+pub(crate) const EXPAND_PHOTO_MODEL_ID: &str = "localsr_quick_x4_v1";
+
+/// Where LocalSR Photo S is installed, for Expand's new area; `None` when it is not (the engine
+/// then enlarges the new area bicubically). The engine checks the file against the catalog.
+pub(crate) fn expand_upscale_model_path(state: &AppState) -> AppResult<Option<String>> {
+    Ok(lock(&state.catalog)?
+        .models
+        .iter()
+        .find(|model| model.model_id == EXPAND_PHOTO_MODEL_ID && model.installed)
+        .and_then(|model| model.installed_path.clone())
+        .filter(|path| !path.is_empty()))
+}
+
+/// The memory check of an edit candidate: one that expands (the window sends `"expand": true`)
+/// carries LocalSR Photo S's installed path, so the engine counts what the photo model needs;
+/// any other candidate carries none, whatever the window sent.
+pub(crate) fn expand_preview_input(state: &AppState, input: &mut Value) -> AppResult<()> {
+    let expanding = input.get("expand").and_then(Value::as_bool) == Some(true);
+    if let Some(object) = input.as_object_mut() {
+        object.remove("expand");
+        object.remove("expand_upscale_model_path");
+        if expanding {
+            if let Some(path) = expand_upscale_model_path(state)? {
+                object.insert("expand_upscale_model_path".into(), json!(path));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The installed Expand add-on for a model family. Refused while Settings › Labs › Expand is
+/// off, on an engine without the feature, and when the add-on is not downloaded; the
+/// host resolves it when the edit is queued and again when it is sent.
+pub(crate) fn expand_lora_path(state: &AppState, family: &str) -> AppResult<PathBuf> {
+    if !lock(&state.settings)?.expand {
+        return Err(AppError::Validation(
+            "Expand is off. Turn it on in Settings › Labs.".into(),
+        ));
+    }
+    if !lock(&state.engine)?.as_ref().is_some_and(|engine| {
+        engine
+            .features
+            .iter()
+            .any(|feature| feature == EDIT_EXPAND_FEATURE)
+    }) {
+        return Err(AppError::Validation(
+            "This engine cannot expand photos. Update LocalSR.".into(),
+        ));
+    }
+    let model_root = state.model_root();
+    let addons = crate::editing::task_addons_in(&model_root)?;
+    let addon = crate::editing::expand_addon(&addons, family)
+        .ok_or_else(|| AppError::Validation("Expand needs FLUX.2 klein 4B.".into()))?;
+    crate::editing::addon_file(&model_root, addon).ok_or_else(|| {
+        AppError::Validation(
+            "Expand needs its add-on, which is not downloaded. Download it in the model library."
+                .into(),
+        )
     })
 }
 
@@ -873,6 +957,7 @@ const EDIT_PLACEMENT_FEATURE: &str = "edit_placement";
 const EDIT_EXPERT_FEATURE: &str = "edit_expert";
 const EDIT_PLACEMENT_UNSUPPORTED: &str = "This engine does not support choosing where the text encoder or VAE run. Update LocalSR or leave them on Auto.";
 const EDIT_EXPERT_UNSUPPORTED: &str = "This engine does not support edit memory or size overrides. Update LocalSR or leave them on automatic.";
+const EDIT_EXPAND_UNSUPPORTED: &str = "This engine cannot expand photos. Update LocalSR.";
 const EDIT_MASK_UNSUPPORTED: &str = "This engine cannot run a masked edit. Update LocalSR.";
 const EDIT_REFERENCES_UNSUPPORTED: &str =
     "This engine cannot use reference images. Update LocalSR.";
@@ -3096,6 +3181,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.preview_patch = current.preview_patch.clone();
     incoming.preview_patch_shown = current.preview_patch_shown;
     incoming.suggestions = current.suggestions;
+    incoming.expand = current.expand;
     incoming.hardware_video_encode = current.hardware_video_encode;
     incoming.hardware_video_decode = current.hardware_video_decode;
     incoming.auto_detect_content = current.auto_detect_content;
@@ -3335,6 +3421,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
                 })?;
             }
             "suggestions" => settings.suggestions = bool_value()?,
+            "expand" => settings.expand = bool_value()?,
             "hardware_video_encode" => settings.hardware_video_encode = bool_value()?,
             "hardware_video_decode" => settings.hardware_video_decode = bool_value()?,
             "auto_detect_content" => settings.auto_detect_content = bool_value()?,
@@ -4961,6 +5048,9 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
             {
                 return Some(EDIT_REFERENCES_UNSUPPORTED);
             }
+            if data["expand"].is_object() && !has(EDIT_EXPAND_FEATURE) {
+                return Some(EDIT_EXPAND_UNSUPPORTED);
+            }
             let placed = |key: &str| data[key].as_str().is_some_and(|value| value != "auto");
             if (placed("edit_text_encoder") || placed("edit_vae")) && !has(EDIT_PLACEMENT_FEATURE) {
                 return Some(EDIT_PLACEMENT_UNSUPPORTED);
@@ -5268,6 +5358,36 @@ pub(crate) fn use_current_programs(state: &AppState, message: &mut Value) -> App
                 );
             } else {
                 data.remove("lightning_lora_path");
+            }
+            // An Expand edit loads the add-on installed now (and only while Labs has it on).
+            if data.get("expand").is_some_and(|expand| !expand.is_null()) {
+                let family = data
+                    .get("model_id")
+                    .and_then(Value::as_str)
+                    .and_then(|model_id| {
+                        crate::editing::catalog_in(&state.model_root())
+                            .ok()?
+                            .into_iter()
+                            .find(|model| model.model_id == model_id)
+                            .map(|model| model.family)
+                    })
+                    .ok_or_else(|| AppError::Validation(QUEUED_JOB_CANNOT_RUN.into()))?;
+                let lora = expand_lora_path(state, &family)?;
+                data.insert(
+                    "expand_lora_path".into(),
+                    Value::String(lora.to_string_lossy().into_owned()),
+                );
+                match expand_upscale_model_path(state)? {
+                    Some(path) => {
+                        data.insert("expand_upscale_model_path".into(), Value::String(path));
+                    }
+                    None => {
+                        data.remove("expand_upscale_model_path");
+                    }
+                }
+            } else {
+                data.remove("expand_lora_path");
+                data.remove("expand_upscale_model_path");
             }
         }
         "job_request" => {

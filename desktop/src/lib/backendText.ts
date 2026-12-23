@@ -1,3 +1,5 @@
+import { get } from 'svelte/store';
+import { expandRun } from './expandStore';
 import { formatList, formatNumber, translate, type MessageKey, type Translator } from './i18n';
 import type { OutputFallbackNote } from './types';
 import { keptTilesText, keptVideoText } from './unfinished';
@@ -511,11 +513,6 @@ const patterns: readonly DetailPattern[] = [
     params: (m) => ({ done: decimal(m[1]), total: decimal(m[2]) }),
   },
   {
-    pattern: /^Editing · step (\d+) of (\d+)$/,
-    key: 'backend.format.editStep',
-    params: (m) => ({ done: decimal(m[1]), total: decimal(m[2]) }),
-  },
-  {
     pattern:
       /^(Filling large marks|Removing objects|Brightening|Restoring text|Faces|Cleaning RAW noise): (\d+) of (\d+)$/,
     key: 'backend.format.countedPhase',
@@ -762,6 +759,33 @@ function formatCudaUnavailableReason(
   return undefined;
 }
 
+/**
+ * "Editing · step 2 of 4", with the pass of a two-pass edit; an Expand job names its new size
+ * instead ("Expand to 5,333 × 3,000 · pass 1 of 2 · step 3 of 4").
+ */
+function editStepText(
+  step: { done: number; total: number; pass?: number; passes?: number },
+  tr: Translator,
+): string {
+  const counts = { done: formatNumber(step.done), total: formatNumber(step.total) };
+  const passes =
+    step.pass !== undefined && step.passes !== undefined
+      ? { pass: formatNumber(step.pass), passes: formatNumber(step.passes) }
+      : null;
+  const run = get(expandRun);
+  if (run) {
+    const size = { width: formatNumber(run.width), height: formatNumber(run.height) };
+    return passes
+      ? tr('backend.format.expandStepPass', { ...size, ...passes, ...counts })
+      : tr('backend.format.expandStep', { ...size, ...counts });
+  }
+  return passes
+    ? tr('backend.format.editStepPass', { ...passes, ...counts })
+    : tr('backend.format.editStep', counts);
+}
+
+const EDIT_STEP_RE = /^Editing · (?:pass (\d+) of (\d+) · )?step (\d+) of (\d+)$/;
+
 function backendDetailPart(raw: string, tr: Translator): string | undefined {
   const cudaReason = formatCudaUnavailableReason(raw, false, tr);
   if (cudaReason !== undefined) return cudaReason;
@@ -769,6 +793,17 @@ function backendDetailPart(raw: string, tr: Translator): string | undefined {
   if (stopped) return stoppedKeptText(stopped[1], tr) + (stopped[2] ?? '');
   const direct = lookup(detailKeys, raw, tr) ?? lookup(backendTitleKeys, raw, tr);
   if (direct !== undefined) return direct;
+  const edit = EDIT_STEP_RE.exec(raw);
+  if (edit) {
+    return editStepText(
+      {
+        done: Number(edit[3]),
+        total: Number(edit[4]),
+        ...(edit[1] ? { pass: Number(edit[1]), passes: Number(edit[2]) } : {}),
+      },
+      tr,
+    );
+  }
   for (const entry of patterns) {
     const match = entry.pattern.exec(raw);
     if (match) return tr(entry.key, entry.params(match, tr));
@@ -832,8 +867,18 @@ export function editProgressDetail(
       return tr('backend.detail.editReadingPhoto');
     case 'reading_instruction':
       return tr('backend.detail.editReadingPrompt');
-    case 'editing':
-      return total > 0 ? tr('backend.format.editStep', counts) : tr('native.tray.action.editing');
+    case 'editing': {
+      if (total <= 0) return tr('native.tray.action.editing');
+      const pass = /(?:^| · )pass (\d+) of (\d+)(?: · |$)/.exec(String(data.detail ?? ''));
+      return editStepText(
+        {
+          done,
+          total,
+          ...(pass ? { pass: Number(pass[1]), passes: Number(pass[2]) } : {}),
+        },
+        tr,
+      );
+    }
     case 'finishing_image':
       return total > 0 ? tr('backend.format.editPart', counts) : tr('backend.detail.editFinishing');
     case 'saving':

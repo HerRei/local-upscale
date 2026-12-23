@@ -112,7 +112,7 @@ export interface EditModel {
    * Set on a speed add-on and on a pipeline step's model (Reflections' sizes); neither is a
    * model to edit with.
    */
-  kind?: 'speed_addon' | 'step_model';
+  kind?: 'speed_addon' | 'step_model' | 'task_addon';
   /** The speed an add-on gives. */
   speed?: EditSpeed;
   /** A step model's task: the `model_task` of the step it serves (`dereflect`). */
@@ -248,6 +248,8 @@ export interface StartEditInput {
   speed?: EditSpeed;
   /** Reference image ids for this edit, in order. */
   reference_ids?: string[];
+  /** Expand (Labs): pixels to add on each side of the photo. Absent for an ordinary edit. */
+  expand?: { left: number; top: number; right: number; bottom: number };
 }
 
 export interface CatalogVideoModel {
@@ -784,6 +786,8 @@ export interface UiSettings {
   preview_patch_shown?: boolean;
   /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
   suggestions?: boolean;
+  /** Settings › Labs › Expand: make a photo larger and fill the new area. Off by default. */
+  expand?: boolean;
   hardware_video_encode?: boolean;
   hardware_video_decode?: boolean;
   suggest_look?: 'strict' | 'natural' | 'more_detail';

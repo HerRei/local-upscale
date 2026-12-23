@@ -388,6 +388,9 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         "edit_mask",
         # `reference_paths` on an edit_job_request: extra reference images passed as -r after the photo.
         "edit_references",
+        # `expand` and `expand_lora_path` on an edit_job_request (Labs): make a photo larger and
+        # fill the new area. Listed always; the host offers it only when the user turned it on.
+        "edit_expand",
         "precision_auto",
         "automatic_device",
         # stage_picture_max_dimension on a photo job and the stage_result message.

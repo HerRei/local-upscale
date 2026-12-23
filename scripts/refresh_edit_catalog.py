@@ -159,6 +159,7 @@ REVISIONS = {
     "Qwen/Qwen3-VL-4B-Instruct-GGUF": "1cd86afb9a95c410a6038ab3b40d8b578c892266",
     "Comfy-Org/Mage-Flow": "6ff68fbf3c667325e961d551691b246791d5eec0",
     "lightx2v/Qwen-Image-Edit-2511-Lightning": "107d238d68b8387e32843d0b4a2e24ceb0d3ad86",
+    "fal/flux-2-klein-4B-outpaint-lora": "b11770ac6a3cf9325dcf81742c12b1c4e257880f",
     "kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers": "e473205cc4b002a7daa5e43720966b0b0297ca05",
     "Qwen/Qwen2.5-VL-7B-Instruct": "cc594898137f460bfe9f0759e9844b3ce807cfb5",
     "openai/clip-vit-large-patch14": "32bd64288804d66eefd0ccbe215aa642df71cc41",
@@ -995,7 +996,37 @@ def main():
             "attribution_required": True,
             "terms_acceptance_required": False,
             "automated_download_allowed": True,
-        }
+        },
+        # Expand (Labs prototype, issue #270): fal's outpaint LoRA for FLUX.2 klein 4B, Apache-2.0
+        # (model card front matter). The Comfy-converted file is pinned because sd.cpp does not
+        # load the main file (its keys start with base_model.model.; Step A, 22 Dec 2026). It is a
+        # task add-on, never an edit model: an Expand job applies it at run time.
+        {
+            "model_id": "flux2_klein_4b_expand",
+            "kind": "task_addon",
+            "task": "expand",
+            "description": "Fills the new area when a photo is expanded (Labs)",
+            "name": "FLUX.2 klein 4B \u00b7 Expand",
+            "family": "flux2-klein-4b",
+            "quantization": "BF16",
+            "files": [
+                file(
+                    "lora",
+                    "fal/flux-2-klein-4B-outpaint-lora",
+                    "LyNiaZ53Tudg0J6sT8Xbx_pytorch_lora_weights_comfy_converted.safetensors",
+                )
+            ],
+            "default_steps": 4,
+            "cfg_scale": 1.0,
+            "author": "fal",
+            "license_name": "Apache-2.0",
+            "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+            "source_url": "https://huggingface.co/fal/flux-2-klein-4B-outpaint-lora",
+            "commercial_use_allowed": True,
+            "attribution_required": True,
+            "terms_acceptance_required": False,
+            "automated_download_allowed": True,
+        },
     ]
     apply_memory(models + addons)
     vae = next(f for f in models[0]["files"] if f["role"] == "vae")

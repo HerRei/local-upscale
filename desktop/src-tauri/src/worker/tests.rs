@@ -8084,6 +8084,7 @@ fn a_waiting_edit_of_your_own_model_runs_after_its_files_were_changed_mid_run() 
             edit_allow_over_minimum: None,
             speed: "full".into(),
             reference_ids: Vec::new(),
+            expand: None,
         },
     )
     .unwrap();

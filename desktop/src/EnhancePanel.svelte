@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { newSize } from './lib/expand';
+  import { expandAvailable, expandSides } from './lib/expandStore';
   import { onDestroy } from 'svelte';
   import AdvancedSettings from './AdvancedSettings.svelte';
   import CreativityRow from './CreativityRow.svelte';
@@ -297,6 +299,7 @@
     editBlockReason,
     editPlanNote,
     editAlternativeText,
+    expandNeedsModel,
     editPreviews,
     editMemoryPreview,
     preservingHdr,
@@ -662,8 +665,25 @@
   $: hasEditRefs = engineFeatures.includes('edit_references');
   $: editRefModelLimit =
     editModel && editModel.model_id !== '__custom__' ? (editModel.max_references ?? 0) : 0;
+  // Expand (Labs): the new size, as one more line of the Edit row (the plan sheet of an edit).
+  $: expandSet =
+    settings.task === 'edit' &&
+    expandAvailable(engineFeatures, Boolean(settings.expand)) &&
+    selectedMedia?.kind === 'image'
+      ? $expandSides[selectedMedia.id]
+      : undefined;
+  $: expandMeta =
+    expandSet && selectedMedia
+      ? $t('plan.sheet.expandMeta', {
+          width: formatNumber(newSize(selectedMedia, expandSet).width, { useGrouping: false }),
+          height: formatNumber(newSize(selectedMedia, expandSet).height, { useGrouping: false }),
+        })
+      : '';
   $: whatToChangeTip = (() => {
     const parts = [$t('enhance.panel.edit.whatToChangeBase')];
+    if (expandAvailable(engineFeatures, Boolean(settings.expand))) {
+      parts.push($t('enhance.panel.edit.whatToChangeExpand'));
+    }
     if (hasEditMask) {
       parts.push($t('enhance.panel.edit.whatToChangeMask'));
     }
@@ -889,7 +909,10 @@
     previouslyHolding = costHolding;
   }
   // An Edit is saved with its instruction and model; Enhance needs only a task.
-  $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
+  $: editInstructionReady =
+    (editPrompt.trim().length > 0 ||
+      (Boolean(settings.expand) && Boolean(selectedMedia && $expandSides[selectedMedia.id]))) &&
+    editPrompt.length <= 4000;
   $: thenUpscale = Boolean(settings.then_upscale);
   $: thenScale = settings.then_scale === 3 || settings.then_scale === 4 ? settings.then_scale : 2;
   $: canSave =
@@ -1976,6 +1999,7 @@
               masked={Boolean(editMasked)}
               painting={Boolean(editMaskPainting)}
               locked={settingsLocked}
+              labsExpand={Boolean(settings?.expand)}
               paintClosed={paintClosedHere}
               dropCount={editDropCount ?? 0}
               dropping={Boolean(editDropping)}
@@ -3138,7 +3162,7 @@
               aria-label={$t('enhance.panel.edit.stagesAria')}
               aria-busy={planState.status === 'loading' && !planState.first ? 'true' : undefined}
             >
-              {#each plan.filter((stage) => stage.kind !== 'edit_addon') as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
+              {#each plan.filter((stage) => stage.kind !== 'edit_addon' && stage.kind !== 'expand_addon') as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
                 {@const name = stage.editModel
                   ? stage.editModel.cpu_only && editPreviews
                     ? $t('enhance.panel.edit.mageFlowCpu', { model: 'Mage-Flow' })
@@ -3168,12 +3192,15 @@
                   ? [
                       ...baseParts,
                       expertChanges.length ? $t('enhance.panel.edit.expertSettings') : '',
+                      stage.kind === 'edit' ? expandMeta : '',
                     ]
                       .filter(Boolean)
                       .join(' · ')
                   : ''}
                 {@const metaTitle = stage.editModel
-                  ? [...baseParts, ...expertChanges].join(' · ')
+                  ? [...baseParts, ...expertChanges, stage.kind === 'edit' ? expandMeta : '']
+                      .filter(Boolean)
+                      .join(' · ')
                   : ''}
                 <div class="plan-row edit-model-row" role="listitem">
                   <span class="stage">{stage.label}</span>
@@ -3550,6 +3577,13 @@
             </button>
           {/if}
         </InlineMessage>
+      {/if}{#if expandNeedsModel}
+        <InlineMessage tone="warning" class="inline-warning">
+          {expandNeedsModel.text}
+          <button class="link-button" type="button" on:click={expandNeedsModel.use}>
+            {expandNeedsModel.action}
+          </button>
+        </InlineMessage>
       {/if}{#if editMaskSofter}
         <InlineMessage
           tone="warning"
@@ -3564,7 +3598,7 @@
           message={$t('enhance.panel.plan.errorMessage')}
           onTryAgain={retryPlan}
         />
-      {:else if disabledStartReason && !hasNothingToRun && !removeGenerativeNote && !formatWarning && !(usingTemporalVideo && temporalUnavailableReason) && !photoModelReason && !(settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible) && !(!fixPlanSupported && snapshot.engine) && !editNote}
+      {:else if disabledStartReason && !hasNothingToRun && !removeGenerativeNote && !formatWarning && !(usingTemporalVideo && temporalUnavailableReason) && !photoModelReason && !(settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible) && !(!fixPlanSupported && snapshot.engine) && !editNote && !expandNeedsModel}
         <InlineMessage tone="warning" class="inline-warning" message={disabledStartReason} />
       {/if}{#if settings.task !== 'edit' && planState.status !== 'error'}
         <Popover
