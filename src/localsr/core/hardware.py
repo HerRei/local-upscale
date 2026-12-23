@@ -198,11 +198,12 @@ def _macos_reclaimable(counters: _VmStatistics64, page_size: int) -> int:
 # Monitor): on the 16 GB M1 Pro with a browser and mail open they read 4.6-5.4 GiB, which
 # refused Recover's smallest pass, and Metal's recommendedMaxWorkingSetSize (11.8 GiB) does
 # not see other apps at all. Lane 441's 0.5 MP passes needed ~0.75 GiB beyond the reclaimable
-# pages and swap grew 0.57-0.83 GiB, so the extra is counted one to one against swap growth:
-# up to half of the apps' anonymous memory (compression stores ~2.2 pages per page here), and
-# only while swap stays under MACOS_SWAP_CEILING (mac-mem-guard's danger line on that Mac),
-# swap still fits on the startup disk above MACOS_DISK_RESERVE, and the kernel's memory
-# pressure is normal.
+# pages and swap grew 0.57-0.83 GiB; lane 447's 4 MP run grew it 1.8 GiB on a busier Mac.
+# So the extra counts up to half of the apps' anonymous memory (compression stores ~2.2 pages
+# per page here) and no more than the room left below MACOS_SWAP_CEILING (mac-mem-guard's
+# danger line on that Mac), with swap still fitting on the startup disk above
+# MACOS_DISK_RESERVE, and nothing while the kernel's memory pressure is above normal. This is
+# a start condition: Recover also stops between passes past the ceiling (seedvr2_photo).
 MACOS_SWAP_CEILING = 6 * 1024**3
 MACOS_DISK_RESERVE = 10 * 1024**3
 _MACOS_PRESSURE_NORMAL = 1  # kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical
@@ -218,6 +219,14 @@ def macos_obtainable(
     return reclaimable + max(0, min(app_bytes // 2, room))
 
 
+def macos_swap_used() -> int | None:
+    """Swap in use now (bytes); None off macOS or if unreadable."""
+    if sys.platform != "darwin":
+        return None
+    swap = _SwapUsage()
+    return int(swap.used) if _macos_sysctl("vm.swapusage", swap) else None
+
+
 def macos_obtainable_memory() -> int | None:
     """``macos_obtainable`` from the kernel's counters now; None off macOS or if unreadable."""
     if sys.platform != "darwin":
@@ -227,12 +236,9 @@ def macos_obtainable_memory() -> int | None:
         return None
     counters, page_size = read
     reclaimable = _macos_reclaimable(counters, page_size)
-    swap = _SwapUsage()
+    swap_used = macos_swap_used()
     level = ctypes.c_int()
-    if not (
-        _macos_sysctl("vm.swapusage", swap)
-        and _macos_sysctl("kern.memorystatus_vm_pressure_level", level)
-    ):
+    if swap_used is None or not _macos_sysctl("kern.memorystatus_vm_pressure_level", level):
         return reclaimable
     try:
         disk_free = shutil.disk_usage("/").free
@@ -242,7 +248,7 @@ def macos_obtainable_memory() -> int | None:
     return macos_obtainable(
         reclaimable=reclaimable,
         app_bytes=app_pages * page_size,
-        swap_used=int(swap.used),
+        swap_used=swap_used,
         pressure_level=int(level.value),
         disk_free=int(disk_free),
     )

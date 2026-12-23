@@ -278,6 +278,38 @@ def test_recover_photo_admits_loads_once_runs_tiles_and_releases():
     assert w * h <= plan.tile_pixels
 
 
+def test_recover_stops_between_passes_once_swap_passes_the_ceiling(monkeypatch):
+    """Lane 447: the gate admits from a reading at the start; other apps can keep growing.
+    Swap past the ceiling (mac-mem-guard's danger line) stops Recover before the next pass."""
+    from localsr.core import hardware
+
+    made: list[dict] = []
+
+    class FakeEngine:
+        def __init__(self, bundle_dir, device, precision, **kwargs):
+            made.append({"frames": 0, "closed": False})
+
+        def process_frames(self, frames, **kwargs):
+            made[-1]["frames"] += 1
+            return [np.repeat(np.repeat(frames[0], 4, 0), 4, 1)]
+
+        def close(self):
+            made[-1]["closed"] = True
+
+    readings = iter([4 * GIB, 5 * GIB, 6 * GIB + 1])
+    monkeypatch.setattr(hardware, "macos_swap_used", lambda: next(readings))
+    with pytest.raises(sp.RecoverRefused, match="swap"):
+        sp.recover_photo(
+            _photo(600, 800),
+            4,
+            bundle_dir="/b",
+            device="mps",
+            engine_factory=FakeEngine,
+            memory=(16 * GIB, 9 * GIB),
+        )
+    assert made[0]["frames"] == 2 and made[0]["closed"]
+
+
 def test_recover_photo_refuses_before_loading_anything():
     def never(*_args, **_kwargs):
         raise AssertionError("the model must not load when the gate refuses")

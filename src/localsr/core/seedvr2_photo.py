@@ -381,6 +381,8 @@ def recover_photo(
     )
     try:
         run = engine_runner(engine, scale, seed=seed, cancel_event=cancel_event)
+        if backend_for(device) == "mps":
+            run = _stop_past_swap_ceiling(run)
         return recover(
             image,
             scale,
@@ -393,6 +395,26 @@ def recover_photo(
         )
     finally:
         engine.close()
+
+
+SWAP_STOP = (
+    "Recover stopped: the Mac is short of memory and has swapped more than 6 GiB to the "
+    "startup disk. Close other apps and try again, or use Photo M."
+)
+
+
+def _stop_past_swap_ceiling(run: Callable[[np.ndarray], np.ndarray]) -> Callable:
+    """``run`` that refuses the next pass once swap is past hardware.MACOS_SWAP_CEILING: the
+    gate reads memory once, at the start, and other apps can keep growing."""
+    from localsr.core import hardware
+
+    def guarded(tile: np.ndarray) -> np.ndarray:
+        used = hardware.macos_swap_used()
+        if used is not None and used > hardware.MACOS_SWAP_CEILING:
+            raise RecoverRefused(SWAP_STOP)
+        return run(tile)
+
+    return guarded
 
 
 def _engine_class() -> Callable[..., Any]:
