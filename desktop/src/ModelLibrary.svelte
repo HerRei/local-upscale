@@ -3225,7 +3225,7 @@
           <ModelExample
             example={choice.example}
             caption={exampleCaption(choice, models, undefined, $t)}
-            modelLabel={choice.maker ?? subject.label}
+            modelLabel={choice.maker ?? subject.variant}
             partner={choice.borrowed
               ? undefined
               : examplePartner(subject, examplePool, undefined, $t)}
