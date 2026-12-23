@@ -2404,7 +2404,9 @@
                           })
                       : `${
                           chosenPhotoModel
-                            ? $t('enhance.panel.size.tipPhotoGenerative')
+                            ? photoModelRunsAt1x(chosenPhotoModel)
+                              ? $t('enhance.panel.size.tipPhotoGenerative')
+                              : $t('enhance.panel.size.tipPhotoGenerativeNoSame')
                             : sizeMaxScale === 2
                               ? $t('enhance.panel.size.tipPhoto2x')
                               : $t('enhance.panel.size.tipPhotoMulti', {
@@ -2570,6 +2572,7 @@
                 <div class="panel-key">
                   <span class="panel-label">{$t('benchmark.task.defaultModel')}</span><HelpTip
                     label={$t('benchmark.task.defaultModel')}
+                    control=".upscale-model-trigger"
                     text={usingTemporalVideo
                       ? videoModelTip(selectedVideoModel, $t)
                       : $t('enhance.panel.model.tip')}
@@ -2934,6 +2937,7 @@
                   </select>
                 </div>
                 <FixList
+                  {preservingHdr}
                   onlyIds={MOTION_FIX_IDS}
                   hideHead={true}
                   showAll={true}
@@ -2987,6 +2991,7 @@
                 aria-label={$t('enhance.panel.cleanUpAndDetailAria')}
               >
                 <FixList
+                  {preservingHdr}
                   excludeIds={VIDEO_CLEANUP_EXCLUDE}
                   heading={$t('enhance.panel.cleanUpAndDetail')}
                   showAll={true}
@@ -3063,6 +3068,7 @@
                   bind:moreOpen={moreFinishOpen}
                 />
                 <FixList
+                  {preservingHdr}
                   onlyIds={AUDIO_FIX_IDS}
                   hideHead={true}
                   showAll={true}
@@ -3101,6 +3107,7 @@
             {:else}
               <section class="control-section" aria-label={$t('enhance.panel.cleanUp')}>
                 <FixList
+                  {preservingHdr}
                   heading={$t('enhance.panel.cleanUp')}
                   showAll={true}
                   {settings}

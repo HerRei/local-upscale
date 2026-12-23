@@ -69,7 +69,7 @@ describe('setting hints', () => {
     });
     expect(screen.getByRole('button', { name: 'About Hardware' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'About Safe memory mode' })).toBeTruthy();
-    for (const name of ['Tile', 'Halo', 'Precision']) {
+    for (const name of ['Tile', 'Tile overlap', 'Precision']) {
       const select = screen.getByLabelText(name);
       expect(select.tagName).toBe('SELECT');
       const tipTrigger = screen.getByRole('button', { name: `About ${name}` });
@@ -93,6 +93,28 @@ describe('setting hints', () => {
     await fireEvent.keyDown(textInput, { key: '?' });
     expect(tileHint.hidden).toBe(true);
     textInput.remove();
+  });
+
+  it('opens with ? on a named control that no label or row rule links (A-11)', async () => {
+    const row = document.body.appendChild(document.createElement('div'));
+    row.className = 'plan-row';
+    const key = row.appendChild(document.createElement('div'));
+    key.className = 'panel-key';
+    const control = row
+      .appendChild(document.createElement('div'))
+      .appendChild(document.createElement('button'));
+    control.className = 'fix-value upscale-model-trigger';
+    render(HelpTip, {
+      target: key,
+      props: { label: 'Model', text: 'Which model upscales.', control: '.upscale-model-trigger' },
+    });
+    const hint = document.getElementById('help-model')!;
+    expect(hint.hidden).toBe(true);
+    control.focus();
+    await fireEvent.keyDown(control, { key: '?' });
+    expect(hint.hidden).toBe(false);
+    expect((control.getAttribute('aria-describedby') ?? '').split(/\s+/)).toContain('help-model');
+    row.remove();
   });
 
   it('opens above its trigger when room above is at least tip height plus 8 px', async () => {

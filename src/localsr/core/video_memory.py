@@ -287,7 +287,8 @@ def preview_video_bundle(
         if 0 < free_gpu_bytes < req_gpu:
             return blocked(
                 "gpu_shortage",
-                "FlashVSR needs about 9 GB of free GPU memory for 1080p. Choose a smaller output or Per frame.",
+                # A fixed need: a smaller output does not lower it.
+                "FlashVSR needs about 9 GB of free GPU memory. Close GPU apps or use Per frame.",
             )
     if model.engine_kind == "kandinsky_vsr":
         from localsr.video_models.kandinsky_vsr.plans import choose_plan, plan_host_need_bytes
@@ -584,7 +585,7 @@ class VideoMemoryMonitor:
                 return (
                     f"{self.engine_name} ran out of memory during {stage}: {size_detail}. "
                     f"{memory}Close other programs that use the GPU. "
-                    "Choose a smaller Output resolution, another video model, or tiled HAT-S. "
+                    "Choose a smaller Size or Target, another video model, or tiled HAT-S. "
                     "GPU capacity alone does not guarantee that this output fits."
                 )
             if info.blocks_to_swap and info.offload_tensors:
@@ -625,7 +626,7 @@ class VideoMemoryMonitor:
                 f"up to {info.clip_frames} frames/clip, "
                 f"{info.vae_tile_size} px VAE tiles, {offload}. "
                 f"{memory}{recovery}"
-                "Choose a smaller Output resolution, another video model, or tiled HAT-S. "
+                "Choose a smaller Size or Target, another video model, or tiled HAT-S. "
                 "GPU capacity alone does not guarantee that this output fits."
             )
 

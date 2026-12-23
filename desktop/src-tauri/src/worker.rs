@@ -1203,7 +1203,7 @@ pub fn send(state: &AppState, message: &Value) -> AppResult<()> {
         let sender = guard.as_ref().ok_or_else(|| {
             AppError::coded(
                 "errors.host.engineNotReady",
-                "the inference engine is not ready",
+                "The inference engine is not ready.",
             )
         })?;
         sender
@@ -2371,7 +2371,7 @@ fn handle_worker_envelope(
                 let _ = builder.show();
             }
         }
-        "job_failed" => {
+        "job_failed" if failed_notice_allowed(state) => {
             let strings = state.native_strings_snapshot();
             let title = strings.get(
                 "native.notification.failedTitle",
@@ -5156,8 +5156,8 @@ fn start_failure_for(
             "unavailable",
             "No engine yet",
             format!(
-                "This portable copy carries no engine: the {} engine is larger than one \
-                 download may be. Download it, or import its files under Settings › \
+                "This portable copy carries no engine: the {} engine is too large for a \
+                 single download. Download it, or import its files under Settings › \
                  Performance › Engine.",
                 backend_name(backend)
             ),
@@ -5740,6 +5740,12 @@ fn collect_skipped_steps(
     skipped
 }
 
+/// Failure notifications follow the same switch as finish notifications ("Notify when a file
+/// finishes"): with it off, a failed job shows only in the window.
+pub(crate) fn failed_notice_allowed(state: &AppState) -> bool {
+    lock(&state.settings).is_ok_and(|settings| settings.notify_on_finish)
+}
+
 pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
     if !lock(&state.settings).is_ok_and(|settings| settings.notify_on_finish) {
         return None;
@@ -5831,15 +5837,8 @@ pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> 
             )
             .to_owned(),
     };
-    Some(if string(data, "notes").is_empty() || notes_are_info {
-        base
-    } else {
-        strings.format(
-            "native.notification.skippedSuffix",
-            "{{base}} A fix was skipped; open LocalSR for details.",
-            &[("base", base.as_str())],
-        )
-    })
+    // Notes without a skipped step are information (a target size's resize, the route taken).
+    Some(base)
 }
 
 /// The start of the status the engine sends as a photo's or an edit's result begins to be

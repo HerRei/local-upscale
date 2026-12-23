@@ -3,6 +3,7 @@ import { demoSnapshot } from './demo';
 import { choosePhotoBundleForPreset } from './hardwarePreset';
 import { hardwareBundleEstimate } from './modelTime';
 import {
+  PHOTO_BUNDLE_FEATURE,
   RECOVER_FEATURE,
   RECOVER_LABS_FEATURE,
   RECOVER_MODEL_ID,
@@ -89,6 +90,19 @@ describe('Recover (Labs)', () => {
     expect(photoModelUnavailable(recover, on, gpus, 'directml:0')?.reason).toContain(
       'runs on Apple, NVIDIA and AMD graphics',
     );
+    // Kandinsky is GPU only too: the CPU is refused, so the reason does not suggest it.
+    const kandinsky = catalog.photo_models!.find(
+      (model) => model.model_id === 'kandinsky_imagesr_2_q8',
+    )!;
+    expect(kandinsky.gpu_only).toBe(true);
+    const kandinskyReason = photoModelUnavailable(
+      kandinsky,
+      { features: [PHOTO_BUNDLE_FEATURE] },
+      gpus,
+      'directml:0',
+    )?.reason;
+    expect(kandinskyReason).toContain('runs on Apple, NVIDIA and AMD graphics');
+    expect(kandinskyReason).not.toContain('CPU');
     const mac8 = capabilities(8, [device('mps', 'mps', 8)]);
     expect(photoModelUnavailable(recover, on, mac8, 'mps')?.reason).toBe(
       'Recover (SeedVR2-3B Q4) needs 16 GB of memory. This Mac has 8 GB.',

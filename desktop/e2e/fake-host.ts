@@ -3345,7 +3345,7 @@ function hostScript(scenario: Scenario): void {
         if (index >= 0) {
           snapshot.recipes[index] = recipe;
         } else {
-          if (snapshot.recipes.length >= 100) throw 'recipe limit reached';
+          if (snapshot.recipes.length >= 100) throw 'Recipe limit reached.';
           snapshot.recipes.push(recipe);
         }
         emit('state-changed', null);
@@ -3548,7 +3548,7 @@ function hostScript(scenario: Scenario): void {
         let effectiveInput = args.input ?? {};
         if (args.alternative) {
           if (args.replace || slot !== 'b') {
-            throw 'The suggested plan is previewed in slot b, on its own.';
+            throw 'The suggested plan is previewed in slot B, on its own.';
           }
           const altPlan = autopilotPlan();
           const selectedAlternative = altPlan?.alternatives?.find(
@@ -4739,7 +4739,7 @@ function hostScript(scenario: Scenario): void {
         if (!scenario.concurrentDownloads) return null;
         const modelId = String(args.modelId ?? '');
         const idx = activeDownloads.findIndex((item) => item.modelId === modelId);
-        if (idx < 0) throw 'that model is not being downloaded';
+        if (idx < 0) throw 'That model is not being downloaded.';
         const [entry] = activeDownloads.splice(idx, 1);
         promoteDownloads();
         syncDownloads();

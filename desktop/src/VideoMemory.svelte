@@ -101,20 +101,19 @@
         {shared ? $t('videoMemory.appleAuto') : $t('videoMemory.seedvr2Heading')}
       </strong>{/if}
     <p>
+      <!-- Redraw runs only on CUDA/ROCm and Apple GPUs (core/video_memory.py). -->
       {[
         ...(separateGpu
           ? [
               $t('videoMemory.seedvr2CudaPlan'),
               lowMemory ? $t('videoMemory.seedvr2LowMem') : $t('videoMemory.seedvr2FullGpu'),
             ]
-          : [
-              $t('videoMemory.seedvr2SmallClips'),
-              ...(shared
-                ? [$t('videoMemory.seedvr2Apple')]
-                : device?.id.startsWith('xpu') || device?.id.startsWith('directml')
-                  ? [$t('videoMemory.seedvr2Unsupported')]
-                  : []),
-            ]),
+          : device && !shared
+            ? [$t('videoMemory.seedvr2Unsupported')]
+            : [
+                $t('videoMemory.seedvr2SmallClips'),
+                ...(shared ? [$t('videoMemory.seedvr2Apple')] : []),
+              ]),
         $t('videoMemory.seedvr2SeamsNote'),
       ].join(gap)}
     </p>

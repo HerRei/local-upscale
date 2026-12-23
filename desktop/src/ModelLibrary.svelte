@@ -23,7 +23,14 @@
   import { keptTrialSettings, trialIncompatibility, trialTime } from './lib/modelTrials';
   import { modelDisplayName } from './lib/modelNames';
   import { expandAddonOf } from './lib/expandUi';
-  import { fixLabel, modelDescription, modelRole, modelSummary, stepLabel } from './lib/modelCopy';
+  import {
+    fixLabel,
+    modelDescription,
+    modelRole,
+    modelRuntimeLabel,
+    modelSummary,
+    stepLabel,
+  } from './lib/modelCopy';
   import {
     choosePresetModel,
     displayName,
@@ -106,6 +113,7 @@
     severalFramesTip,
     videoAvailability,
     videoEngineName,
+    videoFamilySummary,
     videoModelShortName,
     videoModelSummary,
     videoModelsForJob,
@@ -488,9 +496,9 @@
   function soonAuthor(model: ComingSoonModel): string {
     return model.author?.trim() || 'LocalSR';
   }
-  function soonLicense(model: ComingSoonModel): string {
-    if ('licenses' in model && model.licenses?.length) return photoModelLicences(model);
-    return model.license_name;
+  /** Unreleased weights have no decided licence yet, so a stand-in shows none. */
+  function soonLicense(_model: ComingSoonModel): string {
+    return '';
   }
   function soonSort<T extends ComingSoonModel>(list: readonly T[]): T[] {
     return [...list].sort((left, right) => soonName(left).localeCompare(soonName(right)));
@@ -716,12 +724,7 @@
         };
       }
       const baseLabel = videoFamilyTitle(members[0]);
-      const summaryMember = members.find((m) => m.summary?.trim());
-      const rawSummary = (
-        summaryMember
-          ? modelSummary(summaryMember, $t)
-          : videoModelSummary(members[0], $t).replace(/\b(?:Sharp\s+)?Q\d+\s+/i, '')
-      ).replace(/,\s*(?:Q\d+\S*|BF16|FP16|FP8)(?=\s*(?:\]|$))/i, '');
+      const rawSummary = videoFamilySummary(members, $t);
       return {
         id,
         label: baseLabel,
@@ -2674,7 +2677,7 @@
           >
             <div>
               <div class="name">{model.name}</div>
-              <div class="role">{modelDescription(model, $t)}</div>
+              <div class="role">{modelSummary(model, $t)}</div>
               <div class="pills">
                 <span class="pill">{model.license_name}</span>
               </div>
@@ -4090,6 +4093,10 @@
             {$t('modelLibrary.edit.customDescription', {
               summary: editFamilySummary(selectedEdit.family, $t),
             })}
+          {:else if sizeLines.length < 2}
+            {$t('modelLibrary.edit.singleSizeDescription', {
+              summary: editFamilySummary(selectedEdit.family, $t),
+            })}{#if selectedEdit.description}{' '}{modelDescription(selectedEdit, $t)}{/if}
           {:else}
             {$t('modelLibrary.edit.sizeDescription', {
               summary: editFamilySummary(selectedEdit.family, $t),
@@ -4652,7 +4659,7 @@
           {#if !selectedStep}
             <div>
               <dt>{$t('modelLibrary.kv.architecture')}</dt>
-              <dd>{selected.architecture} · Spandrel</dd>
+              <dd>{selected.architecture} · {modelRuntimeLabel(selected)}</dd>
             </div>
           {/if}
           <div>

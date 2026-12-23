@@ -288,7 +288,7 @@ fn drop_the_old_faces_step(value: &mut Value) -> Option<String> {
 
     match affected_recipes.as_slice() {
         [one] => Some(format!(
-            "Faces changed in 0.7.0 and was removed from your preset \"{one}\". Turn on Faces in Steps when you want it."
+            "Faces changed in 0.7.0 and was removed from your preset \"{one}\". Turn on Faces under Finish when you want it."
         )),
         many if !many.is_empty() => {
             let names = many
@@ -297,11 +297,11 @@ fn drop_the_old_faces_step(value: &mut Value) -> Option<String> {
                 .collect::<Vec<_>>()
                 .join(", ");
             Some(format!(
-                "Faces changed in 0.7.0 and was removed from your presets {names}. Turn on Faces in Steps when you want it."
+                "Faces changed in 0.7.0 and was removed from your presets {names}. Turn on Faces under Finish when you want it."
             ))
         }
         _ if ui_had_old_faces => Some(
-            "Faces changed in 0.7.0 and was turned off in your saved settings. Turn on Faces in Steps when you want it."
+            "Faces changed in 0.7.0 and was turned off in your saved settings. Turn on Faces under Finish when you want it."
                 .into(),
         ),
         _ => None,

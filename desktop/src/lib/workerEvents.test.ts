@@ -484,6 +484,25 @@ describe('desktop state', () => {
     expect(automaticCpuFallbackShown(translated!, de)).toBe(true);
   });
 
+  it('capitalises the fallback noun at a sentence start and keeps it lower case inside engine text (V4)', () => {
+    const snapshot = demoSnapshot();
+    const de = (key: Parameters<typeof translate>[0], params?: Parameters<typeof translate>[1]) =>
+      translate(key, params, 'de');
+    expect(
+      formatEngineStatus(
+        'Zzz runs on the CPU because directml:0 gives different results.',
+        snapshot,
+      ),
+    ).toBe('This model runs on the CPU because directml:0 gives different results.');
+    expect(
+      formatEngineStatus(
+        'Zzz runs on the CPU because directml:0 gives different results.',
+        snapshot,
+        de,
+      ),
+    ).toBe('Dieses Modell läuft auf der CPU, weil directml:0 andere Ergebnisse liefert.');
+  });
+
   it('recognises and localizes the crash, timeout, and compiler-missing automatic CPU fallbacks', () => {
     const label = 'AMD Radeon RX 7900 XT (DirectML)';
     const cases: ReadonlyArray<readonly [string, string, string]> = [

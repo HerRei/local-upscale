@@ -956,7 +956,7 @@ describe('Update switches', () => {
     await user.click(within(dialog).getByRole('tab', { name: 'Privacy & updates' }));
     await user.click(
       await within(dialog).findByRole('switch', {
-        name: 'Send an anonymous count with each update check',
+        name: 'Send an anonymous daily count with update checks',
       }),
     );
     await user.click(
@@ -1020,7 +1020,7 @@ describe('Edit task', () => {
 
     await waitFor(() =>
       expect(document.querySelector('.panel-foot .inline-warning')?.textContent).toContain(
-        'No size fits right now. Use Fix.',
+        'No size fits right now. Use Upscale & restore.',
       ),
     );
     expect(screen.queryByText('Checking memory…')).toBeNull();
@@ -1036,7 +1036,9 @@ describe('Edit task', () => {
     api.previewEditMemory.mockResolvedValue({ device: 'mps', busy: true, results: [] });
     await mountWith(snapshot);
 
-    await waitFor(() => expect(screen.getByText('Can’t check memory. Use Fix.')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText('Can’t check memory. Use Upscale & restore.')).toBeTruthy(),
+    );
     expect(screen.queryByText('Checking memory…')).toBeNull();
     expect(screen.getByRole('button', { name: 'Check again' })).toBeTruthy();
   });
@@ -2107,7 +2109,7 @@ it.each(['realplksr_nomoswebphoto_x4', 'realplksr_hfa2k_anime_x4'])(
     snapshot.settings.selected_model_id = modelId;
     snapshot.catalog.models.find((model) => model.model_id === modelId)!.installed = false;
     const user = await mountWith(snapshot);
-    expect(screen.getByRole('note', { name: 'Model license' }).textContent).toContain('CC BY 4.0');
+    expect(screen.getByRole('note', { name: 'Model licence' }).textContent).toContain('CC BY 4.0');
     await user.click(screen.getByRole('button', { name: /Model source/ }));
     await user.click(screen.getByRole('button', { name: /Licence terms/ }));
     expect(api.openModelSource).toHaveBeenCalledWith(modelId);
@@ -2282,7 +2284,7 @@ describe('Prompt examples', () => {
     );
     expect(buttons.some((button) => /^Colourise B&W/.test(button.textContent ?? ''))).toBe(true);
     expect(
-      within(list).getByText('Repaints the photo. To only add colour, use Fix \u203a Colour.'),
+      within(list).getByText('Repaints the photo. To only add colour, use Clean up \u203a Colour.'),
     );
   });
 
@@ -2716,7 +2718,7 @@ describe('LocalSR desktop interface', () => {
     expect(await screen.findByRole('heading', { name: 'Performance & Diagnostics' })).toBeTruthy();
     expect(screen.getByText('Apple GPU (Metal)')).toBeTruthy();
     await user.click(
-      within(screen.getByRole('dialog')).getByRole('button', { name: 'Run Benchmark' }),
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Run benchmark' }),
     );
     await waitFor(() => expect(api.startBenchmark).toHaveBeenCalledTimes(1));
     expect(api.downloadModel).not.toHaveBeenCalled();
@@ -2729,7 +2731,7 @@ describe('LocalSR desktop interface', () => {
     const user = await mountWith(snapshot);
     await chooseMenuItem('view.performance');
     await user.click(
-      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Run Benchmark' }),
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Run benchmark' }),
     );
     await waitFor(() => expect(api.startBenchmark).toHaveBeenCalledTimes(1));
     expect(api.startBenchmark).toHaveBeenCalledWith(
@@ -2812,7 +2814,7 @@ describe('LocalSR desktop interface', () => {
     expect(
       dialog.getByText('Wait for the current model download to finish before benchmarking.'),
     ).toBeTruthy();
-    await user.click(dialog.getByRole('button', { name: 'Run Benchmark' }));
+    await user.click(dialog.getByRole('button', { name: 'Run benchmark' }));
     expect(api.startBenchmark).not.toHaveBeenCalled();
     expect(api.downloadModel).not.toHaveBeenCalled();
     expect(api.cancelDownload).not.toHaveBeenCalled();
@@ -2823,10 +2825,10 @@ describe('LocalSR desktop interface', () => {
     const user = await mountWith(readySnapshot());
     await chooseMenuItem('view.performance');
     const dialog = within(await screen.findByRole('dialog'));
-    await user.click(dialog.getByRole('button', { name: 'Run Benchmark' }));
+    await user.click(dialog.getByRole('button', { name: 'Run benchmark' }));
     expect((await dialog.findByRole('alert')).textContent).toContain('selected device unavailable');
     expect(
-      (dialog.getByRole('button', { name: 'Run Benchmark' }) as HTMLButtonElement).disabled,
+      (dialog.getByRole('button', { name: 'Run benchmark' }) as HTMLButtonElement).disabled,
     ).toBe(false);
     expect(api.downloadModel).not.toHaveBeenCalled();
   });
@@ -2954,7 +2956,7 @@ describe('LocalSR desktop interface', () => {
     expect(
       await within(dialog).findByText('Warming up 1 iteration · then measuring 5 frames'),
     ).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Cancel Benchmark' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cancel benchmark' })).toBeTruthy();
 
     callback({
       type: 'benchmark_progress',
@@ -3206,9 +3208,13 @@ describe('LocalSR desktop interface', () => {
     await chooseMenuItem('view.performance');
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getAllByText('9.1').length).toBeGreaterThan(0);
+    // The hero number is the mean of the Quick and Best tests: it says so and gives no
+    // one-photo example that no real job would match.
     expect(
-      within(dialog).getAllByText(/a 1 MP photo to 16 MP takes about 9 s/i).length,
+      within(dialog).getAllByText(/average of the upscaling tests below/i).length,
     ).toBeGreaterThan(0);
+    const hero = dialog.querySelector('.benchmark-score-value')?.parentElement;
+    expect(hero?.textContent).not.toMatch(/takes about/i);
     expect(within(dialog).getByText('NCHW (pre-AVX2)')).toBeTruthy();
     expect(within(dialog).getByText('Recommended CPU threads')).toBeTruthy();
     expect(within(dialog).getByText('4')).toBeTruthy();
@@ -4233,7 +4239,7 @@ describe('LocalSR desktop interface', () => {
 
     const memory = screen.getByLabelText('FlashVSR memory');
     expect(memory.textContent).toMatch(
-      /windows of 37 frames; each starts with 8\s+frames of run-up/,
+      /windows of up to 37 frames, each with up to 8\s+frames of run-up/,
     );
     expect(memory.textContent).not.toMatch(/SeedVR2|VAE|per clip|offload/);
     expect(screen.queryByRole('checkbox', { name: 'Reduce GPU memory' })).toBeNull();
@@ -4633,7 +4639,7 @@ describe('LocalSR desktop interface', () => {
     ],
     [
       { name: 'Intel graphics', download: 'intel-driver' },
-      /Runs on the CPU\. Intel graphics can run models once Intel's compute driver, the intel-opencl-icd package, is installed\./,
+      /Runs on the CPU\. Intel graphics can run models once Intel's compute runtime is installed \(intel-opencl-icd on Debian and Ubuntu, intel-compute-runtime on Fedora\)\./,
       false,
     ],
   ] as const)(
@@ -5699,7 +5705,7 @@ describe('LocalSR desktop interface', () => {
         });
         expect(startButtons()[1].textContent?.trim()).toBe('Edit all 3');
         expect(startButtons()[1].getAttribute('title')).toBe(
-          'Edits 3 photos one after another, each with this instruction and seed 42. 1 of them have a painted area and change only there.',
+          'Edits 3 photos one after another, each with this instruction and seed 42. 1 of them has a painted area and changes only there.',
         );
 
         // Ticking Upscale the result adds the chained upscale download to Start and adds its time in the foot.
@@ -8777,7 +8783,7 @@ describe('Several fixes in one pass', () => {
     const user = await mountWith(snapshot);
     await openAdvancedSettings(user);
     expect(within(rows()[0]).getByText('No model for this fix')).toBeTruthy();
-    expect(rows()[0].textContent).not.toContain('Needs your file');
+    expect(rows()[0].textContent).not.toContain('Needs your model file');
     expect(screen.queryByRole('button', { name: /then upscale$/ })).toBeNull();
     expect((screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement).disabled).toBe(
       true,
@@ -8861,7 +8867,7 @@ describe('Several fixes in one pass', () => {
     await openFixOptions(user, 'JPEG artifacts');
     await user.click(screen.getByRole('button', { name: LIBRARY_LINK_NOW }));
     const library = await screen.findByRole('dialog', { name: 'Model library' });
-    await user.click(within(library).getByRole('checkbox', { name: /reviewed.*license/i }));
+    await user.click(within(library).getByRole('checkbox', { name: /reviewed.*licence/i }));
     await user.click(within(library).getByRole('button', { name: /^Download/ }));
     await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith('fbcnn_color', true));
     await user.click(screen.getByRole('button', { name: 'Close model library' }));
@@ -9061,7 +9067,7 @@ describe('Comparing saved results', () => {
     const user = await mountWith(snapshot);
     await waitFor(() => {
       const alert = document.querySelector('.comparison-error');
-      expect(alert?.textContent).toContain('the inference engine is not ready');
+      expect(alert?.textContent).toContain('The inference engine is not ready');
       expect(alert?.textContent).not.toContain('[object Object]');
     });
 
@@ -9071,7 +9077,7 @@ describe('Comparing saved results', () => {
     await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
     await waitFor(() => {
       const alert = document.querySelector('.compare-request-error');
-      expect(alert?.textContent).toContain('the inference engine is not ready');
+      expect(alert?.textContent).toContain('The inference engine is not ready');
       expect(alert?.textContent).not.toContain('[object Object]');
     });
   });
@@ -9958,7 +9964,7 @@ describe('Comparing saved results', () => {
     expect(screen.queryByRole('button', { name: /^Compare these/ })).toBeNull();
     await user.click(output);
     await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
-    await user.click(screen.getByRole('button', { name: 'Remove old from the compare' }));
+    await user.click(screen.getByRole('button', { name: 'Remove old from Compare' }));
     expect(previewTabSelected()).toBe(true);
   });
 
@@ -10289,6 +10295,60 @@ describe('Comparing saved results', () => {
     expect(document.querySelector('.compare-pane')).toBeNull();
   });
 
+  it('opens the folder of the newest result for Open Output Folder when results go beside the original (B83)', async () => {
+    let menuAction: ((action: string) => void) | undefined;
+    api.listenForNativeMenu.mockImplementation(async (handler) => {
+      menuAction = handler;
+      return () => undefined;
+    });
+    api.revealResult.mockClear();
+    api.openOutputDirectory.mockClear();
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.settings.output_location = 'beside';
+    snapshot.jobs = [
+      { ...completedJob('old'), created_at: 1 },
+      { ...completedJob('new'), created_at: 5 },
+    ];
+    await mountWith(snapshot);
+    menuAction?.('file.open-output');
+    await waitFor(() => expect(api.revealResult).toHaveBeenCalledWith('/out/new.png'));
+    expect(api.openOutputDirectory).not.toHaveBeenCalled();
+  });
+
+  it('says there is no result yet instead of opening an empty folder when results go beside the original (B83)', async () => {
+    let menuAction: ((action: string) => void) | undefined;
+    api.listenForNativeMenu.mockImplementation(async (handler) => {
+      menuAction = handler;
+      return () => undefined;
+    });
+    api.revealResult.mockClear();
+    api.openOutputDirectory.mockClear();
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.settings.output_location = 'ask';
+    snapshot.jobs = [];
+    await mountWith(snapshot);
+    menuAction?.('file.open-output');
+    expect(
+      await screen.findByText('No result yet. This opens the folder of the newest result.'),
+    ).toBeTruthy();
+    expect(api.revealResult).not.toHaveBeenCalled();
+    expect(api.openOutputDirectory).not.toHaveBeenCalled();
+  });
+
+  it('keeps Open Output Folder on the fixed folder in Folder mode (B83)', async () => {
+    let menuAction: ((action: string) => void) | undefined;
+    api.listenForNativeMenu.mockImplementation(async (handler) => {
+      menuAction = handler;
+      return () => undefined;
+    });
+    api.openOutputDirectory.mockClear();
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.settings.output_location = 'folder';
+    await mountWith(snapshot);
+    menuAction?.('file.open-output');
+    await waitFor(() => expect(api.openOutputDirectory).toHaveBeenCalledTimes(1));
+  });
+
   it('opens Compare empty state with Show Outputs from View menu when fewer than two items are picked', async () => {
     let menuAction: ((action: string) => void) | undefined;
     api.listenForNativeMenu.mockImplementation(async (handler) => {
@@ -10361,9 +10421,9 @@ describe('Comparing saved results', () => {
     expect(document.querySelector('.compare-pane')).toBeTruthy();
 
     // Removing a slot so picks drop below 2 leaves Compare with a short status note.
-    await user.click(screen.getByRole('button', { name: 'Remove old from the compare' }));
+    await user.click(screen.getByRole('button', { name: 'Remove old from Compare' }));
     expect(document.querySelector('.compare-pane')).toBeNull();
-    expect(screen.getByText(/Left Compare/i)).toBeTruthy();
+    expect(screen.getByText(/Compare closed/i)).toBeTruthy();
   });
 
   it('routes Fit to Window and Actual Pixels menu actions to ComparePane while Compare is open', async () => {
@@ -11408,13 +11468,13 @@ describe('report a problem', () => {
       ),
     ).toBeTruthy();
     await user.type(within(dialog).getByLabelText('What happened?'), 'It stopped');
-    await user.click(within(dialog).getByRole('button', { name: 'Open GitHub Issue' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Open GitHub issue' }));
     await waitFor(() => expect(api.openBugReport).toHaveBeenCalled());
     let url = new URL(api.openBugReport.mock.calls.at(-1)![0]);
     expect(url.searchParams.get('what-happened')).toBe('It stopped');
     expect(url.searchParams.get('hardware')).not.toContain('alice');
     await user.click(within(dialog).getByLabelText('Include diagnostics'));
-    await user.click(within(dialog).getByRole('button', { name: 'Open GitHub Issue' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Open GitHub issue' }));
     url = new URL(api.openBugReport.mock.calls.at(-1)![0]);
     expect(url.searchParams.has('hardware')).toBe(false);
   });
@@ -11428,7 +11488,7 @@ it('copies long report diagnostics and tells the user to paste them', async () =
   const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   nativeMenu?.('help.report-problem');
   const dialog = await screen.findByRole('dialog', { name: 'Report a problem' });
-  await user.click(within(dialog).getByRole('button', { name: 'Open GitHub Issue' }));
+  await user.click(within(dialog).getByRole('button', { name: 'Open GitHub issue' }));
   await waitFor(() => expect(writeText).toHaveBeenCalled());
   expect(
     await within(dialog).findByText('Diagnostics were copied to your clipboard; paste them here.'),
@@ -11473,7 +11533,7 @@ describe('crash reports', () => {
     const preview = reportDialog.querySelector('textarea[readonly]') as HTMLTextAreaElement;
     expect(preview.value).toBe(JSON.stringify(sampleReport.report, null, 2));
 
-    await user.click(within(reportDialog).getByRole('button', { name: 'Open GitHub Issue' }));
+    await user.click(within(reportDialog).getByRole('button', { name: 'Open GitHub issue' }));
     await waitFor(() => expect(api.openBugReport).toHaveBeenCalledTimes(1));
     expect(api.deleteCrashReport).toHaveBeenCalledWith(sampleReport.id);
 
@@ -11508,7 +11568,7 @@ describe('crash reports', () => {
     ).toBe('Crash: Failed while reading ~/<path>');
   });
 
-  it("Don't send deletes the report without opening an issue", async () => {
+  it('Delete report deletes the report without opening an issue', async () => {
     const snap = readySnapshot();
     snap.settings.crash_reports = true;
     api.listCrashReports.mockResolvedValueOnce([sampleReport]).mockResolvedValue([]);
@@ -11517,7 +11577,7 @@ describe('crash reports', () => {
     const notice = await screen.findByRole('dialog', {
       name: 'LocalSR quit unexpectedly last time.',
     });
-    await user.click(within(notice).getByRole('button', { name: "Don't send" }));
+    await user.click(within(notice).getByRole('button', { name: 'Delete report' }));
     await waitFor(() => expect(api.deleteCrashReport).toHaveBeenCalledWith(sampleReport.id));
     expect(api.openBugReport).not.toHaveBeenCalled();
     expect(
@@ -11893,7 +11953,7 @@ describe('Concurrent model downloads in the Model Library', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(dialog).getByRole('button', { name: /^Upscale photos/ }));
     await user.click(within(dialog).getByRole('button', { name: /HAT-S ×4/ }));
-    await user.click(within(dialog).getByRole('checkbox', { name: /reviewed.*license/i }));
+    await user.click(within(dialog).getByRole('checkbox', { name: /reviewed.*licence/i }));
     await user.click(within(dialog).getByRole('button', { name: /^Download / }));
     await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith('hat_s_x4', true));
 
@@ -12084,7 +12144,7 @@ describe('Concurrent model downloads in the Model Library', () => {
     expect(screen.queryByRole('button', { name: 'Edit when downloaded' })).toBeNull();
 
     // Accept the model license in the Edit panel: now Edit when downloaded becomes available.
-    await user.click(screen.getByRole('checkbox', { name: /reviewed.*license/i }));
+    await user.click(screen.getByRole('checkbox', { name: /reviewed.*licence/i }));
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Edit when downloaded' })).toBeTruthy(),
     );
@@ -12315,7 +12375,7 @@ describe('video Same size, Fix, and Output resolution', () => {
     );
     expect(
       screen.getByText(
-        'Nothing to run. Pick what to fix, or turn on De-flicker, Frame rate or Clean up audio.',
+        'Nothing to run. Pick what to fix, or turn on De-flicker, Frames or Clean up audio.',
       ),
     ).toBeTruthy();
     const startBtn = screen.getByRole('button', {
@@ -13055,7 +13115,7 @@ describe('Engine manager UI and recommendation card', () => {
     ).toBeTruthy();
     await user.click(within(dialog).getByRole('button', { name: 'About Engine' }));
     expect(within(dialog).getByRole('tooltip').textContent).toBe(
-      'NVIDIA CUDA is fastest on NVIDIA cards. DirectML runs on AMD, Intel, and NVIDIA cards on Windows, and CPU runs everywhere at the slowest speed.',
+      'NVIDIA CUDA is fastest on NVIDIA cards. DirectML runs on AMD, Intel, and NVIDIA cards on Windows. On Linux, AMD ROCm runs on AMD cards and Intel XPU on Intel Arc. CPU runs everywhere at the slowest speed.',
     );
   });
 
@@ -13530,11 +13590,11 @@ describe('Settings sheet', () => {
     // Opening System Integrations from Settings > General stacks above Settings and closes back to it on Esc.
     await user.click(within(settingsDialog).getByRole('tab', { name: 'General' }));
     await user.click(within(settingsDialog).getByRole('button', { name: 'Manage…' }));
-    const integrationsDialog = await screen.findByRole('dialog', { name: 'System Integrations' });
+    const integrationsDialog = await screen.findByRole('dialog', { name: 'System integrations' });
     expect(integrationsDialog).toBeTruthy();
     await user.keyboard('{Escape}');
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'System Integrations' })).toBeNull(),
+      expect(screen.queryByRole('dialog', { name: 'System integrations' })).toBeNull(),
     );
     expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
   });
@@ -15070,7 +15130,7 @@ describe('Size decides', () => {
     expect(startBtn.disabled).toBe(true);
     expect(
       screen.getByText(
-        'Nothing to run. Pick what to fix, or turn on De-flicker, Frame rate or Clean up audio.',
+        'Nothing to run. Pick what to fix, or turn on De-flicker, Frames or Clean up audio.',
       ),
     ).toBeTruthy();
 
@@ -15192,7 +15252,7 @@ describe('Size decides', () => {
     await waitFor(() => expect(lastSaved()).toMatchObject({ video_target_resolution: 512 }));
     expect(
       screen.getAllByTitle(
-        'Chosen by you. Fix, Same size, De-flicker and Frame rate need a frame-by-frame model: pick Quick or Best to go back.',
+        'Chosen by you. Clean up, Same size, De-flicker and Frames need a frame-by-frame model: pick Quick or Best to go back.',
       ),
     ).toHaveLength(2);
   });
@@ -15676,7 +15736,7 @@ describe('Enhance panel foot', () => {
     const foot = document.querySelector('.panel-foot') as HTMLElement;
     expect(within(foot).getByText('Upscale · HAT-S ×4')).toBeTruthy();
     const terms = within(foot).getByRole('checkbox', {
-      name: 'I reviewed the model license and restrictions.',
+      name: 'I reviewed the model licence and restrictions.',
     }) as HTMLInputElement;
     expect(terms.checked).toBe(false);
     expect(within(foot).queryByRole('button', { name: /^Download model/ })).toBeNull();
@@ -16277,7 +16337,7 @@ describe('Plan sheet', () => {
     expect(fixLabels).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
 
     // This run controls live inside the sheet.
-    for (const label of ['Hardware', 'Tile', 'Halo', 'Precision']) {
+    for (const label of ['Hardware', 'Tile', 'Tile overlap', 'Precision']) {
       expect(within(sheet).getByLabelText(label)).toBeTruthy();
     }
     expect(within(sheet).getByRole('checkbox', { name: 'Safe memory mode' })).toBeTruthy();
@@ -16295,7 +16355,7 @@ describe('Plan sheet', () => {
 
     await user.click(screen.getByRole('button', { name: /^Advanced settings\b/ }));
     const sheet = screen.getByRole('group', { name: 'Advanced settings' });
-    for (const label of ['Hardware', 'Tile', 'Halo', 'Precision']) {
+    for (const label of ['Hardware', 'Tile', 'Tile overlap', 'Precision']) {
       expect((within(sheet).getByLabelText(label) as HTMLSelectElement).disabled).toBe(false);
     }
     expect(
@@ -17109,12 +17169,12 @@ describe('Download, then start: only what Start was pressed for', () => {
     await waitFor(() =>
       expect(
         api.startJobs.mock.calls.length + api.startEdit.mock.calls.length > 0 ||
-          note() === 'Downloaded. Press Start.',
+          note() === 'Downloaded. Ready to start.',
       ).toBe(true),
     );
     expect(api.startJobs).not.toHaveBeenCalled();
     expect(api.startEdit).not.toHaveBeenCalled();
-    expect(note()).toBe('Downloaded. Press Start.');
+    expect(note()).toBe('Downloaded. Ready to start.');
     expect(document.querySelector('.status-detail')?.getAttribute('role')).toBe('status');
   }
 
@@ -17126,7 +17186,7 @@ describe('Download, then start: only what Start was pressed for', () => {
     expect(input.task).toBe('upscale');
     expect(input.media_ids).toEqual(['first']);
     expect(document.querySelector('.status-detail')?.textContent).not.toBe(
-      'Downloaded. Press Start.',
+      'Downloaded. Ready to start.',
     );
   });
 
@@ -19299,7 +19359,7 @@ describe('Backgr.', () => {
     expect(fixList.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'About Remove background' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
-      'Makes everything behind the main subject transparent with BiRefNet and saves a PNG.',
+      'Makes everything behind the main subject transparent with BiRefNet. Formats without transparency are saved as PNG.',
     );
   });
 
@@ -20117,6 +20177,8 @@ describe('Stabilise', () => {
 
   it('HDR kept: disabled and unticked with its title; choosing it drops the stored step', async () => {
     const kept = shakySnapshot();
+    // Keep HDR greys the row only on an HDR clip; an SDR clip keeps it (FixList.test.ts).
+    kept.media = [{ ...kept.media[0], hdr_format: 'HLG' }];
     kept.settings.selected_model_id = 'hat_s_x4';
     kept.settings.video_hdr_mode = 'preserve';
     kept.settings.step_stages = [stage('medium')];
@@ -21312,7 +21374,7 @@ describe('Dust & scratches', () => {
   it('with 3 marks the value reads 3 marks and opens painting only when pressed', async () => {
     const user = await mountWith(ticked(scratchedSnapshot([3])));
     expect(value()!.textContent?.trim()).toBe('3 marks');
-    expect(value()!.title).toBe('3 marks on this photo. Click to change them.');
+    expect(value()!.title).toBe('3 marks on this photo. Click to change.');
     expect(toolbar()).toBeNull();
     await user.click(value()!);
     await waitFor(() => expect(toolbar()).toBeTruthy());
@@ -22314,7 +22376,7 @@ describe('Kandinsky ImageSR', () => {
     expect(within(row).getByText('Upscale 4×')).toBeTruthy();
     expect(row.textContent).toContain('Creativity Balanced · Labs');
     expect(within(sheet).queryByLabelText('Tile')).toBeNull();
-    expect(within(sheet).queryByLabelText('Halo')).toBeNull();
+    expect(within(sheet).queryByLabelText('Tile overlap')).toBeNull();
     expect(within(sheet).queryByLabelText('Precision')).toBeNull();
     expect(within(sheet).queryByRole('checkbox', { name: /Safe memory/ })).toBeNull();
   });
@@ -22773,9 +22835,7 @@ describe('Bit depth', () => {
     const sheet = await openOutputSheet(user);
     const ten = within(sheet).getByRole('radio', { name: '10-bit' }) as HTMLButtonElement;
     expect(ten.disabled).toBe(true);
-    expect(ten.getAttribute('title')).toBe(
-      'Turn off De-flicker first: it works on 8-bit pictures.',
-    );
+    expect(ten.getAttribute('title')).toBe('Turn off De-flicker first: it only works in 8-bit.');
   });
 
   it('is not there without the engine feature', async () => {
@@ -22841,7 +22901,7 @@ describe('SDR to HDR', () => {
     const options = Array.from(
       (within(sheet).getByLabelText('Colour output') as HTMLSelectElement).options,
     ).map((option) => option.textContent);
-    expect(options[1]).toBe('Convert to SDR · 8-bit H.264');
+    expect(options[1]).toBe('Convert to SDR · 8-bit');
     expect(options).toHaveLength(2);
   });
 });
@@ -22980,7 +23040,7 @@ describe('Image sequence as a video', () => {
       const startBtn = document.querySelector('.status-actions .start') as HTMLButtonElement | null;
       expect(startBtn).toBeTruthy();
       expect(startBtn!.disabled).toBe(true);
-      expect(startBtn!.title).toBe('Turn off added frames first: they work on 8-bit pictures.');
+      expect(startBtn!.title).toBe('Turn off added frames first: they only work in 8-bit.');
     });
   });
 
@@ -23004,7 +23064,7 @@ describe('Image sequence as a video', () => {
       const startBtn = document.querySelector('.status-actions .start') as HTMLButtonElement | null;
       expect(startBtn).toBeTruthy();
       expect(startBtn!.disabled).toBe(true);
-      expect(startBtn!.title).toBe('Turn off added frames first: they work on 8-bit pictures.');
+      expect(startBtn!.title).toBe('Turn off added frames first: they only work in 8-bit.');
     });
     await user.click(document.querySelector('.status-actions .start') as HTMLButtonElement);
     expect(api.downloadModel).not.toHaveBeenCalled();
@@ -23012,9 +23072,7 @@ describe('Image sequence as a video', () => {
 
     await chooseMenuItem('file.start');
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain(
-      'Turn off added frames first: they work on 8-bit pictures.',
-    );
+    expect(alert.textContent).toContain('Turn off added frames first: they only work in 8-bit.');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.downloadModel).not.toHaveBeenCalled();
     expect(api.startJobs).not.toHaveBeenCalled();
@@ -23100,7 +23158,7 @@ describe('Remove objects', () => {
     cleanup();
     const user = await mountWith(tickedRemove(objectsSnapshot({ remove_marks: 3, remove_rev: 1 })));
     expect(value()!.textContent?.trim()).toBe('3 areas');
-    expect(value()!.title).toBe('3 areas on this photo. Click to change them.');
+    expect(value()!.title).toBe('3 areas on this photo. Click to change.');
     expect(toolbar()).toBeNull();
     await user.click(value()!);
     await waitFor(() => expect(toolbar()).toBeTruthy());
@@ -23289,7 +23347,7 @@ describe('Remove objects', () => {
     ];
     const user = await mountWith(snapshot);
     const expectedTitle =
-      'One painted object covers 24 % of the photo. Generative fills up to 15 %; above that it tends to invent something new. Paint less, or use MI-GAN.';
+      'One painted object covers 24% of the photo. Generative fills up to 15%; above that it tends to invent something new. Paint less, or use MI-GAN.';
 
     const note = within(foot()).getByText(
       /Remove objects: the painted area is too large for Generative\./,
@@ -23351,7 +23409,7 @@ describe('Remove objects', () => {
     expect(onlyOne.disabled).toBe(false);
     expect(all.disabled).toBe(true);
     expect(all.title).toBe(
-      'One painted object covers 21 % of the photo. Generative fills up to 15 %; above that it tends to invent something new. Paint less, or use MI-GAN.',
+      'One painted object covers 21% of the photo. Generative fills up to 15%; above that it tends to invent something new. Paint less, or use MI-GAN.',
     );
   });
 });
@@ -23527,7 +23585,7 @@ describe('The section preview of a video', () => {
     await waitFor(() => expect(head().disabled).toBe(true));
     expect(head().textContent?.trim()).toBe('Preview');
     expect(head().title).toBe(
-      'Nothing to run. Pick what to fix, or turn on De-flicker, Frame rate or Clean up audio.',
+      'Nothing to run. Pick what to fix, or turn on De-flicker, Frames or Clean up audio.',
     );
     expect(head().classList.contains('active')).toBe(false);
     expect(head().hasAttribute('aria-pressed')).toBe(false);
@@ -24518,21 +24576,21 @@ describe('Text lines and sensitivity', () => {
         status: 'failed',
         progress: 0,
         output_path: '',
-        error: 'Out of GPU memory.',
+        error: 'Out of graphics memory.',
         created_at: 20,
       },
       ...state.jobs,
     ];
     state.runtime.status_title = 'Could not finish';
-    state.runtime.status_detail = 'Out of GPU memory.';
+    state.runtime.status_detail = 'Out of graphics memory.';
     listener({
       type: 'job_failed',
-      data: { job_id: 'job-2', error_message: 'Out of GPU memory.' },
+      data: { job_id: 'job-2', error_message: 'Out of graphics memory.' },
     });
 
     await waitFor(() => {
       expect(document.querySelector('.status-copy strong')?.textContent).toBe('Could not finish');
-      expect(document.querySelector('.status-detail')?.textContent).toBe('Out of GPU memory.');
+      expect(document.querySelector('.status-detail')?.textContent).toBe('Out of graphics memory.');
     });
 
     await user.click(screen.getAllByRole('button', { name: /broken\.png/i })[0]);
@@ -24554,7 +24612,7 @@ describe('Text lines and sensitivity', () => {
       expect(document.querySelector('.preview-header')?.textContent).toContain('second.png'),
     );
     expect(document.querySelector('.status-copy strong')?.textContent).toBe('Could not finish');
-    expect(document.querySelector('.status-detail')?.textContent).toBe('Out of GPU memory.');
+    expect(document.querySelector('.status-detail')?.textContent).toBe('Out of graphics memory.');
   });
 
   it('shows Interrupted in the row and status bar and announces resumed queued jobs once after restart', async () => {
@@ -28046,7 +28104,7 @@ describe('Focus-the-photo mode and F2 E-7 Preview/Compare header', () => {
     await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
     await waitFor(() => expect(compareOpenNow()).toBe(true));
     await user.click(screen.getByRole('tab', { name: /Inputs/ }));
-    const removeBtn = screen.getByRole('button', { name: 'Remove Original from the compare' });
+    const removeBtn = screen.getByRole('button', { name: 'Remove Original from Compare' });
     removeBtn.focus();
     await user.click(removeBtn);
     await waitFor(() => expect(compareOpenNow()).toBe(false));
@@ -28076,7 +28134,7 @@ describe('Focus-the-photo mode and F2 E-7 Preview/Compare header', () => {
       name: 'Removing a pick below 2',
       leavesCompare: true,
       trigger: async (user) => {
-        await user.click(screen.getByRole('button', { name: 'Remove Original from the compare' }));
+        await user.click(screen.getByRole('button', { name: 'Remove Original from Compare' }));
       },
     },
     {
@@ -28650,7 +28708,7 @@ describe('W-20 and W-22 in App', () => {
     });
 
     const user = await mountWith(snap);
-    await waitFor(() => expect(screen.getByText('Making a playback copy… 40 %')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Making a playback copy… 40%')).toBeTruthy());
     expect(screen.queryByText('An image sequence is shown by its first frame.')).toBeNull();
 
     await user.click(
@@ -28871,7 +28929,7 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     await screen.findByRole('checkbox', { name: 'new, photo.png' });
 
     await user.click(screen.getByRole('button', { name: 'More output actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move all 2 to Trash…' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move 2 to Trash…' }));
 
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Move all 2 outputs to the Trash?');
@@ -28889,7 +28947,7 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
 
     // Open again and confirm Move to Trash.
     await user.click(screen.getByRole('button', { name: 'More output actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move all 2 to Trash…' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move 2 to Trash…' }));
     await user.click(
       within(screen.getByRole('dialog')).getByRole('button', { name: 'Move to Trash' }),
     );
@@ -28959,9 +29017,9 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     expect(chainedBtn.disabled).toBe(true);
     expect(chainedBtn.title).toBe('A job in the queue uses this file.');
 
-    // Only 1 movable output: foot menu says Move all 1 to Trash… and dialog uses singular title.
+    // Only 1 movable output: foot menu says Move 1 to Trash… and dialog uses singular title.
     await user.click(screen.getByRole('button', { name: 'More output actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move all 1 to Trash…' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move 1 to Trash…' }));
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Move this output to the Trash?');
     await user.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
@@ -29035,7 +29093,7 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     await screen.findByRole('checkbox', { name: 'normal-out, clip.mp4' });
 
     await user.click(screen.getByRole('button', { name: 'More output actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move all 1 to Trash…' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move 1 to Trash…' }));
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Move this output to the Trash?');
     await user.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
@@ -29088,7 +29146,7 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     await screen.findByRole('checkbox', { name: 'new, photo.png' });
 
     await user.click(screen.getByRole('button', { name: 'More output actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move all 2 to Recycle Bin…' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move 2 to Recycle Bin…' }));
     await user.click(
       within(screen.getByRole('dialog')).getByRole('button', { name: 'Move to Recycle Bin' }),
     );
@@ -29120,10 +29178,11 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
 
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Move new.png to the Trash?');
+    // One file: the body speaks of one file, not of several.
     expect(dialog.textContent).toContain(
-      'The files leave their folders. You can put them back from the Trash. Originals are not touched.',
+      'The file leaves its folder. You can put it back from the Trash. The original is not touched.',
     );
-    expect(dialog.textContent).toContain('You can turn this back on in Settings > General.');
+    expect(dialog.textContent).toContain('You can turn this back on in Settings › General.');
     const dontAsk = within(dialog).getByRole('checkbox', {
       name: "Don't ask again",
     }) as HTMLInputElement;
@@ -29239,7 +29298,7 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
 
     // Move all still opens its confirmation dialog with Cancel focused and no Don't ask again.
     await user.click(screen.getByRole('button', { name: 'More output actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move all 2 to Trash…' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move 2 to Trash…' }));
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Move all 2 outputs to the Trash?');
     expect(within(dialog).queryByRole('checkbox', { name: "Don't ask again" })).toBeNull();
@@ -30160,7 +30219,7 @@ describe('W-25 per-photo settings in plan, Start, recipes and Suggest', () => {
     acknowledgeBatch();
     await waitFor(() => {
       expect(
-        screen.queryByText('Start cancelled because the settings changed. Press Start again.'),
+        screen.queryByText('Start cancelled because the settings changed. Start it again.'),
       ).toBeNull();
       expect(api.startJobs).toHaveBeenCalledTimes(1);
     });

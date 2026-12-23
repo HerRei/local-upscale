@@ -52,7 +52,7 @@ describe('backend text in German', () => {
     ],
     [
       'Your AMD Radeon RX 7900 XT can run LocalSR much faster with the DirectML edition.',
-      'Deine AMD Radeon RX 7900 XT kann LocalSR mit der DirectML-Ausgabe deutlich schneller ausführen.',
+      'Deine AMD Radeon RX 7900 XT kann LocalSR mit der DirectML-Edition deutlich schneller ausführen.',
     ],
     [
       'Preparing for this Mac (once) · 65%',
@@ -67,6 +67,22 @@ describe('backend text in German', () => {
       'Der Standardpfad wird verwendet: Der schnellere Pfad wird im Hintergrund für die nächsten Fotos vorbereitet.',
     ],
     [
+      'Install FFmpeg on this computer and select it under Settings › Storage › External FFmpeg, or convert the video to AV1, VP9 or FFV1 first.',
+      'Installiere FFmpeg auf diesem Computer und wähle es unter Einstellungen › Speicher › Externes FFmpeg aus, oder wandle das Video zuerst in AV1, VP9 oder FFV1 um.',
+    ],
+    [
+      'Lightning editing isn’t available with this runtime. Turn Lightning off.',
+      'Bearbeiten mit Lightning ist mit dieser Laufzeitumgebung nicht verfügbar. Schalte Lightning aus.',
+    ],
+    [
+      "Windows cannot encode the video's 44100 Hz audio as AAC. Choose AV1 under Output › Video format.",
+      'Windows kann den Ton dieses Videos mit 44.100 Hz nicht als AAC kodieren. Wähle AV1 unter Ausgabe › Videoformat.',
+    ],
+    [
+      '40 s so far; LocalSR continues on the CPU in 260 s if the test is not finished.',
+      'Bisher 40 s. LocalSR macht in 260 s auf der CPU weiter, falls der Test noch läuft.',
+    ],
+    [
       'Unrecognized technical failure. details follow',
       'Unrecognized technical failure. details follow',
     ],
@@ -78,9 +94,9 @@ describe('backend text in German', () => {
         'Edit needs 32 GB of memory on this Mac. Qwen Image Edit 2511 · Q2_K would fit at 512 px. Pick it under Change…, then retry.',
       ),
     ).toBe(
-      'Bearbeiten benötigt auf diesem Mac 32 GB Speicher. Qwen Image Edit 2511 · Q2_K würde mit 512 px passen. Wähle das Modell unter „Ändern…“ und versuche es erneut.',
+      'Bearbeiten benötigt auf diesem Mac 32 GB Speicher. Qwen Image Edit 2511 · Q2_K würde mit 512 px passen. Wähle das Modell in der Liste „Bearbeitungsmodell“ und versuche es erneut.',
     );
-    expect(backendDetail('Use Fix.')).toBe('Verwende „Korrektur“.');
+    expect(backendDetail('Use Fix.')).toBe('Verwende „Hochskalieren“.');
   });
 
   it('uses the host phase code even if the engine supplies no English detail', () => {
@@ -156,7 +172,7 @@ describe('backend text in German', () => {
     [
       "Your NVIDIA driver (550.54) is older than 580, which LocalSR's CUDA engine needs for your NVIDIA GeForce RTX 3060. Update your NVIDIA driver, or use the DirectML engine on this computer.",
       true,
-      'Dein NVIDIA-Treiber (550.54) ist älter als 580, den LocalSRs CUDA-Engine für deine NVIDIA GeForce RTX 3060 benötigt. LocalSR verwendet auf diesem Computer die DirectML-Engine; aktualisiere deinen NVIDIA-Treiber, um CUDA zu verwenden.',
+      'Dein NVIDIA-Treiber (550.54) ist älter als Version 580, die LocalSRs CUDA-Engine für deine NVIDIA GeForce RTX 3060 benötigt. LocalSR verwendet auf diesem Computer die DirectML-Engine; aktualisiere deinen NVIDIA-Treiber, um CUDA zu verwenden.',
     ],
     [
       'Your NVIDIA GeForce 8800 GT cannot run DirectML (it needs Direct3D 12). Use the CPU engine (slower than a graphics card) on this computer.',
@@ -211,7 +227,7 @@ describe('progress wording of an Expand run', () => {
     );
     setExpandRun(null);
     expect(editProgressDetail(editing(3, 'Editing · pass 1 of 2 · step 3 of 4'))).toBe(
-      'Bearbeitung · Durchgang 1 von 2 · Schritt 3 von 4',
+      'Bearbeiten · Durchgang 1 von 2 · Schritt 3 von 4',
     );
   });
 });

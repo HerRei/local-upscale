@@ -2759,7 +2759,7 @@ def encode_video(
         if video_codec in {"h264", "hevc"} and system_export_failure(error):
             from .system_codecs import SystemCodecsError
 
-            message = f"{error}. Choose Automatic or AV1 under Advanced > Video format."
+            message = f"{error}. Choose Automatic or AV1 under Output › Video format."
             if isinstance(error, SystemCodecsError):
                 raise SystemCodecsError(message) from error
             raise VideoStageError("encode", message) from error

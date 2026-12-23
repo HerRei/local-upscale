@@ -5052,7 +5052,7 @@ class WorkerServer:
         if interpolating and model_kind != "spandrel_image":
             raise ValueError(
                 "Frame interpolation works with the frame-by-frame engine in this version. "
-                "Choose Frame-by-frame or turn interpolation off."
+                "Choose Per frame or turn interpolation off."
             )
         if model_kind == LIVE_ENGINE_KIND:
             # Live ×2 (Labs) streams decode, the Neural Engine and the encoder side by side.
@@ -5075,12 +5075,12 @@ class WorkerServer:
             if backend == "cpu":
                 raise ValueError(
                     "SeedVR2 cannot run on the CPU. Choose an Apple, NVIDIA CUDA or AMD ROCm GPU; "
-                    "Frame by frame works on this computer."
+                    "Per frame works on this computer."
                 )
             if backend not in {"mps", "cuda", "auto"}:
                 raise ValueError(
                     "SeedVR2 runs on Apple, NVIDIA CUDA and AMD ROCm graphics only. "
-                    "Frame by frame works on this computer."
+                    "Per frame works on this computer."
                 )
             catalog_video = VIDEO_CATALOG_BY_ID.get(video_model_id)
             if backend == "mps" and (
@@ -5089,7 +5089,7 @@ class WorkerServer:
             ):
                 raise ValueError(
                     "SeedVR2 FP8 needs an NVIDIA CUDA or AMD ROCm GPU and cannot run on an Apple GPU. "
-                    "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Frame by frame instead."
+                    "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Per frame instead."
                 )
         if model_kind == "flashvsr":
             raw_device = str(data.get("device", ""))

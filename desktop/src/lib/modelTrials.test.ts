@@ -83,7 +83,7 @@ describe('model trials', () => {
     const settings = { ...snapshot.settings, task: 'upscale' as const, output_scale: 4 };
     const four = models.find((m) => m.native_scale === 4 && !m.purposes.includes('face'))!;
     expect(trialIncompatibility({ ...four, terms_acceptance_required: true }, settings)).toBe(
-      'Requires license confirmation',
+      'Requires licence confirmation',
     );
   });
 });

@@ -512,7 +512,9 @@ export function photoModelUnavailable(
       : undefined;
   }
   return {
-    reason: tr('modelLibrary.photoBundle.unavail.unsupportedDeviceCpuOrGpu', { name }),
+    reason: model.gpu_only
+      ? tr('modelLibrary.photoBundle.unavail.unsupportedDeviceGpu', { name })
+      : tr('modelLibrary.photoBundle.unavail.unsupportedDeviceCpuOrGpu', { name }),
     tag: tr('modelLibrary.photoBundle.req.notOnDevice'),
   };
 }

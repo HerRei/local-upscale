@@ -214,9 +214,7 @@ test.describe('Compare on small windows: hide the original', () => {
       page.locator('.compare-pane').getByRole('button', { name: 'Show the original in the boxes' }),
     ).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press(tabKey(browserName));
-    await expect(
-      page.getByRole('button', { name: 'Remove Original from the compare' }),
-    ).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Remove Original from Compare' })).toBeFocused();
 
     // Hidden chip matches .resting contrast from Slider.
     const hiddenLabelContrast = await contrastOnPage(
@@ -235,7 +233,7 @@ test.describe('Compare on small windows: hide the original', () => {
     expect(b2.y).toBeGreaterThan(b0.y + b0.height * 0.5);
 
     // Removing the original's slot removes the eye button.
-    await page.getByRole('button', { name: 'Remove Original from the compare' }).click();
+    await page.getByRole('button', { name: 'Remove Original from Compare' }).click();
     await expect(
       page.locator('.compare-pane').getByRole('button', { name: /(Hide|Show) the original/i }),
     ).toHaveCount(0);

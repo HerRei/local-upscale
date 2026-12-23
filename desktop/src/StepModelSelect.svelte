@@ -8,6 +8,7 @@
   import { isComingSoon } from './lib/comingSoon';
   import { formatBytes } from './lib/format';
   import { t, type Translator } from './lib/i18n';
+  import { modelRole } from './lib/modelCopy';
   import type { PickerOption } from './lib/modelPicker';
   import { displayName, fitFor } from './lib/plan';
   import { stepModels, stepModelSelection, stepModelValue } from './lib/stepRows';
@@ -58,7 +59,7 @@
           name: displayName(model),
           suffix: tr('enhance.stepModel.soonSuffix'),
           presets: [],
-          role: '',
+          role: modelRole(model, tr),
           notes: [],
           chosen: false,
           disabled: true,
@@ -82,7 +83,7 @@
         name: displayName(model),
         suffix,
         presets: [],
-        role: '',
+        role: modelRole(model, tr),
         notes: [],
         chosen: activeId === model.model_id,
         disabled: Boolean(reasonTag),

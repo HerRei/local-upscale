@@ -79,6 +79,7 @@ export const backendTitleKeys: Readonly<Record<string, MessageKey>> = {
 
 const detailKeys: Readonly<Record<string, MessageKey>> = {
   'Use Fix.': 'backend.detail.useFix',
+  'Close GPU apps or use Per frame.': 'backend.detail.closeGpuAppsOrPerFrame',
   'Use Faithful.': 'backend.detail.useFaithful',
   'Use Per frame.': 'backend.detail.usePerFrame',
   'Pick it under Change…, then retry.': 'backend.detail.pickEditAlternative',
@@ -111,7 +112,7 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'the picture no longer exists': 'backend.detail.patchPictureMissing',
   'the preview patch needs a photo or video that is ready': 'backend.detail.patchNeedsReadyMedia',
   'The preview patch is turned off in Settings.': 'backend.detail.patchTurnedOff',
-  'The suggested plan is previewed in slot b, on its own.': 'backend.detail.patchPlanSlotB',
+  'The suggested plan is previewed in slot B, on its own.': 'backend.detail.patchPlanSlotB',
   'that photo is no longer in the queue': 'backend.detail.photoNotQueued',
   'The file of found marks cannot be read.': 'backend.detail.marksMissing',
   'Text can be searched when the queue is done.': 'backend.detail.textBusy',
@@ -134,6 +135,8 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'The engine reported a result the app did not ask for.': 'backend.detail.resultNotAsked',
   'File already exists.': 'backend.detail.fileExists',
   'Could not make a playback copy.': 'backend.detail.playbackCopy',
+  "Hardware video decoding could not preserve the video's timing. Turn off hardware video decoding under Settings › Labs and run again.":
+    'backend.detail.hardwareDecodeTiming',
   "Hardware video decoding could not preserve the video's timing. Turn off hardware video decoding under Settings > Labs and run again.":
     'backend.detail.hardwareDecodeTiming',
 
@@ -158,7 +161,7 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'The source audio stays unchanged.': 'backend.detail.audioUnchanged',
   'Trying another video encoder because the hardware encoder is unavailable.':
     'backend.detail.hardwareEncoderFallback',
-  'Install FFmpeg on this computer — LocalSR then uses it automatically — or convert the video to AV1, VP9 or FFV1 first.':
+  'Install FFmpeg on this computer and select it under Settings › Storage › External FFmpeg, or convert the video to AV1, VP9 or FFV1 first.':
     'backend.detail.ffmpegHint',
   'An additional audio track uses a format LocalSR does not include and will be omitted.':
     'backend.detail.extraAudio',
@@ -238,12 +241,14 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'The GPU device was lost; restarting the engine to recover it.': 'backend.detail.gpuLost',
   'FPS override changes playback speed; source audio and subtitles are omitted.':
     'backend.detail.fpsOverride',
-  'Quick editing isn’t available with this runtime. Choose Best.': 'backend.detail.editQuick',
+  'Lightning editing isn’t available with this runtime. Turn Lightning off.':
+    'backend.detail.editQuick',
   'Editing isn’t available in this build. Use Fix.': 'backend.detail.editUnavailable',
   'This model needs an Apple or NVIDIA/AMD GPU.': 'backend.detail.editGpu',
   'Memory pressure is high. Close other apps and check again, or use Fix.':
     'backend.detail.editPressure',
   'Too little VRAM is free. Close GPU apps and check again.': 'backend.detail.editGpuMemory',
+  'Low-memory editing supports 512 px only.': 'backend.detail.editStagedSize',
   'This staged plan supports 512 px.': 'backend.detail.editStagedSize',
   'Not enough disk space to finish downloading.': 'backend.detail.notEnoughDisk',
   'The model folder cannot be written to; check its permissions or choose another folder.':
@@ -369,14 +374,14 @@ const patterns: readonly DetailPattern[] = [
   },
   {
     pattern:
-      /^Windows cannot encode the video's (\d+) Hz audio as AAC\. Choose AV1 under Advanced > Video format\.$/,
+      /^Windows cannot encode the video's (\d+) Hz audio as AAC\. Choose AV1 under Output › Video format\.$/,
     key: 'backend.format.windowsAac',
     params: (m) => ({ rate: decimal(m[1]) }),
   },
 
   {
     pattern:
-      /^This portable copy carries no engine: the (.+) engine is larger than one download may be\. Download it, or import its files under Settings › Performance › Engine\.$/,
+      /^This portable copy carries no engine: the (.+) engine is (?:larger than one download may be|too large for a single download)\. Download it, or import its files under Settings › Performance › Engine\.$/,
     key: 'backend.format.engineNoPortable',
     params: (m) => ({ name: m[1] }),
   },
@@ -467,7 +472,7 @@ const patterns: readonly DetailPattern[] = [
   },
   {
     pattern:
-      /^Not enough free disk space to prepare (.+) for (\d+)x(\d+) px frames \(([\d.]+) GB needed, ([\d.]+) GB free\)\. Using smaller tiles instead\.$/,
+      /^Not enough free disk space to prepare (.+) for (\d+)(?:x| × )(\d+) px frames \(([\d.]+) GB needed, ([\d.]+) GB free\)\. Using smaller tiles instead\.$/,
     key: 'backend.format.routeCoremlSpace',
     params: (m) => ({
       model: m[1],
@@ -702,6 +707,12 @@ const patterns: readonly DetailPattern[] = [
   {
     pattern: /^(\d+) s so far; the job stops in (\d+) s if the test is not finished\.$/,
     key: 'backend.format.routeTestingTime',
+    params: (m) => ({ elapsed: decimal(m[1]), left: decimal(m[2]) }),
+  },
+  {
+    pattern:
+      /^(\d+) s so far; LocalSR continues on the CPU in (\d+) s if the test is not finished\.$/,
+    key: 'backend.format.routeTestingTimeCpu',
     params: (m) => ({ elapsed: decimal(m[1]), left: decimal(m[2]) }),
   },
   {

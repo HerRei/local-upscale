@@ -946,7 +946,7 @@ test.describe('preview patch, lifecycle', () => {
     });
     await turnOn(page);
     const pill = page.locator('.patch-status-pill[role="status"]');
-    await expect(pill).toContainText('Noise needs your file');
+    await expect(pill).toContainText('Noise needs your model file');
     await expect(page.getByRole('group', { name: 'Model download' })).toHaveCount(0);
     const open = pill.getByRole('button', { name: 'Open Enhance' });
     if (compactCase) {

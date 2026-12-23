@@ -248,7 +248,9 @@ pub(crate) fn work_for(catalog: &CatalogManifest, request: &Value, media: &Media
             neural_engine: route_neural(
                 model,
                 device,
-                device == "neural-engine" || data["neural_engine"] != false,
+                // Finest never takes the Core ML route (core/speed_modes.py).
+                (device == "neural-engine" || data["neural_engine"] != false)
+                    && data["speed_mode"] != "finest",
             ),
             unit,
             units,

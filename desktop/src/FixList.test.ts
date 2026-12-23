@@ -300,6 +300,19 @@ describe('FixList', () => {
       expect(start.previewStepParams).not.toHaveBeenCalled();
     });
 
+    it('stays available on an SDR video while Keep HDR is the saved choice', async () => {
+      // Keep HDR, picked for an HDR video, stays saved; an SDR video has no HDR to keep.
+      const start = props(
+        'video',
+        { task: 'video', step_stages: [stored], video_hdr_mode: 'preserve' },
+        [FEATURE],
+      );
+      render(FixList, { ...start, preservingHdr: false });
+      const box = rowOf() as HTMLInputElement;
+      expect(box.disabled).toBe(false);
+      expect(box.checked).toBe(true);
+    });
+
     it('is disabled and reads unticked while HDR is preserved', async () => {
       const user = userEvent.setup();
       const start = props(
@@ -307,7 +320,7 @@ describe('FixList', () => {
         { task: 'video', step_stages: [stored], video_hdr_mode: 'preserve' },
         [FEATURE],
       );
-      render(FixList, start);
+      render(FixList, { ...start, preservingHdr: true });
       await user.click(screen.getByRole('button', { name: /^More fixes/ }));
       const box = rowOf() as HTMLInputElement;
       expect(box.disabled).toBe(true);

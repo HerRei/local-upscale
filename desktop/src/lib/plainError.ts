@@ -130,9 +130,11 @@ export function plainError(
   if (!text) return { message: resolvedFallback, details };
   // A persisted job can contain only the English detail of a coded error. Recognize
   // those exact older messages, including the parameterized file/model names.
+  // Older builds wrote some of them in lower case without the full stop.
+  const loose = (value: string) => value.replace(/\.$/, '').toLowerCase();
   for (const key of CODED_BACKEND_ERROR_KEYS) {
     const english = translate(key, undefined, 'en');
-    if (english === text) return { message: tr(key), details };
+    if (english === text || loose(english) === loose(text)) return { message: tr(key), details };
     const token = '{{name}}';
     if (english.startsWith(token) && text.endsWith(english.slice(token.length))) {
       const name = text.slice(0, -english.slice(token.length).length);

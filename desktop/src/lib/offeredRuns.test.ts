@@ -1054,7 +1054,7 @@ function evaluateOfferedCombination(
   const hasNothingToRun = noRestoreModel && !hasVideoOnlyWork && !hasStepWork;
   const nothingToRunReason =
     settings.task === 'video'
-      ? 'Nothing to run. Pick what to fix, or turn on De-flicker, Frame rate or Clean up audio.'
+      ? 'Nothing to run. Pick what to fix, or turn on De-flicker, Frames or Clean up audio.'
       : paintOnlyWork
         ? 'Nothing to run. Paint over the marks first, or pick another fix.'
         : 'Nothing to run. Pick what to fix, or choose a larger size.';

@@ -257,6 +257,12 @@ describe('SettingsSheet', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('tells a portable copy that it adds no file-manager actions', () => {
+    renderSheet({ section: 'general', portable: stick });
+    expect(screen.getByText(/A portable copy adds no file-manager actions or menus/)).toBeTruthy();
+    expect(screen.queryByText('Optional right-click actions for your file manager.')).toBeNull();
+  });
+
   it('shows a portable copy its data folder first in Storage, with Reveal also while locked', async () => {
     const restore = withPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
     try {
@@ -354,7 +360,7 @@ describe('SettingsSheet', () => {
       renderSheet();
       const text = document.getElementById('settings-preview-patch-desc')?.textContent ?? '';
       expect(text.replace(/\s+/g, ' ').trim()).toBe(
-        'Shows what the ticked fixes and the size do on a part of the open photo before you start. Automatic updates the square by itself when that takes about 5 seconds or less on this computer. It waits for a click when it takes longer, and for Reflections and Kandinsky ImageSR until they have been timed here.',
+        'Shows what the ticked fixes and the size do on a part of the open photo before you start. Automatic updates the square by itself when that takes about 5 seconds or less on this computer. It waits for a click when it takes longer, always for Reflections, and for Kandinsky ImageSR until it has been timed here.',
       );
       expect(text).toContain('Reflections');
       expect(text).toContain('Kandinsky ImageSR');
@@ -487,7 +493,7 @@ describe('SettingsSheet', () => {
       expect(props.setPreference).toHaveBeenCalledWith('check_updates_at_launch', false);
 
       await user.click(
-        screen.getByRole('switch', { name: 'Send an anonymous count with each update check' }),
+        screen.getByRole('switch', { name: 'Send an anonymous daily count with update checks' }),
       );
       expect(props.setPreference).toHaveBeenCalledWith('anonymous_update_count', true);
 
@@ -673,7 +679,7 @@ describe('SettingsSheet', () => {
       screen.queryByRole('switch', { name: 'Check for updates when LocalSR starts' }),
     ).toBeNull();
     expect(
-      screen.queryByRole('switch', { name: 'Send an anonymous count with each update check' }),
+      screen.queryByRole('switch', { name: 'Send an anonymous daily count with update checks' }),
     ).toBeNull();
     expect(screen.queryByRole('button', { name: 'Check for Updates…' })).toBeNull();
     expect(screen.getByRole('switch', { name: 'Offer to report crashes' })).toBeTruthy();
@@ -700,7 +706,7 @@ describe('SettingsSheet', () => {
     await user.click(screen.getByRole('tab', { name: 'Privacy & updates' }));
     const check = screen.getByRole('switch', { name: 'Check for updates when LocalSR starts' });
     const count = screen.getByRole('switch', {
-      name: 'Send an anonymous count with each update check',
+      name: 'Send an anonymous daily count with update checks',
     });
     expect((check as HTMLInputElement).disabled).toBe(true);
     expect((count as HTMLInputElement).disabled).toBe(true);
@@ -1366,7 +1372,7 @@ describe('SettingsSheet', () => {
     });
     expect(
       screen.getByText(
-        'Auto skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
+        'Automatic skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
       ),
     ).toBeTruthy();
 
@@ -1490,14 +1496,14 @@ describe('SettingsSheet', () => {
     expect([...select.options].map((option) => option.textContent)).toEqual([
       'System default',
       'English',
-      '简体中文（机器翻译）',
       'Deutsch (maschinell übersetzt)',
+      '简体中文（机器翻译）',
     ]);
     expect([...select.options].map((option) => option.value)).toEqual([
       'system',
       'en',
-      'zh-CN',
       'de',
+      'zh-CN',
     ]);
     expect(select.value).toBe('system');
     await user.selectOptions(select, 'en');
@@ -1525,15 +1531,15 @@ describe('SettingsSheet', () => {
     expect([...select.options].map((option) => option.textContent)).toEqual([
       'System default',
       'English',
-      '简体中文（机器翻译）',
       'Deutsch (maschinell übersetzt)',
+      '简体中文（机器翻译）',
       'Pseudo [Þšëüðö]',
     ]);
     expect([...select.options].map((option) => option.value)).toEqual([
       'system',
       'en',
-      'zh-CN',
       'de',
+      'zh-CN',
       'pseudo',
     ]);
     await user.selectOptions(select, 'zh-CN');
@@ -1559,8 +1565,8 @@ describe('SettingsSheet', () => {
       expect([...select.options].map((option) => option.textContent)).toEqual([
         'System default',
         'English',
-        '简体中文（机器翻译）',
         'Deutsch (maschinell übersetzt)',
+        '简体中文（机器翻译）',
       ]);
       expect(document.getElementById('settings-language-machine-note')).toBeNull();
       expect(select.getAttribute('aria-describedby')).toBe('settings-language-desc');
@@ -1578,8 +1584,8 @@ describe('SettingsSheet', () => {
       expect([...select.options].map((option) => option.textContent)).toEqual([
         'Systemstandard',
         'English',
-        '简体中文（机器翻译）',
         'Deutsch (maschinell übersetzt)',
+        '简体中文（机器翻译）',
       ]);
 
       // Explicit Simplified Chinese: shows Chinese machineNote, option labels stay native.
@@ -1592,8 +1598,8 @@ describe('SettingsSheet', () => {
       expect([...select.options].map((option) => option.textContent)).toEqual([
         '系统默认',
         'English',
-        '简体中文（机器翻译）',
         'Deutsch (maschinell übersetzt)',
+        '简体中文（机器翻译）',
       ]);
       view.unmount();
 

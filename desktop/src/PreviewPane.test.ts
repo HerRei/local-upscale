@@ -2640,7 +2640,7 @@ describe('Patch', () => {
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Back to Noise' }));
     expect(patchBack).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('status').textContent).toContain('Noise needs your file');
+    expect(screen.getByRole('status').textContent).toContain('Noise needs your model file');
     await fireEvent.click(screen.getByRole('button', { name: 'Open Enhance' }));
     expect(patchOpenEnhance).toHaveBeenCalledTimes(1);
     // On the three-pane layout there is neither.
@@ -2753,7 +2753,7 @@ describe('Patch', () => {
       patchPlan: [plan[0], { ...plan[1], needsPanel: true }, plan[2]],
     });
     expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('Noise needs your file');
+    expect(screen.getByRole('status').textContent).toContain('Noise needs your model file');
   });
 
   it('8. says the preview failed and tries again', async () => {
@@ -5108,7 +5108,7 @@ describe('W-20: image sequence playback copy', () => {
     });
     const img = container.querySelector<HTMLImageElement>('img.source-image');
     expect(img?.getAttribute('src')).toBe('data:image/jpeg;base64,firstframe');
-    expect(screen.getByText('Making a playback copy… 40 %')).toBeTruthy();
+    expect(screen.getByText('Making a playback copy… 40%')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
     expect(document.getElementById('help-preview')?.textContent).toContain(
       'LocalSR plays a small copy of the frames. The result is made from the frames themselves.',

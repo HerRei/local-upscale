@@ -204,7 +204,7 @@ describe('Found and Suggested (4.1)', () => {
       )!;
     const text = (code: string, args = {}) => offered(code, args).found.text;
     expect(text('several_photos', { count: 3 })).toBe('Not offered: 3 photos selected');
-    expect(text('video')).toBe('Not offered: photos only');
+    expect(text('video')).toBe('Not offered: not a photo or a video');
     expect(text('hdr')).toBe('Not offered: HDR photo');
     expect(text('too_small', { minimum: 96 })).toBe('Not offered: under 96 px');
     expect(text('task', { task: 'restore' })).toBe('Not offered: only in Upscale & restore');
@@ -228,7 +228,7 @@ describe('Found and Suggested (4.1)', () => {
       context(),
     )!.found.tip;
     expect(tip).toBe(
-      'Suggestions are calibrated on single photos with Content on Photo, Preset on Quick or Best, and Size on Same, 2×, or 4×.',
+      'Suggestions are calibrated with Content on Photo, Illustration, Film or Old video, Preset on Quick or Best, and Size on Same, 2×, or 4×.',
     );
   });
 
@@ -255,7 +255,7 @@ describe('Found and Suggested (4.1)', () => {
     )!;
     expect(view.found.text).toBe('No confident finding');
     expect(view.found.tip).toBe(
-      'Checked 9 places for noise and JPEG compression. Blur, low light and other damage are not checked yet.',
+      'Checked 9 places for noise and compression, and the whole photo for blur, low light and halos; none was clear enough to act on.',
     );
     expect(view.suggested).toBeUndefined();
   });
@@ -448,7 +448,7 @@ describe("the check's model is missing (section 6)", () => {
       action: { kind: 'cancel', label: 'Cancel' },
     });
     expect(missing({ phase: 'downloading', percent: 42 })).toMatchObject({
-      text: 'Downloading the check… 42 %',
+      text: 'Downloading the check model… 42%',
       action: { kind: 'cancel', label: 'Cancel' },
     });
     const verifying = missing({ phase: 'verifying' });
@@ -468,7 +468,7 @@ describe("the check's model is missing (section 6)", () => {
     expect(
       missing({ phase: 'failed', message: 'The model server did not deliver this model.' }),
     ).toMatchObject({
-      text: 'Could not download the check.',
+      text: 'Could not download the check model.',
       action: { kind: 'retry_download', label: 'Try again' },
       title: 'The model server did not deliver this model.',
     });
@@ -1069,7 +1069,7 @@ describe('full 0.7.0 multi-field recipes (photo and video)', () => {
       }),
       recipeContext(),
     )!;
-    expect(astro.found.text).toBe('Not offered: astro photos are not checked.');
+    expect(astro.found.text).toBe('Not offered: astro photos are not checked');
     expect(astro.found.tip).toContain('Suggestions are calibrated');
   });
 
