@@ -98,8 +98,12 @@ pub fn carry_device_identity(
     incoming: &mut UiSettings,
     capabilities: &CapabilityInfo,
 ) {
-    incoming.device_identity.clone_from(&current.device_identity);
-    incoming.device_pick_lost.clone_from(&current.device_pick_lost);
+    incoming
+        .device_identity
+        .clone_from(&current.device_identity);
+    incoming
+        .device_pick_lost
+        .clone_from(&current.device_pick_lost);
     if incoming.device_id == current.device_id
         && incoming.automatic_device == current.automatic_device
     {
@@ -150,11 +154,12 @@ mod tests {
     }
 
     fn picked(device_id: &str, identity: &str) -> UiSettings {
-        let mut settings = UiSettings::default();
-        settings.automatic_device = false;
-        settings.device_id = device_id.into();
-        settings.device_identity = identity.into();
-        settings
+        UiSettings {
+            automatic_device: false,
+            device_id: device_id.into(),
+            device_identity: identity.into(),
+            ..UiSettings::default()
+        }
     }
 
     #[test]
@@ -165,7 +170,10 @@ mod tests {
             adapter(0, "NVIDIA GeForce GTX 850M", Some(NVIDIA)),
             adapter(1, "Intel(R) HD Graphics 4600", Some(INTEL)),
         ]);
-        assert_eq!(reconcile_device_identity(&mut settings, &caps), Remap::Moved);
+        assert_eq!(
+            reconcile_device_identity(&mut settings, &caps),
+            Remap::Moved
+        );
         assert_eq!(settings.device_id, "directml:0");
         assert_eq!(settings.device_identity, NVIDIA);
         assert!(!settings.automatic_device);
@@ -180,7 +188,10 @@ mod tests {
             adapter(0, "Intel(R) HD Graphics 4600", Some(INTEL)),
             adapter(1, "NVIDIA GeForce GTX 850M", Some(NVIDIA)),
         ]);
-        assert_eq!(reconcile_device_identity(&mut settings, &caps), Remap::Recorded);
+        assert_eq!(
+            reconcile_device_identity(&mut settings, &caps),
+            Remap::Recorded
+        );
         assert_eq!(settings.device_id, "directml:1");
         assert_eq!(settings.device_identity, NVIDIA);
     }
@@ -193,7 +204,11 @@ mod tests {
         let caps = capabilities(vec![
             cpu(),
             adapter(0, "Intel(R) HD Graphics 4600", Some(INTEL)),
-            adapter(1, "AMD Radeon RX 6600", Some("1002:73ff:00000000:c7|AMD Radeon RX 6600")),
+            adapter(
+                1,
+                "AMD Radeon RX 6600",
+                Some("1002:73ff:00000000:c7|AMD Radeon RX 6600"),
+            ),
         ]);
         assert_eq!(reconcile_device_identity(&mut settings, &caps), Remap::Lost);
         assert!(settings.automatic_device);
@@ -228,13 +243,19 @@ mod tests {
             adapter(0, "Intel(R) HD Graphics 4600", Some(INTEL)),
             adapter(1, "NVIDIA GeForce GTX 850M", Some(NVIDIA)),
         ]);
-        assert_eq!(reconcile_device_identity(&mut settings, &caps), Remap::Unchanged);
+        assert_eq!(
+            reconcile_device_identity(&mut settings, &caps),
+            Remap::Unchanged
+        );
         assert_eq!(settings.device_id, "directml:1");
     }
 
     #[test]
     fn automatic_and_other_devices_keep_no_identity() {
-        let caps = capabilities(vec![cpu(), adapter(0, "NVIDIA GeForce GTX 850M", Some(NVIDIA))]);
+        let caps = capabilities(vec![
+            cpu(),
+            adapter(0, "NVIDIA GeForce GTX 850M", Some(NVIDIA)),
+        ]);
         let mut automatic = picked("directml:0", NVIDIA);
         automatic.automatic_device = true;
         reconcile_device_identity(&mut automatic, &caps);
@@ -256,7 +277,10 @@ mod tests {
             adapter(1, "AMD Radeon RX 6600", Some(card)),
             adapter(2, "AMD Radeon RX 6600", Some(&second)),
         ]);
-        assert_eq!(reconcile_device_identity(&mut settings, &caps), Remap::Moved);
+        assert_eq!(
+            reconcile_device_identity(&mut settings, &caps),
+            Remap::Moved
+        );
         assert_eq!(settings.device_id, "directml:2");
         assert_eq!(identity_name(&second), "AMD Radeon RX 6600");
     }
