@@ -232,10 +232,6 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new() -> AppResult<Self> {
-        Self::from_paths(AppPaths::discover()?)
-    }
-
     pub(crate) fn from_paths(paths: AppPaths) -> AppResult<Self> {
         let mut notices = Vec::new();
         let version = crate::distribution::profile_version();
