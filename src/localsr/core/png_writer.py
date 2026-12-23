@@ -5,9 +5,10 @@ Pillow writes a PNG on one core, from a full-size picture (4 bytes a pixel): for
 result's planes in strips of rows, filters each row as Pillow does, and deflates the strips
 on several cores into one zlib stream, each strip primed with the 32 KB of filtered rows
 before it, as pigz does, so the file stays about as small as Pillow's. Deflate runs in the
-zlib-ng library Pillow itself writes PNGs with when it is a library of its own (macOS,
-Linux), else in Python's zlib. The chunks around the pixels (ICC profile, density, EXIF) are
-Pillow's own, taken from a one-pixel picture saved with the same options.
+zlib-ng library Pillow itself writes PNGs with when it is a library of its own (macOS;
+Pillow 13 links it into its module on Linux and Windows), else in Python's zlib at level 4
+at most (CLASSIC_ZLIB_MAX_LEVEL). The chunks around the pixels (ICC profile, density, EXIF)
+are Pillow's own, taken from a one-pixel picture saved with the same options.
 
 The file is written to an open handle; making it visible under its final name stays with
 the caller (output_publish), after this returns.
@@ -163,7 +164,17 @@ def _native() -> ctypes.CDLL | None:
     return _NATIVE or None
 
 
+# The highest level Python's zlib deflates PNG strips at. Pillow links its zlib-ng into its
+# own module on Linux and Windows, so there the strips go to Python's (classic) zlib, whose
+# level 6 took 4.3-5x the time of its level 4 on 12-48 MP results (lane 451: 1.30 s against
+# 0.30 s for 12 MP on two cores) for files 5-7 % smaller. zlib-ng's level 6, which macOS
+# uses, costs about what classic level 4 does. LOCALSR_PNG_FAST=0 keeps the level given.
+CLASSIC_ZLIB_MAX_LEVEL = 4
+
+
 def _python_deflate(lines: bytes, prime: bytes, last: bool, level: int) -> bytes:
+    if level > CLASSIC_ZLIB_MAX_LEVEL and fast_export_enabled("LOCALSR_PNG_FAST"):
+        level = CLASSIC_ZLIB_MAX_LEVEL
     compressor = (
         zlib.compressobj(level, zlib.DEFLATED, -15, zdict=prime)
         if prime
@@ -887,6 +898,64 @@ class StripPrecompressor:
             pool.shutdown(wait=True, cancel_futures=cancel)
         self._rows_fn = None
         self._planes_ref = None
+
+
+def precompressor_for(
+    fmt: str, size: tuple[int, int], bit_depth: int, grayscale: bool
+) -> StripPrecompressor | None:
+    """The strip pre-compressor save_from_writer takes for an RGB result of ``size`` saved at
+    its full size in ``fmt``, or None when that save does not write in strips (or overlap
+    export is off). Its settings are the ones the save checks with ``matches``."""
+    if not overlap_export_enabled():
+        return None
+    width, height = int(size[0]), int(size[1])
+    fmt_lower = fmt.lower()
+    if bit_depth == 8:
+        if fmt_lower == "png":
+            if width * height < effective_min_pixels():
+                return None
+            return StripPrecompressor(
+                fmt="png",
+                size=(width, height),
+                bit_depth=8,
+                channels=3,
+                grayscale=grayscale,
+                filter_mode="average" if fast_export_enabled("LOCALSR_PNG_FAST") else "adaptive",
+                level=6,
+            )
+        if fmt_lower in ("tif", "tiff") and fast_export_enabled("LOCALSR_TIFF_FAST"):
+            return StripPrecompressor(
+                fmt="tiff",
+                size=(width, height),
+                bit_depth=8,
+                channels=3,
+                grayscale=grayscale,
+                filter_mode="",
+                level=3,
+            )
+        return None
+    if bit_depth == 16 and not grayscale:
+        if fmt_lower == "png" and fast_export_enabled("LOCALSR_PNG16_FAST"):
+            return StripPrecompressor(
+                fmt="png",
+                size=(width, height),
+                bit_depth=16,
+                channels=3,
+                grayscale=False,
+                filter_mode="sub",
+                level=2,
+            )
+        if fmt_lower in ("tif", "tiff") and fast_export_enabled("LOCALSR_TIFF_FAST"):
+            return StripPrecompressor(
+                fmt="tiff",
+                size=(width, height),
+                bit_depth=16,
+                channels=3,
+                grayscale=False,
+                filter_mode="",
+                level=2,
+            )
+    return None
 
 
 class PlanesPicture:
