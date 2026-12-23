@@ -200,3 +200,12 @@ def test_denoise_realplksr_relative_time_reflects_shared_tile_statistics() -> No
     assert entry["mps_runs"] == 3 and entry["reason"] == ""
     by_id = {model.model_id: model for model in MODEL_CATALOG}
     assert by_id["denoise_realplksr_1x"].relative_time == 14.0 == entry["relative_time"]
+
+
+def test_anime_and_illustration_small_share_the_photo_small_ratio() -> None:
+    """Same PULSE-64x8 network and bench profile as LocalSR Photo S, so the same 0.075."""
+    by_id = {model.model_id: model for model in MODEL_CATALOG}
+    quick = by_id["localsr_quick_x4_v1"].relative_time
+    assert quick == 0.075
+    for model_id in ("localsr_anime_x4_v1", "localsr_illustration_x4_v1"):
+        assert by_id[model_id].relative_time == quick == shipped()[model_id]["relative_time"]
