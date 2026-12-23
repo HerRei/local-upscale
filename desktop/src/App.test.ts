@@ -6104,6 +6104,25 @@ describe('LocalSR desktop interface', () => {
       expect(screen.getByRole('button', { name: 'Stopping…' }).matches(':disabled')).toBe(true);
     });
 
+    it('says one file is stopping and the others stay waiting, and keeps the Cancel all label', async () => {
+      const current = stopping();
+      current.runtime.active_batch_job_ids = [];
+      current.jobs = [
+        lane('j2', 'b', 'cancelling'),
+        lane('j3', 'c', 'queued'),
+        lane('j4', 'd', 'queued'),
+      ];
+      await mountNow(current);
+      await waitFor(() => expect(strong()).toBe('Stopping…'));
+      const detail = document.querySelector('.status-detail')!.textContent;
+      expect(detail).toContain('Stopping this file. The others stay waiting.');
+      expect(detail).not.toContain('Waiting for the engine to stop.');
+      const cancelAll = screen.getByRole('button', { name: 'Cancel all' }) as HTMLButtonElement;
+      expect(cancelAll.disabled).toBe(true);
+      expect(cancelAll.getAttribute('title')).toBe('Stopping this file. The others stay waiting.');
+      expect(screen.queryByRole('button', { name: 'Stopping…' })).toBeNull();
+    });
+
     it('returns to idle with one Stopped line and the idle buttons', async () => {
       const current = stopping();
       current.media = current.media.map((item) => ({ ...item, selected: item.id === 'b' }));

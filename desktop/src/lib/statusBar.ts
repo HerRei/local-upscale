@@ -12,6 +12,8 @@ export interface StatusBarView {
   settings: UiSettings;
   booting: boolean;
   cancelling: boolean;
+  /** One file is stopping while others stay queued. */
+  stoppingOne?: boolean;
   saving: boolean;
   savingShown: boolean;
   optimisticRun: boolean;

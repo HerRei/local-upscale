@@ -1473,6 +1473,9 @@
       : snapshot.jobs.some((job) => job.status === 'cancelling'));
   // A cancel asked for, the engine not yet idle: what the window says until it is.
   $: stoppingJobs = snapshot.jobs.filter((job) => job.status === 'cancelling').length;
+  // One file is stopping while others wait: the queue itself is not being cancelled.
+  $: stoppingOne =
+    cancelling && stoppingJobs <= 1 && snapshot.jobs.some((job) => job.status === 'queued');
   let keepingStoppedPart = false;
   let stopCannotKeep: { jobId: string; text: string } | null = null;
   $: stoppingDetail =
@@ -1481,9 +1484,11 @@
       : '') ||
     (keepingStoppedPart
       ? $t('app.stop.savingFinishedPart')
-      : stoppingJobs > 1
-        ? $t('app.stop.stoppingPhotos', { count: stoppingJobs })
-        : $t('app.stop.waitingEngine'));
+      : stoppingOne
+        ? $t('app.stop.oneOthersWait')
+        : stoppingJobs > 1
+          ? $t('app.stop.stoppingPhotos', { count: stoppingJobs })
+          : $t('app.stop.waitingEngine'));
   let stopWasOn = false;
   /** Jobs that ended as a kept, unfinished result in this session. */
   const keptJobIds = new Set<string>();
@@ -3042,7 +3047,8 @@
   $: addEnabledTitle = $t('app.queue.addEnabledTitle');
   /** Why a press would add nothing; `forOpen` for the open file's button. First match wins. */
   function addReason(forOpen: boolean): string {
-    if (cancelling) return $t('app.queue.addQueueCancelling');
+    if (cancelling)
+      return stoppingOne ? $t('app.queue.addQueueStoppingOne') : $t('app.queue.addQueueCancelling');
     if (settings.task === 'edit' && !editInstructionReady)
       return expandModeNow
         ? $t('startReasons.expandSetSizeFirst')
@@ -3068,6 +3074,7 @@
     addSizeProblem,
     editInstructionReady,
     cancelling,
+    stoppingOne,
     startBlockReason,
     addOpen,
     mediaMatchesTask,
@@ -11688,6 +11695,7 @@
     settings,
     booting,
     cancelling,
+    stoppingOne,
     saving,
     savingShown,
     optimisticRun: Boolean(optimisticRun),

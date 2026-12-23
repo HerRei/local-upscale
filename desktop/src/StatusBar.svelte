@@ -857,12 +857,14 @@
             ? effectiveInflightCount > 1
               ? $t('statusBar.action.cancelAllSavingTitle')
               : $t('statusBar.action.cancelSelectedSavingTitle')
-            : undefined}
+            : view.cancelling && view.stoppingOne
+              ? $t('app.stop.oneOthersWait')
+              : undefined}
           on:click={actions.cancelWork}
         >
-          {view.cancelling && !view.savingShown
+          {view.cancelling && !view.savingShown && !view.stoppingOne
             ? $t('statusBar.stopping')
-            : effectiveInflightCount > 1
+            : effectiveInflightCount > 1 || view.stoppingOne
               ? $t('statusBar.action.cancelAll')
               : $t('statusBar.action.cancel')}
         </button>
