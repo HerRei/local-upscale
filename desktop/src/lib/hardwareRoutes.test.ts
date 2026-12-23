@@ -158,9 +158,19 @@ describe('hardware routes', () => {
 
   it('names no Neural Engine in the Intel Mac edition, and the Snapdragon NPU on Windows on ARM', () => {
     const cpuOnly = { devices: [cpu] };
-    const intel = { arch: 'x64', labs: true, emulated: false, edition: 'macos-intel' as const };
-    const appleSilicon = { arch: 'arm64', labs: false, emulated: false };
-    const arm = { arch: 'arm64', labs: true, emulated: false, edition: 'windows-arm' as const };
+    const intel = {
+      arch: 'x64' as const,
+      labs: true,
+      emulated: false,
+      edition: 'macos-intel' as const,
+    };
+    const appleSilicon = { arch: 'arm64' as const, labs: false, emulated: false };
+    const arm = {
+      arch: 'arm64' as const,
+      labs: true,
+      emulated: false,
+      edition: 'windows-arm' as const,
+    };
     expect(hardwareHelpText(cpuOnly, 'macos', intel)).toBe(
       'The processor that runs the model. The Intel Mac edition runs every model on the CPU.',
     );
