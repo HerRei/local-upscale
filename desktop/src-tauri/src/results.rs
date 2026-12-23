@@ -1163,7 +1163,10 @@ mod tests {
         assert_eq!(id, engine.model_id);
         // The catalog name carries a role suffix (`SeedVR2-3B — Labs`); the label does not.
         let plain = |name: &str| name.split(" — ").next().unwrap_or(name).to_owned();
-        assert_eq!(super::catalog_label(&catalog, &id), Some(plain(&engine.name)));
+        assert_eq!(
+            super::catalog_label(&catalog, &id),
+            Some(plain(&engine.name))
+        );
         let interpolation = &catalog.interpolation_models[0];
         assert_eq!(
             super::catalog_label(&catalog, &interpolation.model_id),

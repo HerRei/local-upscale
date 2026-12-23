@@ -85,7 +85,9 @@ describe('W-22 #10: timeline end duration', () => {
 describe('keepUnits (GUI campaign B02)', () => {
   it('ties a size to its unit and leaves other spaces alone', () => {
     expect(keepUnits('Labs · 7.3 GB download')).toBe('Labs · 7.3\u00a0GB download');
-    expect(keepUnits('12,3 GB herunterladen · 8 MB')).toBe('12,3\u00a0GB herunterladen · 8\u00a0MB');
+    expect(keepUnits('12,3 GB herunterladen · 8 MB')).toBe(
+      '12,3\u00a0GB herunterladen · 8\u00a0MB',
+    );
     expect(keepUnits('4 steps · 2 Boxes')).toBe('4 steps · 2 Boxes');
   });
 });

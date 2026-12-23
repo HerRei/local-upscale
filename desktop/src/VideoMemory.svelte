@@ -83,8 +83,9 @@
       {/if}
     </p>
     <p>
-      {requested[0]}<strong>{outputDimensions || $t('videoMemory.chooseVideo')}</strong
-      >{`${requested[1] ?? ''}${gap}${$t('videoMemory.largeFramesHours')}`}
+      {requested[0]}<strong>
+        {outputDimensions || $t('videoMemory.chooseVideo')}
+      </strong>{`${requested[1] ?? ''}${gap}${$t('videoMemory.largeFramesHours')}`}
     </p>
   {:else}
     {#if separateGpu}<label class="memory-choice">
@@ -118,8 +119,9 @@
       ].join(gap)}
     </p>
     <p>
-      {requested[0]}<strong>{outputDimensions || $t('videoMemory.chooseVideo')}</strong
-      >{`${requested[1] ?? ''}${gap}${$t('videoMemory.memorySavingKeepsSize')}`}
+      {requested[0]}<strong>
+        {outputDimensions || $t('videoMemory.chooseVideo')}
+      </strong>{`${requested[1] ?? ''}${gap}${$t('videoMemory.memorySavingKeepsSize')}`}
     </p>
     <p>
       {[

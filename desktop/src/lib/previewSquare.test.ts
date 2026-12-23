@@ -1034,7 +1034,9 @@ describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
     // Playback that failed is not loading: the reason says so (GUI campaign B12).
     expect(
       sectionDisabledReasonFor({ ...enabled, previewVideoReady: false, previewVideoFailed: true }),
-    ).toBe('Playback failed, and a section preview needs the video to play. Use Try again in the viewer.');
+    ).toBe(
+      'Playback failed, and a section preview needs the video to play. Use Try again in the viewer.',
+    );
 
     expect(
       sectionDisabledReasonFor({
