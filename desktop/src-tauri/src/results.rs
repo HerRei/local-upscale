@@ -414,10 +414,18 @@ pub fn catalog_label(catalog: &CatalogManifest, model_id: &str) -> Option<String
         .iter()
         .find(|model| model.model_id == model_id)
     else {
-        // Video engines, frame-interpolation, audio and photo bundles have a plain name.
+        // Video engines, frame-interpolation, audio and photo bundles: the name before the
+        // role suffix (`SeedVR2-3B — Labs` reads `SeedVR2-3B`, as in the window).
         return crate::catalog::bundles(catalog)
             .find(|model| model.model_id == model_id)
-            .map(|model| model.name.clone())
+            .map(|model| {
+                model
+                    .name
+                    .split(" — ")
+                    .next()
+                    .unwrap_or(&model.name)
+                    .to_owned()
+            })
             .or_else(|| {
                 crate::catalog::retired_model(model_id).map(|model| model.display_name.to_owned())
             });
@@ -1153,15 +1161,22 @@ mod tests {
             "model_path": "", "video_model_id": engine.model_id}});
         let (id, _) = super::request_model(&request);
         assert_eq!(id, engine.model_id);
-        assert_eq!(
-            super::catalog_label(&catalog, &id).as_deref(),
-            Some(engine.name.as_str())
-        );
+        // The catalog name carries a role suffix (`SeedVR2-3B — Labs`); the label does not.
+        let plain = |name: &str| name.split(" — ").next().unwrap_or(name).to_owned();
+        assert_eq!(super::catalog_label(&catalog, &id), Some(plain(&engine.name)));
         let interpolation = &catalog.interpolation_models[0];
         assert_eq!(
-            super::catalog_label(&catalog, &interpolation.model_id).as_deref(),
-            Some(interpolation.name.as_str())
+            super::catalog_label(&catalog, &interpolation.model_id),
+            Some(plain(&interpolation.name))
         );
+        for bundle in crate::catalog::bundles(&catalog) {
+            let label = super::catalog_label(&catalog, &bundle.model_id).unwrap();
+            assert!(
+                !label.contains(" — "),
+                "{} keeps its suffix: {label}",
+                bundle.model_id
+            );
+        }
         assert_eq!(super::catalog_label(&catalog, "no-such-model"), None);
     }
 
