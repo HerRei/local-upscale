@@ -776,7 +776,7 @@ describe('Bit depth row', () => {
     });
     expect(segment('10-bit').disabled).toBe(true);
     expect(segment('10-bit').getAttribute('title')).toBe(
-      'Apple ProRes 422 is written in 8-bit here. Choose ProRes 422 HQ.',
+      'Apple ProRes 422 is written from 8-bit frames here. For 10-bit, choose ProRes 422 HQ.',
     );
   });
 

@@ -386,7 +386,7 @@ describe('Bit depth', () => {
         .disabled,
     ).toEqual({
       segment: 10,
-      reason: 'Apple ProRes 422 is written in 8-bit here. Choose ProRes 422 HQ.',
+      reason: 'Apple ProRes 422 is written from 8-bit frames here. For 10-bit, choose ProRes 422 HQ.',
     });
   });
 
