@@ -179,6 +179,7 @@
   "app.stop.waitingEngine": "Status detail while waiting for the worker to acknowledge a cancel.",
   "app.trash.theseOutputs": "Fallback display name in Trash error messages for bulk trash failures.",
   "app.tryOnFrame": "Model library trial button label when a video is selected.",
+  "app.video.evenSizeNeeded": "Why Upscale is disabled for a video: the chosen codec (H.264 or HEVC) cannot store an odd output width or height.",
   "app.video.modelFallback": "Fallback model label in the status bar while a temporal video job is running.",
   "app.video.sequenceSdrOnly": "Start block reason when Preserve HDR is selected with image sequence video export.",
   "armNotice.emulatedMessage": "Banner message shown on Windows on ARM when running the x86_64 build under emulation.",

@@ -177,6 +177,7 @@
   "app.stop.waitingEngine": "正在等待引擎停止。",
   "app.trash.theseOutputs": "这些输出",
   "app.tryOnFrame": "在当前帧上试用",
+  "app.video.evenSizeNeeded": "{{codec}} 要求宽度和高度均为偶数，此输出将为 {{width}} × {{height}}。请选择其他倍数，或改用 AV1、VP9 或 FFV1。",
   "app.video.modelFallback": "视频模型",
   "app.video.sequenceSdrOnly": "图像序列导出仅支持 SDR。",
   "armNotice.emulatedMessage": "当前为 Intel/AMD 版本，正在模拟运行。Snapdragon 版本速度更快，且可使用 NPU。",

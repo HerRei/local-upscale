@@ -494,6 +494,26 @@ function isSequenceOutput(settings: Pick<UiSettings, 'video_container' | 'video_
   );
 }
 
+/**
+ * Why H.264 or HEVC cannot write this output, or null: both need an even width and height, and
+ * the engine refuses an odd size at the start (`require_even_dimensions` in media_codecs.py).
+ * Automatic switches to AV1 for an odd size by itself, so it is never refused here.
+ */
+export function evenSizeBlockReason(
+  codec: VideoCodec | undefined,
+  width: number,
+  height: number,
+  tr: Translator = translate,
+): string | null {
+  if (codec !== 'h264' && codec !== 'hevc') return null;
+  if (width <= 0 || height <= 0 || (width % 2 === 0 && height % 2 === 0)) return null;
+  return tr('app.video.evenSizeNeeded', {
+    codec: codec === 'h264' ? 'H.264' : 'HEVC',
+    width,
+    height,
+  });
+}
+
 /** Short reason why a high-bit-depth output cannot run while 8-bit options are active, or null. */
 export function highDepthBlockReason(
   settings: Pick<UiSettings, 'deflicker' | 'video_interpolation' | 'fix_stages' | 'step_stages'>,

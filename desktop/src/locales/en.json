@@ -179,6 +179,7 @@
   "app.stop.waitingEngine": "Waiting for the engine to stop.",
   "app.trash.theseOutputs": "these outputs",
   "app.tryOnFrame": "Try on this frame",
+  "app.video.evenSizeNeeded": "{{codec}} needs an even width and height; this output would be {{width}} × {{height}}. Choose another scale, or AV1, VP9 or FFV1.",
   "app.video.modelFallback": "Video model",
   "app.video.sequenceSdrOnly": "Image sequence export supports SDR only.",
   "armNotice.emulatedMessage": "This is the Intel/AMD build, running in emulation. The Snapdragon build is faster and can use the NPU.",

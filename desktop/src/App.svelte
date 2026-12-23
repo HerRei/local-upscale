@@ -11,6 +11,7 @@
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { trackScrollbarWidth } from './lib/scrollbarWidth';
   import {
+    evenSizeBlockReason,
     highDepthBlockReason,
     highDepthLock,
     isRawName,
@@ -2278,7 +2279,20 @@
       settings.video_codec === 'tiff16')
       ? $t('app.video.sequenceSdrOnly')
       : null;
-  $: videoFormatBlockReason = videoSequenceHdrConflict || videoHighDepthConflict || '';
+  // H.264 and HEVC need an even output size; a target resolution is even by construction.
+  $: videoEvenSizeConflict =
+    settings.task === 'video' &&
+    selectedMedia?.kind === 'video' &&
+    !(usingTemporalVideo && settings.video_target_resolution)
+      ? evenSizeBlockReason(
+          settings.video_codec,
+          selectedMedia.width * (restoring ? 1 : settings.output_scale),
+          selectedMedia.height * (restoring ? 1 : settings.output_scale),
+          $t,
+        )
+      : null;
+  $: videoFormatBlockReason =
+    videoSequenceHdrConflict || videoHighDepthConflict || videoEvenSizeConflict || '';
   $: licenseReviewModel =
     !usingTemporalVideo &&
     selectedModel &&
