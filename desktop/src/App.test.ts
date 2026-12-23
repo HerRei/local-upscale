@@ -12730,7 +12730,7 @@ describe('Model folder and Windows CPU GPU download notice', () => {
     // The order sentence moved from the Fix tip to De-flicker's own tip.
     await user.click(screen.getByRole('button', { name: 'About De-flicker' }));
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'frame-by-frame shimmer in still areas after upscaling',
+      'frame-by-frame shimmer after upscaling, in still areas and during slow pans',
     );
   });
 });
