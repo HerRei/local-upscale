@@ -77,7 +77,15 @@ export DEVELOPER_DIR
 RUSTUP_PREFIX="$(brew --prefix rustup 2>/dev/null || echo /opt/homebrew/opt/rustup)"
 export PATH="$HOME/.cargo/bin:$RUSTUP_PREFIX/bin:$X86_VENV/bin:$PATH"
 
-VERSION=$(python3 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+# The venv first: without it the python3 on PATH may be macOS's own, which has no tomllib.
+if [[ "$DRY_RUN" != "1" && ! -x "$X86_PY" ]]; then
+  echo "missing x86_64 venv python: $X86_PY (set LOCALSR_X86_VENV or create .venv-x86)" >&2
+  exit 1
+fi
+VERSION=$(python3 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])') || {
+  echo "could not read the version from pyproject.toml: $(command -v python3) needs Python 3.11+ (tomllib)" >&2
+  exit 1
+}
 SHORT_VERSION=${VERSION%%-*}
 TEAM_ID="Z2TU844D84"
 IDENTITY="Developer ID Application: Hermes Reisner ($TEAM_ID)"
@@ -376,6 +384,8 @@ run_cmd "$ENGINE_CHUNKS_BIN" build --engine-dir "$APP/Contents/Resources/engine"
   --engine-files "$ENGINE_OUT/$ENGINE_FILES" --out-dir "$ENGINE_OUT" --stem "$ENGINE_STEM"
 run_cmd "$ENGINE_CHUNKS_BIN" verify --index "$ENGINE_OUT/$ENGINE_CHUNKS" \
   --engine-files "$ENGINE_OUT/$ENGINE_FILES" --packs-dir "$ENGINE_OUT"
+# A re-run that makes fewer packs must not list the last run's extra ones.
+run_cmd rm -f "$OUT/$APP_CHUNKS" "$OUT/$APP_CHUNKS.sig" "$OUT/$ENGINE_STEM.app-chunks.pack-"* "$OUT/$ENGINE_STEM.app-chunks.report.json"
 run_cmd "$ENGINE_CHUNKS_BIN" build-app --app "$APP" --archive "$UPDATE" \
   --engine-files "$ENGINE_OUT/$ENGINE_FILES" --out-dir "$OUT" --stem "$ENGINE_STEM" \
   --version "$VERSION" --channel "beta" --target "$PLATFORM_KEY" \

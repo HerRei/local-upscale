@@ -673,3 +673,103 @@ def test_release_macos_intel_real_run_checks_the_recorded_freeze_before_building
     frozen = checks[1]
     assert frozen[frozen.index("--freeze") + 1] == str(out_dir / "mac-x86_64-environment.txt")
     assert frozen[frozen.index("--lock") + 1] == "requirements/locks/macos-x86_64-cpu.txt"
+
+
+# Carbon review P3-7 and P3-4 (release review 12-23).
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="runs the macOS-only release shell scripts under bash with POSIX fakes on PATH; the "
+    "Windows runner's bash is the WSL stub and has no distribution installed",
+)
+def test_release_macos_intel_names_a_missing_venv_before_reading_the_version(
+    tmp_path: Path,
+) -> None:
+    """macOS's own python3 has no tomllib: a missing venv must be named, not a traceback."""
+    script, env, _log, feed = _fake_intel_release_repo(tmp_path)
+    old_python = tmp_path / "bin" / "python3"
+    old_python.write_text(
+        "#!/bin/sh\necho \"ModuleNotFoundError: No module named 'tomllib'\" >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    old_python.chmod(0o755)
+    env["LOCALSR_X86_VENV"] = str(tmp_path / "no-such-venv")
+    env["FAKE_STOP_AT"] = "build_tauri_preview.py"
+    result = subprocess.run(
+        ["bash", str(script), "--feed", str(feed)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "missing x86_64 venv python" in result.stderr
+    assert "tomllib" not in result.stderr
+
+    # With the venv there, a python3 without tomllib is named plainly.
+    env["LOCALSR_X86_VENV"] = str(tmp_path / "venv-x86")
+    result = subprocess.run(
+        ["bash", str(script), "--feed", str(feed)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "could not read the version from pyproject.toml" in result.stderr
+
+
+def test_release_macos_intel_dry_run_clears_old_app_packs_before_build_app(
+    tmp_path: Path,
+) -> None:
+    result = subprocess.run(
+        [str(SCRIPTS / "release_macos_intel.sh"), "--dry-run", "--feed", str(tmp_path / "b.json")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        env={k: v for k, v in os.environ.items() if k != "LOCALSR_LEADERBOARD_URL"},
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    lines = result.stdout.splitlines()
+    clear = next(
+        i
+        for i, line in enumerate(lines)
+        if line.startswith("+ rm -f") and ".app-chunks.pack-" in line
+    )
+    build = next(i for i, line in enumerate(lines) if " build-app " in line)
+    assert clear < build
+    assert ".app-chunks.json.zst.sig" in lines[clear]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="PlistBuddy and bsdtar run for real")
+def test_release_macos_intel_real_run_removes_stale_app_packs_before_build_app(
+    tmp_path: Path,
+) -> None:
+    script, env, _log, feed = _fake_intel_release_repo(tmp_path)
+    out_dir = script.parents[1] / "build" / "release-0.8.0-beta-x86_64"
+    out_dir.mkdir(parents=True)
+    stale = out_dir / "LocalSR-v0.8.0-beta-macOS-x86_64-Labs.app-chunks.pack-0009"
+    stale.write_bytes(b"old pack")
+    seen = tmp_path / "packs-at-build-app.txt"
+    chunks = script.parents[1] / "desktop/src-tauri/target/release/engine-chunks"
+    chunks.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = build-app ]; then\n'
+        f'  ls "{out_dir}" > "{seen}"\n'
+        "  exit 99\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    env["FAKE_STOP_AT"] = "no-script-stops-here.py"
+    result = subprocess.run(
+        ["bash", str(script), "--feed", str(feed)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 99, result.stdout + result.stderr
+    assert stale.name not in seen.read_text(encoding="utf-8")
