@@ -987,3 +987,20 @@ fn l3_intel_mac_build_info_rosetta_cpu_only_and_checkpoint_approval_drop() {
         "https://localsr.com/help/#intel-mac"
     );
 }
+
+#[test]
+fn intel_mac_edit_refusal_names_the_edition_not_an_update() {
+    use crate::commands::edit_unsupported_message;
+    use crate::types::BuildInfo;
+
+    let intel = BuildInfo::from_target("macos", "x86_64", Some("1"), Some("cpu"), false);
+    assert_eq!(
+        edit_unsupported_message(&intel),
+        "Editing is not in the Intel Mac edition. Use Fix."
+    );
+    let apple_silicon = BuildInfo::from_target("macos", "aarch64", None, Some("mps"), false);
+    assert_eq!(
+        edit_unsupported_message(&apple_silicon),
+        "This worker does not support editing. Update LocalSR."
+    );
+}

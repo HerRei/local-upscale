@@ -515,6 +515,10 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         features.append("video_kandinsky_vsr")
     if _reads_tflite():
         features.extend(["face_detection", "face_aware"])
+    from localsr.core.edition import INTEL_MAC_MISSING_FEATURES, is_intel_mac_edition
+
+    if is_intel_mac_edition():
+        features = [feature for feature in features if feature not in INTEL_MAC_MISSING_FEATURES]
     return features
 
 

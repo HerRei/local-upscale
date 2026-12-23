@@ -1716,10 +1716,12 @@
               role="radio"
               aria-checked={settings.task === 'edit'}
               tabindex={settings.task === 'edit' ? 0 : -1}
-              disabled={selectedMedia?.kind === 'video'}
-              title={selectedMedia?.kind === 'video'
-                ? $t('enhance.panel.task.editPhotosOnly')
-                : undefined}
+              disabled={selectedMedia?.kind === 'video' || intelMacEdition}
+              title={intelMacEdition
+                ? $t('common.notInIntelMacEdition')
+                : selectedMedia?.kind === 'video'
+                  ? $t('enhance.panel.task.editPhotosOnly')
+                  : undefined}
               class:active={settings.task === 'edit'}
               on:keydown={radioGroupKeydown}
               on:click={() => setTask('edit')}

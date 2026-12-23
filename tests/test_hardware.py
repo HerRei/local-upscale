@@ -1259,6 +1259,29 @@ def test_intel_mac_edition_disables_mps_even_when_torch_reports_mps_available(mo
     assert hardware.mps_usable() is True
 
 
+def test_intel_mac_edition_lists_no_edit_features(monkeypatch):
+    """The Intel Mac build ships no editing runtime: Edit, its options and Expand are absent
+    (not offered and failing), and every other step the engine has stays listed."""
+    from localsr.core.edition import INTEL_MAC_MISSING_FEATURES
+    from localsr.worker.server import _engine_features
+
+    monkeypatch.setattr(hardware.sys, "platform", "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
+    apple_silicon = set(_engine_features(["spandrel_image"]))
+    assert set(INTEL_MAC_MISSING_FEATURES) <= apple_silicon
+
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "x86_64")
+    intel = set(_engine_features(["spandrel_image"]))
+    assert not intel & set(INTEL_MAC_MISSING_FEATURES)
+    assert intel == apple_silicon - set(INTEL_MAC_MISSING_FEATURES)
+
+    # The edition variable names it too (a Rosetta run of an arm64 dev tree, the host's env).
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.setenv("LOCALSR_EDITION", "macos-intel")
+    assert not set(_engine_features(["spandrel_image"])) & set(INTEL_MAC_MISSING_FEATURES)
+
+
 def test_automatic_never_picks_an_unmeasured_gpu_over_a_measured_cpu(monkeypatch, tmp_path):
     """Issue 268: the GTX 850M measured slower than the CPU and was dropped; the unmeasured
     HD 4600 then won by rank. A GPU nobody timed must not replace a CPU that was timed."""

@@ -1902,3 +1902,29 @@ describe('Edit › Mode: Change | Expand (Labs)', () => {
     }
   });
 });
+
+describe('Edit task in the Intel Mac edition', () => {
+  const panelProps = (view: EnhancePanelView) => ({
+    props: {
+      view,
+      actions: makeActions(),
+      editPrompt: '',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    },
+  });
+
+  it('is disabled with the edition reason, and enabled elsewhere', () => {
+    const { view } = makeView();
+    render(EnhancePanel, panelProps({ ...view, intelMacEdition: true }));
+    const intel = screen.getByRole('radio', { name: 'Edit' }) as HTMLButtonElement;
+    expect(intel.disabled).toBe(true);
+    expect(intel.title).toBe('Not in the Intel Mac edition');
+
+    cleanup();
+    render(EnhancePanel, panelProps(view));
+    const appleSilicon = screen.getByRole('radio', { name: 'Edit' }) as HTMLButtonElement;
+    expect(appleSilicon.disabled).toBe(false);
+  });
+});

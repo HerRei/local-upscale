@@ -94,8 +94,11 @@ def test_step_registry_matches_current_pipeline_and_catalog() -> None:
 
     features = set(_engine_features())
     assert LIMITS.multi_fix_feature in features
+    from localsr.core.edition import INTEL_MAC_MISSING_FEATURES, is_intel_mac_edition
+
+    absent = set(INTEL_MAC_MISSING_FEATURES) if is_intel_mac_edition() else set()
     for feature in REQUIRED_STEP_FEATURES:
-        assert feature in features
+        assert (feature in features) is (feature not in absent), feature
 
     assert parameter_for("deflicker", "deflicker_window").minimum == 1
     assert parameter_for("deflicker", "deflicker_window").maximum == 9
