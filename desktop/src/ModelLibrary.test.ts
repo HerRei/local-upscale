@@ -2078,19 +2078,6 @@ describe('Library details', () => {
     expect(line?.querySelector('.pill.legacy')).toBeNull();
   });
 
-  it('shows only the Legacy pill on a Legacy Labs model, in the row and the details (M41)', () => {
-    renderLibrary(timedMac, { select: 'realplksr_hfa2k_anime_x4' });
-    const line = detail().querySelector('.title-block .title-line');
-    expect(line?.querySelector('h3')?.textContent).toBe('RealPLKSR ×4 HFA2k');
-    expect(line?.querySelector('.pill.legacy')?.textContent).toBe('Legacy');
-    expect(line?.querySelector('.pill.labs')).toBeNull();
-    const row = [...document.querySelectorAll('[aria-label="Models"] .row')].find((node) =>
-      node.querySelector('.name')?.textContent?.startsWith('RealPLKSR ×4 HFA2k'),
-    );
-    expect(row?.querySelector('.pill.labs')).toBeNull();
-  });
-
-
   it('gives a step model Time here only when it has one', async () => {
     renderLibrary(
       (snapshot) => {

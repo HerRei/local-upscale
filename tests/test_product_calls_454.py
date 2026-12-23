@@ -25,10 +25,10 @@ def test_recover_says_the_comparison_used_full_precision_and_three_minutes():
     assert "4 MP result about 3 minutes" in text
 
 
-def test_span_role_does_not_suggest_photo_s_needs_a_gpu():
-    assert _by_id()["span_photo_x4"].role == "Older model for everyday photos"
+def test_photo_s_span_and_colour_roles_are_distinct():
+    models = _by_id()
+    assert models["localsr_quick_x4_v1"].role == "Everyday photos, also without a GPU"
+    assert models["span_photo_x4"].role == "Everyday photos (older; replaced by Photo S)"
+    assert models["localsr_colour_v2"].role != models["ddcolor_modelscope"].role
 
 
-def test_lowlight_description_says_gpu_memory():
-    text = _by_id()["cidnet_lowlight"].description
-    assert "GPU memory" in text and "graphics memory" not in text

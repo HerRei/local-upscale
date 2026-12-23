@@ -256,7 +256,7 @@ describe("the Faces row's model", () => {
     });
     expect(faceNeed(model, device(1, 'cuda'))).toEqual({
       where: 'this device',
-      need: 'about 1.6 GB of GPU memory',
+      need: 'about 1.6 GB of graphics memory',
     });
   });
 

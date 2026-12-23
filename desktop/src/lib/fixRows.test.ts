@@ -857,15 +857,15 @@ describe('fixRows, low light', () => {
     });
     expect(lowLightNeed(model, unit('cuda:0', 'cuda', 4))).toEqual({
       where: 'this device',
-      need: '6 GB of GPU memory',
+      need: '6 GB of graphics memory',
     });
     expect(lowLightNeed(model, unit('cuda:0', 'rocm', 4))).toEqual({
       where: 'this device',
-      need: '6 GB of GPU memory',
+      need: '6 GB of graphics memory',
     });
     expect(lowLightNeed(model, unit('xpu:0', 'xpu', 6))).toEqual({
       where: 'this device',
-      need: 'about 7.8 GB of GPU memory',
+      need: 'about 7.8 GB of graphics memory',
     });
     expect(lowLightNeed(model, unit('cpu', 'cpu', 8))).toEqual({
       where: 'this device',
@@ -885,7 +885,7 @@ describe('fixRows, low light', () => {
     });
     expect(lowLightNeed(model, busy('cuda:0', 'cuda', 12, 3))).toEqual({
       where: 'this device',
-      need: 'about 5 GB of free GPU memory',
+      need: 'about 5 GB of free graphics memory',
     });
     expect(lowLightNeed(model, busy('cpu', 'cpu', 16, 2))).toEqual({
       where: 'this device',

@@ -528,7 +528,7 @@ MODEL_CATALOG = (
         model_id="localsr_quick_x4_v1",
         family="localsr_photo",
         variant="Small",
-        role="Everyday photos",
+        role="Everyday photos, also without a GPU",
         stage="upscale",
         name="LocalSR Photo S",
         filename="4xLocalSRPhoto_PULSE-64x8.safetensors",
@@ -660,7 +660,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="span_photo_x4",
-        role="Older model for everyday photos",
+        role="Everyday photos (older; replaced by Photo S)",
         stage="upscale",
         name="SPAN 4x NomosUni — Quick",
         filename="4xNomosUni_span_multijpg.pth",
@@ -1147,7 +1147,7 @@ MODEL_CATALOG = (
         description=(
             "Brightens photos taken in too little light, for the Low light fix. It looks at a "
             "reduced copy of the whole photo and carries brightness and colour back to full "
-            "size. Needs 6 GB of GPU memory on CUDA or ROCm (lighter analysis under "
+            "size. Needs 6 GB of graphics memory on CUDA or ROCm (lighter analysis under "
             "8 GB); on a Mac, 16 GB of memory or more."
         ),
         size_bytes=7_920_332,
@@ -1609,7 +1609,7 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
         detail=ModelDetail.GENERATIVE,
         name="LocalSR Colour v2",
         filename="",
-        role="Colour for black-and-white photos",
+        role="Planned colour model for black-and-white photos",
         stage="restore",
         description=(
             "1× colourisation model for black-and-white photos. Planned model; weights are not "
