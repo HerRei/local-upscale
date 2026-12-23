@@ -35,7 +35,9 @@ def _cuda_tree(root: Path) -> Path:
     _write(root / "usr/bin/localsr-next", ELF_MAGIC)
     _write(engine / "localsr-worker", ELF_MAGIC)
     _write(engine / "_internal/nvidia/cudnn/lib/libcudnn.so.9", ELF_MAGIC)
-    _write(engine / "_internal/nvidia/cudnn/lib/libcudnn_ext.so.9", ELF_MAGIC)
+    # A review_on_new cuDNN file that is new against the fake list and not in reviewed_new_files
+    # (libcudnn_ext.so.9 was reviewed in lane 445, so it no longer serves here).
+    _write(engine / "_internal/nvidia/cudnn/lib/libcudnn_ops.so.9", ELF_MAGIC)
     return root
 
 
@@ -107,7 +109,7 @@ def test_linux_release_gate_flags_new_review_on_new_files_from_the_previous_list
     assert gate.main([*args, "--output", str(report)]) == 1
     result = json.loads(report.read_text(encoding="utf-8"))
     assert [item["file"] for item in result["new_review_required"]] == [
-        "engine/_internal/nvidia/cudnn/lib/libcudnn_ext.so.9"
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_ops.so.9"
     ]
     assert gate.main([*args, "--preview", "--output", str(report)]) == 0
 

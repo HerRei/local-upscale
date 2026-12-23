@@ -316,6 +316,15 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
    9.21) and `cudnn_ext64_9.dll` (the extensions library). Both are runtime .dll
    files under the same supplement section 2 and were reviewed on 23 December
    2026 (`reviewed_new_files` of `nvidia-cudnn-windows`).
+   The Linux CUDA AppImage ships the same two as `libcudnn_engines_tensor_ir.so.9`
+   and `libcudnn_ext.so.9` (`nvidia-cudnn-linux`), and eight CUDA 13.2 runtime
+   files new since 0.7.x (`nvidia-cuda-attachment-a-linux`), each listed in the
+   CUDA Toolkit EULA Attachment A and byte-identical to NVIDIA's wheels (section
+   2.3: Linux files only "provided that the object code files are not modified").
+   The auditwheel copies in `torchvision.libs` are renamed, not modified:
+   `libcudart.3eda8113.so.13` has the bytes of nvidia-cuda-runtime 13.2.86's
+   `libcudart.so.13`, `libnvjpeg.4a0b5c81.so.13` those of nvidia-nvjpeg
+   13.1.0.59's `libnvjpeg.so.13`. Reviewed on 23 December 2026.
 6. **Operating system codecs.** Apple and Microsoft license H.264, HEVC and AAC
    for use through their public APIs, which every video application on those
    systems relies on. The same holds for HEIC/HEIF photos decoded and written by
@@ -395,6 +404,14 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
    - The Intel GPU driver and Level Zero loader (`libze_loader.so.1`) come from
      the user's Linux system and are not distributed by LocalSR. Settled for
      Tier B (Labs).
+   - Which Intel files are Redistributables: the EULA (section 1.I) means "the
+     files (if any) listed in the redist.txt, redist-rt.txt or similarly-named
+     text files". Intel's `credist.txt` for the oneAPI DPC++/C++ Compiler
+     2026.1.1 (`share/doc/compiler/credist.txt` in Intel's apt package
+     `intel-oneapi-dpcpp-cpp-2026.1`) lists all nine EULA files LocalSR ships.
+     On 23 December 2026 all 30 bundled Intel files and the two ONNX Runtime
+     files were checked byte-identical to their locked wheels' RECORD hashes
+     and recorded in `reviewed_new_files`.
 9. **Intel OpenMP (`libiomp5.dylib`, 2022 build) and statically linked MKL in
    PyTorch 2.2.2 on Intel Mac (`macos-x86_64-cpu`, Labs, Tier B).**
    Recorded on 21 December 2026 by Hermes Reisner (project owner). Extends the
