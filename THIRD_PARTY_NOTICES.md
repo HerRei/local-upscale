@@ -323,7 +323,7 @@ notice, not a replacement for their license texts.
 - **LocalSR Faces** (`localsr_faces_x1`, Faces · Labs) — NAFNet width 32 weights trained by
   LocalSR on public-domain photographs of long-dead sitters and Z-Image-Turbo (Apache-2.0)
   synthetic faces (no FFHQ or face-recognition model), recorded under Apache-2.0 (NAFNet
-  architecture MIT). Optional checksum-pinned download from `HerRei/localsr-models`, not included
+  architecture MIT). Optional checksum-pinned download from `HerRei/localsr-app-models` release `v1`, not included
   in installers. See `docs/model-licenses.md`.
 - **LocalSR Live ×2** (`localsr_live_x2_v1`, Video · Labs) — PULSE ×2 weights trained by
   LocalSR under the PolyForm Shield License 1.0.0, an optional checksum-pinned download from
@@ -502,7 +502,7 @@ commercial workflow.
 - **WindowSeat reflection removal** (Reflections, Labs) — by Daniyar Zakarin, Thiemo Wandel,
   Anton Obukhov and Dengxin Dai (HUAWEI Bayer Lab), Apache-2.0, merged by LocalSR into
   Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised; optional downloads from LocalSR's
-  Hugging Face repository, pinned by size and SHA-256, with both license texts and a NOTICE,
+  Hugging Face repository, pinned by size and SHA-256, with the Apache-2.0 license text and a NOTICE,
   not included in installers. Sources:
   https://huggingface.co/huawei-bayerlab/windowseat-reflection-removal-v1-0 and
   https://huggingface.co/Qwen/Qwen-Image-Edit-2509. See `docs/model-licenses.md`.
@@ -511,6 +511,16 @@ commercial workflow.
   Source: https://huggingface.co/Qwen/Qwen-Image-Edit-2511. Its optional 4-step
   Lightning LoRA is by LightX2V (Apache-2.0).
   Source: https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning.
+- **Qwen Image Edit 2511 Small** (`qwen_edit_2511_small`, Labs) — Qwen (Apache-2.0,
+  https://huggingface.co/Qwen/Qwen-Image-Edit-2511), re-quantised by LocalSR from Unsloth's Q8_0
+  GGUF (https://huggingface.co/unsloth/Qwen-Image-Edit-2511-GGUF at revision
+  `52838251db242ddd8e8d0118de36c71006d7c397`, Apache-2.0) into a Q2_K mix with an importance
+  matrix. File `qwen16-M-imat.gguf`, 6,861,712,576 bytes, SHA-256
+  `137c641553f851362b23871680a339540df287fe44f86321c275056058273fba`, an optional download from
+  the `qwen-image-edit-2511/` folder of LocalSR's Hugging Face repository `HerRei/localsr-models`
+  at revision `ca81970eeeff526414a127e1c9be4668ee9c9237`, with the Apache-2.0 license text and a
+  NOTICE, not included in installers. Modified by Hermes Reisner for LocalSR (2026). See
+  `docs/model-licenses.md`.
 - **FLUX.2 klein 4B** — Black Forest Labs (Apache-2.0), with GGUF diffusion
   quantizations by leejet, the Qwen3-4B text encoder (Qwen, Apache-2.0, GGUF by
   Unsloth) and the FLUX.2 autoencoder as published by Comfy-Org (Apache-2.0).

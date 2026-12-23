@@ -941,8 +941,8 @@ also uses the Qwen Image VAE of the edit bundles (Comfy-Org, Apache-2.0).
 
 The files are hosted in the `windowseat/` folder of
 [HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models) at the revision named by
-`LOCALSR_MODELS_REVISION` in `scripts/refresh_edit_catalog.py`, with both Apache-2.0 license
-texts and a NOTICE that names the two works, their authors and revisions, and states that the
+`LOCALSR_MODELS_REVISION` in `scripts/refresh_edit_catalog.py`, with the Apache-2.0 license
+text and a NOTICE that names the two works, their authors and revisions, and states that the
 files were merged and quantised by LocalSR. Attribution is required, commercial use is allowed.
 According to the paper, WindowSeat was trained on the authors' own rendered scenes together
 with photos from COCO and academic reflection-removal datasets, which carry their own terms;
