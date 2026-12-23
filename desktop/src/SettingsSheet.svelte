@@ -121,14 +121,14 @@
   let lastSwitch: HTMLInputElement | null = null;
   function noteSwitch(event: Event): void {
     const target = event.target;
-    lastSwitch =
-      target instanceof HTMLInputElement && target.type === 'checkbox' ? target : null;
+    lastSwitch = target instanceof HTMLInputElement && target.type === 'checkbox' ? target : null;
   }
   async function savePreference(...args: Parameters<typeof setPreference>): Promise<void> {
     const flipped = lastSwitch;
     lastSwitch = null;
     const saved = await setPreference(...args);
-    if (saved === false && flipped && flipped.checked === args[1]) flipped.checked = !flipped.checked;
+    if (saved === false && flipped && flipped.checked === args[1])
+      flipped.checked = !flipped.checked;
   }
   export let chooseModelFolder: () => Promise<void> = async () => undefined;
   export let resetModelFolder: () => Promise<void> = async () => undefined;
@@ -686,7 +686,8 @@
             role="switch"
             aria-describedby="settings-auto-content-desc"
             checked={settings.auto_detect_content ?? true}
-            on:change={(event) => savePreference('auto_detect_content', event.currentTarget.checked)}
+            on:change={(event) =>
+              savePreference('auto_detect_content', event.currentTarget.checked)}
           />
         </div>
 
@@ -1380,7 +1381,8 @@
             role="switch"
             aria-describedby="settings-video-webgl-desc"
             checked={settings.video_compare_webgl ?? true}
-            on:change={(event) => savePreference('video_compare_webgl', event.currentTarget.checked)}
+            on:change={(event) =>
+              savePreference('video_compare_webgl', event.currentTarget.checked)}
           />
         </div>
 

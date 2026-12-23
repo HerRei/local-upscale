@@ -1802,15 +1802,11 @@
             class="recipe-bar"
             class:single={settings.task === 'edit' || !settings.suggestions || !diagnosisSupported}
           >
-            <!-- Alone on its bar (Edit, or no Suggest) the trigger is about 308 px wide: the menu is
-                 as wide as it, so its descriptions are not cut mid-word (GUI campaign C9). -->
             <Popover
               bind:open={recipesOpen}
               align="left"
               label={$t('recipes.title')}
-              width={settings.task === 'edit' || !settings.suggestions || !diagnosisSupported
-                ? 308
-                : 260}
+              width={260}
               triggerClass="button compact recipe-bar-btn recipes-trigger"
               disabled={settingsLocked}
               let:close

@@ -589,7 +589,13 @@
   let actionsEl: HTMLElement | undefined;
   let focusedAction: HTMLElement | null = null;
   function rememberActionFocus(event: FocusEvent): void {
-    focusedAction = event.target instanceof HTMLElement ? event.target : null;
+    const target = event.target;
+    // Only the bar's own buttons: a menu item closes its menu on purpose, and the menu's own
+    // code decides where the focus goes then.
+    focusedAction =
+      target instanceof HTMLButtonElement && !target.closest('[role="menu"], [role="dialog"], .pop')
+        ? target
+        : null;
   }
   function forgetActionFocus(event: FocusEvent): void {
     const target = event.target;
@@ -679,7 +685,9 @@
         .filter(Boolean)
         .join(', ')}
     />{/if}
-  <div class="status-actions" bind:this={actionsEl}
+  <div
+    class="status-actions"
+    bind:this={actionsEl}
     on:focusin={rememberActionFocus}
     on:focusout={forgetActionFocus}
   >

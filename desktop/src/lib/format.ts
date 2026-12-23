@@ -125,8 +125,9 @@ export function spokenRoughDuration(
  * inside it (`to 6400 ×` / `4268 px`). Only the display changes; the text reads the same.
  */
 export function keepSizeTogether(text: string): string {
-  return text.replace(/(\d+) × (\d+)(?: (px))?/g, (_match, width: string, height: string, unit?: string) =>
-    `${width}\u00a0×\u00a0${height}${unit ? `\u00a0${unit}` : ''}`,
+  return text.replace(
+    /(\d+) × (\d+)(?: (px))?/g,
+    (_match, width: string, height: string, unit?: string) =>
+      `${width}\u00a0×\u00a0${height}${unit ? `\u00a0${unit}` : ''}`,
   );
 }
-

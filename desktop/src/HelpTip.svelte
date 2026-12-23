@@ -88,9 +88,14 @@
         }
       }
     }
+    // A plan row (the Model and Size rows of the Enhance pane) can hold several label and
+    // control pairs: the tip describes the control after its own label.
+    const planStage = el.closest('.plan-row .stage, .plan-row .panel-key');
+    if (found.length === 0 && planStage) {
+      add(planStage.nextElementSibling?.querySelector('button:not(.help-tip)'));
+    }
     if (found.length === 0) {
-      // `.plan-row`: the Model rows of the Enhance pane, whose trigger sits in a popover anchor.
-      const row = el.closest('.panel-row, .field-row, .setting-row, .expert-row, .plan-row');
+      const row = el.closest('.panel-row, .field-row, .setting-row, .expert-row');
       if (row) {
         add(
           row.querySelector('input, select, textarea, [role="radiogroup"], button:not(.help-tip)'),

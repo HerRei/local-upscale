@@ -21858,7 +21858,10 @@ describe('Kandinsky ImageSR', () => {
     await user.click(screen.getByRole('button', { name: /^Upscale model/ }));
     const other = screen
       .getAllByRole('menuitemradio')
-      .find((item) => item.getAttribute('aria-checked') !== 'true' && !(item as HTMLButtonElement).disabled);
+      .find(
+        (item) =>
+          item.getAttribute('aria-checked') !== 'true' && !(item as HTMLButtonElement).disabled,
+      );
     expect(other).toBeTruthy();
     await user.click(other!);
     expect(savedSettings().selected_model_id).not.toBe(redrawModel);
@@ -30261,7 +30264,9 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
     const state = readySnapshot([p1, p2, wide, huge]);
     Object.assign(state.settings, { task: 'upscale', output_scale: 4, target_size: null });
     await mountWith(state);
-    const allBtn = (await screen.findByRole('button', { name: 'Upscale all 4' })) as HTMLButtonElement;
+    const allBtn = (await screen.findByRole('button', {
+      name: 'Upscale all 4',
+    })) as HTMLButtonElement;
     expect(allBtn.title).toContain('2 photos are skipped. Their rows say why.');
     const rows = document.querySelectorAll<HTMLElement>('.media-row');
     expect(rows[0].querySelector('.queue-state.skipped')).toBeNull();
@@ -31505,16 +31510,19 @@ describe('GUI campaign fixes (lane 452)', () => {
     await user.keyboard('{Enter}');
     await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Upscale all 2' })).toBeNull());
-    await waitFor(() =>
-      expect(document.activeElement?.closest('.status-actions')).toBeTruthy(),
-    );
+    await waitFor(() => expect(document.activeElement?.closest('.status-actions')).toBeTruthy());
   });
 
   it('Ctrl+A on a photo row does not select every label of the window (A-17)', async () => {
     await mountWith(readySnapshot([image('photo', true)]));
     const row = document.querySelector<HTMLElement>('.media-select')!;
     row.focus();
-    const event = new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true });
+    const event = new KeyboardEvent('keydown', {
+      key: 'a',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
     row.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
   });
