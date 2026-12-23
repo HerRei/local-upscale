@@ -951,24 +951,35 @@ describe('HDR colour output and audio cleanup', () => {
     expect(auto.textContent).toBe('Automatic · AV1');
   });
 
-  it('labels Automatic as AV1 when the system codecs cannot encode HEVC (Windows without the extensions)', () => {
-    const windows: CapabilityInfo = {
-      ...mac,
-      media: {
-        ...mac.media!,
-        system_codecs: {
-          label: 'Windows',
-          decode: ['h264', 'hevc', 'aac'],
-          encode: ['h264', 'aac'],
-          containers: ['mp4'],
+  it.each([
+    // Lane 464 P5c-1: Automatic takes a system codec only when Windows can also decode it.
+    {
+      decode: ['h264', 'hevc', 'aac'],
+      encode: ['h264', 'aac'],
+      label: 'Automatic · H.264, hardware encoder',
+    },
+    {
+      decode: ['h264', 'aac'],
+      encode: ['h264', 'hevc', 'aac'],
+      label: 'Automatic · H.264, hardware encoder',
+    },
+    { decode: ['hevc', 'aac'], encode: ['aac'], label: 'Automatic · AV1' },
+  ])(
+    'labels Automatic on Windows by what it can encode and decode ($label)',
+    ({ decode, encode, label }) => {
+      const windows: CapabilityInfo = {
+        ...mac,
+        media: {
+          ...mac.media!,
+          system_codecs: { label: 'Windows', decode, encode, containers: ['mp4'] },
         },
-      },
-    };
-    renderSheet({ task: 'video', video_container: 'mp4', video_codec: 'auto' }, windows);
-    const select = screen.getByLabelText('Video format') as HTMLSelectElement;
-    const auto = Array.from(select.options).find((entry) => entry.value === 'auto')!;
-    expect(auto.textContent).toBe('Automatic · AV1');
-  });
+      };
+      renderSheet({ task: 'video', video_container: 'mp4', video_codec: 'auto' }, windows);
+      const select = screen.getByLabelText('Video format') as HTMLSelectElement;
+      const auto = Array.from(select.options).find((entry) => entry.value === 'auto')!;
+      expect(auto.textContent).toBe(label);
+    },
+  );
 });
 
 describe('AV1 film-grain synthesis option in OutputSheet', () => {
