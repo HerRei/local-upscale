@@ -318,3 +318,74 @@ def test_a_strip_that_does_not_fit_its_buffer_fails_the_save(monkeypatch):
     )
     with pytest.raises(OSError, match="PNG encoder"):
         png_writer._raw_deflate(_strip_bytes(1_000), b"", False, 6)
+
+
+def _deflate_levels(monkeypatch):
+    """The levels Python's zlib is asked for while a PNG is written."""
+    levels = []
+    real = zlib.compressobj
+
+    def spy(level=-1, *args, **kwargs):
+        levels.append(level)
+        return real(level, *args, **kwargs)
+
+    monkeypatch.setattr(png_writer.zlib, "compressobj", spy)
+    return levels
+
+
+def _decoded(data):
+    with Image.open(io.BytesIO(data)) as decoded:
+        return np.asarray(decoded.convert("RGB")).transpose(2, 0, 1)
+
+
+def test_pythons_zlib_writes_the_strips_at_level_4_and_the_pixels_stay(monkeypatch):
+    # Linux and Windows: Pillow links its zlib-ng into its own module, so the strips go to
+    # Python's zlib, whose level 6 took 4-5x the time of level 4 on 12-48 MP results.
+    monkeypatch.setattr(png_writer, "_NATIVE", None)
+    monkeypatch.delenv("LOCALSR_PNG_FAST", raising=False)
+    monkeypatch.delenv("LOCALSR_FAST_EXPORT", raising=False)
+    levels = _deflate_levels(monkeypatch)
+    planes = _photo_like(301, 257)
+    picture = png_writer.PlanesPicture(planes)
+    written = io.BytesIO()
+    png_writer.write_png(written, picture.size, picture.rows, level=6, strip_rows=32, threads=2)
+    assert levels and set(levels) == {4}
+    assert np.array_equal(_decoded(written.getvalue()), planes)
+
+
+def test_with_fast_png_off_pythons_zlib_keeps_the_level_it_is_given(monkeypatch):
+    monkeypatch.setattr(png_writer, "_NATIVE", None)
+    monkeypatch.setenv("LOCALSR_PNG_FAST", "0")
+    levels = _deflate_levels(monkeypatch)
+    planes = _photo_like(301, 257)
+    picture = png_writer.PlanesPicture(planes)
+    written = io.BytesIO()
+    png_writer.write_png(written, picture.size, picture.rows, level=6, strip_rows=32, threads=2)
+    assert levels and set(levels) == {6}
+    assert np.array_equal(_decoded(written.getvalue()), planes)
+
+
+def test_levels_below_4_reach_pythons_zlib_unchanged(monkeypatch):
+    monkeypatch.setattr(png_writer, "_NATIVE", None)
+    monkeypatch.delenv("LOCALSR_PNG_FAST", raising=False)
+    levels = _deflate_levels(monkeypatch)
+    lines, prime = _strip_bytes(), _strip_bytes(png_writer.WINDOW)
+    deflated = png_writer._raw_deflate(lines, prime, True, 2)
+    assert levels == [2]
+    assert zlib.decompressobj(-15, zdict=prime).decompress(deflated) == lines
+
+
+def test_zlib_ng_keeps_level_6(monkeypatch):
+    real = png_writer._native()
+    if real is None:
+        pytest.skip("no zlib library beside Pillow on this platform")
+    asked = []
+    monkeypatch.setattr(
+        png_writer,
+        "_NATIVE",
+        _Library(real, deflateInit2_=lambda *a: asked.append(a[1]) or real.deflateInit2_(*a)),
+    )
+    lines, prime = _strip_bytes(), _strip_bytes(png_writer.WINDOW)
+    deflated = png_writer._raw_deflate(lines, prime, True, 6)
+    assert asked == [6]
+    assert zlib.decompressobj(-15, zdict=prime).decompress(deflated) == lines
