@@ -4051,6 +4051,7 @@
   "viewer.video.playbackStartError": "Playback could not start. Retry the comparison or open the saved file: {{error}}",
   "viewer.video.playbackUnavailable": "Video playback is unavailable.",
   "viewer.video.playbackWindow": "Compatible playback copy (up to 1280 px per side), made 10 seconds at a time · Move the playhead to preview another part.",
+  "viewer.video.positionOf": "{{time}} of {{total}}",
   "viewer.video.positionScrubberAria": "Video position",
   "viewer.video.prepElapsed": "{{stage}} · {{seconds}} s",
   "viewer.video.prepFrames": "{{frame}} frames",
