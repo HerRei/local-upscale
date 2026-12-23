@@ -332,6 +332,11 @@ class AutomationRunner:
         self.engine = InferenceEngine(self.adapter)
 
     def close(self) -> None:
+        from localsr.core.coreml_runtime import wait_for_background_compile
+
+        # A Core ML conversion a photo did not wait for (lane 395) finishes before the run
+        # ends, so the next run finds the program.
+        wait_for_background_compile()
         self.engine.release_all()
         self.adapter.release()
 

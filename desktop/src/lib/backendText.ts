@@ -172,6 +172,8 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
     'backend.detail.coremlTimeout',
   'Running on the standard path: the faster one is still being prepared for an earlier model.':
     'backend.detail.coremlBusy',
+  'Running on the standard path: the faster one is being prepared in the background for the next photos.':
+    'backend.detail.coremlBackground',
   'Install the CPU edition of LocalSR for this computer.': 'backend.detail.cpuEdition',
   'Install the DirectML edition of LocalSR to use this card.': 'backend.detail.directmlEdition',
   'Download or import an engine under Settings › Performance › Engine.': 'backend.detail.engineGet',

@@ -63,6 +63,10 @@ describe('backend text in German', () => {
       'FBCNN läuft auf der CPU, weil NVIDIA GeForce GTX 850M (DirectML) andere Ergebnisse liefert.',
     ],
     [
+      'Running on the standard path: the faster one is being prepared in the background for the next photos.',
+      'Der Standardpfad wird verwendet: Der schnellere Pfad wird im Hintergrund für die nächsten Fotos vorbereitet.',
+    ],
+    [
       'Unrecognized technical failure. details follow',
       'Unrecognized technical failure. details follow',
     ],

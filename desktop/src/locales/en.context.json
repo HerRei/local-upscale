@@ -189,6 +189,7 @@
   "backend.detail.bundledVerification": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.cancelledRun": "Host or engine message shown in the desktop interface.",
   "backend.detail.cancelledUser": "Host cancellation or failure message.",
+  "backend.detail.coremlBackground": "Host or engine message shown in the desktop interface.",
   "backend.detail.coremlBusy": "Host or engine message shown in the desktop interface.",
   "backend.detail.coremlEarlier": "Host or engine message shown in the desktop interface.",
   "backend.detail.coremlTimeout": "Host or engine message shown in the desktop interface.",

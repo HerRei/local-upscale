@@ -16,6 +16,10 @@ def main():
         from localsr.core.pulse_tensorrt import build_main
 
         raise SystemExit(build_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["--coreml-convert"]:
+        from localsr.core.coreml_runtime import convert_main
+
+        raise SystemExit(convert_main(sys.argv[2:]))
     from localsr.core.mlx_runtime import configure_mlx_runtime
     from localsr.core.rocm_env import configure_rocm_env
     from localsr.core.triton_runtime import (
