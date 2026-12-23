@@ -1469,8 +1469,8 @@ describe('SettingsSheet', () => {
     expect([...select.options].map((option) => option.value)).toEqual([
       'system',
       'en',
-      'zh-CN',
       'de',
+      'zh-CN',
     ]);
     expect(select.value).toBe('system');
     await user.selectOptions(select, 'en');
@@ -1505,8 +1505,8 @@ describe('SettingsSheet', () => {
     expect([...select.options].map((option) => option.value)).toEqual([
       'system',
       'en',
-      'zh-CN',
       'de',
+      'zh-CN',
       'pseudo',
     ]);
     await user.selectOptions(select, 'zh-CN');
