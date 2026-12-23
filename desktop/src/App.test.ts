@@ -3348,6 +3348,36 @@ describe('LocalSR desktop interface', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
   }
 
+  it('gives back the per-frame model after a look at Redraw (B09, video)', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      quality: 'quick',
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+    });
+    snapshot.settings.device_id = 'cuda:0';
+    snapshot.capabilities.devices[0] = {
+      ...snapshot.capabilities.devices[0],
+      id: 'cuda:0',
+      type: 'rocm',
+      name: 'AMD GPU',
+    };
+    const user = await mountWith(snapshot);
+    const method = () => screen.getByRole('radiogroup', { name: 'Method' });
+    const saved = () => api.saveSettings.mock.calls.at(-1)![0] as UiSettings;
+    await useGreen2Upscaler(user, /^LocalSR Photo M/);
+    await waitFor(() => expect(saved().selected_model_id).not.toBe('localsr_quick_x4_v1'));
+    const picked = saved().selected_model_id;
+    expect(green2CustomLine()!.textContent).toContain('1 custom');
+    await user.click(within(method()).getByRole('radio', { name: 'Redraw' }));
+    expect(saved().selected_video_model_id).not.toBe('frame_by_frame');
+    await user.click(within(method()).getByRole('radio', { name: 'Per frame' }));
+    expect(saved().selected_video_model_id).toBe('frame_by_frame');
+    expect(saved().selected_model_id).toBe(picked);
+    expect(green2CustomLine()!.textContent).toContain('1 custom');
+  });
+
   it('switches SeedVR2 to SDR, preserves the custom HDR option, and submits the chosen resolution', async () => {
     const media = { ...video('hdr', true), width: 2160, height: 3840, hdr_format: 'HLG' as const };
     const snapshot = readySnapshot([media]);
@@ -21889,6 +21919,37 @@ describe('Kandinsky ImageSR', () => {
     // Not Best (the slot `custom` used to fall back to): the Quick the user left for Redraw.
     expect(savedSettings().quality).toBe('quick');
     expect(screen.getByRole('radio', { name: /^Quick/ }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('gives back the model picked for the job after a look at Redraw (B09, photo)', async () => {
+    const snapshot = kandinskySnapshot({ installed: true, gpuGb: 24 });
+    snapshot.settings.quality = 'quick';
+    const user = await mountWith(snapshot);
+    const method = () => screen.getByRole('radiogroup', { name: 'Method' });
+    await useGreen2Upscaler(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() => expect(savedSettings().selected_model_id).toBe('hat_l_x4_imagenet'));
+    expect(green2CustomLine()!.textContent).toContain('1 custom');
+    await user.click(within(method()).getByRole('radio', { name: 'Redraw' }));
+    expect(savedSettings().selected_model_id).not.toBe('hat_l_x4_imagenet');
+    await user.click(within(method()).getByRole('radio', { name: 'Faithful' }));
+    expect(savedSettings().selected_model_id).toBe('hat_l_x4_imagenet');
+    expect(savedSettings().quality).toBe('quick');
+    expect(green2CustomLine()!.textContent).toContain('1 custom');
+  });
+
+  it('does not give the pick back after Best was pressed inside Redraw (B09)', async () => {
+    const snapshot = kandinskySnapshot({ installed: true, gpuGb: 24 });
+    snapshot.settings.quality = 'quick';
+    const user = await mountWith(snapshot);
+    const method = () => screen.getByRole('radiogroup', { name: 'Method' });
+    await useGreen2Upscaler(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() => expect(savedSettings().selected_model_id).toBe('hat_l_x4_imagenet'));
+    await user.click(within(method()).getByRole('radio', { name: 'Redraw' }));
+    await user.click(screen.getByRole('radio', { name: /^Best/ }));
+    await user.click(within(method()).getByRole('radio', { name: 'Faithful' }));
+    expect(savedSettings().selected_model_id).not.toBe('hat_l_x4_imagenet');
+    expect(savedSettings().quality).toBe('best');
+    expect(green2CustomLine()).toBeNull();
   });
 
   it('shows the Creativity line only for a model that has it', async () => {

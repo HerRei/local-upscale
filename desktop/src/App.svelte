@@ -3992,6 +3992,10 @@
   // Models chosen in a row's list for this job (docs/design/gui-070-round.md, part 2). They live
   // in the window only: nothing here reaches `preset_pins`, and quitting forgets them.
   let sessionPicks: SessionPicks = NO_PICKS;
+  // The picks held when Method went from Faithful / Per frame to Redraw, and the quality that
+  // Redraw took over. A look at Redraw and back gives the picks back, as long as nothing
+  // touched them or the preset in between (B09).
+  let picksBeforeRedraw: { picks: SessionPicks; quality: Quality } | null = null;
   const planClient = createPlanClient(fetchPlan);
   const planState = planClient.state;
   let planErrorRecorded = false;
@@ -7786,6 +7790,18 @@
     if (refusedWhileLocked() || !settings.task || settings.task === 'edit') return;
     const targetQuality = qualitySlot(activeQuality);
     if (method === 'generative') {
+      const inRedraw =
+        settings.task === 'video'
+          ? usingTemporalVideo
+          : availablePhotoBundlesForDevice().some(
+              (bundle) => bundle.model_id === settings.selected_model_id,
+            );
+      picksBeforeRedraw =
+        !inRedraw && sessionPicks !== NO_PICKS && activeQuality === targetQuality
+          ? { picks: sessionPicks, quality: targetQuality }
+          : inRedraw
+            ? picksBeforeRedraw
+            : null;
       if (settings.task === 'video') {
         const bundle = chooseVideoBundleForPreset(
           availableVideoBundlesForDevice(),
@@ -7844,7 +7860,16 @@
       setTask('denoise');
       switchedTask = settingsHistory.past.at(-1) !== prevTop;
     }
-    sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
+    if (
+      picksBeforeRedraw &&
+      sessionPicks === picksBeforeRedraw.picks &&
+      activeQuality === picksBeforeRedraw.quality
+    ) {
+      // Nothing changed the preset or the picks inside Redraw: the picks come back with it.
+    } else {
+      sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
+    }
+    picksBeforeRedraw = null;
     resolveRecipe(
       { quality: faithfulQuality },
       { keepScale: true, preserveSize, coalesceHistory: switchedTask },
