@@ -526,7 +526,6 @@ def test_redistributable_microsoft_dlls_still_pass(tmp_path: Path) -> None:
         "engine/_internal/MSVCP140_1.dll",
         "engine/_internal/VCOMP140.DLL",
         "engine/_internal/concrt140.dll",
-        "engine/_internal/dbghelp.dll",
         "engine/_internal/onnxruntime/capi/DirectML.dll",
     ):
         _write(tree / rel, build_minimal_pe(company_name="Microsoft Corporation"))
@@ -2072,14 +2071,12 @@ def test_ubuntu_host_rule_rejects_gpl_only_packages(
         assert report["passed"] is False
 
 
-# Entries that pointed at the whole notices file without a section naming them (lane 420;
-# microsoft-dbghelp in lane 427, quoted from the Windows SDK licence and REDIST list).
+# Entries that pointed at the whole notices file without a section naming them (lane 420).
 _NOTICE_SECTIONS = {
     "openssl-3": "OpenSSL 3 Apache-2.0 notice",
     "vulkan-loader": "Khronos Vulkan Loader Apache-2.0 notice",
     "gcc-runtime-exception-libs": "GCC Runtime Library Exception 3.1 notice",
     "microsoft-vcpp-redist": "Microsoft Visual C++ runtime redistribution notice",
-    "microsoft-dbghelp": "Microsoft Debugging Tools for Windows (dbghelp.dll) redistribution notice",
     "image-codec-libwebp": "libwebp and libwebm BSD-3-Clause and Additional IP Rights Grant notices",
     "image-codec-libpng": "libpng 1.6.56",
 }
@@ -2093,3 +2090,23 @@ def test_entry_notice_names_a_section_of_the_notices_file(entry_id: str) -> None
     assert entry["notice"] == f"THIRD_PARTY_NOTICES.md#{heading}"
     notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
     assert re.search(rf"^#+ {re.escape(heading)}$", notices, re.M), heading
+
+
+def test_bundled_dbghelp_is_a_forbidden_system_dll(tmp_path: Path) -> None:
+    """Lane 434: the engine must not bundle dbghelp.dll; Windows loads its System32 copy."""
+    import verify_shipped_binaries as gate
+
+    assert "dbghelp.dll" in gate.WINDOWS_SYSTEM_DLLS
+    tree = _clean_windows_tree(tmp_path)
+    _write(tree / "engine/_internal/dbghelp.dll", build_minimal_pe(company_name="Microsoft Corporation"))
+    report_file = tmp_path / "report.json"
+    rc = gate.main([str(tree), "--platform", "windows", "--output", str(report_file)])
+    assert rc != 0
+    assert "engine/_internal/dbghelp.dll" in json.dumps(json.loads(report_file.read_text("utf-8")))
+
+
+def test_no_dbghelp_manifest_entry_or_notice_section() -> None:
+    manifest = json.loads((ROOT / "packaging/third-party/binaries.json").read_text("utf-8"))
+    assert not [e for e in manifest["entries"] if e["id"] == "microsoft-dbghelp"]
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
+    assert "dbghelp" not in notices.lower()

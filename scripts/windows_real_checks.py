@@ -9,6 +9,11 @@
   sdk-terms --out DIR             copy and print the Windows SDK redistribution terms that
                                   cover dbghelp.dll
   dll-info PATH...                print the version resource of DLLs (where a DLL comes from)
+  upscale --worker EXE --out DIR  run one real 2x photo job through the installed engine with a
+                                  tiny generated model (lane 434)
+  dbghelp-imports --root DIR --out DIR
+                                  list the files that import dbghelp.dll and check that
+                                  System32's copy loads, exports what they use and works
 
 Each command writes JSON to its --out directory or stdout, so the run's logs say what
 worked and what did not; `media` fails only when the software H.264 path fails.
@@ -488,6 +493,184 @@ def dll_info(path: Path) -> dict:
     return info
 
 
+# ---------------------------------------------------------------- engine upscale and dbghelp (lane 434)
+
+
+def _tiny_checkpoint(path: Path) -> None:
+    """A 2x SRVGGNetCompact checkpoint with random weights (8 features, 2 convs), as safetensors."""
+    import numpy as np
+    from safetensors.numpy import save_file
+
+    rng = np.random.default_rng(7)
+    feat, convs, scale = 8, 2, 2
+
+    def conv(out_c: int, in_c: int) -> tuple[np.ndarray, np.ndarray]:
+        return (
+            (rng.standard_normal((out_c, in_c, 3, 3)) * 0.05).astype(np.float32),
+            np.zeros(out_c, dtype=np.float32),
+        )
+
+    tensors: dict[str, np.ndarray] = {}
+    layers = [(feat, 3)] + [(feat, feat)] * convs + [(3 * scale * scale, feat)]
+    index = 0
+    for number, (out_c, in_c) in enumerate(layers):
+        tensors[f"body.{index}.weight"], tensors[f"body.{index}.bias"] = conv(out_c, in_c)
+        index += 1
+        if number < len(layers) - 1:
+            tensors[f"body.{index}.weight"] = np.full(feat, 0.25, dtype=np.float32)
+            index += 1
+    save_file(tensors, str(path))
+
+
+def upscale(worker: Path, out: Path) -> int:
+    """Run one real 2x photo job through the engine's stdin/stdout protocol with a tiny model."""
+    import numpy as np
+    from PIL import Image
+
+    out.mkdir(parents=True, exist_ok=True)
+    model = out / "tiny-2x.safetensors"
+    _tiny_checkpoint(model)
+    source = out / "in.png"
+    rng = np.random.default_rng(3)
+    Image.fromarray(rng.integers(0, 255, (48, 64, 3), dtype=np.uint8)).save(source)
+    result = out / "out.png"
+    job = {
+        "job_id": "lane434-upscale",
+        "model_path": str(model),
+        "device": "cpu",
+        "tile_size": 64,
+        "halo": 8,
+        "precision": "fp32",
+        "safe_memory": False,
+        "allow_unverified_checkpoint": True,
+        "image_path": str(source),
+        "output_path": str(result),
+        "output_format": "png",
+        "jpeg_quality": 90,
+        "preserve_metadata": False,
+        "output_scale": 2,
+    }
+    process = subprocess.Popen(
+        [str(worker)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    types: list[str] = []
+    final = None
+    deadline = time.monotonic() + 600
+    try:
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write((json.dumps({"type": "job_request", "data": job}) + "\n").encode())
+        process.stdin.flush()
+        for line in process.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            types.append(str(message.get("type")))
+            if message.get("type") in ("job_completed", "job_failed"):
+                final = message
+                break
+            if time.monotonic() > deadline:
+                break
+        process.stdin.close()
+        process.wait(timeout=60)
+    finally:
+        if process.poll() is None:
+            process.kill()
+    stderr = process.stderr.read().decode(errors="replace") if process.stderr else ""
+    size = None
+    if result.exists():
+        with Image.open(result) as image:
+            size = list(image.size)
+    ok = bool(final and final.get("type") == "job_completed" and size == [128, 96])
+    summary = {
+        "ok": ok,
+        "final": final,
+        "output_size": size,
+        "message_types": types,
+        "exit_code": process.returncode,
+        "stderr_tail": stderr[-2000:],
+    }
+    (out / "upscale.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(json.dumps(summary, indent=2))
+    return 0 if ok else 1
+
+
+def _imports_of(path: Path) -> list[tuple[str, list[str]]]:
+    """(DLL name, imported function names) for the regular and delay-load imports of a PE file."""
+    import pefile
+
+    pe = pefile.PE(str(path), fast_load=True)
+    pe.parse_data_directories(
+        directories=[
+            pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
+            pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT"],
+        ]
+    )
+    found = []
+    for attribute in ("DIRECTORY_ENTRY_IMPORT", "DIRECTORY_ENTRY_DELAY_IMPORT"):
+        for entry in getattr(pe, attribute, []) or []:
+            names = [imp.name.decode() if imp.name else f"#{imp.ordinal}" for imp in entry.imports]
+            found.append((entry.dll.decode().lower(), names))
+    pe.close()
+    return found
+
+
+def dbghelp_imports(root: Path, out: Path) -> int:
+    """Which files under ROOT import dbghelp.dll, with which functions, and does System32 export them.
+
+    Also loads System32's dbghelp.dll, prints its version and calls SymInitialize and
+    SymCleanup, the functions crash handlers use.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    system32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "dbghelp.dll"
+    importers: dict[str, list[str]] = {}
+    scanned = 0
+    for path in sorted(p for p in root.rglob("*") if p.suffix.lower() in {".dll", ".pyd", ".exe"}):
+        scanned += 1
+        try:
+            entries = _imports_of(path)
+        except Exception:  # noqa: BLE001 - not a PE file or unreadable: skip it
+            continue
+        for dll, names in entries:
+            if dll == "dbghelp.dll":
+                importers[str(path.relative_to(root))] = names
+    wanted = sorted({name for names in importers.values() for name in names})
+    exports: set[str] = set()
+    if system32.exists():
+        import pefile
+
+        pe = pefile.PE(str(system32), fast_load=True)
+        pe.parse_data_directories(
+            directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXPORT"]]
+        )
+        exports = {s.name.decode() for s in pe.DIRECTORY_ENTRY_EXPORT.symbols if s.name}
+        pe.close()
+    report: dict = {
+        "scanned_files": scanned,
+        "importers": importers,
+        "imported_functions": wanted,
+        "missing_from_system32": [n for n in wanted if n not in exports],
+        "system32": {"path": str(system32), **dll_info(system32)} if system32.exists() else None,
+        "bundled_copy": [str(p.relative_to(root)) for p in root.rglob("dbghelp.dll")],
+    }
+    if sys.platform == "win32" and system32.exists():
+        lib = ctypes.WinDLL(str(system32))
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        process = kernel32.GetCurrentProcess()
+        lib.SymInitialize.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        lib.SymCleanup.argtypes = [ctypes.c_void_p]
+        report["SymInitialize"] = int(lib.SymInitialize(process, None, 0))
+        report["SymCleanup"] = int(lib.SymCleanup(process))
+        report["MiniDumpWriteDump_present"] = hasattr(lib, "MiniDumpWriteDump")
+    (out / "dbghelp-imports.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    return 1 if report["bundled_copy"] or report["missing_from_system32"] else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -503,6 +686,12 @@ def main(argv: list[str] | None = None) -> int:
     terms_parser.add_argument("--root", type=Path, default=SDK_ROOT)
     info_parser = commands.add_parser("dll-info")
     info_parser.add_argument("paths", type=Path, nargs="+")
+    upscale_parser = commands.add_parser("upscale")
+    upscale_parser.add_argument("--worker", type=Path, required=True)
+    upscale_parser.add_argument("--out", type=Path, required=True)
+    imports_parser = commands.add_parser("dbghelp-imports")
+    imports_parser.add_argument("--root", type=Path, required=True)
+    imports_parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == "media":
         return media(args.helper.resolve(), args.out)
@@ -510,6 +699,10 @@ def main(argv: list[str] | None = None) -> int:
         return scan_stress(args.iterations)
     if args.command == "sdk-terms":
         return sdk_terms(args.out, args.root)
+    if args.command == "upscale":
+        return upscale(args.worker.resolve(), args.out)
+    if args.command == "dbghelp-imports":
+        return dbghelp_imports(args.root.resolve(), args.out)
     for path in args.paths:
         print(json.dumps({"path": str(path), **dll_info(path)}))
     return 0
