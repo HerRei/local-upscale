@@ -2704,6 +2704,8 @@
     problemAll: string;
     skippedIds: Set<string>;
     skippedReasons: string[];
+    /** Each skipped photo's full reason, for its row's Skipped badge. */
+    skippedById?: Map<string, string>;
   } => {
     if (settings.task !== 'upscale' && settings.task !== 'denoise') {
       return { problemAll: '', skippedIds: new Set(), skippedReasons: [] };
@@ -2739,6 +2741,7 @@
       problemAll: '',
       skippedIds: new Set(refused.map((entry) => entry.media.id)),
       skippedReasons: refused.map((entry) => entry.short),
+      skippedById: new Map(refused.map((entry) => [entry.media.id, entry.full])),
     };
   })();
   $: sizeProblemOne = targetSizeProblemFor(
@@ -3960,6 +3963,10 @@
     if (quickModel && settings.selected_model_id === quickModel.model_id) return 'quick';
     return 'custom';
   })();
+  // The preset in use before a model was picked by hand: Method back to Faithful (or Per frame)
+  // after a Redraw model pick returns to it instead of the `custom` slot's Best.
+  let lastPresetQuality: 'quick' | 'best' | '' = '';
+  $: if (activeQuality === 'quick' || activeQuality === 'best') lastPresetQuality = activeQuality;
   // Models chosen in a row's list for this job (docs/design/gui-070-round.md, part 2). They live
   // in the window only: nothing here reaches `preset_pins`, and quitting forgets them.
   let sessionPicks: SessionPicks = NO_PICKS;
@@ -4029,6 +4036,7 @@
     stages: PlanStage[];
     runnableCount: number;
     blockedReasons: string[];
+    blockedById?: Map<string, string>;
   } => {
     if (!allHasOwnSettings) {
       return {
@@ -4043,25 +4051,31 @@
     }
     const stages: PlanStage[] = [];
     const blockedReasons: string[] = [];
+    const blockedById = new Map<string, string>();
     let runnableCount = 0;
     for (const media of queueableMedia) {
       if (batchSizeCheck.skippedIds.has(media.id)) continue;
       const itemStages = itemPlanStages(media);
       const blockedStage = itemStages.find((stage) => stage.needsFile || stage.missing);
       if (blockedStage) {
-        blockedReasons.push(
-          blockedStage.needsFile
-            ? $t('app.plan.stageNeedsFile', { stage: blockedStage.label })
-            : $t('app.plan.stageUnavailable', { stage: blockedStage.label }),
-        );
+        const reason = blockedStage.needsFile
+          ? $t('app.plan.stageNeedsFile', { stage: blockedStage.label })
+          : $t('app.plan.stageUnavailable', { stage: blockedStage.label });
+        blockedReasons.push(reason);
+        blockedById.set(media.id, reason);
         continue;
       }
       runnableCount += 1;
       stages.push(...itemStages);
     }
     if (startRepairDownload) stages.push(startRepairDownload);
-    return { stages, runnableCount, blockedReasons };
+    return { stages, runnableCount, blockedReasons, blockedById };
   })();
+  // Why a row of Upscale all is left out: what the queue note's "Their rows say why" points at.
+  $: rowSkipReasons = new Map<string, string>([
+    ...(batchSizeCheck.skippedById ?? []),
+    ...(allQueuePlanInfo.blockedById ?? []),
+  ]);
   $: allDownloads = pendingDownloads(allQueuePlanInfo.stages, $keptDownloadBytes);
   $: allDownloadsTermsOk = allDownloads.stages.every((stage) =>
     stageTargets(stage).every(
@@ -7791,7 +7805,10 @@
       termsAccepted = {};
       return;
     }
-    // Switching back to Faithful (photo) or Per frame (video): restore the active Preset's classical model.
+    // Switching back to Faithful (photo) or Per frame (video): restore the active Preset's classical
+    // model; after a Redraw model pick (custom), the preset that was in use before it.
+    const faithfulQuality =
+      activeQuality === 'custom' && lastPresetQuality ? lastPresetQuality : targetQuality;
     let switchedTask = false;
     if (chosenPhotoModel && settings.output_scale === 1) {
       const open = currentOpenMedia();
@@ -7805,7 +7822,7 @@
     }
     sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
     resolveRecipe(
-      { quality: targetQuality },
+      { quality: faithfulQuality },
       { keepScale: true, preserveSize, coalesceHistory: switchedTask },
     );
   }
@@ -11841,6 +11858,7 @@
   >
     <MediaQueue
       bind:this={mediaQueue}
+      skipReasons={rowSkipReasons}
       groups={compareGroups}
       thumbnailsActive={!booting &&
         snapshot.runtime.worker === 'ready' &&

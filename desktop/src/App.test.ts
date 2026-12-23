@@ -21779,6 +21779,28 @@ describe('Kandinsky ImageSR', () => {
     expect(footPlanTitle()).toBe('Noise → Upscale 4×');
   });
 
+  it('goes back to the preset the user had when Faithful follows a Redraw model pick (GUI A-02)', async () => {
+    const snapshot = kandinskySnapshot({ installed: true, gpuGb: 24 });
+    snapshot.settings.quality = 'quick';
+    const user = await mountWith(snapshot);
+    const method = () => screen.getByRole('radiogroup', { name: 'Method' });
+    await user.click(within(method()).getByRole('radio', { name: 'Redraw' }));
+    expect(savedSettings().quality).toBe('quick');
+    const redrawModel = savedSettings().selected_model_id;
+    await user.click(screen.getByRole('button', { name: /^Upscale model/ }));
+    const other = screen
+      .getAllByRole('menuitemradio')
+      .find((item) => item.getAttribute('aria-checked') !== 'true' && !(item as HTMLButtonElement).disabled);
+    expect(other).toBeTruthy();
+    await user.click(other!);
+    expect(savedSettings().selected_model_id).not.toBe(redrawModel);
+    expect(savedSettings().quality).toBe('custom');
+    await user.click(within(method()).getByRole('radio', { name: 'Faithful' }));
+    // Not Best (the slot `custom` used to fall back to): the Quick the user left for Redraw.
+    expect(savedSettings().quality).toBe('quick');
+    expect(screen.getByRole('radio', { name: /^Quick/ }).getAttribute('aria-checked')).toBe('true');
+  });
+
   it('shows the Creativity line only for a model that has it', async () => {
     const snapshot = kandinskySnapshot({ installed: true });
     snapshot.settings.selected_model_id = 'span_photo_x4';
@@ -30150,6 +30172,27 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
       },
       { timeout: 3000 },
     );
+  });
+
+  it('marks the oversize photos as Skipped before Start, as the note promises (GUI A-09)', async () => {
+    const p1 = { ...image('p1', true), width: 1000, height: 1000 };
+    const p2 = { ...image('p2', false), width: 1000, height: 1000 };
+    const wide = { ...image('wide', false), width: 20000, height: 200 };
+    const huge = { ...image('huge', false), width: 30000, height: 30000 };
+    const state = readySnapshot([p1, p2, wide, huge]);
+    Object.assign(state.settings, { task: 'upscale', output_scale: 4, target_size: null });
+    await mountWith(state);
+    const allBtn = (await screen.findByRole('button', { name: 'Upscale all 4' })) as HTMLButtonElement;
+    expect(allBtn.title).toContain('2 photos are skipped. Their rows say why.');
+    const rows = document.querySelectorAll<HTMLElement>('.media-row');
+    expect(rows[0].querySelector('.queue-state.skipped')).toBeNull();
+    expect(rows[1].querySelector('.queue-state.skipped')).toBeNull();
+    for (const index of [2, 3]) {
+      const badge = rows[index].querySelector<HTMLElement>('.queue-state.skipped');
+      expect(badge?.textContent?.trim()).toBe('Skipped');
+      expect(badge?.title).toBeTruthy();
+      expect(badge?.title).not.toContain('JPEG');
+    }
   });
 
   it('one oversize photo is skipped and the rest start', async () => {
