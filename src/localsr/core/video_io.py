@@ -2175,6 +2175,7 @@ def _external_export(
                     reencode_audio=master_options.get("reencode_audio", False),
                     source_start_seconds=master_options.get("source_start_seconds", 0.0),
                     warning_callback=master_options.get("warning_callback"),
+                    note_callback=master_options.get("note_callback"),
                 )
             )
         if user is not None:
@@ -2437,6 +2438,7 @@ class _MasterSoundtrack:
     reencode_audio: bool
     source_start_seconds: float
     warning_callback: Callable[[str], None] | None
+    note_callback: Callable[[str], None] | None = None
 
     def add_to(
         self,
@@ -2455,8 +2457,15 @@ class _MasterSoundtrack:
         source = Path(self.audio_source) if self.audio_source else None
         subtitles = Path(self.subtitle_source) if self.subtitle_source else None
         source_ok = source is not None and source.is_file()
-        if not source_ok and not (subtitles is not None and subtitles.is_file()):
+        subtitles_ok = subtitles is not None and subtitles.is_file()
+        if not source_ok and not subtitles_ok:
             return False
+        # The helper takes only the decoded sound: say so when the source has subtitles.
+        if _has_subtitle_streams(subtitles if subtitles_ok else source):
+            message = subtitle_omitted_note(container_format)
+            for callback in (self.note_callback, self.warning_callback):
+                if callback is not None:
+                    callback(message)
         with tempfile.TemporaryDirectory(
             prefix="localsr-media-", dir=temporary_directory or destination.parent
         ) as scratch:
