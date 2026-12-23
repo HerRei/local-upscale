@@ -2406,7 +2406,7 @@ describe('Job activity', () => {
     });
     await waitFor(() =>
       expect(bar.querySelector('.status-detail')?.textContent).toContain(
-        'Writing a 15,104 \u00d7 10,080 PNG (152 MP).',
+        'Writing a 15104 \u00d7 10080 PNG (152 MP).',
       ),
     );
     expect(bar.textContent).not.toContain('PULSE runs on the Neural Engine');
