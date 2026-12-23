@@ -408,3 +408,38 @@ def test_seedvr2_refuses_tight_gpu_before_loading_weights(tmp_path, monkeypatch)
         adapter.SeedVR2Engine(
             str(tmp_path), "cuda:0", "auto", model_id=model_id, output_size=(1280, 720)
         )
+
+
+@pytest.mark.parametrize("obtainable_gib, admitted", [(7.0, True), (None, False), (4.6, False)])
+def test_seedvr2_mac_gate_reads_what_macos_can_free(
+    tmp_path, monkeypatch, obtainable_gib, admitted
+):
+    """Lane 447: on a 16 GB Mac with a browser open psutil's "available" (4.6 GiB) left out the
+    memory macOS compresses on demand, so a 0.5 MP Recover pass was refused."""
+    from localsr.core import hardware
+
+    model_id = "seedvr2_3b_q4"
+    model = adapter.VIDEO_CATALOG_BY_ID[model_id]
+    checkpoint = next(file.filename for file in model.files if file.role == "dit")
+    (tmp_path / checkpoint).write_bytes(b"fixture")
+    monkeypatch.setattr(
+        adapter, "read_memory", lambda device: {"system_ram_available": int(4.6 * 2**30)}
+    )
+    monkeypatch.setattr(
+        hardware,
+        "macos_obtainable_memory",
+        lambda: None if obtainable_gib is None else int(obtainable_gib * 2**30),
+    )
+
+    class Loaded(Exception):
+        pass
+
+    def load(**kwargs):
+        raise Loaded
+
+    monkeypatch.setattr(adapter, "setup_generation_context", load)
+    expected = Loaded if admitted else RuntimeError
+    with pytest.raises(expected):
+        adapter.SeedVR2Engine(
+            str(tmp_path), "mps", "auto", model_id=model_id, output_size=(704, 704), total_frames=1
+        )

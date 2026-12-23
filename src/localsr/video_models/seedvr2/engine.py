@@ -198,6 +198,14 @@ class SeedVR2Engine:
         checkpoint = self.bundle_dir / self.dit_model
         frame_size = output_size or (1280, 720)
         memory = read_memory(self.device) if self.device != "cpu" else {}
+        if self.device == "mps":
+            from localsr.core import hardware
+
+            # What macOS can free for this job; psutil's "available" leaves out the memory it
+            # compresses and swaps on demand (hardware.macos_obtainable).
+            obtainable = hardware.macos_obtainable_memory()
+            if obtainable is not None:
+                memory["system_ram_available"] = obtainable
         if output_size is not None:
             import psutil
 

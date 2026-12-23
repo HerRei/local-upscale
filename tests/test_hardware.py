@@ -1377,3 +1377,64 @@ def test_identical_adapters_get_distinct_identities():
     assert identities[2] == identities[0] + "#2"
     assert len({i for i in identities if i}) == 3
     assert identities[3] is None
+
+
+# ---------------------------------------------------------------- what macOS can free (lane 447)
+
+# Readings on the 16 GB M1 Pro with Firefox, Thunderbird, Chrome and two Claude front ends open
+# (23 Dec 2026): vm_stat free + inactive + speculative + purgeable 4.74 GiB (psutil "available"
+# 4.65), anonymous app memory 4.43 GiB, swap 3.78 GiB, pressure level 1 (normal), 52 GiB of disk.
+M1PRO_BROWSER_OPEN = dict(
+    reclaimable=int(4.74 * 1024**3),
+    app_bytes=int(4.43 * 1024**3),
+    swap_used=int(3.78 * 1024**3),
+    pressure_level=1,
+    disk_free=52 * 1024**3,
+)
+
+
+def test_macos_counts_what_the_compressor_can_free_up_to_the_swap_ceiling():
+    gib = 1024**3
+    got = hardware.macos_obtainable(**M1PRO_BROWSER_OPEN)
+    # Compression frees about half of what it squeezes (this Mac: 2.17 pages stored per page).
+    assert got == M1PRO_BROWSER_OPEN["reclaimable"] + M1PRO_BROWSER_OPEN["app_bytes"] // 2
+    # Swap close to the ceiling: only what is left below it counts.
+    near = dict(M1PRO_BROWSER_OPEN, swap_used=int(5.5 * gib))
+    assert hardware.macos_obtainable(**near) == (
+        M1PRO_BROWSER_OPEN["reclaimable"] + hardware.MACOS_SWAP_CEILING - int(5.5 * gib)
+    )
+    over = dict(M1PRO_BROWSER_OPEN, swap_used=7 * gib)
+    assert hardware.macos_obtainable(**over) == M1PRO_BROWSER_OPEN["reclaimable"]
+
+
+def test_macos_counts_no_compression_under_pressure_or_on_a_full_disk():
+    gib = 1024**3
+    for level in (2, 4):  # kern.memorystatus_vm_pressure_level: warn, critical
+        warn = dict(M1PRO_BROWSER_OPEN, pressure_level=level)
+        assert hardware.macos_obtainable(**warn) == M1PRO_BROWSER_OPEN["reclaimable"]
+    # Swap lives on the startup disk: it can only grow into free disk above the reserve.
+    disk = dict(M1PRO_BROWSER_OPEN, disk_free=hardware.MACOS_DISK_RESERVE + gib)
+    assert hardware.macos_obtainable(**disk) == M1PRO_BROWSER_OPEN["reclaimable"] + gib
+    full = dict(M1PRO_BROWSER_OPEN, disk_free=hardware.MACOS_DISK_RESERVE // 2)
+    assert hardware.macos_obtainable(**full) == M1PRO_BROWSER_OPEN["reclaimable"]
+
+
+def test_macos_obtainable_memory_is_none_off_macos(monkeypatch):
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
+    assert hardware.macos_obtainable_memory() is None
+
+
+@macos_only
+def test_macos_obtainable_memory_reads_the_kernel_without_programs(monkeypatch):
+    import subprocess
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a memory reading started a program")
+
+    monkeypatch.setattr(subprocess, "check_output", refuse)
+    monkeypatch.setattr(subprocess, "run", refuse)
+    total, reclaimable = hardware._system_memory()
+    got = hardware.macos_obtainable_memory()
+    gib = 1024**3
+    assert got is not None and reclaimable - gib / 4 <= got <= total
+    assert got <= reclaimable + hardware.MACOS_SWAP_CEILING + gib / 4
