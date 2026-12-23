@@ -38,12 +38,17 @@ def _photo_like(width, height, seed=0):
     return planes
 
 
-@pytest.fixture(params=["native", "python"])
+@pytest.fixture(params=["native", "zlib-ng", "python"])
 def backend(request, monkeypatch):
+    if request.param == "native":
+        if png_writer._native() is None:
+            pytest.skip("no zlib library beside Pillow on this platform")
+        return request.param
+    monkeypatch.setattr(png_writer, "_NATIVE", None)
     if request.param == "python":
-        monkeypatch.setattr(png_writer, "_NATIVE", None)
-    elif png_writer._native() is None:
-        pytest.skip("no zlib library beside Pillow on this platform")
+        monkeypatch.setattr(png_writer, "_ZLIB_NG", None)
+    elif png_writer._zlib_ng() is None:
+        pytest.skip("the zlib-ng binding is not installed")
     return request.param
 
 
@@ -339,9 +344,10 @@ def _decoded(data):
 
 
 def test_pythons_zlib_writes_the_strips_at_level_4_and_the_pixels_stay(monkeypatch):
-    # Linux and Windows: Pillow links its zlib-ng into its own module, so the strips go to
-    # Python's zlib, whose level 6 took 4-5x the time of level 4 on 12-48 MP results.
+    # Linux and Windows without the zlib-ng binding: Pillow links its zlib-ng into its own
+    # module, so the strips go to Python's zlib, whose level 6 took 4-5x the time of level 4.
     monkeypatch.setattr(png_writer, "_NATIVE", None)
+    monkeypatch.setattr(png_writer, "_ZLIB_NG", None)
     monkeypatch.delenv("LOCALSR_PNG_FAST", raising=False)
     monkeypatch.delenv("LOCALSR_FAST_EXPORT", raising=False)
     levels = _deflate_levels(monkeypatch)
@@ -355,6 +361,7 @@ def test_pythons_zlib_writes_the_strips_at_level_4_and_the_pixels_stay(monkeypat
 
 def test_with_fast_png_off_pythons_zlib_keeps_the_level_it_is_given(monkeypatch):
     monkeypatch.setattr(png_writer, "_NATIVE", None)
+    monkeypatch.setattr(png_writer, "_ZLIB_NG", None)
     monkeypatch.setenv("LOCALSR_PNG_FAST", "0")
     levels = _deflate_levels(monkeypatch)
     planes = _photo_like(301, 257)
@@ -367,6 +374,7 @@ def test_with_fast_png_off_pythons_zlib_keeps_the_level_it_is_given(monkeypatch)
 
 def test_levels_below_4_reach_pythons_zlib_unchanged(monkeypatch):
     monkeypatch.setattr(png_writer, "_NATIVE", None)
+    monkeypatch.setattr(png_writer, "_ZLIB_NG", None)
     monkeypatch.delenv("LOCALSR_PNG_FAST", raising=False)
     levels = _deflate_levels(monkeypatch)
     lines, prime = _strip_bytes(), _strip_bytes(png_writer.WINDOW)
@@ -389,3 +397,140 @@ def test_zlib_ng_keeps_level_6(monkeypatch):
     deflated = png_writer._raw_deflate(lines, prime, True, 6)
     assert asked == [6]
     assert zlib.decompressobj(-15, zdict=prime).decompress(deflated) == lines
+
+
+class _RecordingZlib:
+    """A zlib module (the binding's API) that records how each strip is deflated."""
+
+    def __init__(self, real):
+        self._real = real
+        # Taken now, so a spy later put on Python's zlib does not see these strips.
+        self._compressobj = real.compressobj
+        self.calls = []
+        self.flushes = []
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def compressobj(self, level=-1, method=8, wbits=15, *args, zdict=None, **kwargs):
+        self.calls.append((level, wbits, zdict))
+        compressor = (
+            self._compressobj(level, method, wbits, *args, zdict=zdict, **kwargs)
+            if zdict
+            else self._compressobj(level, method, wbits, *args, **kwargs)
+        )
+        flushes = self.flushes
+
+        class _Compressor:
+            def compress(self, data):
+                return compressor.compress(data)
+
+            def flush(self, mode):
+                flushes.append(mode)
+                return compressor.flush(mode)
+
+        return _Compressor()
+
+
+def _fast_png_defaults(monkeypatch):
+    for name in ("LOCALSR_PNG_FAST", "LOCALSR_FAST_EXPORT", "LOCALSR_ZLIB_NG"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_the_zlib_ng_binding_deflates_the_strips_at_the_level_given(monkeypatch):
+    # Linux and Windows: no zlib-ng library beside Pillow, so the zlib-ng binding writes the
+    # strips at level 6 (lane 451: 0.46 s for 12 MP on two cores, smaller than classic 6).
+    _fast_png_defaults(monkeypatch)
+    monkeypatch.setattr(png_writer, "_NATIVE", None)
+    recording = _RecordingZlib(zlib)
+    monkeypatch.setattr(png_writer, "_ZLIB_NG", recording)
+    classic = _deflate_levels(monkeypatch)
+    planes = _photo_like(301, 257)
+    picture = png_writer.PlanesPicture(planes)
+    written = io.BytesIO()
+    png_writer.write_png(written, picture.size, picture.rows, level=6, strip_rows=32, threads=2)
+    assert classic == [], "Python's zlib deflated a strip"
+    strips = -(-257 // 32)
+    assert [level for level, _, _ in recording.calls] == [6] * strips
+    assert {wbits for _, wbits, _ in recording.calls} == {-15}
+    # Every strip after the first is primed with up to 32 KB of the filtered rows before it,
+    # and every strip but the last ends on a sync flush so the strips join into one stream.
+    primes = sorted(len(zdict or b"") for _, _, zdict in recording.calls)
+    assert primes[0] == 0 and 0 < primes[1] and primes[-1] == png_writer.WINDOW
+    assert sorted(recording.flushes) == sorted([zlib.Z_SYNC_FLUSH] * (strips - 1) + [zlib.Z_FINISH])
+    assert np.array_equal(_decoded(written.getvalue()), planes)
+
+
+def test_without_the_zlib_ng_binding_the_strips_go_to_pythons_zlib_at_level_4(monkeypatch):
+    _fast_png_defaults(monkeypatch)
+    monkeypatch.setattr(png_writer, "_NATIVE", None)
+    monkeypatch.setattr(png_writer, "_ZLIB_NG", False)
+    # An engine without the wheel: the import fails.
+    monkeypatch.setitem(sys.modules, "zlib_ng", None)
+    assert png_writer._zlib_ng() is None
+    levels = _deflate_levels(monkeypatch)
+    planes = _photo_like(301, 257)
+    picture = png_writer.PlanesPicture(planes)
+    written = io.BytesIO()
+    png_writer.write_png(written, picture.size, picture.rows, level=6, strip_rows=32, threads=2)
+    assert levels and set(levels) == {4}
+    assert np.array_equal(_decoded(written.getvalue()), planes)
+
+
+@pytest.mark.parametrize("switch", ["LOCALSR_ZLIB_NG", "LOCALSR_FAST_EXPORT"])
+def test_switching_zlib_ng_off_leaves_the_strips_to_pythons_zlib(monkeypatch, switch):
+    _fast_png_defaults(monkeypatch)
+    monkeypatch.setenv(switch, "0")
+    monkeypatch.setattr(png_writer, "_NATIVE", None)
+    recording = _RecordingZlib(zlib)
+    monkeypatch.setattr(png_writer, "_ZLIB_NG", recording)
+    levels = _deflate_levels(monkeypatch)
+    lines, prime = _strip_bytes(), _strip_bytes(png_writer.WINDOW)
+    deflated = png_writer._raw_deflate(lines, prime, True, 6)
+    assert recording.calls == []
+    # LOCALSR_ZLIB_NG=0 alone keeps the fast level cap; LOCALSR_FAST_EXPORT=0 keeps level 6.
+    assert levels == [4 if switch == "LOCALSR_ZLIB_NG" else 6]
+    assert zlib.decompressobj(-15, zdict=prime).decompress(deflated) == lines
+
+
+def test_pillows_zlib_ng_library_still_comes_before_the_binding(monkeypatch):
+    # macOS: Pillow's own zlib-ng library writes the strips, byte for byte as before.
+    real = png_writer._native()
+    if real is None:
+        pytest.skip("no zlib library beside Pillow on this platform")
+    recording = _RecordingZlib(zlib)
+    monkeypatch.setattr(png_writer, "_ZLIB_NG", recording)
+    lines, prime = _strip_bytes(), _strip_bytes(png_writer.WINDOW)
+    deflated = png_writer._raw_deflate(lines, prime, False, 6)
+    assert recording.calls == []
+    assert zlib.decompressobj(-15, zdict=prime).decompress(deflated) == lines
+
+
+def test_the_zlib_ng_binding_joins_primed_sync_flushed_strips_into_one_stream(monkeypatch):
+    binding = pytest.importorskip("zlib_ng.zlib_ng")
+    _fast_png_defaults(monkeypatch)
+    monkeypatch.setattr(png_writer, "_NATIVE", None)
+    monkeypatch.setattr(png_writer, "_ZLIB_NG", False)
+    assert png_writer._zlib_ng() is binding
+    data = (_photo_like(700, 300).tobytes() + _strip_bytes(90_000)) * 2
+    parts = [data[i : i + 70_000] for i in range(0, len(data), 70_000)]
+    joined = b""
+    for index, part in enumerate(parts):
+        start = index * 70_000
+        prime = data[max(0, start - png_writer.WINDOW) : start]
+        joined += png_writer._raw_deflate(part, prime, index == len(parts) - 1, 6)
+    # Python's own zlib reads the joined stream back, as every PNG decoder must.
+    inflater = zlib.decompressobj(-15)
+    assert inflater.decompress(joined) == data
+    assert inflater.eof
+    # And the whole PNG: the pixels are the planes, in a file no larger than classic level 6's.
+    planes = _photo_like(1500, 1100, seed=4)
+    picture = png_writer.PlanesPicture(planes)
+    ours = io.BytesIO()
+    png_writer.write_png(ours, picture.size, picture.rows, level=6, threads=3)
+    assert np.array_equal(_decoded(ours.getvalue()), planes)
+    monkeypatch.setattr(png_writer, "_ZLIB_NG", None)
+    monkeypatch.setenv("LOCALSR_PNG_FAST", "0")
+    classic = io.BytesIO()
+    png_writer.write_png(classic, picture.size, picture.rows, level=6, threads=3)
+    assert len(ours.getvalue()) <= len(classic.getvalue()) * 1.01

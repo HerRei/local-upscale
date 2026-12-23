@@ -280,6 +280,16 @@ notice, not a replacement for their license texts.
   `opencv_python_headless-*.dist-info/licenses/LICENSE-3RD-PARTY.txt`), and their source lives inside
   the pinned OpenCV source archive in the corresponding-source bundle (`opencv/`). Windows packages
   never include OpenCV's FFmpeg plugin.
+- **PNG export (zlib-ng)** — every edition ships `zlib-ng` 1.1.0 (python-zlib-ng,
+  <https://pypi.org/project/zlib-ng/1.1.0/>), whose extension module statically links
+  **zlib-ng** 2.3.3. LocalSR uses it unmodified to deflate large PNG results on Linux and
+  Windows (macOS uses the zlib-ng library inside Pillow). The binding is under the Python
+  Software Foundation License Version 2 (`PSF-2.0`, reproduced below for CPython; the
+  binding's copy, which differs only in its copyright years, ships in
+  `zlib_ng-1.1.0.dist-info/licenses/LICENSE`;
+  <https://github.com/pycompression/python-zlib-ng/blob/v1.1.0/LICENSE>), and zlib-ng is under
+  the zlib License (reproduced below and shipped as `zlib_ng/zlib-ng/LICENSE.md`;
+  <https://github.com/zlib-ng/zlib-ng/blob/2.3.3/LICENSE.md>).
 - **Linux AppImage media playback** — WebKitGTK plays media through GStreamer. Only the plugins
   listed in `scripts/build_tauri_preview.py` (`LINUX_GSTREAMER_PLUGIN_ALLOWLIST`) are distributed;
   the GStreamer libav, x264, openh264 and AAC plugins and their host FFmpeg libraries are removed.
@@ -1785,6 +1795,33 @@ Copyright notice:
 
   Jean-loup Gailly        Mark Adler
   jloup@gzip.org          madler@alumni.caltech.edu
+
+## zlib-ng zlib License notice
+
+From `LICENSE.md` of zlib-ng 2.3.3 (<https://raw.githubusercontent.com/zlib-ng/zlib-ng/2.3.3/LICENSE.md>),
+as shipped in the `zlib-ng` 1.1.0 wheel (`zlib_ng/zlib-ng/LICENSE.md`):
+
+```text
+(C) 1995-2024 Jean-loup Gailly and Mark Adler
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
+```
 
 ## Ubuntu native library notices
 

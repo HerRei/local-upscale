@@ -38,6 +38,9 @@ dependencies = [
     "coremltools>=9.0,<10; sys_platform == 'darwin' and platform_machine == 'arm64'",
     # Runs those programs without holding the GIL, so decoding and encoding overlap.
     "pyobjc-framework-CoreML>=12.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    # PNG export: zlib-ng for the strips on Linux and Windows, where Pillow keeps its own
+    # zlib-ng inside its module (core/png_writer.py). PSF-2.0, with zlib-ng under Zlib.
+    "zlib-ng>=1.1.0,<2",
 ]
 requires-python = ">=3.11"
 
