@@ -2567,6 +2567,7 @@
                 <div class="panel-key">
                   <span class="panel-label">{$t('benchmark.task.defaultModel')}</span><HelpTip
                     label={$t('benchmark.task.defaultModel')}
+                    control=".upscale-model-trigger"
                     text={usingTemporalVideo ? severalFramesTip($t) : $t('enhance.panel.model.tip')}
                   />
                 </div>
