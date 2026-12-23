@@ -1076,6 +1076,13 @@ def _network_config(model, architecture: str, scale: int) -> tuple | None:
     return architecture, int(channels), blocks, int(scale)
 
 
+def _indexed_device(backend, device: torch.device) -> torch.device:
+    """``device`` with its index: torch's per-process memory fraction refuses a bare "cuda"."""
+    if device.index is not None:
+        return device
+    return torch.device(device.type, backend.current_device())
+
+
 def _integrated_gpu(backend, device: torch.device) -> bool:
     """Whether the device shares system memory; unknown counts as discrete, as before."""
     try:
@@ -1101,6 +1108,7 @@ def _apply_gpu_memory_limit(device: torch.device, safe_memory: bool) -> float | 
     """Apply a hard allocator ceiling and return its fraction of device capacity."""
     if device.type in {"cuda", "xpu"}:
         backend = torch.cuda if device.type == "cuda" else torch.xpu
+        device = _indexed_device(backend, device)
         if _integrated_gpu(backend, device):
             # An integrated GPU (an AMD APU under ROCm, say) reports only its BIOS
             # carve-out here, often 512 MiB, while it really allocates from shared
@@ -1140,7 +1148,10 @@ def _clear_gpu_memory_limit(device: torch.device) -> None:
             setter(0.0)
     elif device.type in {"cuda", "xpu"}:
         backend = torch.cuda if device.type == "cuda" else getattr(torch, "xpu", None)
-        if backend is None or _integrated_gpu(backend, device):
+        if backend is None:
+            return
+        device = _indexed_device(backend, device)
+        if _integrated_gpu(backend, device):
             return
         setter = getattr(backend, "set_per_process_memory_fraction", None)
         if callable(setter):

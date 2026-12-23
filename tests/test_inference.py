@@ -12,6 +12,7 @@ from localsr.core.image_io import ImageManager
 from localsr.core.inference import (
     InferenceEngine,
     _apply_gpu_memory_limit,
+    _clear_gpu_memory_limit,
     _resolve_torch_device,
 )
 from localsr.core.model_adapter import NormalizedModelInfo
@@ -90,6 +91,27 @@ def test_hard_gpu_memory_limits(monkeypatch):
     mps_fraction = _apply_gpu_memory_limit(torch.device("mps"), safe_memory=True)
     assert mps_fraction == pytest.approx(0.52)
     assert calls[-1] == ("mps", pytest.approx(0.52))
+
+
+def test_gpu_memory_limit_accepts_a_cuda_device_without_an_index(monkeypatch):
+    # scripts/fp16_gate.py --device cuda (and any caller with a bare "cuda") loads models on
+    # torch.device("cuda"); torch's set_per_process_memory_fraction refuses a device without an index.
+    gib = 1024**3
+    calls = []
+
+    def strict_set(fraction, device):
+        if isinstance(device, torch.device) and device.index is None:
+            raise ValueError(f"Expected a torch.device with a specified index, but got:{device}")
+        calls.append((fraction, str(device)))
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _device=None: (4 * gib, 8 * gib))
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", strict_set)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+
+    assert _apply_gpu_memory_limit(torch.device("cuda"), safe_memory=False) == pytest.approx(0.45)
+    assert calls[-1] == (pytest.approx(0.45), "cuda:0")
+    _clear_gpu_memory_limit(torch.device("cuda"))
+    assert calls[-1] == (1.0, "cuda:0")
 
 
 def test_directml_device_ids_use_the_backend_factory(monkeypatch):
