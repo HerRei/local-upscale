@@ -3184,9 +3184,13 @@ describe('LocalSR desktop interface', () => {
     await chooseMenuItem('view.performance');
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getAllByText('9.1').length).toBeGreaterThan(0);
+    // The hero number is the mean of the Quick and Best tests: it says so and gives no
+    // one-photo example that no real job would match.
     expect(
-      within(dialog).getAllByText(/a 1 MP photo to 16 MP takes about 9 s/i).length,
+      within(dialog).getAllByText(/average of the upscaling tests below/i).length,
     ).toBeGreaterThan(0);
+    const hero = dialog.querySelector('.benchmark-score-value')?.parentElement;
+    expect(hero?.textContent).not.toMatch(/takes about/i);
     expect(within(dialog).getByText('NCHW (pre-AVX2)')).toBeTruthy();
     expect(within(dialog).getByText('Recommended CPU threads')).toBeTruthy();
     expect(within(dialog).getByText('4')).toBeTruthy();

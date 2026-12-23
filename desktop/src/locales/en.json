@@ -2828,6 +2828,7 @@
   "performance.v3.exactCpuMatch": "Exact CPU match",
   "performance.v3.fastestDevice": "Fastest: {{device}} · {{example}}",
   "performance.v3.footnote": "Lower seconds per input megapixel is faster. Devices that fail the CPU output check receive no score and are not recommended.",
+  "performance.v3.heroMean": "average of the upscaling tests below",
   "performance.v3.lowerIsFasterShort": "Lower s / input MP is faster",
   "performance.v3.modelDevicesAria": "{{model}} per-device benchmark results",
   "performance.v3.nchwPreAvx2": "NCHW (pre-AVX2)",

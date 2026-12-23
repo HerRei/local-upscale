@@ -2761,6 +2761,7 @@
   "performance.v3.exactCpuMatch": "与 CPU 完全一致",
   "performance.v3.fastestDevice": "最快：{{device}} · {{example}}",
   "performance.v3.footnote": "每百万输入像素耗时（秒）越低越快。未通过 CPU 输出校验的设备不会计分，也不会被推荐。",
+  "performance.v3.heroMean": "下方各项放大测试的平均值",
   "performance.v3.lowerIsFasterShort": "s / 输入 MP 越低越快",
   "performance.v3.modelDevicesAria": "{{model}} 各设备基准测试结果",
   "performance.v3.nchwPreAvx2": "NCHW（无 AVX2）",

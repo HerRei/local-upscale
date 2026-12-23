@@ -2828,6 +2828,7 @@
   "performance.v3.exactCpuMatch": "Exakte CPU-Übereinstimmung",
   "performance.v3.fastestDevice": "Am schnellsten: {{device}} · {{example}}",
   "performance.v3.footnote": "Weniger Sekunden pro Eingabe-Megapixel bedeutet schneller. Geräte, die die CPU-Ausgabeprüfung nicht bestehen, erhalten keine Punktzahl und werden nicht empfohlen.",
+  "performance.v3.heroMean": "Mittelwert der Hochskalier-Tests unten",
   "performance.v3.lowerIsFasterShort": "Weniger s / Eingabe-MP ist schneller",
   "performance.v3.modelDevicesAria": "Benchmark-Ergebnisse für {{model}} pro Gerät",
   "performance.v3.nchwPreAvx2": "NCHW (vor AVX2)",
