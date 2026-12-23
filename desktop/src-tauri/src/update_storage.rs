@@ -209,6 +209,13 @@ thread_local! {
     static AFTER_JOURNAL_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    /// Runs once when a folder lock is found taken: a test releases its rival lock here,
+    /// as the child another test thread forked releases the inherited one at its exec.
+    static WHEN_LOCK_BUSY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 #[cfg(test)]
 thread_local! {
     static FAIL_SYNC_AFTER_RENAME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
@@ -309,10 +316,17 @@ fn lock_folder_attempts(directory: &Path, attempts: usize) -> AppResult<fs::File
         for attempt in 1..=attempts {
             match folder.try_lock_exclusive() {
                 Ok(()) => return Ok(folder),
-                Err(_) if attempt < attempts => {
-                    std::thread::sleep(std::time::Duration::from_millis(25))
+                Err(_) => {
+                    #[cfg(test)]
+                    WHEN_LOCK_BUSY.with(|hook| {
+                        if let Some(hook) = hook.borrow_mut().take() {
+                            hook();
+                        }
+                    });
+                    if attempt < attempts {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
                 }
-                Err(_) => break,
             }
         }
         Err(AppError::Validation(
@@ -523,7 +537,7 @@ pub fn recover_swap(journal: &Path) -> AppResult<Option<PathBuf>> {
             }
             // A crash while writing the journal leaves a temporary file; the lock tells
             // that apart from a swap that is writing it now.
-            if let Ok(_lock) = lock_folder_attempts(journal_parent, 1) {
+            if let Ok(_lock) = lock_folder(journal_parent) {
                 if fs::symlink_metadata(journal).is_err() {
                     remove_stale_temporaries(journal);
                 }
