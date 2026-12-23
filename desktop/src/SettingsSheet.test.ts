@@ -1007,6 +1007,43 @@ describe('SettingsSheet', () => {
       expect(props.setPreference).toHaveBeenCalledWith('suggestions', false);
     });
 
+    it('offers Recover, off by default, where the engine runs it, and saves the switch', async () => {
+      const user = userEvent.setup();
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['image_seedvr2_recover_labs'],
+        model_formats: [],
+        video_engines: ['seedvr2'],
+      };
+      const { props } = renderSheet({ section: 'labs', snapshot });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', {
+        name: 'Recover damaged photos',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(false);
+      expect(screen.getByText(/SeedVR2-3B Q4/)).toBeTruthy();
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('photo_recover', true);
+    });
+
+    it('does not offer Recover on an engine without SeedVR2, unless it is still on', () => {
+      renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(screen.queryByRole('switch', { name: 'Recover damaged photos' })).toBeNull();
+      cleanup();
+      renderSheet({
+        section: 'labs',
+        settings: { ...demoSnapshot().settings, photo_recover: true },
+      });
+      const row = screen.getByRole('switch', {
+        name: 'Recover damaged photos',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
+    });
+
     it('says what Suggestions do in the copy words', () => {
       renderSheet({ section: 'labs', suggestionsAvailable: true });
       expect(

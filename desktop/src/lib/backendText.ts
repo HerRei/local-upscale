@@ -124,6 +124,10 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   ', and cannot run DirectML (it needs Direct3D 12)': 'backend.detail.gpuOldNoDirectml',
   'Disk full.': 'backend.detail.diskFull',
   'Loading VOSR 2.0': 'backend.detail.loadingVosr',
+  'Recover is a Labs experiment. Turn it on in Settings › Labs, or choose another model.':
+    'modelLibrary.photoBundle.unavail.recoverLabsOff',
+  'Recover has no preview patch: it loads its model for each photo. Start the job to see it.':
+    'backend.detail.recoverNoPatch',
   'The LZW TIFF was read at 8 bits.': 'backend.detail.lzwTiffRead8Bit',
   'Not started: the edit failed.': 'backend.detail.jobFailedChain',
   Cancelled: 'backend.detail.cancelledRun',

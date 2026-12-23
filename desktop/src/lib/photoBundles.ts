@@ -4,6 +4,7 @@ import type {
   CapabilityInfo,
   CatalogManifest,
   CatalogVideoModel,
+  DeviceInfo,
   EngineInfo,
   PhotoPlanEntry,
   TaskKind,
@@ -21,9 +22,35 @@ const GIB = 1024 ** 3;
 /** The engine feature that runs photo bundles. */
 export const PHOTO_BUNDLE_FEATURE = 'image_kandinsky_sr';
 const VOSR_FEATURE = 'image_vosr';
+/** Recover (Labs): SeedVR2-3B Q4 on single photos (`core/seedvr2_photo.py`). */
+export const RECOVER_MODEL_ID = 'seedvr2_recover_3b_q4';
+export const RECOVER_ENGINE_KIND = 'seedvr2_photo';
+/** The host lists this only while the user's switch in Settings › Labs is on. */
+export const RECOVER_FEATURE = 'image_seedvr2_recover';
+/** The host lists this wherever the engine runs Recover: the Labs switch can be offered. */
+export const RECOVER_LABS_FEATURE = 'image_seedvr2_recover_labs';
 
 function bundleFeature(model: Pick<CatalogVideoModel, 'engine_kind'>): string {
+  if (model.engine_kind === RECOVER_ENGINE_KIND) return RECOVER_FEATURE;
   return model.engine_kind === 'vosr' ? VOSR_FEATURE : PHOTO_BUNDLE_FEATURE;
+}
+
+/**
+ * Where Recover's time is not measured on this kind of hardware, a note that says so: Macs
+ * (lane 136's video stage profile, not a photo run) and AMD cards other than the Radeon VII
+ * (the RX 9060 XT was not measured). Empty for other models and measured hardware.
+ */
+export function recoverTimeNote(
+  modelId: string,
+  device: Pick<DeviceInfo, 'type' | 'name'> | null | undefined,
+  tr: Translator = translate,
+): string {
+  if (modelId !== RECOVER_MODEL_ID || !device) return '';
+  const type = device.type.toLowerCase();
+  if (type === 'mps') return tr('modelLibrary.photoBundle.recover.macNotTimed');
+  if (type === 'rocm' && !/radeon vii\b/i.test(device.name))
+    return tr('modelLibrary.photoBundle.recover.amdNotTimed');
+  return '';
 }
 /** Kandinsky ImageSR's creativity: 0 keeps closest to the photo, 8 invents most. */
 export const CREATIVITY_PARAM = 'creativity';
@@ -311,6 +338,16 @@ export function photoModelUnavailable(
       tag: tr('performance.v3.unavailable'),
     };
   }
+  if (
+    model.engine_kind === RECOVER_ENGINE_KIND &&
+    !engine.features.includes(RECOVER_FEATURE) &&
+    engine.features.includes(RECOVER_LABS_FEATURE)
+  ) {
+    return {
+      reason: tr('modelLibrary.photoBundle.unavail.recoverLabsOff'),
+      tag: tr('modelLibrary.photoBundle.unavail.recoverLabsOffTag'),
+    };
+  }
   if (!engine.features.includes(bundleFeature(model))) {
     return {
       reason: options?.intelMac
@@ -336,6 +373,17 @@ export function photoModelUnavailable(
     (options?.liveAvailableRam ?? 0) > 0
       ? options!.liveAvailableRam!
       : (capabilities.system_ram_available ?? 0);
+  if (
+    model.engine_kind === RECOVER_ENGINE_KIND &&
+    deviceId !== 'cpu' &&
+    deviceId !== 'mps' &&
+    !/^cuda(?::\d+)?$/.test(deviceId)
+  ) {
+    return {
+      reason: tr('modelLibrary.photoBundle.unavail.unsupportedDeviceReason', { name, alternative }),
+      tag: tr('modelLibrary.photoBundle.req.notOnDevice'),
+    };
+  }
   if (model.engine_kind === 'vosr') {
     if (deviceId === 'cpu') {
       return {

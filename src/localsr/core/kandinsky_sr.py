@@ -1001,7 +1001,7 @@ def preview_photo_plans(
     the worker invokes at load. Returns one verdict dict per available catalog photo bundle."""
     import psutil
 
-    from localsr.core import vosr_sr
+    from localsr.core import seedvr2_photo, vosr_sr
     from localsr.core.model_catalog import PHOTO_MODEL_CATALOG
 
     kind = device.split(":", 1)[0]
@@ -1031,7 +1031,16 @@ def preview_photo_plans(
 
     for model in candidates:
         is_vosr = model.engine_kind == "vosr"
-        issue = vosr_sr.runtime_issue() if is_vosr else runtime_issue()
+        is_recover = model.engine_kind == seedvr2_photo.ENGINE_KIND
+        # VOSR and Recover plan with their own gates, not Kandinsky's plan ladder.
+        own_gate = is_vosr or is_recover
+        issue = (
+            vosr_sr.runtime_issue()
+            if is_vosr
+            else seedvr2_photo.runtime_issue()
+            if is_recover
+            else runtime_issue()
+        )
         if issue is not None:
             results.append(
                 _preview_entry(model.model_id, admitted=False, reason_code="runtime_unavailable")
@@ -1047,14 +1056,14 @@ def preview_photo_plans(
                 _preview_entry(model.model_id, admitted=False, reason_code="unsupported_backend")
             )
             continue
-        if kind not in ("cuda", "mps") and (is_vosr or kind not in SUPPORTED_DEVICES):
+        if kind not in ("cuda", "mps") and (own_gate or kind not in SUPPORTED_DEVICES):
             results.append(
                 _preview_entry(model.model_id, admitted=False, reason_code="unsupported_device")
             )
             continue
         compute_name = ""
         sdpa_kind: str | None = None
-        if not is_vosr:
+        if not own_gate:
             if kind == "cuda":
                 import torch
 
@@ -1095,7 +1104,7 @@ def preview_photo_plans(
                     )
                 )
                 continue
-            if not is_vosr:
+            if not own_gate:
                 smallest_need = _smallest_cuda_plan_need_bytes(model, compute_name, sdpa_kind)
                 if resolved_device_total < smallest_need:
                     results.append(
@@ -1145,6 +1154,18 @@ def preview_photo_plans(
             )
             continue
 
+        if is_recover:
+            results.append(
+                seedvr2_photo.preview_entry(
+                    model,
+                    device,
+                    budget=budget,
+                    total_bytes=resolved_total_ram if kind == "mps" else resolved_device_total or 0,
+                    output_shape=output_shape,
+                    entry=_preview_entry,
+                )
+            )
+            continue
         if is_vosr:
             results.append(
                 _preview_vosr_model(

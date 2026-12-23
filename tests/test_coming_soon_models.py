@@ -80,7 +80,6 @@ def test_catalog_exposes_availability_state_and_all_planned_coming_soon_models()
         "localsr_manga_x4",
         "localsr_cgi_art_x4",
         "localsr_deblur_x1",
-        "localsr_recover_klein_x4",
         "localsr_reflections_x1",
     }
     coming_by_id = {model.model_id: model for model in COMING_SOON_MODELS}
@@ -118,7 +117,6 @@ def test_catalog_exposes_availability_state_and_all_planned_coming_soon_models()
         "localsr_manga_x4",
         "localsr_cgi_art_x4",
         "localsr_deblur_x1",
-        "localsr_recover_klein_x4",
         "localsr_reflections_x1",
     ):
         planned = coming_by_id[model_id]
@@ -127,7 +125,8 @@ def test_catalog_exposes_availability_state_and_all_planned_coming_soon_models()
     assert coming_by_id["localsr_deblur_x1"].fixes == ("blur",)
     assert coming_by_id["localsr_manga_x4"].native_scale == 4
     assert coming_by_id["localsr_cgi_art_x4"].native_scale == 4
-    assert coming_by_id["localsr_recover_klein_x4"].native_scale == 4
+    # Recover is a Labs photo model now (SeedVR2-3B Q4), not a planned stand-in.
+    assert "localsr_recover_klein_x4" not in coming_by_id
     assert coming_by_id["localsr_reflections_x1"].native_scale == 1
 
     expected_video_ids = {

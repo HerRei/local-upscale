@@ -409,7 +409,10 @@ export function choosePhotoBundleForPreset(
   device?: DeviceInfo,
   systemRamTotal?: number,
 ): CatalogVideoModel | undefined {
-  const bundles = available(availableBundles);
+  // Recover (Labs) restores damaged photos and is chosen by hand only.
+  const bundles = available(availableBundles).filter(
+    (bundle) => bundle.engine_kind !== 'seedvr2_photo',
+  );
   if (!bundles.length) return undefined;
   const tier = classifyHardware(device, systemRamTotal);
   const memGb = deviceMemoryGb(device, systemRamTotal);

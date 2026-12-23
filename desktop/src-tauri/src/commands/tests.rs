@@ -12445,7 +12445,8 @@ mod kandinsky {
                 Q8,
                 "kandinsky_imagesr_2_bf16",
                 "kandinsky_imagesr_2_int8",
-                crate::catalog::VOSR_MODEL_ID
+                crate::catalog::VOSR_MODEL_ID,
+                crate::catalog::RECOVER_MODEL_ID
             ]
         );
         for model in catalog
@@ -19943,4 +19944,212 @@ fn ffmpeg_check_runs_only_a_program_the_host_found_or_was_shown() {
     let directory = tempfile::tempdir().unwrap();
     let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
     assert!(state.programs.check("/tmp/not-granted/ffmpeg").is_err());
+}
+
+/// Recover (Labs): SeedVR2-3B Q4 on single photos, behind the user's switch in Settings › Labs.
+mod recover {
+    use super::*;
+    use crate::catalog::{RECOVER_FEATURE, RECOVER_LABS_FEATURE, RECOVER_MODEL_ID};
+
+    /// The estimate state with Recover installed, the engine's feature and the switch as given.
+    fn recover_state(switch_on: bool) -> (tempfile::TempDir, Arc<AppState>, String) {
+        let (directory, state) = estimate_state();
+        let bundle = directory.path().join("seedvr2_3b");
+        fs::create_dir_all(&bundle).unwrap();
+        let bundle = bundle.to_string_lossy().into_owned();
+        for model in &mut lock(&state.catalog).unwrap().photo_models {
+            if model.model_id == RECOVER_MODEL_ID {
+                model.installed = true;
+                model.installed_path = Some(bundle.clone());
+            }
+        }
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push(RECOVER_FEATURE.into());
+        lock(&state.settings).unwrap().photo_recover = switch_on;
+        (directory, state, bundle)
+    }
+
+    fn photo(scale: u32) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: vec!["a".into()],
+            model_id: RECOVER_MODEL_ID.into(),
+            output_scale: scale,
+            ..input("upscale")
+        }
+    }
+
+    #[test]
+    fn the_catalog_lists_recover_as_a_labs_photo_bundle_on_the_video_q4_files() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let recover = crate::catalog::photo_model(&catalog, RECOVER_MODEL_ID).unwrap();
+        let video = catalog
+            .video_models
+            .iter()
+            .find(|model| model.model_id == "seedvr2_3b_q4")
+            .unwrap();
+        assert_eq!(recover.engine_kind, crate::catalog::RECOVER_ENGINE_KIND);
+        assert_eq!(recover.family, video.family);
+        let names = |m: &crate::types::CatalogVideoModel| {
+            m.files
+                .iter()
+                .map(|f| (f.filename.clone(), f.sha256.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(recover), names(video));
+        assert_eq!(recover.scales, [1, 2, 4]);
+        assert!(recover.parameters.is_empty());
+        assert_eq!(recover.license_name, "Apache-2.0");
+        assert!(crate::catalog::photo_model_runs_at_1x(RECOVER_MODEL_ID));
+        assert!(!catalog
+            .models
+            .iter()
+            .any(|model| model.model_id == "localsr_recover_klein_x4"));
+    }
+
+    #[test]
+    fn a_recover_job_starts_only_once_the_labs_switch_is_on() {
+        let (_directory, state, bundle) = recover_state(false);
+        let refused = start_jobs_checked(&state, photo(2))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("Settings › Labs"), "{refused}");
+        assert!(lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .is_none());
+
+        lock(&state.settings).unwrap().photo_recover = true;
+        start_jobs_checked(&state, photo(2)).unwrap();
+        let job = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        let request: serde_json::Value = serde_json::from_str(&job.request_json).unwrap();
+        let primary = request["data"]["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|stage| stage["role"] == "primary")
+            .unwrap()
+            .clone();
+        assert_eq!(primary["model_id"], RECOVER_MODEL_ID);
+        assert_eq!(primary["model_path"], bundle.as_str());
+    }
+
+    #[test]
+    fn an_engine_without_recover_refuses_the_job() {
+        let (_directory, state, _bundle) = recover_state(true);
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != RECOVER_FEATURE);
+        let refused = start_jobs_checked(&state, photo(4))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("cannot run Recover"), "{refused}");
+    }
+
+    #[test]
+    fn the_preview_patch_never_runs_recover() {
+        let (_directory, state, _bundle) = recover_state(true);
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media("a")
+            .unwrap()
+            .unwrap();
+        let refused = patch_plan(&state, photo(2), &media)
+            .err()
+            .expect("the patch refuses Recover")
+            .to_string();
+        assert!(refused.contains("preview patch"), "{refused}");
+    }
+
+    #[test]
+    fn the_window_sees_recover_only_while_the_switch_is_on() {
+        let (_directory, state, _bundle) = recover_state(false);
+        let features = state.snapshot().unwrap().engine.unwrap().features;
+        assert!(!features.iter().any(|f| f == RECOVER_FEATURE));
+        assert!(features.iter().any(|f| f == RECOVER_LABS_FEATURE));
+
+        apply_preference(&state, "photo_recover", &serde_json::json!(true)).unwrap();
+        let features = state.snapshot().unwrap().engine.unwrap().features;
+        assert!(features.iter().any(|f| f == RECOVER_FEATURE));
+        assert!(features.iter().any(|f| f == RECOVER_LABS_FEATURE));
+
+        // An engine without SeedVR2 offers no switch at all.
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != RECOVER_FEATURE);
+        let features = state.snapshot().unwrap().engine.unwrap().features;
+        assert!(!features
+            .iter()
+            .any(|f| f == RECOVER_FEATURE || f == RECOVER_LABS_FEATURE));
+    }
+
+    #[test]
+    fn saving_settings_keeps_the_switch_the_user_set_in_labs() {
+        let (_directory, state, _bundle) = recover_state(false);
+        let mut incoming = lock(&state.settings).unwrap().clone();
+        incoming.photo_recover = true;
+        save_settings_checked(&state, incoming).unwrap();
+        assert!(!lock(&state.settings).unwrap().photo_recover);
+        apply_preference(&state, "photo_recover", &serde_json::json!(true)).unwrap();
+        assert!(lock(&state.settings).unwrap().photo_recover);
+        assert!(apply_preference(&state, "photo_recover", &serde_json::json!("yes")).is_err());
+        assert!(!UiSettings::default().photo_recover);
+    }
+
+    #[test]
+    fn removing_recover_removes_the_files_it_shares_with_seedvr2_q4_unless_fp16_needs_the_vae() {
+        for fp16_installed in [false, true] {
+            let (_directory, state, _bundle) = recover_state(true);
+            let folder = state.model_root().join("seedvr2_3b");
+            fs::create_dir_all(&folder).unwrap();
+            let dit = folder.join("seedvr2_ema_3b-Q4_K_M.gguf");
+            let vae = folder.join("ema_vae_fp16.safetensors");
+            for file in [&dit, &vae] {
+                fs::write(file, b"model data").unwrap();
+            }
+            for model in &mut lock(&state.catalog).unwrap().video_models {
+                if model.model_id == "seedvr2_3b_q4"
+                    || (fp16_installed && model.model_id == "seedvr2_3b")
+                {
+                    model.installed = true;
+                }
+            }
+            assert!(remove_catalog_bundle(&state, RECOVER_MODEL_ID).unwrap());
+            assert!(!dit.exists(), "Recover and SeedVR2-3B Q4 are one install");
+            assert_eq!(vae.exists(), fp16_installed, "fp16 {fp16_installed}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_prepared_for_recover_before_a_job() {
+        let (_directory, state, _bundle) = recover_state(true);
+        {
+            let mut settings = lock(&state.settings).unwrap();
+            settings.task = "upscale".into();
+            settings.quality = "custom".into();
+            settings.selected_model_id = RECOVER_MODEL_ID.into();
+            settings.output_scale = 2;
+        }
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push("model_prepare_extended".into());
+        assert!(prepare_request(&state).unwrap().is_none());
+    }
 }

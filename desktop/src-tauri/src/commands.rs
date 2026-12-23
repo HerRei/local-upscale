@@ -3181,6 +3181,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.preview_patch = current.preview_patch.clone();
     incoming.preview_patch_shown = current.preview_patch_shown;
     incoming.suggestions = current.suggestions;
+    incoming.photo_recover = current.photo_recover;
     incoming.expand = current.expand;
     incoming.hardware_video_encode = current.hardware_video_encode;
     incoming.hardware_video_decode = current.hardware_video_decode;
@@ -3421,6 +3422,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
                 })?;
             }
             "suggestions" => settings.suggestions = bool_value()?,
+            "photo_recover" => settings.photo_recover = bool_value()?,
             "expand" => settings.expand = bool_value()?,
             "hardware_video_encode" => settings.hardware_video_encode = bool_value()?,
             "hardware_video_decode" => settings.hardware_video_decode = bool_value()?,
@@ -11594,6 +11596,34 @@ fn keep_alpha_output_format(input: &mut StartBatchInput) {
     }
 }
 
+const RECOVER_LABS_OFF: &str =
+    "Recover is a Labs experiment. Turn it on in Settings › Labs, or choose another model.";
+const RECOVER_NO_PATCH: &str =
+    "Recover has no preview patch: it loads its model for each photo. Start the job to see it.";
+
+/// Recover (Labs) runs only once the user turned it on in Settings › Labs, and not in the
+/// preview patch, which would load its model for every square.
+fn validate_recover_labs(
+    catalog: &crate::types::CatalogManifest,
+    input: &StartBatchInput,
+    settings: &crate::types::UiSettings,
+    scope: StartScope,
+) -> AppResult<()> {
+    let recover = input.task == "upscale"
+        && crate::catalog::photo_model(catalog, &input.model_id)
+            .is_some_and(|model| model.engine_kind == crate::catalog::RECOVER_ENGINE_KIND);
+    if !recover {
+        return Ok(());
+    }
+    if !settings.photo_recover {
+        return Err(AppError::Validation(RECOVER_LABS_OFF.into()));
+    }
+    if scope == StartScope::Patch {
+        return Err(AppError::Validation(RECOVER_NO_PATCH.into()));
+    }
+    Ok(())
+}
+
 /// Which checks `prepare_start_input` runs: a job (queued, tried or timed) writes a file, the
 /// preview patch writes none, so its output folder, format and programs are not checked.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -11618,6 +11648,12 @@ fn prepare_start_input(
         keep_alpha_output_format(input);
     }
     keep_declared_primary_params(&*lock(&state.catalog)?, input);
+    validate_recover_labs(
+        &*lock(&state.catalog)?,
+        input,
+        &*lock(&state.settings)?,
+        scope,
+    )?;
     match scope {
         StartScope::Job => validate_start(input, state)?,
         StartScope::Patch => validate_start_input(input, external_codecs_available(state))?,
@@ -12090,7 +12126,12 @@ fn keep_declared_primary_params(
 }
 
 fn photo_bundle_feature(model: &crate::types::CatalogVideoModel) -> (&'static str, &'static str) {
-    if model.engine_kind == "vosr" {
+    if model.engine_kind == crate::catalog::RECOVER_ENGINE_KIND {
+        (
+            crate::catalog::RECOVER_FEATURE,
+            "This engine cannot run Recover. Update LocalSR or choose another model.",
+        )
+    } else if model.engine_kind == "vosr" {
         (
             "image_vosr",
             "This engine cannot run VOSR 2.0. Update LocalSR or choose another model.",
@@ -13559,7 +13600,10 @@ fn prepare_request_for(
                     let catalog = lock(&state.catalog)?;
                     crate::catalog::photo_model(&catalog, model_id).map(|m| m.engine_kind.clone())
                 };
-                let Some(model_kind) = kind else {
+                // Recover loads its model inside each photo's job: nothing to prepare.
+                let Some(model_kind) =
+                    kind.filter(|kind| kind != crate::catalog::RECOVER_ENGINE_KIND)
+                else {
                     return Ok(None);
                 };
                 return Ok(Some(json!({"type": "prepare_request", "data": {
@@ -15826,10 +15870,20 @@ fn remove_catalog_bundle(state: &AppState, model_id: &str) -> AppResult<bool> {
             return Err(AppError::Validation("the model is not installed".into()));
         }
         crate::catalog::safe_model_filename(&model.family)?;
+        // A bundle made of exactly the same files (Recover and SeedVR2-3B Q4) is the same
+        // install, not one that keeps them: removing either removes both.
+        fn names(bundle: &crate::types::CatalogVideoModel) -> Vec<&str> {
+            let mut names: Vec<&str> = bundle.files.iter().map(|f| f.filename.as_str()).collect();
+            names.sort_unstable();
+            names
+        }
         let shared: Vec<String> = bundles
             .iter()
             .filter(|other| {
-                other.installed && other.family == model.family && other.model_id != model.model_id
+                other.installed
+                    && other.family == model.family
+                    && other.model_id != model.model_id
+                    && names(other) != names(model)
             })
             .flat_map(|other| other.files.iter().map(|file| file.filename.clone()))
             .collect();

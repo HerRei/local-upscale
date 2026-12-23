@@ -983,6 +983,10 @@ pub struct UiSettings {
     /// the user turns it on.
     #[serde(default)]
     pub suggestions: bool,
+    /// Recover (Settings › Labs): SeedVR2-3B Q4 on single photos. Off until the user turns it
+    /// on; while off, the window neither lists the model nor starts a job with it.
+    #[serde(default)]
+    pub photo_recover: bool,
     /// Expand (Settings › Labs): make a photo larger and let the editing model fill the new
     /// area. Off until the user turns it on; nothing of it runs or shows while it is off.
     #[serde(default)]
@@ -1361,6 +1365,7 @@ impl Default for UiSettings {
             preview_patch: default_preview_patch(),
             preview_patch_shown: false,
             suggestions: false,
+            photo_recover: false,
             expand: false,
             hardware_video_encode: false,
             hardware_video_decode: false,

@@ -1205,6 +1205,7 @@ describe('Examples', () => {
       'rawdenoise_treenet_xtrans', // RAW example input
       'seedvr2_7b_q4', // made on a large GPU; none yet, and none borrowed
       'seedvr2_7b_sharp_q4',
+      'seedvr2_recover_3b_q4', // new Labs Recover: the blind-test scans are not ours to ship
       'vosr_2', // the VOSR benchmark pictures live outside the app
     ]);
     const choices = new Map(

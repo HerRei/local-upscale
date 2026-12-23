@@ -105,6 +105,7 @@
     listedPhotoModels,
     photoModelNeeds,
     photoModelPlanNote,
+    recoverTimeNote,
     photoModelUnavailable,
   } from './lib/photoBundles';
   import { planMarks } from './lib/jobSteps';
@@ -1416,6 +1417,7 @@
                 size: formatBytes(chosenPhotoModel.total_size_bytes),
               }),
         photoModelReason || photoModelPlanNote(photoPlans[chosenPhotoModel.model_id], $t),
+        photoModelReason ? '' : recoverTimeNote(chosenPhotoModel.model_id, activeDevice, $t),
       ]
         .filter(Boolean)
         .join(' · ');

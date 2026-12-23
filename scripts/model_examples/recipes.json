@@ -60,6 +60,19 @@
       "alt": "Example: a photo enlarged {scale} times by {name}, before and after"
     },
     {
+      "id": "recover-photo",
+      "match": {"model_id": "seedvr2_recover_3b_q4"},
+      "kind": "upscale",
+      "status": "heavy",
+      "reason": "Recover (Labs) runs the 2.5 GB SeedVR2-3B Q4 bundle on a 16 GB Mac or a 6 GB NVIDIA or AMD card.",
+      "source": "clothes-line",
+      "scale": 2,
+      "prepare": [{"op": "resize", "width": 512}],
+      "focus": [0.43, 0.585],
+      "job": {"type": "upscale"},
+      "alt": "Example: a photo restored and enlarged {scale} times by {name}, before and after"
+    },
+    {
       "id": "photo-upscale",
       "match": {"catalog": "models", "stage": "upscale", "content": "photo"},
       "kind": "upscale",
