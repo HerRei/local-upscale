@@ -1,10 +1,19 @@
 <script lang="ts">
-  import { newSize } from './lib/expand';
-  import { expandAvailable, expandSides } from './lib/expandStore';
+  import { newSize, NO_SIDES, type Shape, type Sides } from './lib/expand';
+  import {
+    expandAvailable,
+    expandMode,
+    expandPrompt,
+    expandShape,
+    expandSides,
+    setExpand,
+  } from './lib/expandStore';
+  import { expandAddonOf } from './lib/expandUi';
   import { onDestroy } from 'svelte';
   import AdvancedSettings from './AdvancedSettings.svelte';
   import CreativityRow from './CreativityRow.svelte';
   import EditComposer from './EditComposer.svelte';
+  import ExpandSection from './ExpandSection.svelte';
   import FileName from './FileName.svelte';
   import FinishList from './FinishList.svelte';
   import FixList from './FixList.svelte';
@@ -230,6 +239,7 @@
     paintEditMask,
     clearEditMask,
     showEditMask,
+    expandChanged = () => {},
     addEditReferences,
     removeEditReferences,
     setSequenceRate,
@@ -666,13 +676,30 @@
   $: hasEditRefs = engineFeatures.includes('edit_references');
   $: editRefModelLimit =
     editModel && editModel.model_id !== '__custom__' ? (editModel.max_references ?? 0) : 0;
-  // Expand (Labs): the new size, as one more line of the Edit row (the plan sheet of an edit).
-  $: expandSet =
-    settings.task === 'edit' &&
-    expandAvailable(engineFeatures, Boolean(settings.expand)) &&
-    selectedMedia?.kind === 'image'
-      ? $expandSides[selectedMedia.id]
-      : undefined;
+  // Expand (Labs): Edit › Mode, shown with Labs › Expand on and an engine that lists it. Only
+  // Mode = Expand uses the sizes; the new size is one more line of the Edit row.
+  $: expandOn =
+    settings.task === 'edit' && expandAvailable(engineFeatures, Boolean(settings.expand));
+  $: expandModeOn = expandOn && $expandMode;
+  $: expandPhoto = selectedMedia?.kind === 'image' ? selectedMedia : undefined;
+  $: expandSet = expandModeOn && expandPhoto ? $expandSides[expandPhoto.id] : undefined;
+  $: expandAddon = expandAddonOf(snapshot.edit.addons, engineFeatures);
+  $: expandDownload =
+    expandAddon && !expandAddon.installed ? formatBytes(expandAddon.total_size_bytes) : '';
+  function chooseExpandMode(on: boolean): void {
+    expandMode.set(on);
+  }
+  function expandShapeChosen(shape: Shape, next: Sides): void {
+    if (!expandPhoto) return;
+    expandShape.set(shape);
+    setExpand(expandPhoto.id, next);
+    expandChanged();
+  }
+  function expandSidesTyped(next: Sides): void {
+    if (!expandPhoto) return;
+    setExpand(expandPhoto.id, next);
+    expandChanged();
+  }
   $: expandMeta =
     expandSet && selectedMedia
       ? $t('plan.sheet.expandMeta', {
@@ -682,9 +709,6 @@
       : '';
   $: whatToChangeTip = (() => {
     const parts = [$t('enhance.panel.edit.whatToChangeBase')];
-    if (expandAvailable(engineFeatures, Boolean(settings.expand))) {
-      parts.push($t('enhance.panel.edit.whatToChangeExpand'));
-    }
     if (hasEditMask) {
       parts.push($t('enhance.panel.edit.whatToChangeMask'));
     }
@@ -910,10 +934,8 @@
     previouslyHolding = costHolding;
   }
   // An Edit is saved with its instruction and model; Enhance needs only a task.
-  $: editInstructionReady =
-    (editPrompt.trim().length > 0 ||
-      (Boolean(settings.expand) && Boolean(selectedMedia && $expandSides[selectedMedia.id]))) &&
-    editPrompt.length <= 4000;
+  // Recipes carry no expansion: what is saved is the Change prompt.
+  $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
   $: thenUpscale = Boolean(settings.then_upscale);
   $: thenScale = settings.then_scale === 3 || settings.then_scale === 4 ? settings.then_scale : 2;
   $: canSave =
@@ -1701,6 +1723,45 @@
             </button>
           </div>
         </div>
+        {#if expandOn}
+          <div class="panel-row scope-row mode-row">
+            <div class="panel-key">
+              <span class="panel-label" id="edit-mode-label">
+                {$t('enhance.panel.edit.mode.label')}
+              </span><HelpTip
+                label={$t('enhance.panel.edit.mode.label')}
+                text={$t('enhance.panel.edit.mode.tip')}
+              />
+            </div>
+            <div
+              class="seg-inline scope-switch"
+              role="radiogroup"
+              aria-labelledby="edit-mode-label"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!expandModeOn}
+                tabindex={expandModeOn ? -1 : 0}
+                class:active={!expandModeOn}
+                on:keydown={radioGroupKeydown}
+                on:click={() => chooseExpandMode(false)}
+              >
+                {$t('enhance.panel.edit.mode.change')}
+              </button><button
+                type="button"
+                role="radio"
+                aria-checked={expandModeOn}
+                tabindex={expandModeOn ? 0 : -1}
+                class:active={expandModeOn}
+                on:keydown={radioGroupKeydown}
+                on:click={() => chooseExpandMode(true)}
+              >
+                {$t('expand.bar.name')}
+              </button>
+            </div>
+          </div>
+        {/if}
         {#if scopeSwitchShown}
           <div class="panel-row scope-row">
             <div class="panel-key">
@@ -1734,7 +1795,7 @@
             </div>
           </div>
         {/if}
-        {#if settings.task}
+        {#if settings.task && !expandModeOn}
           <div
             class="recipe-bar"
             class:single={settings.task === 'edit' || !settings.suggestions || !diagnosisSupported}
@@ -1941,77 +2002,98 @@
 
       {#if settings.task}
         {#if settings.task === 'edit'}
-          <section class="control-section" aria-label={$t('enhance.panel.edit.promptAria')}>
-            <div class="panel-head eyebrow-row">
-              <span class="panel-head-key">
-                <span class="panel-head-title">
-                  {$t('enhance.panel.edit.whatToChange')}
-                </span><HelpTip
-                  label={$t('enhance.panel.edit.whatToChange')}
-                  text={whatToChangeTip}
-                />
-              </span>
-              {#if promptExamples.length > 0}
-                <Popover
-                  bind:open={examplesOpen}
-                  label={$t('enhance.panel.edit.promptExamplesAria')}
-                  width={296}
-                  triggerClass="button compact edit-prompts-btn"
-                  disabled={settingsLocked}
-                  let:close
-                >
-                  <svelte:fragment slot="trigger">
-                    <span>{$t('enhance.panel.edit.examples')}</span><svg
-                      class="pop-chevron"
-                      aria-hidden="true"
-                      xmlns="http://www.w3.org/2000/svg"
-                      width="12"
-                      height="12"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2.25"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    >
-                      <path d="m6 9 6 6 6-6" />
-                    </svg>
-                  </svelte:fragment>
-                  <PromptExamples
-                    examples={promptExamples}
-                    textarea={promptField}
-                    value={editPrompt}
-                    referenceFirst={Boolean(editReferences?.length)}
-                    onClose={() => close(false)}
+          <section
+            class="control-section"
+            aria-label={expandModeOn ? $t('expand.bar.name') : $t('enhance.panel.edit.promptAria')}
+          >
+            {#if expandModeOn}
+              <ExpandSection
+                media={expandPhoto}
+                sides={(expandPhoto && $expandSides[expandPhoto.id]) || NO_SIDES}
+                shape={$expandShape}
+                bind:prompt={$expandPrompt}
+                downloadSize={expandDownload}
+                locked={settingsLocked}
+                closed={paintClosedHere}
+                masked={Boolean(editMasked)}
+                referenceCount={hasEditRefs ? (editReferences?.length ?? 0) : 0}
+                onShape={expandShapeChosen}
+                onSides={expandSidesTyped}
+                clearMask={() => clearEditMask?.()}
+              />
+            {:else}
+              <div class="panel-head eyebrow-row">
+                <span class="panel-head-key">
+                  <span class="panel-head-title">
+                    {$t('enhance.panel.edit.whatToChange')}
+                  </span><HelpTip
+                    label={$t('enhance.panel.edit.whatToChange')}
+                    text={whatToChangeTip}
                   />
-                </Popover>
-              {/if}
-            </div>
-            <EditComposer
-              bind:value={editPrompt}
-              bind:field={promptField}
-              features={engineFeatures}
-              model={editModel}
-              references={editReferences ?? []}
-              limit={editRefModelLimit}
-              photo={selectedMedia?.kind === 'image' ? selectedMedia : undefined}
-              several={Boolean(editSeveral)}
-              batchCount={editBatchCount ?? 0}
-              paintedCount={editPaintedCount ?? 0}
-              masked={Boolean(editMasked)}
-              painting={Boolean(editMaskPainting)}
-              locked={settingsLocked}
-              labsExpand={Boolean(settings?.expand)}
-              paintClosed={paintClosedHere}
-              dropCount={editDropCount ?? 0}
-              dropping={Boolean(editDropping)}
-              paintMask={() => paintEditMask?.()}
-              clearMask={() => clearEditMask?.()}
-              showMask={(on) => showEditMask?.(on)}
-              addReferences={() => addEditReferences?.()}
-              removeReferences={(ids) => removeEditReferences?.(ids)}
-            />
-            {#if editSpeed !== null}
+                </span>
+                {#if promptExamples.length > 0}
+                  <Popover
+                    bind:open={examplesOpen}
+                    label={$t('enhance.panel.edit.promptExamplesAria')}
+                    width={296}
+                    triggerClass="button compact edit-prompts-btn"
+                    disabled={settingsLocked}
+                    let:close
+                  >
+                    <svelte:fragment slot="trigger">
+                      <span>{$t('enhance.panel.edit.examples')}</span><svg
+                        class="pop-chevron"
+                        aria-hidden="true"
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.25"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
+                    </svelte:fragment>
+                    <PromptExamples
+                      examples={promptExamples}
+                      textarea={promptField}
+                      value={editPrompt}
+                      referenceFirst={Boolean(editReferences?.length)}
+                      onClose={() => close(false)}
+                    />
+                  </Popover>
+                {/if}
+              </div>
+              <EditComposer
+                bind:value={editPrompt}
+                bind:field={promptField}
+                features={engineFeatures}
+                model={editModel}
+                references={editReferences ?? []}
+                limit={editRefModelLimit}
+                photo={selectedMedia?.kind === 'image' ? selectedMedia : undefined}
+                several={Boolean(editSeveral)}
+                batchCount={editBatchCount ?? 0}
+                paintedCount={editPaintedCount ?? 0}
+                masked={Boolean(editMasked)}
+                painting={Boolean(editMaskPainting)}
+                locked={settingsLocked}
+                paintClosed={paintClosedHere}
+                dropCount={editDropCount ?? 0}
+                dropping={Boolean(editDropping)}
+                paintMask={() => paintEditMask?.()}
+                clearMask={() => clearEditMask?.()}
+                showMask={(on) => showEditMask?.(on)}
+                addReferences={() => addEditReferences?.()}
+                removeReferences={(ids) => removeEditReferences?.(ids)}
+              />
+            {/if}
+            {#if expandModeOn}
+              <!-- Expand has its own speed and steps: no Quick or Fast switch. -->
+            {:else if editSpeed !== null}
               {@const lightningMeta =
                 editSpeed === 'lightning'
                   ? `${$t('enhance.panel.edit.stepsCount', { count: formatNumber(editAddon?.default_steps ?? 4, { useGrouping: false }) })}${addonDownload ? ` · ${$t('enhance.fix.downloadSize', { size: addonDownload })}` : ''}`
@@ -3205,7 +3287,10 @@
                       .join(' · ')
                   : ''}
                 <div class="plan-row edit-model-row" role="listitem">
-                  <span class="stage">{stage.label}</span>
+                  <!-- The plan's labels are English keys: the edit row names the task in the UI's language. -->
+                  <span class="stage">
+                    {stage.kind === 'edit' ? $t('statusBar.action.edit') : stage.label}
+                  </span>
                   {#if stage.editModel}
                     <div class="upscale-model-control">
                       <Popover

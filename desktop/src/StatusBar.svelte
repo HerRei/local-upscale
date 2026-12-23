@@ -35,7 +35,7 @@
       : view.settings.task === 'edit'
         ? 'edit'
         : 'upscale';
-  $: expanding = Boolean(view.expand) && view.settings.task === 'edit';
+  $: expanding = Boolean(view.expand || view.expandMode) && view.settings.task === 'edit';
   $: actionVerbTitle = expanding
     ? $t('statusBar.action.expand')
     : actionVerb === 'restore'

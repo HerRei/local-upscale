@@ -1,16 +1,21 @@
 /**
- * Generative Expand (Labs): what is set per photo and which photo is being expanded. Kept in the
- * window, like a painted mask is until the job starts; nothing here runs unless Settings › Labs
- * › Expand is on and the engine lists `edit_expand`.
+ * Generative Expand (Labs): the Edit task's Expand mode, its own prompt and what is set per
+ * photo. Window state, like a painted mask until the job starts (a new window starts on Change);
+ * nothing here runs unless Settings › Labs › Expand is on and the engine lists `edit_expand`.
  */
-import { derived, get, writable } from 'svelte/store';
+import { writable } from 'svelte/store';
 import { isEmpty, NO_SIDES, type Shape, type Sides } from './expand';
 
-/** The sides to add, by media id. A photo without an entry has no expansion. */
+/**
+ * The sides to add, by media id. A photo without an entry has no expansion. Kept while Mode is
+ * Change too, but only Mode = Expand sends them.
+ */
 export const expandSides = writable<Record<string, Sides>>({});
-/** The media id whose expand bar is open on the viewer, or null. */
-export const expandOpenFor = writable<string | null>(null);
 export const expandShape = writable<Shape>('free');
+/** Edit › Mode: false = Change, true = Expand. */
+export const expandMode = writable(false);
+/** What the new area should show: Expand's own, optional prompt (never the Change prompt). */
+export const expandPrompt = writable('');
 
 export const FEATURE = 'edit_expand';
 
@@ -29,20 +34,7 @@ export function setExpand(mediaId: string, sides: Sides): void {
 
 export function clearExpand(mediaId: string): void {
   setExpand(mediaId, NO_SIDES);
-  if (get(expandOpenFor) === mediaId) expandOpenFor.set(null);
 }
-
-export function openExpand(mediaId: string): void {
-  expandOpenFor.set(mediaId);
-}
-
-export function closeExpand(): void {
-  expandOpenFor.set(null);
-}
-
-/** The sides set for a photo, or undefined. */
-export const expandFor = (mediaId: string | undefined) =>
-  derived(expandSides, (all) => (mediaId ? all[mediaId] : undefined));
 
 /**
  * The new size of the Expand job that runs, or null: the status bar's second line names it

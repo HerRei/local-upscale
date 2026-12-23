@@ -130,6 +130,8 @@ export interface StatusBarView {
    * Expand (Labs): an expansion is set on the open photo. Its sizes make the Ready line;
    * `tryAnotherSeed` is set while the last finished expand equals the settings now.
    */
+  /** Edit › Mode = Expand: Start is named Expand even before a new size is set. */
+  expandMode?: boolean;
   expand?: {
     width: number;
     height: number;

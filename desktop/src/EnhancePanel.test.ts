@@ -1744,3 +1744,161 @@ describe('Content menu (GUI check 18 Dec, item 1)', () => {
     expect(screen.getByRole('button', { name: 'Content, Illustration (Auto)' })).toBeTruthy();
   });
 });
+
+describe('Edit › Mode: Change | Expand (Labs)', () => {
+  async function mountMode(
+    opts: {
+      labs?: boolean;
+      feature?: boolean;
+      expand?: boolean;
+      viewPatch?: Partial<EnhancePanelView>;
+      actionsPatch?: Partial<EnhancePanelActions>;
+    } = {},
+  ) {
+    const { expandMode, expandSides } = await import('./lib/expandStore');
+    expandSides.set({});
+    expandMode.set(Boolean(opts.expand));
+    const { view, snapshot } = makeView(opts.viewPatch ?? {}, {
+      task: 'edit',
+      edit_model_id: 'flux2_klein_4b_q4_0',
+      expand: opts.labs ?? true,
+    });
+    snapshot.engine!.features.push('edit_mask', 'edit_references');
+    if (opts.feature ?? true) snapshot.engine!.features.push('edit_expand');
+    const actions = { ...makeActions(), ...opts.actionsPatch };
+    const result = render(EnhancePanel, {
+      props: {
+        view,
+        actions,
+        editPrompt: 'Replace the background',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    return { ...result, actions, view, expandMode, expandSides };
+  }
+  afterEach(async () => {
+    const { expandMode, expandSides } = await import('./lib/expandStore');
+    expandMode.set(false);
+    expandSides.set({});
+  });
+
+  it('has no Mode row with Labs › Expand off', async () => {
+    await mountMode({ labs: false });
+    expect(screen.queryByRole('radiogroup', { name: 'Mode' })).toBeNull();
+    expect(screen.getByRole('region', { name: 'Edit prompt' })).toBeTruthy();
+  });
+  it('has no Mode row when the engine does not list edit_expand', async () => {
+    await mountMode({ feature: false });
+    expect(screen.queryByRole('radiogroup', { name: 'Mode' })).toBeNull();
+  });
+  it('shows Mode under Task with Change chosen, and the composer without an Expand tool', async () => {
+    await mountMode();
+    const group = screen.getByRole('radiogroup', { name: 'Mode' });
+    const radios = within(group).getAllByRole('radio');
+    expect(radios.map((radio) => radio.textContent?.trim())).toEqual(['Change', 'Expand']);
+    expect(radios[0].getAttribute('aria-checked')).toBe('true');
+    expect(radios[0].tabIndex).toBe(0);
+    expect(radios[1].tabIndex).toBe(-1);
+    expect(group.getAttribute('aria-describedby')).toBeTruthy();
+    // Under Task, in the same top section.
+    const task = screen.getByRole('radiogroup', { name: 'Task' });
+    expect(task.closest('section')).toBe(group.closest('section'));
+    expect(
+      task.closest('.panel-row')!.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Edit prompt' })).toBeTruthy();
+    expect(screen.queryByText('Expand…')).toBeNull();
+    expect(document.querySelector('.recipe-bar')).not.toBeNull();
+  });
+  it('names Expand in the Mode tip and drops the old Expand paragraph from What to change', async () => {
+    const user = userEvent.setup();
+    await mountMode();
+    await user.click(screen.getByRole('button', { name: 'About Mode' }));
+    expect(screen.getByRole('tooltip').textContent).toContain(
+      'Expand makes the photo larger and fills the new area.',
+    );
+    await user.click(screen.getByRole('button', { name: 'About What to change' }));
+    expect(screen.getByRole('tooltip').textContent).not.toContain('Expand');
+  });
+  it('swaps What to change for the Expand section, keeps After, and hides Recipes', async () => {
+    const user = userEvent.setup();
+    const { expandMode } = await mountMode();
+    await user.click(screen.getByRole('radio', { name: 'Expand' }));
+    const { get } = await import('svelte/store');
+    expect(get(expandMode)).toBe(true);
+    const region = await screen.findByRole('region', { name: 'Expand' });
+    expect(screen.queryByRole('region', { name: 'Edit prompt' })).toBeNull();
+    expect(within(region).getByText('Labs')).toBeTruthy();
+    expect(within(region).getByRole('combobox', { name: 'Shape' })).toBeTruthy();
+    expect(within(region).getByLabelText('Width in pixels')).toBeTruthy();
+    expect(within(region).getByLabelText('What the new area should show (optional)')).toBeTruthy();
+    expect(within(region).getByText('After')).toBeTruthy();
+    expect(within(region).queryByText('Paint mask…')).toBeNull();
+    expect(within(region).queryByRole('button', { name: 'Examples' })).toBeNull();
+    expect(document.querySelector('.recipe-bar')).toBeNull();
+    // The Mode segment keeps the focus.
+    expect(document.activeElement?.textContent?.trim()).toBe('Expand');
+  });
+  it('sets the size from the section and puts the new size on the Edit row', async () => {
+    const user = userEvent.setup();
+    const { expandSides } = await mountMode({ expand: true });
+    const region = await screen.findByRole('region', { name: 'Expand' });
+    await user.selectOptions(within(region).getByRole('combobox', { name: 'Shape' }), '16:9');
+    const { get } = await import('svelte/store');
+    expect(get(expandSides)['photo-1']).toEqual({ left: 149, top: 0, right: 148, bottom: 0 });
+    expect(await screen.findByText('Expand to 1897 × 1067 · Labs')).toBeTruthy();
+  });
+  it('shows no Expand size line in Change mode, even with a size remembered', async () => {
+    const { expandSides } = await mountMode();
+    expandSides.set({ 'photo-1': { left: 149, top: 0, right: 148, bottom: 0 } });
+    await tick();
+    expect(screen.queryByText('Expand to 1897 × 1067 · Labs')).toBeNull();
+  });
+  it('names a painted mask in Expand mode with Clear the mask', async () => {
+    const user = userEvent.setup();
+    const clearEditMask = vi.fn();
+    await mountMode({
+      expand: true,
+      viewPatch: { editMasked: true },
+      actionsPatch: { clearEditMask },
+    });
+    expect(await screen.findByText('Expand cannot use the painted mask.')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Clear the mask' }));
+    expect(clearEditMask).toHaveBeenCalled();
+  });
+  it('speaks German: Modus, Ändern, Erweitern', async () => {
+    const { setLocalePreference, resetLocaleForTests } = await import('./lib/i18n');
+    setLocalePreference('de');
+    try {
+      await mountMode();
+      const group = screen.getByRole('radiogroup', { name: 'Modus' });
+      expect(
+        within(group)
+          .getAllByRole('radio')
+          .map((r) => r.textContent?.trim()),
+      ).toEqual(['Ändern', 'Erweitern']);
+    } finally {
+      resetLocaleForTests();
+    }
+  });
+  it('names the Model section’s edit row in the interface language (Bearbeiten, 编辑)', async () => {
+    const { setLocalePreference, resetLocaleForTests } = await import('./lib/i18n');
+    try {
+      for (const [locale, word] of [
+        ['de', 'Bearbeiten'],
+        ['zh-CN', '编辑'],
+      ] as const) {
+        setLocalePreference(locale);
+        const view = await mountMode();
+        expect(view.container.querySelector('.edit-model-row .stage')?.textContent?.trim()).toBe(
+          word,
+        );
+        view.unmount();
+      }
+    } finally {
+      resetLocaleForTests();
+    }
+  });
+});

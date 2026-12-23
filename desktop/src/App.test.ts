@@ -31043,10 +31043,12 @@ describe('Expand (Labs) from the window', () => {
     addon.installed = Boolean(installed.addon);
     return snapshot;
   }
-  async function withExpand(snapshot: AppSnapshot) {
-    const { setExpand, expandSides } = await import('./lib/expandStore');
+  async function withExpand(snapshot: AppSnapshot, mode = true, set = true) {
+    const { setExpand, expandSides, expandMode, expandPrompt } = await import('./lib/expandStore');
     expandSides.set({});
-    setExpand('photo', sides);
+    expandPrompt.set('');
+    expandMode.set(mode);
+    if (set) setExpand('photo', sides);
     return mountWith(snapshot);
   }
   beforeEach(() => {
@@ -31057,9 +31059,10 @@ describe('Expand (Labs) from the window', () => {
   });
   afterEach(async () => {
     resetLocaleForTests();
-    const { expandSides, expandOpenFor } = await import('./lib/expandStore');
+    const { expandSides, expandMode, expandPrompt } = await import('./lib/expandStore');
     expandSides.set({});
-    expandOpenFor.set(null);
+    expandMode.set(false);
+    expandPrompt.set('');
   });
 
   it('puts Expand on the primary button, without a prompt, and the size line under Ready', async () => {
@@ -31135,6 +31138,7 @@ describe('Expand (Labs) from the window', () => {
     expect(document.querySelector('.status-line-2')?.textContent ?? '').not.toContain('→');
   });
   it('names the run in the status bar: Expanding, then the size and step', async () => {
+    const user = await withExpand(expandSnapshot());
     const snapshot = expandSnapshot();
     snapshot.runtime.active_job_id = 'job1';
     snapshot.runtime.status_title = 'Editing';
@@ -31154,12 +31158,8 @@ describe('Expand (Labs) from the window', () => {
         kind: 'edit',
       } as JobRecord,
     ];
-    const { setExpand, expandSides } = await import('./lib/expandStore');
-    expandSides.set({});
-    setExpand('photo', sides);
-    api.bootstrap.mockResolvedValue(structuredClone(snapshot));
     api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
-    render(App);
+    await user.click(await screen.findByRole('button', { name: 'Expand' }));
     await waitFor(() =>
       expect(document.querySelector('.status-copy strong')?.textContent).toMatch(/^Expanding/),
     );
@@ -31252,11 +31252,98 @@ describe('Expand (Labs) from the window', () => {
     expect(library.querySelector('.expand-addon-card')).toBeNull();
     expect(row.textContent).not.toMatch(/Lightning/);
   });
+  it('runs an ordinary edit in Change mode, even with a size remembered for the photo', async () => {
+    const user = await withExpand(expandSnapshot(), false);
+    expect(screen.queryByRole('button', { name: 'Expand' })).toBeNull();
+    await user.type(screen.getByLabelText('What to change'), 'Warm sky');
+    await user.click(await screen.findByRole('button', { name: 'Edit' }));
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+    const sent = (api.startEdit.mock.calls as unknown[][])[0][0] as Record<string, unknown>;
+    expect(sent.prompt).toBe('Warm sky');
+    expect(sent).not.toHaveProperty('expand');
+    expect(document.querySelector('.status-copy strong')?.textContent ?? '').not.toMatch(
+      /^Expanding/,
+    );
+  });
+  it('asks for the new size first in Expand mode, on a Start named Expand', async () => {
+    await withExpand(expandSnapshot(), true, false);
+    const start = (await screen.findByRole('button', { name: 'Expand' })) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    expect(
+      await screen.findAllByText('Set the new size first: drag an edge or choose a shape.'),
+    ).not.toHaveLength(0);
+    expect(screen.queryByText('Write what to change first.')).toBeNull();
+  });
+  it('switches with the Mode row: Expand mode sends its own prompt and never the Change prompt', async () => {
+    const user = await withExpand(expandSnapshot(), false);
+    await user.type(screen.getByLabelText('What to change'), 'Replace the background');
+    await user.click(screen.getByRole('radio', { name: 'Expand' }));
+    const field = await screen.findByLabelText('What the new area should show (optional)');
+    await user.type(field, 'more sky');
+    await user.click(await screen.findByRole('button', { name: 'Expand' }));
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+    expect((api.startEdit.mock.calls as unknown[][])[0][0]).toMatchObject({
+      prompt: 'more sky',
+      expand: sides,
+    });
+    // Back on Change the Change prompt is still there.
+    await user.click(screen.getByRole('radio', { name: 'Change' }));
+    expect(((await screen.findByLabelText('What to change')) as HTMLTextAreaElement).value).toBe(
+      'Replace the background',
+    );
+  });
+  it('keeps attached references for Change and does not send them with an expand', async () => {
+    const snapshot = expandSnapshot();
+    snapshot.engine!.features.push('edit_references');
+    snapshot.edit.references = [
+      {
+        id: 'ref-1',
+        name: 'ref.png',
+        width: 100,
+        height: 100,
+        preview_data_url: '',
+        status: 'ready',
+        error: '',
+      },
+    ];
+    const user = await withExpand(snapshot);
+    expect(await screen.findByText('Expand uses no references.')).toBeTruthy();
+    await user.click(await screen.findByRole('button', { name: 'Expand' }));
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+    const sent = (api.startEdit.mock.calls as unknown[][])[0][0] as Record<string, unknown>;
+    expect(sent).toMatchObject({ expand: sides });
+    expect(sent).not.toHaveProperty('reference_ids');
+    expect(api.removeEditReferences).not.toHaveBeenCalled();
+  });
+  it('holds Start on a photo with a painted mask: the engine refuses the two together', async () => {
+    const snapshot = expandSnapshot();
+    snapshot.engine!.features.push('edit_mask');
+    snapshot.media[0].step_areas = { edit: 1 };
+    await withExpand(snapshot);
+    const start = (await screen.findByRole('button', { name: 'Expand' })) as HTMLButtonElement;
+    await waitFor(() => expect(start.disabled).toBe(true));
+    expect(await screen.findAllByText('Expand cannot use the painted mask.')).not.toHaveLength(0);
+    expect(screen.getByRole('button', { name: 'Clear the mask' })).toBeTruthy();
+  });
+  it('expands the open photo only, with one Start, also when the batch scope is on', async () => {
+    const snapshot = expandSnapshot();
+    snapshot.media.push({ ...snapshot.media[0], id: 'other', name: 'other.png', selected: false });
+    snapshot.settings.batch_mode = true;
+    const user = await withExpand(snapshot);
+    expect(screen.queryByRole('button', { name: /all 2/i })).toBeNull();
+    await user.click(await screen.findByRole('button', { name: 'Expand' }));
+    await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+    expect((api.startEdit.mock.calls as unknown[][])[0][0]).toMatchObject({
+      media_ids: ['photo'],
+      expand: sides,
+    });
+  });
   it('speaks German in the status bar', async () => {
     const snapshot = expandSnapshot({ model: true, addon: false });
     snapshot.settings.language = 'de';
-    const { setExpand, expandSides } = await import('./lib/expandStore');
+    const { setExpand, expandSides, expandMode } = await import('./lib/expandStore');
     expandSides.set({});
+    expandMode.set(true);
     setExpand('photo', sides);
     api.bootstrap.mockResolvedValue(structuredClone(snapshot));
     api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));

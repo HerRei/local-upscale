@@ -10,17 +10,10 @@
   import MaskPaint from './MaskPaint.svelte';
   import FindMarks from './FindMarks.svelte';
   import PaintBar from './PaintBar.svelte';
-  import ExpandBar from './ExpandBar.svelte';
   import ExpandOverlay from './ExpandOverlay.svelte';
-  import { NO_SIDES } from './lib/expand';
+  import { atSideLimit, isEmpty, NO_SIDES } from './lib/expand';
   import { expandPhotoModelMissing, plannedRoom, viewMargin } from './lib/expandUi';
-  import {
-    closeExpand,
-    expandOpenFor,
-    expandShape,
-    expandSides,
-    setExpand,
-  } from './lib/expandStore';
+  import { expandShape, expandSides, setExpand } from './lib/expandStore';
   import RemoveFill from './RemoveFill.svelte';
   import RemoveFind from './RemoveFind.svelte';
   import TextFind from './TextFind.svelte';
@@ -328,6 +321,13 @@
   export let onTextSensitivity: (value: number) => void = () => {};
   export let onRetryTextFind: () => void = () => {};
   export let catalogModels: readonly CatalogModel[] = [];
+  /**
+   * Edit › Mode = Expand for the open photo (Labs on, the engine lists it): the frame and its
+   * handles are live while the viewer shows the original.
+   */
+  export let expandActive = false;
+  /** The open photo is being processed: the planned area stays, without handles. */
+  export let expandLocked = false;
   export let stepSettings: Pick<UiSettings, 'step_stages'> | undefined = undefined;
   export let updateStepSettings: ((patch: Partial<UiSettings>) => void) | undefined = undefined;
   export let settingsLocked = false;
@@ -1187,21 +1187,19 @@
   );
   $: sectionClipShown = Boolean(sectionHasClip && sectionView !== 'original');
   $: pillView = sectionHasClip ? sectionView : comparisonView;
-  $: viewSwitchDisabledReason = expandingHere
-    ? $t('viewer.view.disabledExpanding')
-    : painting
-      ? $t('viewer.view.disabledPainting')
-      : patchPressed
-        ? $t('viewer.view.disabledSquare')
-        : sectionPressed && !sectionHasClip
-          ? $t('viewer.view.disabledSection')
-          : loading
-            ? $t('viewer.view.disabledLoading')
-            : singleFrame
-              ? comparisonNote || $t('viewer.view.disabledFraming')
-              : !sectionHasClip && !canCompare
-                ? $t('viewer.view.disabledNoResult')
-                : '';
+  $: viewSwitchDisabledReason = painting
+    ? $t('viewer.view.disabledPainting')
+    : patchPressed
+      ? $t('viewer.view.disabledSquare')
+      : sectionPressed && !sectionHasClip
+        ? $t('viewer.view.disabledSection')
+        : loading
+          ? $t('viewer.view.disabledLoading')
+          : singleFrame
+            ? comparisonNote || $t('viewer.view.disabledFraming')
+            : !sectionHasClip && !canCompare
+              ? $t('viewer.view.disabledNoResult')
+              : '';
   $: showViewSwitchPill = Boolean(selectedMedia && (videoComparison || sourcePreview));
   // The preview ends by itself where the file it is for is not the one shown, or the job starts.
   $: if (
@@ -2727,17 +2725,24 @@
   }
 
   // Expand mode keeps room round the photo: a quarter of its size on each side (half once a side
-  // passes 20 %), and always the whole new size. With an expansion set and the bar closed the
-  // view fits the planned result. The room changes when a drag ends or a value is typed, never
-  // during a drag.
+  // passes 20 %), and always the whole new size. The room changes when a drag ends or a value is
+  // typed, never during a drag. A result in view (Split, Result, its own framing) shows no frame;
+  // Original brings it back. While the photo is processed the planned area stays, without handles.
   let expandRoom = 1;
-  $: expandingHere = Boolean(selectedMedia && $expandOpenFor === selectedMedia.id);
+  $: expandSourceInView = !singleFrame && (!canCompare || shownView === 'original');
+  $: expandShownHere = Boolean(
+    expandActive &&
+    selectedMedia?.kind === 'image' &&
+    expandSourceInView &&
+    (!expandLocked || $expandSides[selectedMedia.id]),
+  );
+  $: expandingHere = expandShownHere && !expandLocked;
   function refreshExpandMargin(): void {
     const media = selectedMedia;
     const sides = media ? $expandSides[media.id] : undefined;
     const planned = media && sides ? plannedRoom(media, sides) : 1;
     const next =
-      media && media.kind === 'image'
+      media && media.kind === 'image' && expandShownHere
         ? expandingHere
           ? Math.max(1 + 2 * viewMargin(media, sides ?? NO_SIDES), planned)
           : planned
@@ -2746,12 +2751,22 @@
     expandRoom = next;
     updateViewport();
   }
-  $: (expandingHere, selectedMedia?.id, refreshExpandMargin());
-  // Outside expand mode a change of the expansion (the chip's ×, Clear) refits the view at once.
+  $: (expandingHere, expandShownHere, selectedMedia?.id, refreshExpandMargin());
+  // Without handles a change of the expansion (Clear, a shape) refits the view at once.
   $: if (!expandingHere && selectedMedia) {
     void $expandSides[selectedMedia.id];
     refreshExpandMargin();
   }
+  $: expandHere = selectedMedia ? ($expandSides[selectedMedia.id] ?? NO_SIDES) : NO_SIDES;
+  $: expandHint = !expandingHere
+    ? ''
+    : isEmpty(expandHere)
+      ? $t('expand.hint.start')
+      : selectedMedia && atSideLimit(selectedMedia, expandHere)
+        ? $t('expand.hint.cap')
+        : expandPhotoModelMissing(catalogModels)
+          ? $t('expand.hint.bicubic')
+          : '';
   const reducedMotion = (): boolean =>
     typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   $: expandStageMotion =
@@ -3360,37 +3375,20 @@
             ></div>
           {/if}
         </SplitComparison>
-        {#if selectedMedia && selectedMedia.kind === 'image' && ($expandOpenFor === selectedMedia.id || $expandSides[selectedMedia.id])}
+        {#if expandShownHere && selectedMedia}
           {@const expandId = selectedMedia.id}
-          {@const expandEditing = $expandOpenFor === expandId}
-          {@const expandCurrent = $expandSides[expandId] ?? NO_SIDES}
           <ExpandOverlay
             media={{ width: selectedMedia.width, height: selectedMedia.height }}
             stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})${expandStageMotion}`}
             scale={(stageWidth * zoom) / Math.max(1, selectedMedia.width)}
-            sides={expandCurrent}
+            sides={expandHere}
             shape={$expandShape}
-            editing={expandEditing}
+            editing={expandingHere}
             onChange={(next) => setExpand(expandId, next)}
             onCommit={refreshExpandMargin}
           />
-          {#if expandEditing}
-            <ExpandBar
-              media={{ width: selectedMedia.width, height: selectedMedia.height }}
-              sides={expandCurrent}
-              shape={$expandShape}
-              onShape={(shape, next) => {
-                expandShape.set(shape);
-                setExpand(expandId, next);
-                refreshExpandMargin();
-              }}
-              onSides={(next) => {
-                setExpand(expandId, next);
-                refreshExpandMargin();
-              }}
-              onDone={closeExpand}
-              photoModelMissing={expandPhotoModelMissing(catalogModels)}
-            />
+          {#if expandHint}
+            <p class="viewer-note expand-hint">{expandHint}</p>
           {/if}
         {/if}
         {#if paintsHere && selectedMedia}
@@ -3765,6 +3763,16 @@
 </section>
 
 <style>
+  /* Expand's hint, where the bar used to be: centred near the top of the viewer. */
+  /* Top centre, where the bar was; one line while it fits, wrapped in a narrow viewer. */
+  .expand-hint {
+    top: 16px;
+    bottom: auto;
+    left: 50%;
+    width: max-content;
+    transform: translateX(-50%);
+    text-align: center;
+  }
   .pair-loading {
     position: absolute;
     inset: 0;

@@ -11,6 +11,7 @@ import {
   newSize,
   nudgeEdge,
   placePhoto,
+  placeReadout,
   planPasses,
   readout,
   setField,
@@ -155,5 +156,56 @@ describe('the cap: half the photo per side, two passes', () => {
     expect(atSideLimit(p, { left: 2000, top: 0, right: 0, bottom: 0 })).toBe(true);
     expect(atSideLimit(p, { left: 0, top: 0, right: 0, bottom: 1500 })).toBe(true);
     expect(atSideLimit(p, { left: 0, top: 1500, right: 0, bottom: 0 })).toBe(true);
+  });
+});
+
+describe('the edge readout stays inside the viewer', () => {
+  const viewer = { width: 600, height: 400 };
+  const box = { width: 110, height: 20 };
+  const inside = (at: { left: number; top: number }) =>
+    at.left >= 0 &&
+    at.top >= 0 &&
+    at.left + box.width <= viewer.width &&
+    at.top + box.height <= viewer.height;
+
+  it('sits on the inner side of each handle, towards the photo', () => {
+    const right = placeReadout('right', { x: 500, y: 200 }, box, viewer);
+    expect(right.left + box.width).toBeLessThan(500);
+    const left = placeReadout('left', { x: 100, y: 200 }, box, viewer);
+    expect(left.left).toBeGreaterThan(100);
+    const top = placeReadout('top', { x: 300, y: 80 }, box, viewer);
+    expect(top.top).toBeGreaterThan(80);
+    const bottom = placeReadout('bottom', { x: 300, y: 320 }, box, viewer);
+    expect(bottom.top + box.height).toBeLessThan(320);
+    // Clear of the 24-px handle itself.
+    expect(500 - (right.left + box.width)).toBeGreaterThanOrEqual(12);
+    expect(left.left - 100).toBeGreaterThanOrEqual(12);
+    expect(top.top - 80).toBeGreaterThanOrEqual(12);
+    expect(320 - (bottom.top + box.height)).toBeGreaterThanOrEqual(12);
+  });
+
+  it('is fully visible with the handle on any viewer edge (the cap at Fit)', () => {
+    expect(inside(placeReadout('right', { x: 600, y: 200 }, box, viewer))).toBe(true);
+    expect(inside(placeReadout('left', { x: 0, y: 200 }, box, viewer))).toBe(true);
+    expect(inside(placeReadout('top', { x: 300, y: 0 }, box, viewer))).toBe(true);
+    expect(inside(placeReadout('bottom', { x: 300, y: 400 }, box, viewer))).toBe(true);
+  });
+
+  it('is clamped into the viewer when the handle is in a corner or outside it (zoomed in)', () => {
+    for (const edge of ['top', 'right', 'bottom', 'left'] as const)
+      for (const handle of [
+        { x: 0, y: 0 },
+        { x: 600, y: 0 },
+        { x: 600, y: 400 },
+        { x: 0, y: 400 },
+        { x: -300, y: 200 },
+        { x: 900, y: 200 },
+        { x: 300, y: -200 },
+        { x: 300, y: 700 },
+      ])
+        expect(
+          inside(placeReadout(edge, handle, box, viewer)),
+          `${edge} ${handle.x},${handle.y}`,
+        ).toBe(true);
   });
 });

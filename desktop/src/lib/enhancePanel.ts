@@ -514,6 +514,8 @@ export interface EnhancePanelActions {
   clearArea: (step: string) => void;
   paintEditMask?: () => void;
   clearEditMask?: () => void;
+  /** Expand's shape or size changed in the panel: a result in view gives way to the Original. */
+  expandChanged?: () => void;
   showEditMask?: (on: boolean) => void;
   addEditReferences?: () => void;
   removeEditReferences?: (ids: string[]) => void;

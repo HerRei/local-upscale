@@ -570,6 +570,7 @@ export function tailBlockReason(
     videoFormatBlockReason,
     settings,
     editInstructionReady,
+    expanding = false,
     modelReady,
     fixesReady,
     interpolationReady,
@@ -580,6 +581,8 @@ export function tailBlockReason(
     videoFormatBlockReason: string;
     settings: Pick<UiSettings, 'task'>;
     editInstructionReady: boolean;
+    /** Edit › Mode = Expand: what is missing is the new size, not a prompt. */
+    expanding?: boolean;
     modelReady: boolean;
     fixesReady: boolean;
     interpolationReady: boolean;
@@ -592,7 +595,9 @@ export function tailBlockReason(
     editReferenceReason ||
     videoFormatBlockReason ||
     (settings.task === 'edit' && !editInstructionReady
-      ? tr('startReasons.writePromptFirst')
+      ? expanding
+        ? tr('startReasons.expandSetSizeFirst')
+        : tr('startReasons.writePromptFirst')
       : !modelReady || !fixesReady || !interpolationReady || !stepsReady
         ? tr('startReasons.chooseModels')
         : tr('startReasons.notReady'))
