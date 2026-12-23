@@ -1,4 +1,51 @@
 {
+  "cuda-sm75": {
+    "DAT": {
+      "passed": false,
+      "min_psnr": 36.42,
+      "max_abs_error": 152,
+      "nan_inf": false,
+      "speedup": 1.749,
+      "measured_on": "Tesla T4",
+      "date": "2026-12-23"
+    },
+    "ESRGAN": {
+      "passed": true,
+      "min_psnr": 46.25,
+      "max_abs_error": 11,
+      "nan_inf": false,
+      "speedup": 1.871,
+      "measured_on": "Tesla T4",
+      "date": "2026-12-23"
+    },
+    "PLKSR": {
+      "passed": false,
+      "min_psnr": 48.32,
+      "max_abs_error": 149,
+      "nan_inf": false,
+      "speedup": 2.372,
+      "measured_on": "Tesla T4",
+      "date": "2026-12-23"
+    },
+    "RealESRGAN Compact": {
+      "passed": true,
+      "min_psnr": 57.59,
+      "max_abs_error": 4,
+      "nan_inf": false,
+      "speedup": 1.94,
+      "measured_on": "Tesla T4",
+      "date": "2026-12-23"
+    },
+    "SPAN": {
+      "passed": true,
+      "min_psnr": 55.51,
+      "max_abs_error": 6,
+      "nan_inf": false,
+      "speedup": 1.458,
+      "measured_on": "Tesla T4",
+      "date": "2026-12-23"
+    }
+  },
   "mps-apple": {
     "ESRGAN": {
       "passed": true,

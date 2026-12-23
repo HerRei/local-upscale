@@ -3264,59 +3264,10 @@ class ImageJobRunner:
         output_scale = int(data.get("output_scale") or info.scale)
         if target_pixels is None and output_scale != info.scale:
             return None
-        fmt_lower = fmt.lower()
         grayscale = bool(image.get("grayscale", False)) and (
             primary.step_id not in _PRIMARY_GRAYSCALE_CLEARING_STEPS
         )
-        if bit_depth == 8:
-            if fmt_lower == "png":
-                if native_w * native_h < png_writer.effective_min_pixels():
-                    return None
-                filter_mode = (
-                    "average" if png_writer.fast_export_enabled("LOCALSR_PNG_FAST") else "adaptive"
-                )
-                return png_writer.StripPrecompressor(
-                    fmt="png",
-                    size=(native_w, native_h),
-                    bit_depth=8,
-                    channels=3,
-                    grayscale=grayscale,
-                    filter_mode=filter_mode,
-                    level=6,
-                )
-            if fmt_lower in ("tif", "tiff") and png_writer.fast_export_enabled("LOCALSR_TIFF_FAST"):
-                return png_writer.StripPrecompressor(
-                    fmt="tiff",
-                    size=(native_w, native_h),
-                    bit_depth=8,
-                    channels=3,
-                    grayscale=grayscale,
-                    filter_mode="",
-                    level=3,
-                )
-            return None
-        if bit_depth == 16 and not grayscale:
-            if fmt_lower == "png" and png_writer.fast_export_enabled("LOCALSR_PNG16_FAST"):
-                return png_writer.StripPrecompressor(
-                    fmt="png",
-                    size=(native_w, native_h),
-                    bit_depth=16,
-                    channels=3,
-                    grayscale=False,
-                    filter_mode="sub",
-                    level=2,
-                )
-            if fmt_lower in ("tif", "tiff") and png_writer.fast_export_enabled("LOCALSR_TIFF_FAST"):
-                return png_writer.StripPrecompressor(
-                    fmt="tiff",
-                    size=(native_w, native_h),
-                    bit_depth=16,
-                    channels=3,
-                    grayscale=False,
-                    filter_mode="",
-                    level=2,
-                )
-        return None
+        return png_writer.precompressor_for(fmt, (native_w, native_h), bit_depth, grayscale)
 
     def _process_image(
         self,
