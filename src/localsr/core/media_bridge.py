@@ -37,6 +37,7 @@ from .media_codecs import (
     normalize_container,
     require_even_dimensions,
 )
+from .media_route import note_route
 from .system_codecs import SystemCodecs, SystemCodecsError, detect_system_codecs
 
 if TYPE_CHECKING:
@@ -409,6 +410,8 @@ def decodable_source(
         yield path, path
         return
     if isinstance(provider, ExternalFFmpeg):
+        if not plan.video_decodable:
+            note_route("convert", "your FFmpeg")
         with user_ffmpeg.decodable_source(
             path,
             ffmpeg=provider,
@@ -432,6 +435,7 @@ def decodable_source(
             return
         if not plan.video_decodable:
             ensure_free_space(directory, 2_000_000_000, "a lossless copy of the source video")
+            note_route("convert", provider.name)
         provider.convert_source(
             path,
             intermediate,
@@ -576,6 +580,11 @@ def transcode_output(
         video_bit_depth=video_bit_depth,
         size=(width, height),
         fps=fps,
+    )
+    note_route(
+        "encode",
+        f"{provider.name if isinstance(provider, SystemCodecs) else 'your FFmpeg'}, "
+        f"{video_codec} from a lossless master",
     )
     if isinstance(provider, ExternalFFmpeg):
         user_ffmpeg.transcode_output(
