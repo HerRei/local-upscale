@@ -1846,7 +1846,9 @@ def _user_stream_export(
     final = _owned_output_temporary(destination, "external", temporary_directory)
     muxed = None
     auxiliary_path = None
-    high_depth = bool(hdr_format) or video_bit_depth == 10
+    # ProRes HQ is always 10-bit 4:2:2 (the window keeps 8 as the stored value); the
+    # encoder reads NUT for it, which cannot carry the source tracks.
+    high_depth = bool(hdr_format) or video_bit_depth == 10 or video_codec == "prores_hq"
     pixel_format = (
         "yuv422p10le" if video_codec == "prores_hq" else "yuv420p10le" if high_depth else "yuv420p"
     )

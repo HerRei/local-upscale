@@ -1857,6 +1857,104 @@ def test_high_depth_stream_with_no_auxiliary_packets(tmp_path, user_ffmpeg):
     assert [stream["codec_type"] for stream in ffprobe_streams(output)] == ["video"]
 
 
+def _prores_vfr_source(tmp_path, user_ffmpeg, subtitles):
+    srt = tmp_path / "sub.srt"
+    srt.write_text("1\n00:00:00,100 --> 00:00:00,600\nCaption\n")
+    source = tmp_path / "source.mkv"
+    subprocess.run(
+        [
+            user_ffmpeg.path,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x96:rate=25:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=1",
+            *(["-i", str(srt)] if subtitles else []),
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "pcm_s16le",
+            *(["-c:s", "srt"] if subtitles else []),
+            str(source),
+        ],
+        check=True,
+    )
+    from dataclasses import replace
+    from fractions import Fraction
+
+    frames = list(decode_timed_frames(str(source)))[:12]
+    # A phone clip that holds its last frame: the ProRes encode needs its duration restored.
+    frames[-1] = replace(frames[-1], duration=Fraction(200, 1000))
+    return source, frames
+
+
+@pytest.mark.parametrize("subtitles", [False, True])
+def test_sdr_prores_hq_at_the_8_bit_setting_keeps_audio_and_subtitles(
+    tmp_path, user_ffmpeg, subtitles
+):
+    # The window sends video_bit_depth 8 for ProRes HQ (10-bit is implied). The stream
+    # route writes 10-bit 4:2:2 for it, so its source tracks must take the separate
+    # Matroska file as at 10-bit: in the NUT pipe the audio was lost when the last frame's
+    # duration was restored, and SRT subtitles failed the export.
+    from localsr.core import video_io
+
+    source, frames = _prores_vfr_source(tmp_path, user_ffmpeg, subtitles)
+    software = ExternalFFmpeg(
+        user_ffmpeg.path, user_ffmpeg.version, frozenset({"prores_ks", "mov_text"})
+    )
+    output = tmp_path / "stream.mov"
+    video_io._user_stream_export(
+        iter(frames),
+        output,
+        ffmpeg=software,
+        video_codec="prores_hq",
+        container_format="mov",
+        crf=18,
+        fps=25,
+        width=128,
+        height=96,
+        audio_source=str(source),
+        subtitle_source=str(source) if subtitles else None,
+        temporary_directory=str(tmp_path),
+        cancel_event=None,
+        stage_callback=None,
+        sdr_bt709=True,
+        sdr_color=None,
+        source_start_seconds=0.0,
+        warning_callback=None,
+        note_callback=None,
+        hdr_format="",
+        hdr_metadata=None,
+        video_bit_depth=8,
+        preserve_timing=True,
+    )
+    kinds = [stream["codec_type"] for stream in ffprobe_streams(output)]
+    assert kinds == ["video", "audio", *(["subtitle"] if subtitles else [])]
+
+    # The full export, with the stored 8-bit value, keeps them too.
+    exported = tmp_path / "export.mov"
+    encode_video(
+        iter(frames),
+        str(exported),
+        fps=25,
+        width=128,
+        height=96,
+        audio_source=str(source),
+        subtitle_source=str(source) if subtitles else None,
+        video_codec="prores_hq",
+        container_format="mov",
+        external_ffmpeg=software,
+        video_bit_depth=8,
+        stream_to_system=True,
+    )
+    assert [stream["codec_type"] for stream in ffprobe_streams(exported)] == kinds
+
+
 def _late_light_frames(levels):
     """SDR-to-PQ frames whose MaxCLL/MaxFALL grow while they are produced, as the
     conversion measures them; ``levels`` holds the running values after each frame."""
