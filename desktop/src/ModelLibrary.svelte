@@ -1,5 +1,6 @@
 <script lang="ts">
   import { backendDetail } from './lib/backendText';
+  import { isIntelMacEdition } from './lib/buildEdition';
   import Progress from './Progress.svelte';
   import { onMount, tick } from 'svelte';
   import { available, comingSoon, comingSoonTip, isComingSoon } from './lib/comingSoon';
@@ -400,12 +401,16 @@
     (model) => isStepModel(model) && model.installed,
   );
   $: videoModels = available(snapshot.catalog.video_models);
+  // The Intel Mac edition has no editing runtime and runs no temporal video engine.
+  $: intelMac = isIntelMacEdition(snapshot.build);
+  $: if (intelMac && group === 'edit') group = context.slot === 'browse' ? 'photos' : 'job';
   $: videoUnavailable = videoAvailability(
     videoModels,
     snapshot.engine,
     snapshot.capabilities,
     settings.device_id,
     $t,
+    intelMac,
   );
   $: jobVideoModels =
     context.slot === 'primary'
@@ -437,6 +442,7 @@
         {
           plan: photoPlans[model.model_id],
           liveAvailableRam: busy ? 0 : snapshot.runtime.live_system_ram_available,
+          intelMac,
         },
         $t,
       ),
@@ -934,11 +940,15 @@
           },
         ]
       : []),
-    {
-      id: 'edit' as GroupId,
-      label: $t('modelLibrary.group.edit'),
-      count: editFamilies.filter((family) => family.members.length > 0).length,
-    },
+    ...(intelMac
+      ? []
+      : [
+          {
+            id: 'edit' as GroupId,
+            label: $t('modelLibrary.group.edit'),
+            count: editFamilies.filter((family) => family.members.length > 0).length,
+          },
+        ]),
     {
       id: 'installed' as GroupId,
       label: $t('engine.meta.installed'),

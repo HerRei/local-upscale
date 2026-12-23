@@ -3196,6 +3196,7 @@
   "settings.performance.hardware.refreshing": "Button label while hardware detection is running.",
   "settings.performance.hardware.tip": "Help tooltip text next to Hardware in Settings > Performance.",
   "settings.performance.hardware.tipArm": "Help tooltip text next to Hardware on Windows on ARM devices.",
+  "settings.performance.hardware.tipIntelMac": "Help tooltip text next to Hardware in the Intel Mac (x86_64) edition, which runs on the CPU only.",
   "settings.performance.hardwarePresets.desc": "Description under hardware-aware presets toggle in Settings > Performance.",
   "settings.performance.hardwarePresets.label": "Toggle label in Settings > Performance.",
   "settings.performance.keepAwake.descLine1": "First line of the description under Keep the computer awake in Settings > Performance.",
