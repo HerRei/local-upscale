@@ -5288,6 +5288,19 @@ describe('W-22 #10: VideoTransport end label', () => {
     });
     expect(screen.getByText('0:12')).toBeTruthy();
   });
+
+  it('the time scrubber speaks a time, not seconds as a bare number (GUI campaign B17)', async () => {
+    const { default: VideoTransport } = await import('./VideoTransport.svelte');
+    render(VideoTransport, {
+      currentTime: 65,
+      duration: 125,
+      toggle: vi.fn(),
+      seek: vi.fn(),
+      nextRate: vi.fn(),
+    });
+    const scrubber = screen.getByRole('slider', { name: 'Video position' });
+    expect(scrubber.getAttribute('aria-valuetext')).toBe('1:05 of 2:05');
+  });
 });
 
 describe('Viewer header and floating comparison pill (315)', () => {

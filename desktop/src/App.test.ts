@@ -3917,6 +3917,52 @@ describe('LocalSR desktop interface', () => {
     },
   );
 
+  it('a target below the source says so in the note style of the panel, without the SDR tag (GUI campaign B18)', async () => {
+    const snapshot = readySnapshot([{ ...video('clip', true), width: 1920, height: 1080 }]);
+    snapshot.catalog.video_models.forEach((model) => (model.installed = true));
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      selected_video_model_id: 'seedvr2_3b_q4',
+      video_target_resolution: 720,
+    });
+    await mountWith(snapshot);
+    const note = await waitFor(() => {
+      const found = document.querySelector('.target-reduces-note');
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(note.classList.contains('video-target-note')).toBe(true);
+    expect(note.textContent?.trim()).toBe(
+      'This setting reduces 1920 × 1080 to 1280 × 720. Fine detail will be lost. Choose a larger output for a quality comparison.',
+    );
+  });
+
+  it.each([
+    ['h264', 3, true],
+    ['hevc', 3, true],
+    ['h264', 2, false],
+    ['av1', 3, false],
+  ] as const)(
+    'an odd output size with %s at %i× is refused before the start (GUI campaign B13)',
+    async (codec, scale, blocked) => {
+      const snapshot = readySnapshot([{ ...video('clip', true), width: 641, height: 479 }]);
+      Object.assign(snapshot.settings, {
+        task: 'video',
+        video_codec: codec,
+        video_container: 'mp4',
+      });
+      const user = await mountWith(snapshot);
+      await user.click(screen.getByRole('radio', { name: `${scale}×` }));
+      const start = await screen.findByRole('button', { name: /^(Download .*, then )?upscale$/i });
+      if (blocked) {
+        await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(true));
+        expect(start.getAttribute('title') ?? '').toMatch(/needs an even width and height/);
+      } else {
+        expect(start.getAttribute('title') ?? '').not.toMatch(/even width/);
+      }
+    },
+  );
+
   it.each([false, true])(
     'preserves video options across engine switches with de-flicker %s',
     async (deflicker) => {
@@ -16071,6 +16117,8 @@ describe('Slow motion', () => {
     const trigger = document.querySelector('.foot-output') as HTMLButtonElement;
     expect(trigger.textContent).toContain('no sound');
     expect(trigger.textContent).not.toContain('sound cleaned');
+    // The line can be cut at its end; the whole of it is always the button's title (GUI campaign B16).
+    expect(trigger.getAttribute('title')).toContain('no sound');
     const audioRow = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
     const tick = within(audioRow).getByRole('checkbox', {
       name: 'Audio noise',
@@ -22394,7 +22442,7 @@ describe('Custom size', () => {
 
   it('the first press stores the long edge the head shows and opens the popover on the number', async () => {
     const user = await mountWith(photoSnapshot());
-    expect(head()).toBe('1600×1067 → 6400 × 4268');
+    expect(head()).toBe('1600 × 1067 → 6400 × 4268');
     await user.click(custom()!);
     await waitFor(() => expect(lastTarget()).toEqual({ kind: 'long_edge', pixels: 6400 }));
     const popover = await screen.findByRole('group', { name: 'Size' });
@@ -22403,7 +22451,7 @@ describe('Custom size', () => {
     await waitFor(() => expect(document.activeElement).toBe(number));
     expect(custom()!.getAttribute('aria-checked')).toBe('true');
     // The head now reads the photo's own result.
-    expect(head()).toBe('1600×1067 → 6400 × 4268');
+    expect(head()).toBe('1600 × 1067 → 6400 × 4268');
     // No segment of the factors is pressed any more.
     for (const name of ['2×', '3×', '4×']) {
       expect(screen.getByRole('radio', { name }).getAttribute('aria-checked')).toBe('false');
@@ -22426,7 +22474,7 @@ describe('Custom size', () => {
     expect((api.saveSettings.mock.calls.at(-1)?.[0] as UiSettings).output_scale).toBe(2);
     expect(screen.getByRole('radio', { name: '2×' }).getAttribute('aria-checked')).toBe('true');
     expect(custom()!.getAttribute('aria-checked')).toBe('false');
-    expect(head()).toBe('1600×1067 → 3200 × 2134');
+    expect(head()).toBe('1600 × 1067 → 3200 × 2134');
   });
 
   it('Same size after Custom clears the target and Custom goes with Restore', async () => {
@@ -22443,7 +22491,7 @@ describe('Custom size', () => {
     const one = readySnapshot([{ ...image('photo', true), width: 6000, height: 4000 }]);
     one.settings.target_size = { kind: 'long_edge', pixels: 3000 };
     await mountWith(one);
-    expect(head()).toBe('6000×4000 → 3000 × 2000');
+    expect(head()).toBe('6000 × 4000 → 3000 × 2000');
     cleanup();
     const none = readySnapshot([]);
     none.settings.task = 'upscale';
@@ -22460,7 +22508,7 @@ describe('Custom size', () => {
     several.settings.batch_mode = true;
     several.settings.target_size = { kind: 'print', width: 20, height: 30, unit: 'cm', ppi: 300 };
     await mountWith(several);
-    expect(head()).toBe('6000×4000 → 20 × 30 cm at 300 PPI');
+    expect(head()).toBe('6000 × 4000 → 20 × 30 cm at 300 PPI');
   });
 
   it('the Size tip describes Custom for a photo and not for a video', async () => {
@@ -25050,7 +25098,7 @@ describe('ui3 fixes', () => {
     const detail = () => document.querySelector('.status-detail')?.textContent?.trim();
     const planTitle = () => document.querySelector('.foot-plan')?.getAttribute('title');
 
-    await waitFor(() => expect(head()).toBe('512×512 → Invalid size'));
+    await waitFor(() => expect(head()).toBe('512 × 512 → Invalid size'));
     expect(detail()).toContain('Invalid size');
     expect(detail()).toContain('The size must be from 1 to 65535 pixels.');
     expect(detail()).not.toContain('2500');
@@ -25060,7 +25108,7 @@ describe('ui3 fixes', () => {
 
     await user.clear(edgeField);
     await user.type(edgeField, '2000{Enter}');
-    await waitFor(() => expect(head()).toBe('512×512 → 2000 × 2000'));
+    await waitFor(() => expect(head()).toBe('512 × 512 → 2000 × 2000'));
     expect(detail()).toContain('512 × 512 → 2000 × 2000');
   });
 

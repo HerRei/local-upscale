@@ -67,6 +67,8 @@
     showJobProgress?: boolean;
     showProgressNumbers?: boolean;
     savingJobIds?: ReadonlySet<string> | undefined;
+    /** Section previews: their stop or failure does not mark the video's row. */
+    previewJobIds?: ReadonlySet<string>;
     /** The jobs of the batch the engine was sent; they cannot be removed from under it. */
     engineJobIds?: string[];
     compactHidden?: boolean;
@@ -127,6 +129,7 @@
     showJobProgress = true,
     showProgressNumbers = true,
     savingJobIds = undefined,
+    previewJobIds = undefined,
     engineJobIds = [],
     compactHidden = false,
     scopeWarning,
@@ -212,6 +215,7 @@
         batchJobIds,
         savingJobIds ? { savingJobIds } : undefined,
         $t,
+        previewJobIds,
       ),
     );
     return keptRows;

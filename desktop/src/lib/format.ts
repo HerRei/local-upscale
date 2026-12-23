@@ -13,6 +13,14 @@ export function formatDuration(seconds: number, locale?: string): string {
   return formatDurationIntl(seconds, locale);
 }
 
+/**
+ * `7.3 GB` with a no-break space, so a line that wraps never parts a size from its unit
+ * (`7.3⏎GB download`). For text that is shown; titles and spoken names keep the plain space.
+ */
+export function keepUnits(text: string): string {
+  return text.replace(/(\d) (B|KB|MB|GB|TB)(?![\p{L}\d])/gu, '$1\u00a0$2');
+}
+
 export function formatVideoClock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
   const total = Math.round(seconds);
@@ -122,7 +130,3 @@ export function keepSizeTogether(text: string): string {
   );
 }
 
-/** `16 GB` with a no-break space, so a wrapped line never parts a number from its unit (D-04). */
-export function keepNumberUnits(text: string): string {
-  return text.replace(/(\d) (KB|MB|GB|TB|GiB|MiB|fps|px)\b/g, '$1\u00a0$2');
-}

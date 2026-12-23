@@ -167,7 +167,7 @@ for (const language of ['en', 'de']) {
     await expect(previewButton(page)).toBeEnabled();
     await previewButton(page).click();
     await expect(previewButton(page)).toHaveText(
-      language === 'de' ? '1,3 GB herunterladen, dann Vorschau' : 'Download 1.3 GB, then preview',
+      language === 'de' ? '1,3 GB laden, dann Vorschau' : 'Download 1.3 GB, then preview',
     );
     const action = await previewButton(page).boundingBox();
     const primary = await page.locator('.status-bar .primary.start').boundingBox();

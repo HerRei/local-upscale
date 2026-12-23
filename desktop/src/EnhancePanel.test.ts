@@ -439,7 +439,7 @@ describe('EnhancePanel', () => {
     cleanup();
     // A readable photo keeps its sizes.
     render(EnhancePanel, panel(view.selectedMedia!));
-    expect(heading()?.textContent?.trim()).toBe('1600×1067 → 6400 × 4268');
+    expect(heading()?.textContent?.trim()).toBe('1600 × 1067 → 6400 × 4268');
   });
 
   it('Edit is disabled for a video and says why; a photo has no such title (GUI round 2, #8)', () => {

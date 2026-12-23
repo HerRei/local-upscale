@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatDuration, formatRoughDuration, spokenRoughDuration } from './format';
+import {
+  formatBytes,
+  formatDuration,
+  formatRoughDuration,
+  keepUnits,
+  spokenRoughDuration,
+} from './format';
 
 describe('format', () => {
   it('formats bounded human-readable values', () => {
@@ -87,10 +93,14 @@ describe('keepSizeTogether (GUI campaign A-16)', () => {
   });
 });
 
-describe('keepNumberUnits (GUI campaign D-04)', () => {
-  it('keeps 16 GB together and leaves other spaces alone', async () => {
-    const { keepNumberUnits } = await import('./format');
-    expect(keepNumberUnits('Apple Neural Engine · 16 GB Unified · macOS (arm64)')).toBe(
+describe('keepUnits (GUI campaign B02, D-04)', () => {
+  it('ties a size to its unit and leaves other spaces alone', () => {
+    expect(keepUnits('Labs · 7.3 GB download')).toBe('Labs · 7.3\u00a0GB download');
+    expect(keepUnits('12,3 GB herunterladen · 8 MB')).toBe(
+      '12,3\u00a0GB herunterladen · 8\u00a0MB',
+    );
+    expect(keepUnits('4 steps · 2 Boxes')).toBe('4 steps · 2 Boxes');
+    expect(keepUnits('Apple Neural Engine · 16 GB Unified · macOS (arm64)')).toBe(
       'Apple Neural Engine · 16\u00a0GB Unified · macOS (arm64)',
     );
   });

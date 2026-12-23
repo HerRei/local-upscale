@@ -11,6 +11,7 @@
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { trackScrollbarWidth } from './lib/scrollbarWidth';
   import {
+    evenSizeBlockReason,
     highDepthBlockReason,
     highDepthLock,
     isRawName,
@@ -2279,7 +2280,20 @@
       settings.video_codec === 'tiff16')
       ? $t('app.video.sequenceSdrOnly')
       : null;
-  $: videoFormatBlockReason = videoSequenceHdrConflict || videoHighDepthConflict || '';
+  // H.264 and HEVC need an even output size; a target resolution is even by construction.
+  $: videoEvenSizeConflict =
+    settings.task === 'video' &&
+    selectedMedia?.kind === 'video' &&
+    !(usingTemporalVideo && settings.video_target_resolution)
+      ? evenSizeBlockReason(
+          settings.video_codec,
+          selectedMedia.width * (restoring ? 1 : settings.output_scale),
+          selectedMedia.height * (restoring ? 1 : settings.output_scale),
+          $t,
+        )
+      : null;
+  $: videoFormatBlockReason =
+    videoSequenceHdrConflict || videoHighDepthConflict || videoEvenSizeConflict || '';
   $: licenseReviewModel =
     !usingTemporalVideo &&
     selectedModel &&
@@ -8548,6 +8562,7 @@
   let previewMenuBtn: HTMLButtonElement | undefined;
   let previewVideoReady = false;
   let previewVideoWaiting = false;
+  let previewVideoFailed = false;
   $: previewMediaReason = previewMediaReasonFor(selectedMedia, preparingNote);
   $: squareOffered = isSquareOffered({
     task: settings.task,
@@ -8594,6 +8609,7 @@
     sectionSequence,
     previewVideoWaiting,
     previewVideoReady,
+    previewVideoFailed,
     hasNothingToRun,
   });
   $: footPreviewDisabled = isFootPreviewDisabled({
@@ -11906,6 +11922,7 @@
       {showJobProgress}
       {showProgressNumbers}
       savingJobIds={savingShownIds}
+      previewJobIds={sectionJobIds}
       engineJobIds={snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds}
       compactHidden={page !== 'media'}
       scopeWarning={Boolean(selectedMedia) && !mediaMatchesTask}
@@ -12144,6 +12161,7 @@
           {patchJobBusy}
           bind:videoPlayerReady={previewVideoReady}
           bind:videoWaiting={previewVideoWaiting}
+          bind:videoFailed={previewVideoFailed}
           patch={patchAnswerA}
           patchB={(!patchOwnerId || patchOn) && patchCompare ? patchAnswerB : null}
           {patchPending}

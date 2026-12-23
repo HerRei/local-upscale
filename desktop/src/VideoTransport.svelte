@@ -219,6 +219,10 @@
       <input
         class="transport-scrubber"
         aria-label={$t('viewer.video.positionScrubberAria')}
+        aria-valuetext={$t('viewer.video.positionOf', {
+          time: formatMediaTime(shownTime, fractional),
+          total: formatTimelineEnd(duration, fractional),
+        })}
         type="range"
         min="0"
         max={duration || 0}

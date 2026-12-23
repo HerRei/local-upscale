@@ -720,9 +720,12 @@
   let videoComparison: VideoComparisonSources | null = null;
   let videoPlayer: VideoComparison | undefined;
   $: videoPlayerReady = Boolean(videoPlayer);
+  /** The video could not be opened for playback (the viewer shows its error bar). */
+  export let videoFailed = false;
   let videoComparisonKey = '';
   let videoComparisonError = '';
   let videoComparisonErrorRaw: unknown = '';
+  $: videoFailed = Boolean(videoComparisonError) && !videoPlayer;
   const isDeferredPlayback = (error: unknown): boolean =>
     String(error).includes('current video is done');
   let disposed = false;
