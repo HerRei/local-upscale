@@ -338,6 +338,14 @@
   the fixed Apple GPU memory budget when even the smallest plan will not fit.
 - **Automatic ONNX preparation fallback.** Busy or timed-out DirectML, OpenVINO and NPU model
   preparation falls back to CPU in Automatic. Later jobs can retry once a busy slot clears.
+- **Scan check crash on Windows.** The interlace check before a video job no longer ends the
+  engine with an access violation on Windows, and gives the same verdict every time it checks
+  the same video. FFmpeg 8.1's interlace detector read neighbouring frames with the wrong row
+  stride; LocalSR now hands it frames of one stride.
+- **Automatic video format on Windows.** Automatic writes HEVC only when Windows can also decode
+  HEVC (the HEVC Video Extensions), and otherwise H.264, so LocalSR can preview, compare and
+  reopen its own export. Crash reports name the Windows version, and each video job logs which
+  decoder and encoder it used.
 - **Video memory errors and readings.** Out-of-memory messages name the video model that ran,
   and SeedVR2 on CUDA and ROCm reports its actual tile size, clip length and offload state
   with applicable recovery advice.
