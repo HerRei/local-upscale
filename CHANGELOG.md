@@ -130,6 +130,13 @@
   save -35 %, 192 MP TIFF -16 %, PNG -8 %, video CHW-to-HWC 6x faster). PNG, TIFF, HEIC and WebP
   exports are further accelerated, and macOS uses Accelerate vImage for 8-bit photo and video
   Lanczos resizing.
+- **Faster, smaller PNG export on Linux and Windows.** Large 8-bit and 16-bit PNG results are now
+  compressed with zlib-ng (the `zlib-ng` package), as on macOS. On 12-48 MP results (4 cores),
+  8-bit files are 3.5-4.6 % smaller and save about a third faster, and 16-bit files save about a
+  quarter faster. Decoded pixels are unchanged.
+- **Real-ESRGAN models run in FP16 on NVIDIA Turing (GTX 16, RTX 20, T4).** Automatic precision now
+  uses FP16 for them where the FP16 accuracy gate passed on that GPU family (T4: largest pixel
+  difference 11, 1.87x faster). Other NVIDIA, AMD, Intel and DirectML GPUs keep FP32 as before.
 - **Faster tiling, restoration kernels and GPU memory release.** Tiling keeps cropping and
   rounding on the GPU and clears memory only when needed instead of after every tile. CNN and
   transformer upscalers and restoration steps gain faster kernels (Metal kernels, FFT
