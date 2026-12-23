@@ -91,7 +91,13 @@
   import { onMount, tick } from 'svelte';
   import { get, writable } from 'svelte/store';
   import { toRequest } from './lib/expand';
-  import { expandAvailable, expandSides, setExpandRun } from './lib/expandStore';
+  import {
+    expandAvailable,
+    expandMode,
+    expandPrompt,
+    expandSides,
+    setExpandRun,
+  } from './lib/expandStore';
   import {
     expandAddonOf,
     expandCannotLine,
@@ -1589,7 +1595,7 @@
       : editProbeDevice,
     snapshot.edit.addons,
     editFeatures,
-    snapshot.edit.references?.length ?? 0,
+    expandModeNow ? 0 : (snapshot.edit.references?.length ?? 0),
     Boolean(editExpandNow),
   );
   $: editRequestKey = editProbeDevice
@@ -1956,16 +1962,24 @@
     settings.task === 'edit' && snapshot.engine?.features.includes('edit_references')
       ? referenceBlockReason(editReferences, editRefLimit)
       : '';
-  // Expand (Labs): the add-on, the expansion set on the open photo, and what it needs.
-  $: expandAddon = expandAddonOf(snapshot.edit.addons, snapshot.engine?.features);
-  $: editExpandNow =
+  // Expand (Labs): Edit › Mode = Expand (Labs on, the engine lists it), the add-on, the
+  // expansion set on the open photo, and what it needs. Mode = Change never sends a size, even
+  // one remembered for the photo.
+  $: expandModeNow =
     settings.task === 'edit' &&
     expandAvailable(snapshot.engine?.features, Boolean(settings.expand)) &&
-    selectedMedia?.kind === 'image'
+    $expandMode;
+  $: expandAddon = expandAddonOf(snapshot.edit.addons, snapshot.engine?.features);
+  $: editExpandNow =
+    expandModeNow && selectedMedia?.kind === 'image'
       ? toRequest($expandSides[selectedMedia.id])
       : undefined;
+  // The prompt Start sends: Expand has its own (optional), Change the one of What to change.
+  $: editPromptNow = expandModeNow ? $expandPrompt : editPrompt;
+  // A painted mask stays for Change; the engine refuses it with an expand, so Start waits.
+  $: expandMaskBlock = Boolean(expandModeNow && editMasked);
   $: expandModelBlocked = Boolean(
-    editExpandNow && expandCannotLine(editModel ?? editPreferredModel),
+    expandModeNow && expandCannotLine(editModel ?? editPreferredModel),
   );
   // The model that can expand and the label of its Use it: its size while it is not downloaded.
   $: expandModelChoice = (() => {
@@ -1990,13 +2004,14 @@
           use: () => useEditModel(expandModelChoice!),
         }
       : null;
-  $: expandReferencesBlock = Boolean(editExpandNow && editReferences.length > 0);
-  $: editReferenceReason =
-    editReferenceReasonBase ||
-    (expandModelBlocked ? (expandNeedsModel?.text ?? '') : '') ||
-    (expandReferencesBlock ? $t('edit.composer.expand.noReferences') : '');
-  $: editInstructionReady =
-    (editPrompt.trim().length > 0 || editExpandNow !== undefined) && editPrompt.length <= 4000;
+  // References stay for Change and are not sent with an expand: they block nothing there.
+  $: editReferenceReason = expandModeNow
+    ? (expandModelBlocked ? (expandNeedsModel?.text ?? '') : '') ||
+      (expandMaskBlock ? $t('expand.panel.maskBlocks') : '')
+    : editReferenceReasonBase;
+  $: editInstructionReady = expandModeNow
+    ? editExpandNow !== undefined && $expandPrompt.length <= 4000
+    : editPrompt.trim().length > 0 && editPrompt.length <= 4000;
   // Try another: after a finished expand, while the expansion, prompt and model are the same,
   // the primary button runs the next seed. The run of each photo is remembered with its job.
   let expandRuns: Record<string, { key: string; jobId: string }> = {};
@@ -2004,7 +2019,7 @@
     editExpandNow && editModel
       ? expandRunKey({
           sides: editExpandNow,
-          prompt: editPrompt,
+          prompt: $expandPrompt,
           modelId: editModel.model_id,
           seed: settings.edit_seed,
         })
@@ -2549,23 +2564,14 @@
       ? stepLabel(activeJobSteps, stepNameSettings, activeJobIsVideo, $t)
       : '';
   // An Expand job that runs: its new size names the status bar's second line, and its first line
-  // reads Expanding. The expansion stays set while the job runs, so it is read from the photo.
+  // reads Expanding. Each expand the window started is remembered with its new size, so an
+  // ordinary edit of a photo that has a size remembered (Mode = Change) is never called one.
+  let expandJobs: Record<string, { width: number; height: number }> = {};
   $: runningExpand =
-    snapshot.runtime.active_job_id &&
-    activeJob?.kind === 'edit' &&
-    settings.expand &&
-    expandAvailable(snapshot.engine?.features, true)
-      ? toRequest($expandSides[activeJobMediaId])
+    snapshot.runtime.active_job_id && activeJob?.kind === 'edit'
+      ? expandJobs[activeJob.id]
       : undefined;
-  $: runningExpandMedia = snapshot.media.find((media) => media.id === activeJobMediaId);
-  $: setExpandRun(
-    runningExpand && runningExpandMedia
-      ? {
-          width: runningExpandMedia.width + runningExpand.left + runningExpand.right,
-          height: runningExpandMedia.height + runningExpand.top + runningExpand.bottom,
-        }
-      : null,
-  );
+  $: setExpandRun(runningExpand ?? null);
   $: activeStepTitle = runningExpand ? $t('statusBar.status.expanding') : activeStepTitleBase;
   $: taskMedia = settings.task
     ? snapshot.media.filter((media) => (settings.task === 'video') === (media.kind === 'video'))
@@ -2610,8 +2616,10 @@
         : usingTemporalVideo
           ? (selectedVideoModel?.name ?? $t('app.video.modelFallback'))
           : (selectedModel?.name ?? $t('benchmark.task.defaultModel'));
+  // `runningExpand` is read by the detail's wording (Expand to W × H · …): it is named here so
+  // the line follows when the expand is recognised after the start.
   $: activityDetail =
-    cancelling && snapshot.runtime.active_job_id
+    (void runningExpand, cancelling) && snapshot.runtime.active_job_id
       ? stoppingDetail
       : activeJobMediaId
         ? [
@@ -2624,9 +2632,11 @@
             .filter(Boolean)
             .join(' · ')
         : '';
+  // Expand takes the open photo only: the batch scope does not apply (the setting is kept).
+  $: batchScope = Boolean(settings.batch_mode) && !expandModeNow;
   $: queueSelection = cancelling
     ? []
-    : settings.batch_mode
+    : batchScope
       ? snapshot.runtime.active_job_id
         ? newMedia
         : queueableMedia
@@ -2800,6 +2810,7 @@
   // The choice stays for a queue of photos without paint, so the all-button can say how few run.
   $: scopeChoice =
     !cancelling &&
+    !expandModeNow &&
     inflightJobCount === 0 &&
     snapshot.media.length > 1 &&
     taskMedia.filter((media) => !inflightMediaIds.has(media.id)).length > 1 &&
@@ -2830,7 +2841,7 @@
   } | null = null;
   $: editBatchKey = editModel
     ? JSON.stringify([
-        editPrompt.trim(),
+        editPromptNow.trim(),
         editModel.model_id,
         editSpeedNow ?? 'full',
         editStepsFor(settings, editModel, editSpeedNow, editAddon),
@@ -2879,7 +2890,7 @@
     editBatchLeft.length < editBatch.mediaIds.length;
   $: canStartRest = !snapshot.runtime.active_job_id && queueReady && allReady(editBatchLeft);
   // One item is no batch to count.
-  $: batchLabel = settings.batch_mode && snapshot.media.length > 1;
+  $: batchLabel = batchScope && snapshot.media.length > 1;
   $: primaryStartEnabled =
     !snapshot.runtime.active_job_id &&
     !optimisticRun &&
@@ -2941,7 +2952,8 @@
   $: currentKey =
     (void [
       settings,
-      editPrompt,
+      editPromptNow,
+      editExpandNow,
       editModel,
       editingDevice,
       editReferences,
@@ -2955,9 +2967,9 @@
   $: wantedJob = {
     label:
       queueTask === 'edit'
-        ? editJobLabel(editPrompt)
+        ? editJobLabel(editPromptNow)
         : photoJobLabel(queueTask, settings.output_scale),
-    exact: queueTask !== 'edit' || editPrompt.replace(/\s+/g, ' ').trim().length <= 40,
+    exact: queueTask !== 'edit' || editPromptNow.replace(/\s+/g, ' ').trim().length <= 40,
     model:
       queueTask === 'edit'
         ? ''
@@ -2975,7 +2987,12 @@
       ]),
     ));
   // Another job of the file is no obstacle; a job that equals the one the panel would queue is.
-  $: addCandidates = cancelling ? [] : runnableMedia.filter((media) => !queueMatches.get(media.id));
+  $: addCandidates = cancelling
+    ? []
+    : runnableMedia.filter(
+        (media) =>
+          !queueMatches.get(media.id) && (!expandModeNow || media.id === selectedMedia?.id),
+      );
   $: addOpen =
     selectedMedia &&
     mediaMatchesTask &&
@@ -3009,7 +3026,9 @@
   function addReason(forOpen: boolean): string {
     if (cancelling) return $t('app.queue.addQueueCancelling');
     if (settings.task === 'edit' && !editInstructionReady)
-      return $t('app.queue.addTypePromptFirst');
+      return expandModeNow
+        ? $t('startReasons.expandSetSizeFirst')
+        : $t('app.queue.addTypePromptFirst');
     const open = selectedMedia && mediaMatchesTask ? queueMatches.get(selectedMedia.id) : null;
     if (forOpen && open)
       return settings.task === 'edit'
@@ -3165,7 +3184,7 @@
       currentShared.task === 'edit'
         ? {
             modelId: editModel?.model_id ?? currentSettings.edit_model_id ?? '',
-            prompt: editPromptOverride !== undefined ? editPromptOverride : editPrompt,
+            prompt: editPromptOverride !== undefined ? editPromptOverride : editPromptNow,
             maxDimension: editSizeShown,
             speed: editSpeedNow ?? 'full',
             steps: editModel
@@ -4865,6 +4884,7 @@
       videoFormatBlockReason,
       settings,
       editInstructionReady,
+      expanding: expandModeNow,
       modelReady,
       fixesReady,
       interpolationReady,
@@ -6327,8 +6347,8 @@
             editModel?.model_id,
             editSizeShown,
             editSpeedNow,
-            editPrompt,
-            editReferences.map((reference) => reference.id),
+            editPromptNow,
+            expandModeNow ? editExpandNow : editReferences.map((reference) => reference.id),
           ]
         : []),
     ]);
@@ -7166,6 +7186,15 @@
     pairChoices = { ...pairChoices, [selectedImage.id]: chooseTarget(choice, side, target) };
   }
 
+  /** Expand's shape or size changed while a result is in view: the Original comes back, framed. */
+  function showExpandOriginal(): void {
+    if (!selectedImage || !pairMode || choice.showing === ORIGINAL) return;
+    pairChoices = {
+      ...pairChoices,
+      [selectedImage.id]: { showing: ORIGINAL, against: ORIGINAL, pinned: true },
+    };
+  }
+
   /** Previous Result (older) and Next Result (newer) move Showing only. */
   function stepResult(direction: 'older' | 'newer'): void {
     if (!pairMode || !history) return;
@@ -7186,6 +7215,7 @@
 
   $: canDropEditReference =
     settings.task === 'edit' &&
+    !expandModeNow &&
     Boolean(snapshot.engine?.features.includes('edit_references')) &&
     !settingsLocked &&
     editRefLimit > 0 &&
@@ -9017,8 +9047,12 @@
     photos: photosInQueue.length,
     open: Boolean(selectedImage) && (settings.task === 'upscale' || settings.task === 'denoise'),
   };
+  // Expand mode has no mask tool: painting ends when it is chosen; the mask stays for Change.
   $: editMaskOpen = Boolean(
-    selectedImage && settings.task === 'edit' && snapshot.engine?.features.includes('edit_mask'),
+    selectedImage &&
+    settings.task === 'edit' &&
+    !expandModeNow &&
+    snapshot.engine?.features.includes('edit_mask'),
   );
   $: editMaskHistory = selectedImage
     ? $paintHistories[paintKey(editMaskTarget, selectedImage.id)]
@@ -9259,11 +9293,7 @@
     const intent =
       !mediaIds && !adding
         ? (resumed?.intent ??
-          captureCurrentStartIntent(
-            settings.batch_mode,
-            targetIdsForScope(settings.batch_mode),
-            editPromptOverride,
-          ))
+          captureCurrentStartIntent(batchScope, targetIdsForScope(batchScope), editPromptOverride))
         : null;
     if (
       !mediaIds &&
@@ -9319,7 +9349,7 @@
       }
       if (
         movingModels ||
-        (!mediaIds && !(settings.batch_mode && allHasOwnSettings ? canStartAll : canQueue)) ||
+        (!mediaIds && !(batchScope && allHasOwnSettings ? canStartAll : canQueue)) ||
         !selectedMedia ||
         !settings.task
       ) {
@@ -9517,7 +9547,7 @@
     return buildEditStartInput(settings, {
       mediaId,
       modelId: model.model_id,
-      prompt: promptOverride !== undefined ? promptOverride : editPrompt,
+      prompt: promptOverride !== undefined ? promptOverride : editPromptNow,
       runtimePath: editRuntime,
       deviceId,
       maxDimension: editSizeShown,
@@ -9533,7 +9563,8 @@
       editVramLimitMb: editExpertState.vramLimitMb,
       editAllowAnySize: editExpertState.allowAnySize,
       editAllowOverMinimum: editExpertState.allowOverMinimum,
-      referenceIds: editReferences.map((ref) => ref.id),
+      // Expand uses the photo only: attached references stay for Change.
+      referenceIds: expandModeNow ? [] : editReferences.map((ref) => ref.id),
       expand: editExpandNow ? toRequest(get(expandSides)[mediaId]) : undefined,
     });
   }
@@ -9553,6 +9584,9 @@
   ): Promise<boolean> {
     const attempt = admission?.attempt ?? null;
     const intent = admission?.intent ?? null;
+    // Expand works on one photo at a time: always the open one, whatever the scope says.
+    if (expandModeNow) ids = ids.filter((id) => id === selectedMedia?.id).slice(0, 1);
+    let sentExpand: StartEditInput['expand'] = undefined;
     if (!editModel || !editingDevice || !ids.length || attempt?.cancelled) return false;
     const modelId = editModel.model_id;
     const agreedSize = editSizeShown;
@@ -9595,8 +9629,10 @@
       }
       if (!editModel || !editingDevice) return false;
       if (attempt && !beginAttemptSubmission(attempt)) return false;
+      const editInput = makeEditInput(ids[0], editModel, editingDevice.id, promptOverride);
+      sentExpand = editInput.expand;
       await api.startEdit({
-        ...makeEditInput(ids[0], editModel, editingDevice.id, promptOverride),
+        ...editInput,
         media_ids: ids,
         ...(chosenFolder ? { ask_output_directory: chosenFolder } : {}),
         ...(launchIds.length ? { launch_ids: launchIds } : {}),
@@ -9624,13 +9660,22 @@
       }
       rememberQueued(ids, key);
       const expandKeyAtStart = expandKeyNow;
+      const expandSizeAtStart =
+        sentExpand && selectedMedia?.id === ids[0]
+          ? {
+              width: selectedMedia.width + sentExpand.left + sentExpand.right,
+              height: selectedMedia.height + sentExpand.top + sentExpand.bottom,
+            }
+          : null;
       await refresh();
-      if (expandKeyAtStart && ids.length === 1) {
+      if (sentExpand && ids.length === 1) {
         const started = snapshot.jobs.find(
           (job) => !before.has(job.id) && job.media_id === ids[0] && job.kind === 'edit',
         );
-        if (started)
+        if (started && expandKeyAtStart)
           expandRuns = { ...expandRuns, [ids[0]]: { key: expandKeyAtStart, jobId: started.id } };
+        if (started && expandSizeAtStart)
+          expandJobs = { ...expandJobs, [started.id]: expandSizeAtStart };
       }
       if (attempt?.cancelled) {
         await forwardAttemptCancellation(attempt);
@@ -10048,7 +10093,10 @@
    * is no field yet and the value is set directly.
    */
   function setEditPrompt(text: string): void {
-    const field = document.querySelector<HTMLTextAreaElement>('textarea.edit-prompt');
+    // The Change prompt only: Expand's own box is never filled from a recipe or a workflow.
+    const field = document.querySelector<HTMLTextAreaElement>(
+      'textarea.edit-prompt:not([data-prompt="expand"])',
+    );
     if (!field) {
       editPrompt = text;
       return;
@@ -11412,6 +11460,7 @@
       }
     },
     clearEditMask: () => void clearArea(EDIT_MASK_STEP),
+    expandChanged: showExpandOriginal,
     showEditMask,
     addEditReferences: () => void addEditReferences(),
     removeEditReferences: (ids) => void removeEditReferences(ids),
@@ -11709,6 +11758,7 @@
     queueSelection,
     startAfterDownload,
     canStart,
+    expandMode: expandModeNow,
     expand:
       editExpandNow && selectedMedia
         ? {
@@ -11915,6 +11965,8 @@
           setViewerBackground={(value) => void setPreference('viewer_background', value)}
           useWebgl={snapshot.settings.video_compare_webgl ?? true}
           editing={settings.task === 'edit'}
+          expandActive={Boolean(expandModeNow && selectedImage)}
+          expandLocked={paintClosedHere}
           processing={Boolean(
             activeJobMediaId &&
             selectedMedia?.id === activeJobMediaId &&

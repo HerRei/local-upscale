@@ -5591,10 +5591,9 @@ describe('Expand mode gives the photo room', () => {
     error: '',
     selected: true,
   };
-  async function mountExpand() {
-    const { clearExpand, expandOpenFor, expandSides } = await import('./lib/expandStore');
+  async function mountExpand(props: Record<string, unknown> = {}) {
+    const { clearExpand, expandSides } = await import('./lib/expandStore');
     expandSides.set({});
-    expandOpenFor.set(null);
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       width: 600,
       height: 600,
@@ -5610,12 +5609,13 @@ describe('Expand mode gives the photo room', () => {
       selectedMedia: photo,
       resultPreview: '',
       completedVideoOutput: '',
+      ...props,
     });
     const img = view.container.querySelector('.source-image') as HTMLImageElement;
     Object.defineProperty(img, 'naturalWidth', { value: 600, configurable: true });
     Object.defineProperty(img, 'naturalHeight', { value: 600, configurable: true });
     await fireEvent.load(img);
-    return { view, expandOpenFor, expandSides, clearExpand };
+    return { view, expandSides, clearExpand };
   }
   const stageWidth = (container: HTMLElement) =>
     parseFloat(
@@ -5623,14 +5623,15 @@ describe('Expand mode gives the photo room', () => {
     );
 
   // The fitted photo is 544 px in the mocked 600 px well; with a quarter on each side it is 1/1.5 of it.
-  it('zooms out by a quarter of the photo on each side when the bar opens', async () => {
-    const { view, expandOpenFor } = await mountExpand();
-    expandOpenFor.set('ex');
+  it('zooms out by a quarter of the photo on each side while Expand mode is on', async () => {
+    const { view } = await mountExpand();
+    expect(view.container.querySelector('.expand-stage')).toBeNull();
+    await view.rerender({ expandActive: true });
     await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 1.5, 0));
+    expect(screen.getAllByRole('slider')).toHaveLength(4);
   });
   it('changes the view when the pointer is released, not while an edge is dragged', async () => {
-    const { view, expandOpenFor, expandSides } = await mountExpand();
-    expandOpenFor.set('ex');
+    const { view, expandSides } = await mountExpand({ expandActive: true });
     await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 1.5, 0));
     expandSides.set({ ex: { left: 200, top: 0, right: 0, bottom: 0 } });
     await tick();
@@ -5639,25 +5640,76 @@ describe('Expand mode gives the photo room', () => {
     await fireEvent.keyDown(left, { key: 'ArrowLeft' });
     await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 2, 0));
   });
-  it('gives the view back when the bar closes', async () => {
-    const { view, expandOpenFor, expandSides } = await mountExpand();
+  it('shows no frame in Change mode, even with a size remembered for the photo', async () => {
+    const { view, expandSides } = await mountExpand({ expandActive: true });
     expandSides.set({ ex: { left: 20, top: 0, right: 0, bottom: 0 } });
-    expandOpenFor.set('ex');
     await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 1.5, 0));
-    expandOpenFor.set(null);
-    // With the expansion set the view fits the planned result: 620 px of 600.
-    await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / (620 / 600), 0));
-    const { clearExpand } = await import('./lib/expandStore');
-    clearExpand('ex');
+    await view.rerender({ expandActive: false });
     await waitFor(() => expect(view.container.querySelector('.expand-stage')).toBeNull());
+    expect(screen.queryAllByRole('slider')).toHaveLength(0);
   });
-  it('turns the comparison pill off with a reason while the bar is open', async () => {
-    const { view, expandOpenFor } = await mountExpand();
-    expandOpenFor.set('ex');
-    await waitFor(() =>
-      expect(
-        view.container.querySelector('[title="Finish expanding to switch views"]'),
-      ).not.toBeNull(),
-    );
+  it('has no bar and no Done on the viewer, and leaves the view pill alone', async () => {
+    const { view } = await mountExpand({ expandActive: true });
+    await waitFor(() => expect(stageWidth(view.container)).toBeGreaterThan(0));
+    expect(screen.queryByRole('toolbar', { name: 'Expand' })).toBeNull();
+    expect(screen.queryByText('Done')).toBeNull();
+    expect(view.container.querySelector('[title="Finish expanding to switch views"]')).toBeNull();
+  });
+  it('shows the start hint at the top, then the cap hint at half a side', async () => {
+    const { view, expandSides } = await mountExpand({ expandActive: true });
+    const start = await screen.findByText('Drag an edge outward, or choose a shape.');
+    expect(start.classList.contains('expand-hint')).toBe(true);
+    expandSides.set({ ex: { left: 300, top: 0, right: 0, bottom: 0 } });
+    expect(
+      await screen.findByText(
+        "Limit reached: Expand adds at most half the photo's size on each side.",
+      ),
+    ).toBeTruthy();
+    expandSides.set({ ex: { left: 20, top: 0, right: 0, bottom: 0 } });
+    await tick();
+    expect(screen.queryByText(/Limit reached/)).toBeNull();
+    expect(screen.queryByText('Drag an edge outward, or choose a shape.')).toBeNull();
+    void view;
+  });
+  it('says the new area is enlarged bicubic once a size is set and Photo S is missing', async () => {
+    const line = 'New area enlarged with bicubic; install Photo S for a sharper fill.';
+    const { expandSides } = await mountExpand({
+      expandActive: true,
+      catalogModels: [{ model_id: 'localsr_quick_x4_v1', installed: false }],
+    });
+    await screen.findByText('Drag an edge outward, or choose a shape.');
+    expect(screen.queryByText(line)).toBeNull();
+    expandSides.set({ ex: { left: 20, top: 0, right: 0, bottom: 0 } });
+    expect(await screen.findByText(line)).toBeTruthy();
+  });
+  it('keeps the planned area without handles while the photo is processed', async () => {
+    const { view, expandSides } = await mountExpand({ expandActive: true, expandLocked: true });
+    expect(view.container.querySelector('.expand-stage')).toBeNull();
+    expandSides.set({ ex: { left: 20, top: 0, right: 0, bottom: 0 } });
+    await waitFor(() => expect(view.container.querySelector('.expand-stage')).not.toBeNull());
+    expect(screen.queryAllByRole('slider')).toHaveLength(0);
+    expect(screen.queryByText(/Drag an edge outward/)).toBeNull();
+  });
+  it('hides the frame while a result is in view and brings it back on Original', async () => {
+    const { view } = await mountExpand({
+      expandActive: true,
+      resultPreview: 'data:image/png;base64,result',
+      showingLabel: 'FLUX.2 klein 4B',
+    });
+    await tick();
+    expect(view.container.querySelector('.expand-stage')).toBeNull();
+    await fireEvent.click(screen.getByRole('radio', { name: 'Original' }));
+    await waitFor(() => expect(view.container.querySelector('.expand-stage')).not.toBeNull());
+    expect(screen.getAllByRole('slider')).toHaveLength(4);
+  });
+  it('hides it for a result in its own framing, the usual shape of an expand result', async () => {
+    const { view } = await mountExpand({
+      expandActive: true,
+      resultPreview: 'data:image/png;base64,result',
+      showingLabel: 'FLUX.2 klein 4B',
+      singleFrame: { width: 800, height: 600 },
+    });
+    await tick();
+    expect(view.container.querySelector('.expand-stage')).toBeNull();
   });
 });

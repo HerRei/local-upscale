@@ -4,10 +4,10 @@ import { get } from 'svelte/store';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import EditComposer from './EditComposer.svelte';
-import ExpandBar from './ExpandBar.svelte';
 import ExpandOverlay from './ExpandOverlay.svelte';
+import ExpandSection from './ExpandSection.svelte';
 import { NO_SIDES, type Sides } from './lib/expand';
-import { clearExpand, expandOpenFor, expandSides, openExpand, setExpand } from './lib/expandStore';
+import { clearExpand, expandMode, expandPrompt, expandSides, setExpand } from './lib/expandStore';
 import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
 import { buildEditStartInput } from './lib/startInput';
 import type { EditModel, MediaItem, UiSettings } from './lib/types';
@@ -26,47 +26,27 @@ const klein = { model_id: 'flux2_klein_4b_q4_0', family: 'flux2-klein-4b' } as E
 beforeEach(() => {
   resetLocaleForTests();
   expandSides.set({});
-  expandOpenFor.set(null);
+  expandMode.set(false);
+  expandPrompt.set('');
 });
 afterEach(cleanup);
 
-describe('Expand stays off until Labs turns it on', () => {
-  it('has no Expand tool with the Labs setting off, even when the engine lists it', () => {
-    render(EditComposer, {
-      value: '',
-      features: ['edit_mask', 'edit_expand'],
-      model: klein,
-      photo,
-      labsExpand: false,
-    });
-    expect(screen.queryByText('Expand…')).toBeNull();
-  });
-  it('has none with Labs on but an engine without the feature', () => {
-    render(EditComposer, {
-      value: '',
-      features: ['edit_mask'],
-      model: klein,
-      photo,
-      labsExpand: true,
-    });
-    expect(screen.queryByText('Expand…')).toBeNull();
-  });
-  it('shows it with both, opens expand mode and then shows the chip and hides Paint mask', async () => {
-    render(EditComposer, {
-      value: '',
-      features: ['edit_mask', 'edit_expand'],
-      model: klein,
-      photo,
-      labsExpand: true,
-    });
-    await fireEvent.click(screen.getByText('Expand…'));
-    expect(get(expandOpenFor)).toBe('p1');
-    expect(screen.queryByText('Paint mask…')).not.toBeNull();
+describe('the composer has no Expand tool any more', () => {
+  it('shows no Expand… tool or chip, with Labs on, the feature listed and an expansion set', () => {
     setExpand('p1', { left: 667, top: 0, right: 666, bottom: 0 });
-    expect(await screen.findByText('5333 × 3000')).toBeTruthy();
-    expect(screen.queryByText('Paint mask…')).toBeNull();
-    await fireEvent.click(screen.getByLabelText('Clear the expansion'));
-    expect(get(expandSides)).toEqual({});
+    render(EditComposer, {
+      value: '',
+      features: ['edit_mask', 'edit_expand', 'edit_references'],
+      model: klein,
+      photo,
+      limit: 3,
+    });
+    expect(screen.queryByText('Expand…')).toBeNull();
+    expect(screen.queryByText('5333 × 3000')).toBeNull();
+    // The mask tool is back to its own condition: an expansion does not hide it.
+    expect(screen.getByText('Paint mask…')).toBeTruthy();
+    const field = screen.getByLabelText('What to change') as HTMLTextAreaElement;
+    expect(field.placeholder).not.toMatch(/Optional/);
   });
   it('sends no expand field unless one is set, and the sides when it is', () => {
     const settings = { edit_seed: 1, output_directory: '' } as UiSettings;
@@ -85,54 +65,149 @@ describe('Expand stays off until Labs turns it on', () => {
   });
 });
 
-describe('the bar', () => {
-  function bar(sides: Sides, extra: Record<string, unknown> = {}) {
-    const calls = { sides: [] as Sides[], done: 0 };
-    render(ExpandBar, {
+describe('the Expand section', () => {
+  function section(sides: Sides, extra: Record<string, unknown> = {}) {
+    const calls = { sides: [] as Sides[], shapes: [] as string[], clearMask: 0 };
+    const view = render(ExpandSection, {
       media: { width: 4000, height: 3000 },
       sides,
       shape: 'free',
-      onShape: (_s: string, next: Sides) => calls.sides.push(next),
+      prompt: '',
+      onShape: (shape: string, next: Sides) => {
+        calls.shapes.push(shape);
+        calls.sides.push(next);
+      },
       onSides: (next: Sides) => calls.sides.push(next),
-      onDone: () => (calls.done += 1),
+      clearMask: () => (calls.clearMask += 1),
       ...extra,
     });
-    return calls;
+    return { calls, view };
   }
-  it('has the toolbar name, the Labs tag, two size fields and Done', async () => {
-    const calls = bar(NO_SIDES);
-    expect(screen.getByRole('toolbar', { name: 'Expand' })).toBeTruthy();
-    expect(screen.getByText('Labs')).toBeTruthy();
+  it('has the Expand head with the Labs tag, Shape, New size and Clear, and no Done', () => {
+    section(NO_SIDES);
+    const head = document.querySelector('.panel-head') as HTMLElement;
+    expect(head.querySelector('.panel-head-title')?.textContent?.trim()).toBe('Expand');
+    expect(head.querySelector('.fix-tag')?.textContent?.trim()).toBe('Labs');
+    expect(screen.getByRole('button', { name: 'About Expand' })).toBeTruthy();
+    expect(screen.getByText('Shape')).toBeTruthy();
+    expect(screen.getByText('New size')).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Shape' })).toBeTruthy();
     expect((screen.getByLabelText('Width in pixels') as HTMLInputElement).value).toBe('4000');
-    await fireEvent.click(screen.getByText('Done'));
-    expect(calls.done).toBe(1);
+    expect((screen.getByLabelText('Height in pixels') as HTMLInputElement).value).toBe('3000');
+    expect((screen.getByRole('button', { name: 'Clear' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(screen.queryByText('Done')).toBeNull();
+    expect(screen.queryByRole('toolbar')).toBeNull();
+  });
+  it('does not take the focus when it appears (the Mode segment keeps it)', () => {
+    const before = document.activeElement;
+    section(NO_SIDES);
+    expect(document.activeElement).toBe(before);
   });
   it('turns a too-large typed width into the limit, with the range as title', async () => {
-    const calls = bar(NO_SIDES);
+    const { calls } = section(NO_SIDES);
     const width = screen.getByLabelText('Width in pixels') as HTMLInputElement;
     expect(width.title).toBe('4000 to 8000 px');
+    expect(width.min).toBe('4000');
+    expect(width.max).toBe('8000');
     await fireEvent.input(width, { target: { value: '99999' } });
     await fireEvent.change(width);
     expect(calls.sides.at(-1)).toEqual({ left: 2000, top: 0, right: 2000, bottom: 0 });
   });
-  it('lists a shape that needs more than half a side as too large, disabled', () => {
-    bar(NO_SIDES);
+  it('lists a shape that needs more than half a side as too large, disabled', async () => {
+    const { calls } = section(NO_SIDES);
     const option = screen.getByRole('option', { name: '9:16 · too large' }) as HTMLOptionElement;
     expect(option.disabled).toBe(true);
+    await fireEvent.change(screen.getByRole('combobox', { name: 'Shape' }), {
+      target: { value: '16:9' },
+    });
+    expect(calls.shapes.at(-1)).toBe('16:9');
+    expect(calls.sides.at(-1)).toEqual({ left: 667, top: 0, right: 666, bottom: 0 });
   });
-  it('Clear is off with nothing added and Esc in a field does not finish', async () => {
-    const calls = bar(NO_SIDES);
-    expect((screen.getByText('Clear') as HTMLButtonElement).disabled).toBe(true);
-    await fireEvent.keyDown(screen.getByLabelText('Width in pixels'), { key: 'Escape' });
-    expect(calls.done).toBe(0);
+  it('Clear goes back to the photo size and Free shape; Esc in a field only puts its value back', async () => {
+    const { calls } = section({ left: 100, top: 0, right: 0, bottom: 0 });
+    const width = screen.getByLabelText('Width in pixels') as HTMLInputElement;
+    width.value = '5000';
+    await fireEvent.keyDown(width, { key: 'Escape' });
+    expect(width.value).toBe('4100');
+    expect(calls.sides).toHaveLength(0);
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(calls.shapes.at(-1)).toBe('free');
+    expect(calls.sides.at(-1)).toEqual(NO_SIDES);
   });
-  it('speaks German at 1024 px with ß, du and the same controls', async () => {
+  it('announces the new size politely and only after the numbers stopped changing', async () => {
+    vi.useFakeTimers();
+    try {
+      const { view } = section(NO_SIDES);
+      const live = document.querySelector('[role="status"][aria-live="polite"]')!;
+      expect(live.textContent?.trim()).toBe('');
+      await view.rerender({ sides: { left: 100, top: 0, right: 0, bottom: 0 } });
+      vi.advanceTimersByTime(300);
+      await view.rerender({ sides: { left: 200, top: 0, right: 0, bottom: 0 } });
+      vi.advanceTimersByTime(300);
+      expect(live.textContent?.trim()).toBe('');
+      vi.advanceTimersByTime(200);
+      await tick();
+      expect(live.textContent?.trim()).toBe('New size 4,200 × 3,000 pixels');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('has its own optional prompt, without mask or reference tools', () => {
+    section(NO_SIDES);
+    const field = screen.getByLabelText(
+      'What the new area should show (optional)',
+    ) as HTMLTextAreaElement;
+    expect(field.placeholder).toBe(
+      'Optional: what the new area should show, such as “more sky and open water”.',
+    );
+    expect(screen.queryByText('Paint mask…')).toBeNull();
+    expect(screen.queryByText('Reference')).toBeNull();
+    expect(document.querySelector('.composer-foot')).toBeNull();
+  });
+  it('says the photo is being processed and turns the size controls off', () => {
+    section({ left: 100, top: 0, right: 0, bottom: 0 }, { closed: true, masked: true });
+    expect(
+      screen.getByText('This photo is being processed. Expand it when it is done.'),
+    ).toBeTruthy();
+    // One note at a time.
+    expect(screen.queryByText('Expand cannot use the painted mask.')).toBeNull();
+    expect((screen.getByLabelText('Width in pixels') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole('combobox', { name: 'Shape' }) as HTMLSelectElement).disabled).toBe(
+      true,
+    );
+    expect((screen.getByRole('button', { name: 'Clear' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+  it('names a painted mask with Clear the mask, before the references note', async () => {
+    const { calls } = section(NO_SIDES, { masked: true, referenceCount: 2 });
+    expect(screen.getByText('Expand cannot use the painted mask.')).toBeTruthy();
+    expect(screen.queryByText('Expand uses no references.')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear the mask' }));
+    expect(calls.clearMask).toBe(1);
+  });
+  it('says references are not used, and needs nothing removed', () => {
+    section(NO_SIDES, { referenceCount: 1 });
+    expect(screen.getByText('Expand uses no references.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Remove them' })).toBeNull();
+  });
+  it('speaks German with du and ß, and Chinese', async () => {
     setLocalePreference('de');
-    bar({ left: 100, top: 0, right: 0, bottom: 0 });
-    expect(screen.getByRole('toolbar', { name: 'Erweitern' })).toBeTruthy();
+    section({ left: 100, top: 0, right: 0, bottom: 0 }, { masked: true });
+    expect(document.querySelector('.panel-head-title')?.textContent?.trim()).toBe('Erweitern');
+    expect(screen.getByText('Format')).toBeTruthy();
+    expect(screen.getByText('Neue Größe')).toBeTruthy();
     expect(screen.getByLabelText('Breite in Pixeln')).toBeTruthy();
     expect(screen.getByRole('option', { name: '9:16 · zu groß' })).toBeTruthy();
-    expect(screen.getByText('Fertig')).toBeTruthy();
+    expect(screen.getByText('„Erweitern“ kann die gemalte Maske nicht nutzen.')).toBeTruthy();
+    expect(screen.getByLabelText('Was der neue Bereich zeigen soll (optional)')).toBeTruthy();
+    cleanup();
+    setLocalePreference('zh-CN');
+    section(NO_SIDES);
+    expect(screen.getByText('新尺寸')).toBeTruthy();
+    expect(screen.getByLabelText('新增区域应呈现的内容（可选）')).toBeTruthy();
   });
 });
 
@@ -161,71 +236,6 @@ describe('the overlay', () => {
       onChange: vi.fn(),
     });
     expect(screen.queryAllByRole('slider')).toHaveLength(0);
-  });
-});
-
-describe('the store', () => {
-  it('an empty expansion is no entry, and clearing closes the bar', () => {
-    setExpand('p1', NO_SIDES);
-    expect(get(expandSides)).toEqual({});
-    setExpand('p1', { left: 5, top: 0, right: 0, bottom: 0 });
-    openExpand('p1');
-    clearExpand('p1');
-    expect(get(expandSides)).toEqual({});
-    expect(get(expandOpenFor)).toBeNull();
-  });
-});
-
-describe('round 2: the bar and the overlay finish the spec', () => {
-  it('shows the hint line while nothing is added and drops it with the first change', async () => {
-    const { rerender } = render(ExpandBar, {
-      media: { width: 4000, height: 3000 },
-      sides: NO_SIDES,
-      shape: 'free',
-      onShape: vi.fn(),
-      onSides: vi.fn(),
-      onDone: vi.fn(),
-    });
-    expect(screen.getByText('Drag an edge outward, or choose a shape.')).toBeTruthy();
-    await rerender({ sides: { left: 40, top: 0, right: 0, bottom: 0 } });
-    expect(screen.queryByText('Drag an edge outward, or choose a shape.')).toBeNull();
-  });
-  it('speaks the hint in German with du', () => {
-    setLocalePreference('de');
-    render(ExpandBar, {
-      media: { width: 4000, height: 3000 },
-      sides: NO_SIDES,
-      shape: 'free',
-      onShape: vi.fn(),
-      onSides: vi.fn(),
-      onDone: vi.fn(),
-    });
-    expect(screen.getByText('Ziehe eine Kante nach außen oder wähle ein Format.')).toBeTruthy();
-  });
-  it('announces the new size politely and only after the numbers stopped changing', async () => {
-    vi.useFakeTimers();
-    try {
-      const { rerender } = render(ExpandBar, {
-        media: { width: 4000, height: 3000 },
-        sides: NO_SIDES,
-        shape: 'free',
-        onShape: vi.fn(),
-        onSides: vi.fn(),
-        onDone: vi.fn(),
-      });
-      const live = document.querySelector('[role="status"][aria-live="polite"]')!;
-      expect(live.textContent?.trim()).toBe('');
-      await rerender({ sides: { left: 100, top: 0, right: 0, bottom: 0 } });
-      vi.advanceTimersByTime(300);
-      await rerender({ sides: { left: 200, top: 0, right: 0, bottom: 0 } });
-      vi.advanceTimersByTime(300);
-      expect(live.textContent?.trim()).toBe('');
-      vi.advanceTimersByTime(200);
-      await tick();
-      expect(live.textContent?.trim()).toBe('New size 4,200 × 3,000 pixels');
-    } finally {
-      vi.useRealTimers();
-    }
   });
   it('has four corner handles, hidden from the keyboard and screen readers, that move two edges', async () => {
     const changes: Sides[] = [];
@@ -279,90 +289,6 @@ describe('round 2: the bar and the overlay finish the spec', () => {
     await fireEvent.pointerUp(right, { pointerId: 3 });
     expect(commits).toHaveLength(1);
   });
-});
-
-describe('round 2: the composer words', () => {
-  const withRef = [
-    { id: 'r1', name: 'r.png', status: 'ready', width: 10, height: 10, preview_data_url: '' },
-  ] as unknown as import('./lib/types').EditReference[];
-  it('asks for an optional prompt with its own placeholder while an expand is set', () => {
-    setExpand('p1', { left: 100, top: 0, right: 0, bottom: 0 });
-    render(EditComposer, {
-      value: '',
-      features: ['edit_mask', 'edit_expand', 'edit_references'],
-      model: klein,
-      photo,
-      labsExpand: true,
-      limit: 3,
-    });
-    const field = screen.getByLabelText('What to change') as HTMLTextAreaElement;
-    expect(field.placeholder).toBe(
-      'Optional: what the new area should show, such as “more sky and open water”.',
-    );
-  });
-  it('keeps the ordinary placeholder without an expand', () => {
-    render(EditComposer, {
-      value: '',
-      features: ['edit_mask', 'edit_expand'],
-      model: klein,
-      photo,
-      labsExpand: true,
-    });
-    const field = screen.getByLabelText('What to change') as HTMLTextAreaElement;
-    expect(field.placeholder).not.toMatch(/Optional/);
-  });
-  it('says Expand uses no references, with Remove them, and turns the Reference tool off', async () => {
-    setExpand('p1', { left: 100, top: 0, right: 0, bottom: 0 });
-    const removed: string[][] = [];
-    render(EditComposer, {
-      value: '',
-      features: ['edit_mask', 'edit_expand', 'edit_references'],
-      model: klein,
-      photo,
-      labsExpand: true,
-      limit: 3,
-      references: withRef,
-      removeReferences: (ids: string[]) => removed.push(ids),
-    });
-    expect(screen.getByText('Expand uses no references.')).toBeTruthy();
-    await fireEvent.click(screen.getByText('Remove them'));
-    expect(removed).toEqual([['r1']]);
-    const add = screen.getByLabelText(/reference/i, { selector: 'button.composer-tool' });
-    expect((add as HTMLButtonElement).disabled).toBe(true);
-    expect(add.getAttribute('title')).toBe('Expand uses the photo only');
-  });
-  it('turns Paint mask off with a reason while the bar is open', () => {
-    openExpand('p1');
-    render(EditComposer, {
-      value: '',
-      features: ['edit_mask', 'edit_expand'],
-      model: klein,
-      photo,
-      labsExpand: true,
-    });
-    const paint = screen.getByText('Paint mask…').closest('button') as HTMLButtonElement;
-    expect(paint.disabled).toBe(true);
-    expect(paint.title).toBe('Finish expanding to paint a mask');
-  });
-  it('speaks German for the placeholder and the references line', () => {
-    setLocalePreference('de');
-    setExpand('p1', { left: 100, top: 0, right: 0, bottom: 0 });
-    render(EditComposer, {
-      value: '',
-      features: ['edit_mask', 'edit_expand', 'edit_references'],
-      model: klein,
-      photo,
-      labsExpand: true,
-      limit: 3,
-      references: withRef,
-    });
-    expect(screen.getByText('„Erweitern“ nutzt keine Referenzbilder.')).toBeTruthy();
-    const field = screen.getByLabelText('Änderung') as HTMLTextAreaElement;
-    expect(field.placeholder).toContain('Optional: was der neue Bereich zeigen soll');
-  });
-});
-
-describe('round 2: the new area never covers the photo', () => {
   it('draws the new area as four strips round the photo, not as a fill behind a frame', () => {
     render(ExpandOverlay, {
       media: { width: 1000, height: 500 },
@@ -386,89 +312,16 @@ describe('round 2: the new area never covers the photo', () => {
   });
 });
 
-describe('round 3: the new area without LocalSR Photo S', () => {
-  const props = {
-    media: { width: 4000, height: 3000 },
-    shape: 'free' as const,
-    onShape: vi.fn(),
-    onSides: vi.fn(),
-    onDone: vi.fn(),
-  };
-  const line = 'New area enlarged with bicubic; install Photo S for a sharper fill.';
-  it('says so once an expansion is set, and not while the start hint shows', async () => {
-    const { rerender } = render(ExpandBar, { ...props, sides: NO_SIDES, photoModelMissing: true });
-    expect(screen.queryByText(line)).toBeNull();
-    await rerender({ sides: { left: 40, top: 0, right: 0, bottom: 0 } });
-    expect(screen.getByText(line)).toBeTruthy();
+describe('the store', () => {
+  it('starts on Change with an empty Expand prompt', () => {
+    expect(get(expandMode)).toBe(false);
+    expect(get(expandPrompt)).toBe('');
   });
-  it('says nothing when Photo S is installed', () => {
-    render(ExpandBar, { ...props, sides: { left: 40, top: 0, right: 0, bottom: 0 } });
-    expect(screen.queryByText(line)).toBeNull();
-  });
-  it('speaks German with du and ß, and Chinese', () => {
-    setLocalePreference('de');
-    const sides = { left: 40, top: 0, right: 0, bottom: 0 };
-    render(ExpandBar, { ...props, sides, photoModelMissing: true });
-    expect(
-      screen.getByText(
-        'Der neue Bereich wird bikubisch vergrößert; installiere Photo S für eine schärfere Füllung.',
-      ),
-    ).toBeTruthy();
-    cleanup();
-    setLocalePreference('zh-CN');
-    render(ExpandBar, { ...props, sides, photoModelMissing: true });
-    expect(
-      screen.getByText('新区域以双三次插值放大；安装 Photo S 可获得更清晰的填充。'),
-    ).toBeTruthy();
-  });
-});
-
-describe('the cap hint', () => {
-  const props = {
-    media: { width: 4000, height: 3000 },
-    shape: 'free' as const,
-    onShape: vi.fn(),
-    onSides: vi.fn(),
-    onDone: vi.fn(),
-  };
-  const line = "Limit reached: Expand adds at most half the photo's size on each side.";
-  it('shows once a side reaches half the photo, replacing the other hints, and goes again', async () => {
-    const { rerender } = render(ExpandBar, {
-      ...props,
-      sides: { left: 1999, top: 0, right: 0, bottom: 0 },
-      photoModelMissing: true,
-    });
-    expect(screen.queryByText(line)).toBeNull();
-    await rerender({ sides: { left: 2000, top: 0, right: 0, bottom: 0 } });
-    expect(screen.getByText(line)).toBeTruthy();
-    expect(screen.queryByText(/install Photo S/)).toBeNull();
-    await rerender({ sides: { left: 0, top: 1500, right: 0, bottom: 0 } });
-    expect(screen.getByText(line)).toBeTruthy();
-    await rerender({ sides: { left: 100, top: 0, right: 0, bottom: 0 } });
-    expect(screen.queryByText(line)).toBeNull();
-  });
-  it('shows after a typed size beyond the range was cut to the limit', async () => {
-    const onSides = vi.fn();
-    render(ExpandBar, { ...props, onSides, sides: NO_SIDES });
-    const width = screen.getByLabelText('Width in pixels') as HTMLInputElement;
-    await fireEvent.input(width, { target: { value: '99999' } });
-    await fireEvent.change(width);
-    cleanup();
-    render(ExpandBar, { ...props, sides: onSides.mock.calls.at(-1)![0] as Sides });
-    expect(screen.getByText(line)).toBeTruthy();
-  });
-  it('speaks German with du and ß, and Chinese', () => {
-    const sides = { left: 2000, top: 0, right: 0, bottom: 0 };
-    setLocalePreference('de');
-    render(ExpandBar, { ...props, sides });
-    expect(
-      screen.getByText(
-        'Grenze erreicht: Auf jeder Seite kommt höchstens die Hälfte der Fotogröße dazu.',
-      ),
-    ).toBeTruthy();
-    cleanup();
-    setLocalePreference('zh-CN');
-    render(ExpandBar, { ...props, sides });
-    expect(screen.getByText('已达上限：每一边最多扩展照片尺寸的一半。')).toBeTruthy();
+  it('an empty expansion is no entry, and clearing removes the entry', () => {
+    setExpand('p1', NO_SIDES);
+    expect(get(expandSides)).toEqual({});
+    setExpand('p1', { left: 5, top: 0, right: 0, bottom: 0 });
+    clearExpand('p1');
+    expect(get(expandSides)).toEqual({});
   });
 });
