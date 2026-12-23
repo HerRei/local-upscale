@@ -2004,6 +2004,188 @@ def test_windows_cuda_review_names_the_locked_cuda_version() -> None:
     assert f"CUDA {pinned.group(1)}.{pinned.group(2)}" in entry["basis"]
 
 
+# Release-mode review_on_new hits from the green Linux run 51203472011 (preview warnings), all
+# byte-identical to the locked NVIDIA / Intel / Microsoft wheels (lane 445).
+LINUX_RELEASE_REVIEWED = {
+    "nvidia-cudnn-linux": [
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_engines_tensor_ir.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_ext.so.9",
+    ],
+    "nvidia-cuda-attachment-a-linux": [
+        "engine/_internal/libcudart.3eda8113.so.13",
+        "engine/_internal/libnvjpeg.4a0b5c81.so.13",
+        "engine/_internal/nvidia/cu13/lib/libcufftw.so.12",
+        "engine/_internal/nvidia/cu13/lib/libcufile_rdma.so.1",
+        "engine/_internal/nvidia/cu13/lib/libnvrtc-builtins.so.13.2",
+        "engine/_internal/nvidia/cu13/lib/libnvtx3interop.so.1",
+        "engine/_internal/torchvision.libs/libcudart.3eda8113.so.13",
+        "engine/_internal/torchvision.libs/libnvjpeg.4a0b5c81.so.13",
+    ],
+    "intel-xpu-eula-runtime-linux": [
+        "engine/_internal/libimf.so",
+        "engine/_internal/libintlc.so.5",
+        "engine/_internal/libirng.so",
+        "engine/_internal/libsvml.so",
+        "engine/_internal/libsycl.so.9",
+        "engine/_internal/libur_adapter_level_zero.so.0",
+        "engine/_internal/libur_adapter_level_zero_v2.so.0",
+        "engine/_internal/libur_adapter_opencl.so.0",
+        "engine/_internal/libur_loader.so.0",
+    ],
+    "intel-xpu-onemkl-linux": [
+        f"engine/_internal/libmkl_{name}"
+        for name in (
+            "avx10.so.3",
+            "avx2.so.3",
+            "avx512.so.3",
+            "core.so.3",
+            "def.so.3",
+            "gnu_thread.so.3",
+            "intel_lp64.so.3",
+            "mc3.so.3",
+            "sycl_blas.so.6",
+            "sycl_dft.so.6",
+            "sycl_lapack.so.6",
+            "vml_avx10.so.3",
+            "vml_avx2.so.3",
+            "vml_avx512.so.3",
+            "vml_cmpt.so.3",
+            "vml_def.so.3",
+            "vml_mc3.so.3",
+        )
+    ],
+    "intel-xpu-oneccl-linux": ["engine/_internal/libccl.so.2"],
+    "intel-xpu-hwloc-linux": ["engine/_internal/libhwloc.so.15"],
+    "intel-xpu-pti-linux": ["engine/_internal/libpti_view.so.1"],
+    "intel-xpu-umf-linux": ["engine/_internal/libumf.so.1"],
+    "onnxruntime-core": [
+        "engine/_internal/onnxruntime/capi/libonnxruntime_providers_shared.so",
+        "engine/_internal/onnxruntime/capi/onnxruntime_pybind11_state.cpython-311-x86_64-linux-gnu.so",
+    ],
+}
+
+
+def test_linux_cuda_and_xpu_new_runtime_files_pass_release_mode_gate(tmp_path: Path) -> None:
+    """Linux run 51203472011: release mode (no --preview) put 10 CUDA AppImage files and 32
+    Intel XPU AppImage files in new_review_required. Every one is reviewed exactly by path."""
+    import verify_shipped_binaries as gate
+
+    cuda_ids = ("nvidia-cudnn-linux", "nvidia-cuda-attachment-a-linux")
+    cuda_files = [rel for key in cuda_ids for rel in LINUX_RELEASE_REVIEWED[key]]
+    xpu_files = [
+        rel for key, paths in LINUX_RELEASE_REVIEWED.items() if key not in cuda_ids for rel in paths
+    ]
+
+    cuda_tree = tmp_path / "cuda"
+    for rel in cuda_files:
+        _write(cuda_tree / rel, ELF_MAGIC)
+    _write(
+        cuda_tree / "engine/_internal/THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    _write(
+        cuda_tree / "engine/_internal/nvidia_cudnn_cu13-9.26.0.51.dist-info/licenses/License.txt",
+        b"cuDNN runtime license",
+    )
+
+    # The XPU AppImage tree with byte-identity records for the Intel files, plus ONNX Runtime.
+    xpu_tree, _ = _linux_xpu_tree(tmp_path / "xpu")
+    internal = xpu_tree / "usr/lib/LocalSR/engine/_internal"
+    for rel in LINUX_RELEASE_REVIEWED["onnxruntime-core"]:
+        _write(internal / rel.removeprefix("engine/_internal/"), ELF_MAGIC)
+    _write(internal / "onnxruntime/ThirdPartyNotices.txt", b"ONNX Runtime notices")
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    # The shared Linux fixture also carries libcudart.so.13, which 0.7.x already shipped.
+    previous = {"engine/localsr-worker", "engine/_internal/nvidia/cu13/lib/libcudart.so.13"}
+
+    def run(tree: Path, preview: bool) -> dict:
+        return gate.verify_trees(
+            [tree],
+            platform_name="linux",
+            manifest=manifest,
+            preview=preview,
+            previous_files=previous,
+            check_notices=True,
+            repo_root=tree,
+        )
+
+    for tree, files in ((cuda_tree, cuda_files), (xpu_tree, xpu_files)):
+        for preview_mode in (True, False):
+            report = run(tree, preview_mode)
+            assert report["passed"], (tree.name, preview_mode, report)
+            assert report["unmatched"] == []
+            assert report["new_review_required"] == []
+            assert report["warnings"] == []
+            assert set(files) <= set(report["new_native_files"])
+
+    entries = {e["id"]: e for e in manifest["entries"]}
+    for entry_id, paths in LINUX_RELEASE_REVIEWED.items():
+        assert entries[entry_id]["review_on_new"] is True, entry_id
+        linux_reviewed = [
+            p for p in entries[entry_id]["reviewed_new_files"] if p in set(cuda_files + xpu_files)
+        ]
+        assert sorted(linux_reviewed) == sorted(paths), entry_id
+
+    # A later file under the same entries still needs a review in release mode.
+    _write(cuda_tree / "engine/_internal/nvidia/cu13/lib/libnvrtc-builtins.so.13.3", ELF_MAGIC)
+    later = run(cuda_tree, False)
+    assert not later["passed"]
+    assert [item["file"] for item in later["new_review_required"]] == [
+        "engine/_internal/nvidia/cu13/lib/libnvrtc-builtins.so.13.3"
+    ]
+
+
+def _locked(lock: str, package: str) -> str:
+    text = (ROOT / "requirements/locks" / lock).read_text(encoding="utf-8")
+    found = re.search(rf"^{re.escape(package)}==([^ ]+) ", text, re.MULTILINE)
+    assert found is not None, (lock, package)
+    return found.group(1)
+
+
+@pytest.mark.parametrize(
+    ("entry_id", "lock", "packages"),
+    [
+        ("nvidia-cudnn-linux", "linux-x86_64-cuda.txt", ["nvidia-cudnn-cu13"]),
+        (
+            "nvidia-cuda-attachment-a-linux",
+            "linux-x86_64-cuda.txt",
+            [
+                "nvidia-cuda-runtime",
+                "nvidia-cufft",
+                "nvidia-cufile",
+                "nvidia-cuda-nvrtc",
+                "nvidia-nvtx",
+            ],
+        ),
+        (
+            "intel-xpu-eula-runtime-linux",
+            "linux-x86_64-xpu.txt",
+            ["intel-sycl-rt", "intel-cmplr-lib-ur", "intel-cmplr-lib-rt"],
+        ),
+        (
+            "intel-xpu-onemkl-linux",
+            "linux-x86_64-xpu.txt",
+            ["mkl", "onemkl-sycl-blas", "onemkl-sycl-dft", "onemkl-sycl-lapack"],
+        ),
+        ("intel-xpu-oneccl-linux", "linux-x86_64-xpu.txt", ["oneccl"]),
+        ("intel-xpu-hwloc-linux", "linux-x86_64-xpu.txt", ["tcmlib"]),
+        ("intel-xpu-pti-linux", "linux-x86_64-xpu.txt", ["intel-pti"]),
+        ("intel-xpu-umf-linux", "linux-x86_64-xpu.txt", ["umf"]),
+        ("onnxruntime-core", "linux-x86_64-xpu.txt", ["onnxruntime"]),
+    ],
+)
+def test_linux_release_reviews_name_the_locked_wheel_versions(
+    entry_id: str, lock: str, packages: list[str]
+) -> None:
+    """Each Linux review names the wheel versions it checked, so a bump in the lock fails here
+    until the files are looked at again."""
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    entry = next(e for e in manifest["entries"] if e["id"] == entry_id)
+    for package in packages:
+        assert f"{package} {_locked(lock, package)}" in entry["basis"], (entry_id, package)
+
+
 def test_gate_fails_on_a_tree_without_native_files(tmp_path: Path) -> None:
     """A wrong or empty path must not pass as a clean package (regression review L15)."""
     import verify_shipped_binaries as gate
