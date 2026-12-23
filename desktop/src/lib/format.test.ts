@@ -75,3 +75,14 @@ describe('W-22 #10: timeline end duration', () => {
     expect(formatTimelineEnd(0.45, true)).toBe('0.45 s');
   });
 });
+
+describe('keepSizeTogether (GUI campaign A-16)', () => {
+  it('joins a size and its unit with no-break spaces and leaves the rest alone', async () => {
+    const { keepSizeTogether } = await import('./format');
+    expect(keepSizeTogether('Upscale ×4 to 6400 × 4268 px')).toBe(
+      'Upscale ×4 to 6400\u00a0×\u00a04268\u00a0px',
+    );
+    expect(keepSizeTogether('1920 × 1080')).toBe('1920\u00a0×\u00a01080');
+    expect(keepSizeTogether('Upscale 4×')).toBe('Upscale 4×');
+  });
+});

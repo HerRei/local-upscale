@@ -3148,6 +3148,11 @@ select:focus-visible {
   padding: 14px 0;
   border-bottom: 1px solid var(--section-divider);
 }
+/* A section whose list has no rows for this engine (Detail and look without finish steps) would
+   leave a blank band between two rules. */
+.control-section:not(:has(*)) {
+  display: none;
+}
 .eyebrow {
   display: block;
   margin-bottom: var(--space-4);
@@ -6128,7 +6133,9 @@ select {
 .plan-row {
   position: relative;
   display: grid;
-  grid-template-columns: 68px minmax(0, 1fr) auto;
+  /* 68 px, wider only for a label word or size that cannot break (`Hochskalieren 4×`,
+     `6400 × 4268 px`), so it never runs into the model name. */
+  grid-template-columns: minmax(68px, min-content) minmax(0, 1fr) auto;
   gap: var(--space-1) var(--space-3);
   align-items: center;
   padding: var(--space-2) 0;
@@ -7301,7 +7308,9 @@ select {
 }
 .kv dd.source-value .source-link {
   display: inline-block;
-  white-space: nowrap;
+  /* pre, not nowrap: the suffix's leading space is the gap after the author, and an inline-block
+     drops leading white space under nowrap ("Hermes Reisner· model source"). */
+  white-space: pre;
 }
 .fit {
   display: flex;

@@ -30,7 +30,7 @@
     type PlanStage,
   } from './lib/plan';
   import { slowMotionName } from './lib/planLine';
-  import { formatBytes } from './lib/format';
+  import { formatBytes, keepSizeTogether } from './lib/format';
   import { fixLabel } from './lib/modelCopy';
   import { pickerOptions, type PickerOption } from './lib/modelPicker';
   import { creativityLabel, creativityOf, photoModelUnavailable } from './lib/photoBundles';
@@ -362,13 +362,13 @@
         {#if stage.fix === 'colour' || stage.model?.purposes.includes('colorize')}<span
             class="label-with-tip"
           >
-            {stepNames[index] ?? stage.label}<HelpTip
+            {keepSizeTogether(stepNames[index] ?? stage.label)}<HelpTip
               label={$t('benchmark.role.colour')}
               text={settings.task === 'video'
                 ? $t('plan.sheet.colourVideoTip')
                 : $t('enhance.fix.colour.notePhoto')}
             />
-          </span>{:else}{stepNames[index] ?? stage.label}{/if}
+          </span>{:else}{keepSizeTogether(stepNames[index] ?? stage.label)}{/if}
       </span>
       <div class="name" title={name || undefined}>{name}</div>
       <div class="plan-end">
@@ -511,7 +511,7 @@
               title={settingsLocked ? $t('shell.enhance.lockedTitle') : undefined}
               on:click={() => openFromSheet('fix', stage.fix)}
             >
-              {fixCount > 0
+              {fixCount > 1
                 ? $t('enhance.fix.allModelsEllipsis', { count: fixCount })
                 : $t('enhance.fix.openInLibraryEllipsis')}
             </button>
