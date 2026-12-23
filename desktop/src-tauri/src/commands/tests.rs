@@ -12788,6 +12788,65 @@ fn exercise_sequence_proxy_rate_changes(seed_legacy: bool) {
 }
 
 #[test]
+fn removing_an_image_sequence_cancels_its_playback_copy_build() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _) = trial_state(directory.path(), 0, |_| false);
+    let sequence = directory.path().join("sequence");
+    fs::create_dir(&sequence).unwrap();
+    let first = sequence.join("shot.0001.png");
+    fs::write(&first, b"first frame").unwrap();
+    let encoded = insert_image_sequence(&state, &first).unwrap();
+    let id = lock(&state.database)
+        .unwrap()
+        .get_media_by_path(&encoded)
+        .unwrap()
+        .unwrap()
+        .id;
+    lock(&state.database)
+        .unwrap()
+        .update_media_probe(
+            &encoded, "video", 64, 64, 3, 24.0, 0.125, "", "", "", false, "",
+        )
+        .unwrap();
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "0.8.0".into(),
+        features: vec!["sequence_proxy".into()],
+        model_formats: vec!["pth".into()],
+        video_engines: vec![],
+    });
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    *lock(&state.worker.sender).unwrap() = Some(tx);
+    assert_eq!(
+        crate::sequence_proxy::make_sequence_proxy_checked(&state, &id)
+            .unwrap()
+            .state,
+        "making"
+    );
+    let request: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+    assert_eq!(request["type"], "sequence_proxy_request");
+
+    // The encode of a removed item would otherwise run to its end for nothing.
+    remove_media_checked(&state, &id).unwrap();
+    let sent: Vec<serde_json::Value> = rx
+        .try_iter()
+        .map(|message| serde_json::from_str(&message).unwrap())
+        .collect();
+    let job_id = format!("sequence_proxy:{}", request["data"]["request_id"]);
+    let cancelled = |message: &serde_json::Value| {
+        message["type"] == "cancel_request" && message["data"]["job_id"] == job_id.as_str()
+    };
+    assert!(
+        sent.iter().any(cancelled),
+        "no cancel for {job_id} in {sent:?}"
+    );
+    let status = lock(&state.sequence_proxies).unwrap().status_for(&id);
+    assert!(status.is_none_or(|proxy| proxy.state == "none"));
+}
+
+#[test]
 fn image_sequence_is_one_video_row_with_a_rate_override_in_the_worker_job() {
     let directory = tempfile::tempdir().unwrap();
     let (state, _) = trial_state(directory.path(), 0, |_| false);

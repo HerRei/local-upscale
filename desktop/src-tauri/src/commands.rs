@@ -2258,6 +2258,8 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
             &media.id,
         );
     }
+    // A playback copy still being built for this item is no longer wanted.
+    crate::sequence_proxy::cancel_sequence_proxy_checked(state, id)?;
     worker::tidy_before_dispatch(state);
     Ok(())
 }
