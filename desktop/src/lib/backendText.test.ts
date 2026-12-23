@@ -236,3 +236,18 @@ describe('a source video that ended early (lane 457, R2-01)', () => {
     );
   });
 });
+
+describe('a file that is no video at all (lane 457, R2-03)', () => {
+  afterEach(resetLocaleForTests);
+
+  it('is called damaged in the window language, with no FFmpeg advice', () => {
+    const raw = 'garbage.mp4 is damaged or is not a video format LocalSR can read.';
+    expect(plainError(raw).message).toBe(
+      'garbage.mp4 is damaged or is not a video file LocalSR can read.',
+    );
+    setLocalePreference('de');
+    expect(plainError(raw).message).toBe(
+      'garbage.mp4 ist beschädigt oder keine Videodatei, die LocalSR lesen kann.',
+    );
+  });
+});

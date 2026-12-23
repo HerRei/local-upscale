@@ -1488,6 +1488,7 @@
   "errors.plain.unknownFailure": "Default fallback plain error message when an error arrives with no readable text.",
   "errors.plain.videoExportCodec": "Plain error shown when raw FFmpeg stderr indicates a codec or output stream failure.",
   "errors.probe.cannotOpen": "Fallback media probe error when the worker reports a probe failure without a specific message.",
+  "errors.probe.damagedVideo": "Row and status message for a file with a video extension whose bytes are no video container at all (damaged or another kind of file). Installing FFmpeg would not help, so no FFmpeg advice. {{name}} is the file name.",
   "errors.probe.noVideo": "Probe error shown on a media item that contains audio only and no video stream. {{name}} is the file name.",
   "errors.probe.videoAsImage": "Probe error shown on a video file saved with an image filename extension. {{name}} is the file name.",
   "errors.worker.benchmarkFailed": "Fallback status detail when the worker emits benchmark_failed without a specific message.",

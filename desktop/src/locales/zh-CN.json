@@ -1457,6 +1457,7 @@
   "errors.plain.unknownFailure": "LocalSR 无法完成此操作。",
   "errors.plain.videoExportCodec": "无法使用所选编码器或格式导出视频。",
   "errors.probe.cannotOpen": "无法打开该媒体。",
+  "errors.probe.damagedVideo": "{{name}} 已损坏，或不是 LocalSR 能读取的视频文件。",
   "errors.probe.noVideo": "{{name}} 没有画面，仅包含音频。",
   "errors.probe.videoAsImage": "{{name}} 是带有图片扩展名的视频文件。请将其重命名为 .mp4 或 .mov 后重新添加。",
   "errors.worker.benchmarkFailed": "基准测试未能完成。",

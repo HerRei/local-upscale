@@ -386,6 +386,11 @@ const patterns: readonly DetailPattern[] = [
     params: (m) => ({ name: m[1] }),
   },
   {
+    pattern: /^(.+) is damaged or is not a video format LocalSR can read\.$/,
+    key: 'errors.probe.damagedVideo',
+    params: (m) => ({ name: m[1] }),
+  },
+  {
     pattern:
       /^Source video ended early after (.+?) of (.+?) \((\d+) of (\d+) frames\); the file may be damaged\.$/,
     key: 'backend.format.sourceEndedEarly',

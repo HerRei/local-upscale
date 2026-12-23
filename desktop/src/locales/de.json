@@ -1488,6 +1488,7 @@
   "errors.plain.unknownFailure": "LocalSR konnte diesen Vorgang nicht abschließen.",
   "errors.plain.videoExportCodec": "Das Video konnte mit dem gewählten Codec oder Format nicht exportiert werden.",
   "errors.probe.cannotOpen": "Das Medium konnte nicht geöffnet werden.",
+  "errors.probe.damagedVideo": "{{name}} ist beschädigt oder keine Videodatei, die LocalSR lesen kann.",
   "errors.probe.noVideo": "{{name}} enthält kein Bild, sondern nur Ton.",
   "errors.probe.videoAsImage": "{{name}} ist ein Video mit einer Bild-Dateiendung. In .mp4 oder .mov umbenennen und erneut hinzufügen.",
   "errors.worker.benchmarkFailed": "Der Benchmark konnte nicht abgeschlossen werden.",
