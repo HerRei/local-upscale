@@ -4061,7 +4061,7 @@ function hostScript(scenario: Scenario): void {
           ids.push(media.id);
         }
         emit('state-changed', null);
-        return ids;
+        return { ids, skipped: [], skipped_message: '', skipped_detail: '' };
       }
       case 'add_folder': {
         const folder = String(args.folder ?? scenario.folderQuestion?.folder ?? '/fixture/frames');

@@ -128,7 +128,7 @@ export interface LaunchIntentsModalConfirm {
 export interface LaunchIntentsApi {
   isTauri: () => boolean;
   takeLaunchIntents: () => Promise<LaunchIntent[]>;
-  addMedia: (paths: string[], replace: boolean) => Promise<string[]>;
+  addMedia: (paths: string[], replace: boolean) => Promise<{ ids: string[] }>;
   addRequestMedia: (paths: string[], launchId?: string) => Promise<string[]>;
   approveUntrustedLaunchRequest: (requestId: string) => Promise<string[]>;
   dismissUntrustedLaunchRequest: (requestId: string) => Promise<void>;
@@ -346,7 +346,7 @@ export function createLaunchIntentsController(deps: LaunchIntentsDeps): LaunchIn
       // A signed request file's files go through the host's photos-only, launch-bound path.
       addedIds = intent.from_request_file
         ? await host.addRequestMedia(intent.files, intent.launch_id ?? undefined)
-        : await host.addMedia(intent.files, false);
+        : (await host.addMedia(intent.files, false)).ids;
       deps.setMainTab('preview');
       deps.setPage('preview');
       await deps.refresh();

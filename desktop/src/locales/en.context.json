@@ -81,6 +81,8 @@
   "app.error.deleteRecipe": "Error title when deleting a saved recipe fails.",
   "app.error.desktopRuntimeBody": "Notice body when attempting to open native file dialogs in browser preview mode.",
   "app.error.desktopRuntimeTitle": "Notice title when attempting to open native file dialogs in browser preview mode.",
+  "app.error.filesNotAdded_one": "Title of the status message after adding files when one of them could not be read and was left out; the readable files were added.",
+  "app.error.filesNotAdded_other": "Title of the status message after adding files when some of them could not be read and were left out; the readable files were added. {{count}} is the number left out.",
   "app.error.moveModelFolder": "Error title when moving the models directory fails.",
   "app.error.moveToTrash": "Details dialog title when moving output files to Trash/Recycle Bin fails.",
   "app.error.nativeAction": "Error title when a native menu or tray action fails.",

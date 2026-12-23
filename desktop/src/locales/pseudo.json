@@ -81,6 +81,8 @@
   "app.error.deleteRecipe": "[Çöüĺð ñöţ ðëĺëţë ţĥë ŕëçïþë ~åëïöü~å]",
   "app.error.desktopRuntimeBody": "[Ŕüñ “ñþɱ ŕüñ ţåüŕï ðëṽ” ţö çĥööšë ĺöçåĺ ɱëðïå. ~åëïöü~åëïöü~åë]",
   "app.error.desktopRuntimeTitle": "[Ðëšķţöþ ŕüñţïɱë ŕëɋüïŕëð ~åëïöü~]",
+  "app.error.filesNotAdded_one": "[1 ƒïĺë ŵåš ñöţ åððëð ~åëïöü]",
+  "app.error.filesNotAdded_other": "[{{count}} ƒïĺëš ŵëŕë ñöţ åððëð ~åëïöü]",
   "app.error.moveModelFolder": "[Çöüĺð ñöţ ɱöṽë ţĥë ɱöðëĺ ƒöĺðëŕ ~åëïöü~åëï]",
   "app.error.moveToTrash": "[Çöüĺð ñöţ ɱöṽë ţö ţĥë {{trash}} ~åëïöü~]",
   "app.error.nativeAction": "[Ñåţïṽë åçţïöñ ƒåïĺëð ~åëïöü]",

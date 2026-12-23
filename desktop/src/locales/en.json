@@ -81,6 +81,8 @@
   "app.error.deleteRecipe": "Could not delete the recipe",
   "app.error.desktopRuntimeBody": "Run “npm run tauri dev” to choose local media.",
   "app.error.desktopRuntimeTitle": "Desktop runtime required",
+  "app.error.filesNotAdded_one": "1 file was not added",
+  "app.error.filesNotAdded_other": "{{count}} files were not added",
   "app.error.moveModelFolder": "Could not move the model folder",
   "app.error.moveToTrash": "Could not move to the {{trash}}",
   "app.error.nativeAction": "Native action failed",

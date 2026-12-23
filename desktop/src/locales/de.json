@@ -81,6 +81,8 @@
   "app.error.deleteRecipe": "Rezept konnte nicht gelöscht werden",
   "app.error.desktopRuntimeBody": "„npm run tauri dev“ ausführen, um lokale Medien auszuwählen.",
   "app.error.desktopRuntimeTitle": "Desktop-Runtime erforderlich",
+  "app.error.filesNotAdded_one": "1 Datei wurde nicht hinzugefügt",
+  "app.error.filesNotAdded_other": "{{count}} Dateien wurden nicht hinzugefügt",
   "app.error.moveModelFolder": "Modellordner konnte nicht verschoben werden",
   "app.error.moveToTrash": "Konnte nicht in den {{trash}} verschoben werden",
   "app.error.nativeAction": "Systemaktion fehlgeschlagen",

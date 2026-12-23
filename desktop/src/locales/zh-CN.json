@@ -79,6 +79,7 @@
   "app.error.deleteRecipe": "无法删除配方",
   "app.error.desktopRuntimeBody": "运行“npm run tauri dev”以选择本地媒体。",
   "app.error.desktopRuntimeTitle": "需要桌面运行时",
+  "app.error.filesNotAdded_other": "有 {{count}} 个文件未添加",
   "app.error.moveModelFolder": "无法移动模型文件夹",
   "app.error.moveToTrash": "无法移到{{trash}}",
   "app.error.nativeAction": "原生操作失败",
