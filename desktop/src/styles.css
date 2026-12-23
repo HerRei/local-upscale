@@ -1898,6 +1898,21 @@ select:focus-visible {
 .remove:focus-visible {
   opacity: 1;
 }
+/* The ✕ is drawn over the row's end, as in Outputs (R9): at rest it is hidden, so the size and
+   megapixel line keeps that room at 1024 px; while it shows, the text ends before it
+   (GUI campaign E4). */
+.media-row > .remove {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.media-row:hover > .media-select,
+.media-row:focus-within > .media-select,
+.media-row:has(> .remove.queued-remove) > .media-select,
+.media-row:has(> .row-retry) > .media-select {
+  padding-right: calc(24px + var(--space-2));
+}
 .remove:disabled,
 .remove[aria-disabled='true'] {
   cursor: default;
@@ -8531,6 +8546,8 @@ label.setting-label {
   color: var(--secondary);
   font-size: var(--text-sm);
 }
+/* Two lines, so the start of what the example asks for can be read before picking it
+   (GUI campaign C11; the whole text is its tooltip). */
 .prompt-example-text {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -9556,12 +9573,6 @@ label.setting-label {
   max-height: 260px;
   overflow-y: auto;
   padding-right: var(--space-1);
-}
-.prompt-example .prompt-example-text {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .prompt-slot {
   background: var(--recess);

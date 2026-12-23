@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, openUpscalerLibrary, showPane } from './app';
-import { ready } from './fixtures';
+import { classicScrollbars, openApp, openUpscalerLibrary, showPane } from './app';
+import { qwenMac16, ready } from './fixtures';
 
 // Layout fixes from the ddp GUI campaign (lane 452), each at the size and language it was found
 // at. SHOTS_DIR (optional) receives a screenshot of each state for the before/after record.
@@ -119,4 +119,41 @@ test('A-13: a control section with no rows takes no room', async ({ page }) => {
     return box;
   });
   expect(height).toBe(0);
+});
+
+test('C11: an Edit example shows two lines of its instruction, not one', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp(page, qwenMac16);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Examples' }).click();
+  const examples = page.getByRole('group', { name: 'Prompt examples' });
+  const text = examples.locator('.prompt-example-text').first();
+  await expect(text).toBeVisible();
+  await shot(page, 'C11-examples-1440-en');
+  // A long instruction fills two lines (one line is about 1.3 font sizes high).
+  const ems = await text.evaluate(
+    (el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).fontSize),
+  );
+  expect(ems).toBeGreaterThan(2.2);
+});
+
+test('E4: the Inputs size line is whole at 1024 × 700 until the ✕ shows (zh, scrolling list)', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await classicScrollbars(page);
+  await openApp(page, { ...withSettings({ language: 'zh-CN' }), photos: 12 });
+  await showPane(page, 'media');
+  const row = page.locator('.media-row').nth(1);
+  const line = row.locator('.media-select span').filter({ hasText: /MP/ }).first();
+  await expect(line).toBeVisible();
+  await page.mouse.move(0, 0);
+  await shot(page, 'E4-inputs-1024-zh');
+  const cut = await line.evaluate((el) => el.scrollWidth > el.clientWidth + 0.5);
+  expect(cut).toBe(false);
+  const remove = row.locator('.remove');
+  await row.hover();
+  const lineBox = (await line.boundingBox())!;
+  const removeBox = (await remove.boundingBox())!;
+  expect(lineBox.x + lineBox.width).toBeLessThanOrEqual(removeBox.x + 0.5);
 });
