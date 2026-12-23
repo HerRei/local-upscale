@@ -2518,7 +2518,7 @@ describe('Coming soon', () => {
         expect(row.querySelector('.right b')).toBeNull();
         expect(row.querySelector('.right')?.textContent?.trim()).toBe('Coming soon');
         expect(row.querySelector('.pill.soon')).toBeNull();
-        expect(row.querySelector('.pills .pill')?.textContent?.trim()).toBeTruthy();
+        expect(row.querySelector('.pills .pill')).toBeNull();
         const name = row.querySelector('.name')?.textContent?.trim() ?? '';
         expect(row.getAttribute('aria-label')).toBe(`${name}, coming soon`);
       }
@@ -2611,11 +2611,13 @@ describe('Coming soon', () => {
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByRole('heading', { name: 'LocalSR Colour v2' })).toBeTruthy();
     expect(detail.querySelector('.title-line .pill.soon')?.textContent).toBe('Soon');
-    expect(within(detail).getByText('Colour for black-and-white photos')).toBeTruthy();
+    expect(
+      within(detail).getByText('Planned colour model for black-and-white photos'),
+    ).toBeTruthy();
     expect(within(detail).getByText('Status')).toBeTruthy();
     expect(within(detail).getByText('Coming soon')).toBeTruthy();
     expect(within(detail).getByText('about 240 MB')).toBeTruthy();
-    expect(within(detail).getByText('PolyForm-Shield-1.0.0')).toBeTruthy();
+    expect(within(detail).queryByText('PolyForm-Shield-1.0.0')).toBeNull();
     expect(within(detail).getByText('By')).toBeTruthy();
 
     await user.click(within(detail).getByRole('button', { name: 'About Status' }));

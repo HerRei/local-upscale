@@ -489,10 +489,17 @@ describe('desktop state', () => {
     const de = (key: Parameters<typeof translate>[0], params?: Parameters<typeof translate>[1]) =>
       translate(key, params, 'de');
     expect(
-      formatEngineStatus('Zzz runs on the CPU because directml:0 gives different results.', snapshot),
+      formatEngineStatus(
+        'Zzz runs on the CPU because directml:0 gives different results.',
+        snapshot,
+      ),
     ).toBe('This model runs on the CPU because directml:0 gives different results.');
     expect(
-      formatEngineStatus('Zzz runs on the CPU because directml:0 gives different results.', snapshot, de),
+      formatEngineStatus(
+        'Zzz runs on the CPU because directml:0 gives different results.',
+        snapshot,
+        de,
+      ),
     ).toBe('Dieses Modell läuft auf der CPU, weil directml:0 andere Ergebnisse liefert.');
   });
 

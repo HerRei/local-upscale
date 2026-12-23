@@ -1463,8 +1463,8 @@ describe('SettingsSheet', () => {
     expect([...select.options].map((option) => option.textContent)).toEqual([
       'System default',
       'English',
-      '简体中文（机器翻译）',
       'Deutsch (maschinell übersetzt)',
+      '简体中文（机器翻译）',
     ]);
     expect([...select.options].map((option) => option.value)).toEqual([
       'system',
@@ -1498,8 +1498,8 @@ describe('SettingsSheet', () => {
     expect([...select.options].map((option) => option.textContent)).toEqual([
       'System default',
       'English',
-      '简体中文（机器翻译）',
       'Deutsch (maschinell übersetzt)',
+      '简体中文（机器翻译）',
       'Pseudo [Þšëüðö]',
     ]);
     expect([...select.options].map((option) => option.value)).toEqual([
@@ -1532,8 +1532,8 @@ describe('SettingsSheet', () => {
       expect([...select.options].map((option) => option.textContent)).toEqual([
         'System default',
         'English',
-        '简体中文（机器翻译）',
         'Deutsch (maschinell übersetzt)',
+        '简体中文（机器翻译）',
       ]);
       expect(document.getElementById('settings-language-machine-note')).toBeNull();
       expect(select.getAttribute('aria-describedby')).toBe('settings-language-desc');
@@ -1551,8 +1551,8 @@ describe('SettingsSheet', () => {
       expect([...select.options].map((option) => option.textContent)).toEqual([
         'Systemstandard',
         'English',
-        '简体中文（机器翻译）',
         'Deutsch (maschinell übersetzt)',
+        '简体中文（机器翻译）',
       ]);
 
       // Explicit Simplified Chinese: shows Chinese machineNote, option labels stay native.
@@ -1565,8 +1565,8 @@ describe('SettingsSheet', () => {
       expect([...select.options].map((option) => option.textContent)).toEqual([
         '系统默认',
         'English',
-        '简体中文（机器翻译）',
         'Deutsch (maschinell übersetzt)',
+        '简体中文（机器翻译）',
       ]);
       view.unmount();
 

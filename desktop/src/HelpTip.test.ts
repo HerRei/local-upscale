@@ -100,9 +100,9 @@ describe('setting hints', () => {
     row.className = 'plan-row';
     const key = row.appendChild(document.createElement('div'));
     key.className = 'panel-key';
-    const control = row.appendChild(document.createElement('div')).appendChild(
-      document.createElement('button'),
-    );
+    const control = row
+      .appendChild(document.createElement('div'))
+      .appendChild(document.createElement('button'));
     control.className = 'fix-value upscale-model-trigger';
     render(HelpTip, {
       target: key,

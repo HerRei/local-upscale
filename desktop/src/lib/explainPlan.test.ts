@@ -204,7 +204,7 @@ describe('the best-model sentence', () => {
       plan([
         {
           element: 'content',
-          action: 'keep',
+          action: 'set',
           chosen: 'illustration',
           because: [{ code: 'kept_setting', args: {} }],
           rejected: [],
@@ -215,7 +215,10 @@ describe('the best-model sentence', () => {
           chosen: 'a',
           because: [{ code: 'content_fit', args: { content: 'illustration' } }],
           rejected: [
-            { id: 'b', reason: { code: 'not_for_content', args: { content: ['illustration', 'photo'] } } },
+            {
+              id: 'b',
+              reason: { code: 'not_for_content', args: { content: ['illustration', 'photo'] } },
+            },
             { id: 'c', reason: { code: 'lower_quality', args: {} } },
           ],
         },

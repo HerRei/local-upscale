@@ -67,9 +67,11 @@ export function explainPlan(
     }
     if (reason('target_size_set')) sentences.push(tr('suggestions.explain.targetSizeKept'));
     if (reason('kept_setting') && item.element === 'content' && item.chosen)
-      sentences.push(tr('suggestions.explain.contentKept', {
+      sentences.push(
+        tr('suggestions.explain.contentKept', {
           content: cap(contentDisplayName(item.chosen, false, tr)),
-        }));
+        }),
+      );
     if (reason('same_size') && item.element === 'upscaler')
       sentences.push(tr('suggestions.explain.sameSizeNoUpscaler'));
     if (item.element === 'upscaler' && name) {
@@ -90,7 +92,11 @@ export function explainPlan(
         sentences.push(
           tr('suggestions.explain.madeFor', {
             name,
-            content: contentDisplayName(String(reason('content_fit')?.content ?? content), false, tr),
+            content: contentDisplayName(
+              String(reason('content_fit')?.content ?? content),
+              false,
+              tr,
+            ),
           }),
         );
     }

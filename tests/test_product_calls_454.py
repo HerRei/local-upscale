@@ -13,7 +13,9 @@ def _by_id():
 def test_kandinsky_vsr_and_vosr_state_their_memory_floors():
     models = _by_id()
     vsr = models["kandinsky_vsr_2_q8"].description
-    assert "16 GB of memory" in vsr and "NVIDIA card with 8 GB" in vsr and "AMD card with 16 GB" in vsr
+    assert (
+        "16 GB of memory" in vsr and "NVIDIA card with 8 GB" in vsr and "AMD card with 16 GB" in vsr
+    )
     vosr = models["vosr_2"].description
     assert "16 GB of memory" in vosr and "4 GB" in vosr and "8 GB of free RAM" in vosr
 
@@ -30,5 +32,3 @@ def test_photo_s_span_and_colour_roles_are_distinct():
     assert models["localsr_quick_x4_v1"].role == "Everyday photos, also without a GPU"
     assert models["span_photo_x4"].role == "Everyday photos (older; replaced by Photo S)"
     assert models["localsr_colour_v2"].role != models["ddcolor_modelscope"].role
-
-
