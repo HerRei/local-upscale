@@ -3723,3 +3723,21 @@ describe('ModelLibrary local quant and optimisation notes', () => {
     expect(screen.getByRole('button', { name: /MLX/i })).toBeTruthy();
   });
 });
+
+describe('GUI campaign (lane 452)', () => {
+  it('shows another model from the top of the details pane (A-04)', async () => {
+    const user = userEvent.setup();
+    renderLibrary();
+    const detail = screen.getByLabelText('Model details');
+    await user.click(screen.getByRole('button', { name: /HAT-S ×4/ }));
+    // jsdom has no layout: scrollTop is a plain stored number here.
+    detail.scrollTop = 210;
+    expect(detail.scrollTop).toBe(210);
+    const other = screen
+      .getAllByRole('button', { pressed: false })
+      .find((button) => button.closest('.detail') === null && button.getAttribute('aria-pressed'));
+    expect(other).toBeTruthy();
+    await user.click(other!);
+    expect(detail.scrollTop).toBe(0);
+  });
+});

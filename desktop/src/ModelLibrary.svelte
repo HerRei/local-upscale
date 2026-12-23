@@ -376,6 +376,13 @@
   const COMING_SOON_COLLAPSE_THRESHOLD = 3;
   let soonOpenByGroup: Partial<Record<GroupId, boolean>> = {};
   let selectedOwnPath = '';
+  // Another model in the details pane starts at its name and example, not where the last one was
+  // scrolled to (GUI campaign A-04).
+  let detailEl: HTMLElement | undefined;
+  $: resetDetailScroll(selectedId);
+  function resetDetailScroll(_id: string): void {
+    if (detailEl) detailEl.scrollTop = 0;
+  }
   let trialIds: string[] = [];
   let trialEstimates: TrialEstimate[] = [];
   let estimateKey = '';
@@ -3211,7 +3218,7 @@
       {/if}
     </section>
 
-    <aside class="detail" aria-label={$t('modelLibrary.detailsAria')}>
+    <aside class="detail" aria-label={$t('modelLibrary.detailsAria')} bind:this={detailEl}>
       {#snippet exampleOf(subject: ExampleSubject)}
         {@const choice = exampleChoice(subject, examplePool)}
         {#if choice}
