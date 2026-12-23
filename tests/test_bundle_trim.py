@@ -201,7 +201,11 @@ def test_tauri_worker_spec_excludes_windows_system_dlls_on_synthetic_toc():
             "BINARY",
         ),
         ("CRYPT32.dll", r"C:\Windows\System32\CRYPT32.dll", "BINARY"),
-        ("dbghelp.dll", r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dbghelp.dll", "BINARY"),
+        (
+            "dbghelp.dll",
+            r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dbghelp.dll",
+            "BINARY",
+        ),
         (r"nested\DBGHELP.DLL", r"C:\Windows Kits\dbghelp.dll", "BINARY"),
         ("ucrtbase.dll", r"C:\Windows\System32\ucrtbase.dll", "BINARY"),
         (r"nested\WINTRUST.dll", r"C:\Windows\System32\WINTRUST.dll", "BINARY"),

@@ -2098,7 +2098,10 @@ def test_bundled_dbghelp_is_a_forbidden_system_dll(tmp_path: Path) -> None:
 
     assert "dbghelp.dll" in gate.WINDOWS_SYSTEM_DLLS
     tree = _clean_windows_tree(tmp_path)
-    _write(tree / "engine/_internal/dbghelp.dll", build_minimal_pe(company_name="Microsoft Corporation"))
+    _write(
+        tree / "engine/_internal/dbghelp.dll",
+        build_minimal_pe(company_name="Microsoft Corporation"),
+    )
     report_file = tmp_path / "report.json"
     rc = gate.main([str(tree), "--platform", "windows", "--output", str(report_file)])
     assert rc != 0
