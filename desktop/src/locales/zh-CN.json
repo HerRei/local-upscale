@@ -369,6 +369,8 @@
   "backend.format.routeSlower": "{{model}} 可在 {{device}} 上运行，但此处比 CPU 更慢（每分块 {{gpu}} ms，CPU 为 {{cpu}} ms）。",
   "backend.format.routeTesting": "首次使用前正在独立进程中测试 {{device}}（每个显卡驱动仅测试一次）。",
   "backend.format.routeTestingTime": "已用时 {{elapsed}} s；如果测试未完成，任务将在 {{left}} s 后停止。",
+  "backend.format.sourceEndedEarly": "视频提前结束：{{total}} 帧中只能读取 {{done}} 帧（{{expected}} 中的 {{actual}}）。文件可能已损坏。",
+  "backend.format.sourceEndedEarlyFrames": "视频提前结束：{{total}} 帧中只能读取 {{done}} 帧。文件可能已损坏。",
   "backend.format.stageComplete": "{{name}}阶段已完成。",
   "backend.format.stageSkipped": "已跳过{{name}}。",
   "backend.format.stageTitle": "{{name}} · 第 {{step}}/{{total}} 阶段",

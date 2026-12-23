@@ -376,6 +376,8 @@
   "backend.format.routeSlower": "[{{model}} ŕüñš öñ {{device}}, ƀüţ šĺöŵëŕ ţĥåñ öñ ţĥë ÇÞÜ ĥëŕë ({{gpu}} ɱš åĝåïñšţ {{cpu}} ɱš þëŕ ţïĺë). ~åëïöü~åëïöü~åëïöü~åëïöü]",
   "backend.format.routeTesting": "[Ţëšţïñĝ {{device}} ïñ å šëþåŕåţë þŕöçëšš ƀëƒöŕë ïţš ƒïŕšţ üšë (öñçë þëŕ ĝŕåþĥïçš ðŕïṽëŕ). ~åëïöü~åëïöü~åëïöü~åëïöü~åë]",
   "backend.format.routeTestingTime": "[{{elapsed}} š šö ƒåŕ; ţĥë ĵöƀ šţöþš ïñ {{left}} š ïƒ ţĥë ţëšţ ïš ñöţ ƒïñïšĥëð. ~åëïöü~åëïöü~åëïöü~å]",
+  "backend.format.sourceEndedEarly": "[Ţĥë ṽïðëö ëñðëð ëåŕĺÿ: {{done}} öƒ {{total}} ƒŕåɱëš çöüĺð ƀë ŕëåð ({{actual}} öƒ {{expected}}). Ţĥë ƒïĺë ɱåÿ ƀë ðåɱåĝëð. ~åëïöü~åëïöü~åëïöü~åëïöü~åë]",
+  "backend.format.sourceEndedEarlyFrames": "[Ţĥë ṽïðëö ëñðëð ëåŕĺÿ: {{done}} öƒ {{total}} ƒŕåɱëš çöüĺð ƀë ŕëåð. Ţĥë ƒïĺë ɱåÿ ƀë ðåɱåĝëð. ~åëïöü~åëïöü~åëïöü~åëïöü~]",
   "backend.format.stageComplete": "[{{name}} šţåĝë çöɱþĺëţë. ~åëïö]",
   "backend.format.stageSkipped": "[{{name}} šķïþþëð. ~å]",
   "backend.format.stageTitle": "[{{name}} · šţåĝë {{step}}/{{total}} ~åë]",

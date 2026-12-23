@@ -376,6 +376,8 @@
   "backend.format.routeSlower": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.format.routeTesting": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.format.routeTestingTime": "Localized text for a host or engine message displayed in the desktop interface.",
+  "backend.format.sourceEndedEarly": "Note on a finished video job whose source file ended before its stated length (a cut-off or damaged file). {{done}}/{{total}} are frame counts, {{actual}}/{{expected}} durations such as '0.8 s' or '1:05'.",
+  "backend.format.sourceEndedEarlyFrames": "Note on a finished video job whose source file ended before its stated frame count (a cut-off or damaged file). {{done}}/{{total}} are frame counts.",
   "backend.format.stageComplete": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.format.stageSkipped": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.format.stageTitle": "Localized text for a host or engine message displayed in the desktop interface.",

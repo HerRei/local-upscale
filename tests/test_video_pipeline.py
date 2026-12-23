@@ -2866,3 +2866,52 @@ def test_video_model_preload_order_with_primary_faces_and_face_aware(
     result = run_video_job(config=config, engine=engine, cancel_event=threading.Event())
     assert result.frames_processed == FRAME_COUNT
     assert loaded_paths == ["fix.pth", "general.pth", "faces_step.pth", "companion.pth"]
+
+
+def test_a_webm_cut_off_mid_file_says_how_many_frames_it_had(tmp_path):
+    """R2-01: a VP9 WebM cut off with `head -c` (9 of 24 frames) finished as Complete with no
+    word. The job must say that the source ended early, frames done against frames expected."""
+    full = tmp_path / "s160_vp9.webm"
+    with av.open(str(full), mode="w", format="webm") as container:
+        stream = container.add_stream("libvpx-vp9", rate=12)
+        stream.width, stream.height, stream.pix_fmt = 160, 90, "yuv420p"
+        stream.bit_rate = 1_000_000
+        rng = np.random.default_rng(7)
+        for index in range(24):
+            rgb = rng.integers(0, 255, (90, 160, 3), dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = index
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    truncated = tmp_path / "truncated.webm"
+    raw = full.read_bytes()
+    truncated.write_bytes(raw[: int(len(raw) * 0.45)])
+
+    adapter = DummyAdapter(1)
+    engine = InferenceEngine(adapter)
+    result = run_video_job(
+        VideoJobConfig(
+            video_path=str(truncated),
+            model_path="dummy",
+            output_video_path=str(tmp_path / "out.webm"),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+            container="webm",
+            video_codec="vp9",
+        ),
+        engine,
+        threading.Event(),
+    )
+    notes = engine.take_notes()
+    assert 0 < result.frames_processed < 24
+    assert any(
+        "ended early" in note and f"{result.frames_processed} of 24 frames" in note
+        for note in notes
+    ), notes

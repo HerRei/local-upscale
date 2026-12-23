@@ -376,6 +376,8 @@
   "backend.format.routeSlower": "{{model}} runs on {{device}}, but slower than on the CPU here ({{gpu}} ms against {{cpu}} ms per tile).",
   "backend.format.routeTesting": "Testing {{device}} in a separate process before its first use (once per graphics driver).",
   "backend.format.routeTestingTime": "{{elapsed}} s so far; the job stops in {{left}} s if the test is not finished.",
+  "backend.format.sourceEndedEarly": "The video ended early: {{done}} of {{total}} frames could be read ({{actual}} of {{expected}}). The file may be damaged.",
+  "backend.format.sourceEndedEarlyFrames": "The video ended early: {{done}} of {{total}} frames could be read. The file may be damaged.",
   "backend.format.stageComplete": "{{name}} stage complete.",
   "backend.format.stageSkipped": "{{name}} skipped.",
   "backend.format.stageTitle": "{{name}} · stage {{step}}/{{total}}",

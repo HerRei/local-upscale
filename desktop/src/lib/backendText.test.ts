@@ -215,3 +215,24 @@ describe('progress wording of an Expand run', () => {
     );
   });
 });
+
+describe('a source video that ended early (lane 457, R2-01)', () => {
+  afterEach(resetLocaleForTests);
+
+  it('says how many frames were read of how many, in the window language', () => {
+    const note =
+      'Source video ended early after 0.8 s of 2 s (9 of 24 frames); the file may be damaged.';
+    expect(backendDetail(note)).toBe(
+      'The video ended early: 9 of 24 frames could be read (0.8 s of 2 s). The file may be damaged.',
+    );
+    setLocalePreference('de');
+    expect(backendDetail(note)).toBe(
+      'Das Video endet zu früh: 9 von 24 Frames konnten gelesen werden (0.8 s von 2 s). Die Datei ist vielleicht beschädigt.',
+    );
+    expect(
+      backendDetail('Source video ended early after 9 of 24 frames; the file may be damaged.'),
+    ).toBe(
+      'Das Video endet zu früh: 9 von 24 Frames konnten gelesen werden. Die Datei ist vielleicht beschädigt.',
+    );
+  });
+});

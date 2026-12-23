@@ -386,6 +386,17 @@ const patterns: readonly DetailPattern[] = [
     params: (m) => ({ name: m[1] }),
   },
   {
+    pattern:
+      /^Source video ended early after (.+?) of (.+?) \((\d+) of (\d+) frames\); the file may be damaged\.$/,
+    key: 'backend.format.sourceEndedEarly',
+    params: (m) => ({ actual: m[1], expected: m[2], done: decimal(m[3]), total: decimal(m[4]) }),
+  },
+  {
+    pattern: /^Source video ended early after (\d+) of (\d+) frames; the file may be damaged\.$/,
+    key: 'backend.format.sourceEndedEarlyFrames',
+    params: (m) => ({ done: decimal(m[1]), total: decimal(m[2]) }),
+  },
+  {
     pattern: /^Upscaled (\d+)×, then resized to (\d+) × (\d+)\.$/,
     key: 'backend.format.upscaledResized',
     params: (m) => ({ scale: decimal(m[1]), width: decimal(m[2]), height: decimal(m[3]) }),
