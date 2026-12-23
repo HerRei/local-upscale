@@ -5775,7 +5775,7 @@ describe('LocalSR desktop interface', () => {
       )!.installed = false;
       const user = await mountWith(snapshot);
       const [one, all] = startButtons();
-      expect(one.textContent?.trim()).toBe('Upscale this one');
+      expect(one.textContent?.trim()).toMatch(/^Download [\d.]+ MB, then upscale this one$/);
       expect(one.getAttribute('title')).toMatch(/^Downloads [\d.]+ MB first/);
       expect(all.textContent?.trim()).toMatch(/^Download [\d.]+ MB, then upscale all 2$/);
       await user.click(all);

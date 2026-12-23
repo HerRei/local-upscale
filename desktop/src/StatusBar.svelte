@@ -57,6 +57,15 @@
       : actionVerb === 'edit'
         ? $t('statusBar.action.downloadThenEdit', { size: formatBytes(view.downloads.bytes) })
         : $t('statusBar.action.downloadThenUpscale', { size: formatBytes(view.downloads.bytes) });
+  // With a download pending the one-item button names it like its neighbours: the same
+  // "Download {{size}}, then {{phrase}}" with the phrase "upscale this one".
+  $: thisOnePhrase = actionThisOne.charAt(0).toLowerCase() + actionThisOne.slice(1);
+  $: thisOneLabel = view.canPrepareOne
+    ? $t('statusBar.action.downloadThenAll', {
+        size: formatBytes(view.downloads.bytes),
+        phrase: thisOnePhrase,
+      })
+    : actionThisOne;
   $: askEllipsis = view.settings.output_location === 'ask' ? '…' : '';
 
   $: isRunning = Boolean(
@@ -891,7 +900,7 @@
             void actions.startScope(false);
           }}
         >
-          {actionThisOne}{askEllipsis}
+          {thisOneLabel}{askEllipsis}
         </button>
         <button
           id={view.offerEditRest ? undefined : 'action-start'}
