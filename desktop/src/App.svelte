@@ -7484,7 +7484,7 @@
       } else {
         if (!folder.paths?.length) return;
         duringRun ||= Boolean(folder.queueRunning) || runBusy;
-        await api.addMedia(folder.paths, false);
+        noteSkippedMedia(await api.addMedia(folder.paths, false));
         duringRun ||= runBusy;
         if (!duringRun) {
           await api.saveSettings(
