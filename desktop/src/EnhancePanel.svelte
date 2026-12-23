@@ -1438,7 +1438,9 @@
             : $t('enhance.fix.downloadSize', {
                 size: formatBytes(chosenPhotoModel.total_size_bytes),
               }),
-        photoModelReason || photoModelPlanNote(photoPlans[chosenPhotoModel.model_id], $t),
+        // Why the model cannot run is the warning under the panel; said here too it was the same
+        // sentence twice, once cut short (GUI campaign C13).
+        photoModelReason ? '' : photoModelPlanNote(photoPlans[chosenPhotoModel.model_id], $t),
         photoModelReason ? '' : recoverTimeNote(chosenPhotoModel.model_id, activeDevice, $t),
       ]
         .filter(Boolean)
@@ -1800,11 +1802,15 @@
             class="recipe-bar"
             class:single={settings.task === 'edit' || !settings.suggestions || !diagnosisSupported}
           >
+            <!-- Alone on its bar (Edit, or no Suggest) the trigger is about 308 px wide: the menu is
+                 as wide as it, so its descriptions are not cut mid-word (GUI campaign C9). -->
             <Popover
               bind:open={recipesOpen}
               align="left"
               label={$t('recipes.title')}
-              width={260}
+              width={settings.task === 'edit' || !settings.suggestions || !diagnosisSupported
+                ? 308
+                : 260}
               triggerClass="button compact recipe-bar-btn recipes-trigger"
               disabled={settingsLocked}
               let:close

@@ -121,3 +121,8 @@ export function keepSizeTogether(text: string): string {
     `${width}\u00a0×\u00a0${height}${unit ? `\u00a0${unit}` : ''}`,
   );
 }
+
+/** `16 GB` with a no-break space, so a wrapped line never parts a number from its unit (D-04). */
+export function keepNumberUnits(text: string): string {
+  return text.replace(/(\d) (KB|MB|GB|TB|GiB|MiB|fps|px)\b/g, '$1\u00a0$2');
+}

@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import HelpTip from './HelpTip.svelte';
   import * as api from './lib/api';
-  import { formatBytes, formatRoughDuration } from './lib/format';
+  import { formatBytes, formatRoughDuration, keepNumberUnits } from './lib/format';
   import {
     activeLocale,
     formatDate,
@@ -924,7 +924,7 @@
             text={$t('benchmark.thisComputerTip')}
           />
         </div>
-        <p class="setting-desc benchmark-hw-combo">{hardware.display}</p>
+        <p class="setting-desc benchmark-hw-combo">{keepNumberUnits(hardware.display)}</p>
       </div>
       <div class="benchmark-hw-actions">
         {#if running}

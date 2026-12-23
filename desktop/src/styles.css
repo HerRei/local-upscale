@@ -7924,7 +7924,8 @@ select {
 .setting-row + .setting-row,
 .setting-block + .setting-row,
 .setting-row + .setting-block,
-.setting-block + .setting-block {
+.setting-block + .setting-block,
+.settings-note + .setting-row {
   margin-top: calc(10px * var(--ui-scale));
 }
 .setting-copy {

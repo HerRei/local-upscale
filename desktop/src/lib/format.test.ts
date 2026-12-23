@@ -86,3 +86,12 @@ describe('keepSizeTogether (GUI campaign A-16)', () => {
     expect(keepSizeTogether('Upscale 4×')).toBe('Upscale 4×');
   });
 });
+
+describe('keepNumberUnits (GUI campaign D-04)', () => {
+  it('keeps 16 GB together and leaves other spaces alone', async () => {
+    const { keepNumberUnits } = await import('./format');
+    expect(keepNumberUnits('Apple Neural Engine · 16 GB Unified · macOS (arm64)')).toBe(
+      'Apple Neural Engine · 16\u00a0GB Unified · macOS (arm64)',
+    );
+  });
+});

@@ -4855,6 +4855,14 @@
         <p class="model-description">
           {$t('modelLibrary.selectPrompt')}
         </p>
+      {:else}
+        <!-- Your own file with no file chosen: what that means, not an empty bordered column (D-09). -->
+        <div>
+          <h3>{$t('modelLibrary.own.label')}</h3>
+        </div>
+        <p class="model-description">
+          {$t('modelLibrary.own.description')}
+        </p>
       {/if}
     </aside>
   </div>

@@ -3725,6 +3725,16 @@ describe('ModelLibrary local quant and optimisation notes', () => {
 });
 
 describe('GUI campaign (lane 452)', () => {
+  it('explains Your own file in the details pane when no file is chosen (D-09)', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => {
+      snapshot.settings.custom_models = [];
+    });
+    await user.click(screen.getByRole('button', { name: /^Your own file/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(detail.textContent).toContain("You are responsible for the model's licence.");
+  });
+
   it('shows another model from the top of the details pane (A-04)', async () => {
     const user = userEvent.setup();
     renderLibrary();
