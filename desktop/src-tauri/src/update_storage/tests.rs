@@ -182,6 +182,30 @@ fn the_swap_survives_a_failure_or_a_crash_at_every_step() {
     NO_HARD_LINKS.with(|flag| flag.set(false));
 }
 
+/// A crash while the first journal is written leaves only its temporary file. The next
+/// start removes it even when the folder lock is taken for a moment, as it is when
+/// another test thread forked a child while it held the lock (the child keeps the
+/// descriptor until its exec).
+#[cfg(unix)]
+#[test]
+fn a_start_removes_a_torn_first_journal_while_the_lock_is_briefly_taken() {
+    let folder = Swap::new(false);
+    fault::arm(None);
+    swap(&folder.current, &folder.journal, true).unwrap();
+    let first_write = fault::seen()
+        .iter()
+        .position(|s| *s == "atomic-rename")
+        .unwrap();
+    let folder = crashed_swap(false, true, first_write);
+    assert!(!folder.journal.exists());
+    assert_eq!(folder.leftovers().len(), 1, "{:?}", folder.leftovers());
+    assert!(folder.leftovers()[0].starts_with("journal.new-"));
+    let rival = lock_folder(&folder.folders[0]).unwrap();
+    WHEN_LOCK_BUSY.with(|hook| *hook.borrow_mut() = Some(Box::new(move || drop(rival))));
+    assert_recovered(&folder, b"old", "torn first journal, lock briefly taken");
+    WHEN_LOCK_BUSY.with(|hook| assert!(hook.borrow().is_none(), "the lock was never taken"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_crash_during_recovery_is_recovered_by_the_next_start() {
@@ -435,6 +459,8 @@ fn round4_starting_without_a_journal_needs_no_lock_and_no_error() {
         None
     );
     // Another process may hold the folder lock (a swap about to write its journal).
+    #[cfg(unix)]
+    let _immediate = fault::immediate_lock_check();
     #[cfg(unix)]
     let _held = lock_folder(root.path()).unwrap();
     assert_eq!(recover_swap(&root.path().join("journal")).unwrap(), None);
