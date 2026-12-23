@@ -77,14 +77,15 @@ size, licence and source before you download it. The
 [model guide](docs/models/README.md) describes them.
 
 <!-- release-candidate -->
-v0.8.0-beta is in preparation; the downloads below are still v0.7.3-beta.
+v0.8.0-beta is in preparation; the downloads below are still v0.7.4-beta.
 [Draft release notes](docs/releases/v0.8.0-beta.md).
 <!-- /release-candidate -->
 
 ## Runs on
 
 - **Mac:** Apple Silicon (M1 or newer) with macOS 14 or later. Models run on the Neural
-  Engine and the GPU.
+  Engine and the GPU. From v0.8.0-beta, Intel Macs with macOS 14 or later get the Intel
+  Mac edition, a Labs build that runs on the processor only and leaves out some features.
 - **NVIDIA:** RTX 20 series cards and newer with CUDA, on Windows and Linux, with driver
   580 or newer. Older NVIDIA cards run with DirectML on Windows.
 - **AMD:** ROCm on Linux and DirectML on Windows.

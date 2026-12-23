@@ -21,6 +21,17 @@ UPDATE_OS = {"macos": "darwin", "windows": "windows", "linux": "linux"}
 UPDATE_ARCH = {"arm64": "aarch64", "x86_64": "x86_64"}
 UPDATE_KINDS = {"native", "portable", "deb"}
 TIERS = {"A", "B"}
+# What each package's "signing" field may claim, by platform. It records what the release
+# tooling really does: release_macos_beta.sh and release_macos_intel.sh sign with Developer ID
+# and notarize; windows-installers.yml builds without --require-signing, so the installers carry
+# no Authenticode signature (docs/download.md); Linux packages have SHA-256 checksums. Their
+# updater files are signed separately (beta_update_signing.py). Change an entry here only
+# together with the tooling that makes the new claim true.
+SIGNING_BY_PLATFORM = {
+    "macos": "developer-id-notarized",
+    "windows": "unsigned-direct-installer",
+    "linux": "sha256",
+}
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 # Bump when this hashing recipe itself changes; release tooling edits are not engine inputs.
 ENGINE_ID_SCHEME = 1
@@ -88,6 +99,12 @@ def targets() -> list[dict]:
             raise ValueError(f"{entry['id']}: labs marker must be true when present")
         if "tier" in entry and entry["tier"] not in TIERS:
             raise ValueError(f"{entry['id']}: tier must be 'A' or 'B'")
+        expected_signing = SIGNING_BY_PLATFORM.get(entry.get("platform"))
+        if entry.get("signing") != expected_signing:
+            raise ValueError(
+                f"{entry['id']}: signing must be {expected_signing!r} for platform "
+                f"{entry.get('platform')!r}, not {entry.get('signing')!r}"
+            )
     by_id = {entry["id"]: entry for entry in entries}
     for entry in entries:
         _check_system_package(entry, by_id)
