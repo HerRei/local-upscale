@@ -32,6 +32,16 @@ for (const model of [
   model.installed = false;
 }
 
+// Like the host (`catalog_for_window`), the demo lists Live ×2 (Labs) only while its switch is on,
+// which it is not in the demo settings; `demoLiveVideoModel` hands the entry to a test that needs it.
+const liveVideoEntry = catalog.video_models.find((model) => model.engine_kind === 'live_ane');
+catalog.video_models = catalog.video_models.filter((model) => model.engine_kind !== 'live_ane');
+
+/** The shipped Live ×2 (Labs) entry, as the host lists it once its Labs switch is on. */
+export function demoLiveVideoModel(): CatalogManifest['video_models'][number] | undefined {
+  return liveVideoEntry && structuredClone(liveVideoEntry);
+}
+
 // Ensure every catalog group in the demo preview has at least one coming-soon stand-in
 // (`photos`, `fix` and `video` already carry entries from model-catalog.json).
 const demoIllustrationSoon: CatalogManifest['models'][number] = {

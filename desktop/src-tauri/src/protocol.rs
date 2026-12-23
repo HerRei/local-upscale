@@ -156,6 +156,8 @@ pub enum VideoModelKind {
     Seedvr2,
     Flashvsr,
     KandinskyVsr,
+    /// Live ×2 (Labs): whole frames on the Neural Engine, streamed (`core/live_video.py`).
+    LiveAne,
 }
 
 impl FromStr for VideoModelKind {
@@ -167,6 +169,7 @@ impl FromStr for VideoModelKind {
             "seedvr2" => Ok(Self::Seedvr2),
             "flashvsr" => Ok(Self::Flashvsr),
             "kandinsky_vsr" => Ok(Self::KandinskyVsr),
+            "live_ane" => Ok(Self::LiveAne),
             _ => Err(AppError::Validation(format!(
                 "unsupported video model kind: {value}"
             ))),

@@ -987,6 +987,10 @@ pub struct UiSettings {
     /// on; while off, the window neither lists the model nor starts a job with it.
     #[serde(default)]
     pub photo_recover: bool,
+    /// Live ×2 (Settings › Labs): fast 2× video upscaling on the Neural Engine. Off until the
+    /// user turns it on; while off, the window neither lists the model nor starts a job with it.
+    #[serde(default)]
+    pub live_video: bool,
     /// Expand (Settings › Labs): make a photo larger and let the editing model fill the new
     /// area. Off until the user turns it on; nothing of it runs or shows while it is off.
     #[serde(default)]
@@ -1366,6 +1370,7 @@ impl Default for UiSettings {
             preview_patch_shown: false,
             suggestions: false,
             photo_recover: false,
+            live_video: false,
             expand: false,
             hardware_video_encode: false,
             hardware_video_decode: false,

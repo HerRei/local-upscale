@@ -1044,6 +1044,39 @@ describe('SettingsSheet', () => {
       expect(row.checked).toBe(true);
     });
 
+    it('offers Live ×2, off by default, where the engine runs it, and saves the switch', async () => {
+      const user = userEvent.setup();
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['video_live_ane_labs'],
+        model_formats: [],
+        video_engines: ['spandrel_image'],
+      };
+      const { props } = renderSheet({ section: 'labs', snapshot });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', { name: 'Live ×2 for videos' }) as HTMLInputElement;
+      expect(row.checked).toBe(false);
+      expect(screen.getByText(/Neural Engine/)).toBeTruthy();
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('live_video', true);
+    });
+
+    it('does not offer Live ×2 on an engine without it, unless it is still on', () => {
+      renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(screen.queryByRole('switch', { name: 'Live ×2 for videos' })).toBeNull();
+      cleanup();
+      renderSheet({
+        section: 'labs',
+        settings: { ...demoSnapshot().settings, live_video: true },
+      });
+      const row = screen.getByRole('switch', { name: 'Live ×2 for videos' }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
+    });
+
     it('says what Suggestions do in the copy words', () => {
       renderSheet({ section: 'labs', suggestionsAvailable: true });
       expect(

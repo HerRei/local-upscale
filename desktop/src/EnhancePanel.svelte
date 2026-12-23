@@ -151,7 +151,8 @@
   import {
     hidesVideoSteps,
     keepsSteps,
-    severalFramesTip,
+    isLiveVideo,
+    videoModelTip,
     takesTuning,
     videoModelShortName,
     videoModelsForJob,
@@ -1412,7 +1413,9 @@
     if (usingTemporalVideo && selectedVideoModel) {
       return [
         chosenByYou,
-        $t('enhance.panel.model.severalFramesAtOnce'),
+        isLiveVideo(selectedVideoModel)
+          ? $t('enhance.panel.model.liveNeuralEngine')
+          : $t('enhance.panel.model.severalFramesAtOnce'),
         $t('common.labs'),
         selectedVideoModel.installed
           ? $t('engine.meta.installed')
@@ -2565,7 +2568,9 @@
                 <div class="panel-key">
                   <span class="panel-label">{$t('benchmark.task.defaultModel')}</span><HelpTip
                     label={$t('benchmark.task.defaultModel')}
-                    text={usingTemporalVideo ? severalFramesTip($t) : $t('enhance.panel.model.tip')}
+                    text={usingTemporalVideo
+                      ? videoModelTip(selectedVideoModel, $t)
+                      : $t('enhance.panel.model.tip')}
                   />
                 </div>
                 <div class="upscale-model-control">
@@ -2725,7 +2730,7 @@
                 </select>
               </div>{/if}
             {#if temporalHidesSteps}
-              {#if !(flashVideo && temporalUnavailableReason)}<VideoMemory
+              {#if !(flashVideo && temporalUnavailableReason) && selectedVideoModel?.engine_kind !== 'live_ane'}<VideoMemory
                   model={selectedVideoModel}
                   memoryEngine={videoMemoryEngine}
                   lowMemory={settings.video_low_memory ?? true}

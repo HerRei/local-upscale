@@ -3549,6 +3549,57 @@
       "variant": ""
     },
     {
+      "architecture": "PULSE",
+      "attribution_required": true,
+      "author": "Hermes Reisner",
+      "automated_download_allowed": true,
+      "availability": "available",
+      "commercial_use_allowed": true,
+      "description": "Upscales videos up to 1280\u00d7720 to twice their size on the Neural Engine of Apple silicon Macs: about 20 frames a second on an M1 Pro, hardware encoding included. A small model (PULSE, 78,000 parameters) trained from LocalSR Photo M; it sharpens edges and removes compression blocks without drawing new detail. Trained on frames from REDS (Nah et al., CC BY 4.0) and public-domain NTIA and NASA video.",
+      "detail": "faithful",
+      "engine_id": "localsr.video.live_ane",
+      "engine_kind": "live_ane",
+      "family": "localsr_live",
+      "files": [
+        {
+          "download_url": "https://github.com/HerRei/localsr-app-models/releases/download/v2/2xLocalSRLive_PULSE-32x4.safetensors",
+          "filename": "2xLocalSRLive_PULSE-32x4.safetensors",
+          "role": "weights",
+          "sha256": "bfc55174cc2719d86e15407c6f2e0eef1d4fe3fc6fc172e96972c86083ad9227",
+          "size_bytes": 313192
+        }
+      ],
+      "license_name": "PolyForm-Shield-1.0.0",
+      "license_url": "https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md",
+      "min_rocm_vram_gb": 0,
+      "min_unified_memory_gb": 8,
+      "min_vram_gb": 0,
+      "model_id": "localsr_live_x2_v1",
+      "name": "LocalSR Live \u00d72 \u2014 Labs",
+      "quality_tier": 2,
+      "redistribution_allowed": false,
+      "scales": [
+        2
+      ],
+      "source_url": "https://github.com/HerRei/localsr-app-models",
+      "speed_tier": 3,
+      "summary": "Fast 2\u00d7 video upscaling for clips up to 720p",
+      "support_tier": "labs",
+      "temporal_overlap": 0,
+      "temporal_window": 1,
+      "terms_acceptance_required": false,
+      "unsupported_backends": [
+        "cuda",
+        "rocm",
+        "directml",
+        "xpu",
+        "openvino",
+        "qnn",
+        "cpu"
+      ],
+      "variant": ""
+    },
+    {
       "architecture": "Gated Shift-NAFNet",
       "attribution_required": true,
       "author": "Hermes Reisner",

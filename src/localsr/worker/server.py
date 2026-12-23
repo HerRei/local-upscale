@@ -33,6 +33,7 @@ from localsr.core.model_catalog import (
     DEFAULT_AUDIO_MODEL_ID,
     DEFAULT_INTERPOLATION_MODEL_ID,
     INTERPOLATION_CATALOG_BY_ID,
+    LIVE_ENGINE_KIND,
     PHOTO_CATALOG_BY_ID,
     VIDEO_CATALOG_BY_ID,
     VIDEO_MODEL_CATALOG,
@@ -330,6 +331,7 @@ def _video_engines() -> list[str]:
     from localsr.core.video_engines import (
         flashvsr_runtime_issue,
         kandinsky_vsr_runtime_issue,
+        live_runtime_issue,
         seedvr2_runtime_issue,
     )
 
@@ -340,6 +342,8 @@ def _video_engines() -> list[str]:
         engines.append("flashvsr")
     if kandinsky_vsr_runtime_issue() is None:
         engines.append("kandinsky_vsr")
+    if live_runtime_issue() is None:
+        engines.append(LIVE_ENGINE_KIND)
     return engines
 
 
@@ -5050,6 +5054,14 @@ class WorkerServer:
                 "Frame interpolation works with the frame-by-frame engine in this version. "
                 "Choose Frame-by-frame or turn interpolation off."
             )
+        if model_kind == LIVE_ENGINE_KIND:
+            # Live ×2 (Labs) streams decode, the Neural Engine and the encoder side by side.
+            from localsr.worker.live_job import run_live_video_job
+
+            if converts_to_hdr:
+                raise ValueError("SDR to HDR works with the frame-by-frame engine in this version.")
+            run_live_video_job(self, job_id, data)
+            return
         if model_kind == "seedvr2":
             raw_device = str(data.get("device", ""))
             backend = raw_device.split(":", 1)[0]
@@ -5640,6 +5652,7 @@ DEFERRED_IMPORTS = (
     "localsr.worker.diagnosis",
     "localsr.worker.image_batch",
     "localsr.worker.image_job",
+    "localsr.worker.live_job",
     "localsr.worker.model_speeds",
     "localsr.worker.patch_preview",
     "localsr.worker.sequence_proxy",

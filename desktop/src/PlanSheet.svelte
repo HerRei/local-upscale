@@ -55,7 +55,12 @@
     ModelDownloadStatus,
     UiSettings,
   } from './lib/types';
-  import { frameByFrameTip, severalFramesTip, videoModelShortName } from './lib/videoEngines';
+  import {
+    frameByFrameTip,
+    isLiveVideo,
+    videoModelShortName,
+    videoModelTip,
+  } from './lib/videoEngines';
 
   export let snapshot: AppSnapshot;
   /** Row names as the plan line writes them; falls back to the host label. */
@@ -300,7 +305,9 @@
                 .filter(Boolean)
                 .join(' · ')
             : stage.videoModel
-              ? $t('plan.sheet.severalFramesMeta')
+              ? isLiveVideo(stage.videoModel)
+                ? $t('plan.sheet.liveMeta')
+                : $t('plan.sheet.severalFramesMeta')
               : stage.photoModel
                 ? stage.photoModel.parameters?.includes('creativity')
                   ? $t('plan.sheet.creativityMeta', {
@@ -551,7 +558,7 @@
             </span>{:else}{#if stage.videoModel}<span class="label-with-tip">
                 {meta}<HelpTip
                   label={$t('plan.sheet.videoModelsTipLabel')}
-                  text={`${severalFramesTip($t)} ${frameByFrameTip($t)}`}
+                  text={`${videoModelTip(stage.videoModel, $t)} ${frameByFrameTip($t)}`}
                 />
               </span>{:else}{meta}{/if}{#if meta && warning}{' · '}{/if}{#if warning}<span>
                 {warning}

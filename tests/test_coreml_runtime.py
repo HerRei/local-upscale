@@ -2412,6 +2412,102 @@ def test_measured_pulse_whole_frame_auto_requires_amortization(fake_coreml, monk
     assert converted.whole_frame_shape(360, 640, 32, expected_frames=100) is None
 
 
+def test_measured_whole_frame_table_names_each_checkpoint_and_shape():
+    from localsr.core.model_catalog import CATALOG_BY_ID, VIDEO_CATALOG_BY_ID
+
+    photo_s = CATALOG_BY_ID["localsr_quick_x4_v1"].sha256
+    live = VIDEO_CATALOG_BY_ID["localsr_live_x2_v1"].files[0].sha256
+    rules = {(rule.sha256, rule.shape): rule for rule in coreml_runtime.MEASURED_PULSE_WHOLE_FRAMES}
+    assert set(rules) == {(photo_s, (432, 704)), (live, (720, 1280)), (live, (1280, 720))}
+    assert rules[photo_s, (432, 704)].chip == "Apple M1 Pro"
+    assert rules[photo_s, (432, 704)].cold_frames == 100
+    assert coreml_runtime.measured_whole_frame(photo_s, (432, 704)) is rules[photo_s, (432, 704)]
+    assert coreml_runtime.measured_whole_frame(photo_s, (720, 1280)) is None
+    assert coreml_runtime.measured_whole_frame(live, (432, 704)) is None
+    assert coreml_runtime.measured_whole_frame("unknown", (720, 1280)) is None
+
+
+def test_live_student_runs_whole_720p_frames_on_any_apple_chip(fake_coreml, monkeypatch):
+    import psutil
+
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+
+    monkeypatch.delenv("LOCALSR_COREML_PULSE_WHOLE", raising=False)
+    monkeypatch.setattr(coreml_runtime, "_chip_name", lambda: "Apple M2")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=3 * 1024**3, total=8 * 1024**3),
+    )
+    identity = VIDEO_CATALOG_BY_ID["localsr_live_x2_v1"].files[0].sha256
+    converted = CoreMLImageDescriptor(
+        tiny_descriptor("PULSE"), units=(NEURAL_ENGINE, CORE_ML_GPU), identity=identity
+    )
+    converted.model.fallback_device = torch.device("mps")
+    monkeypatch.setattr(converted.model, "_room_to_compile", lambda shape: True)
+    converted.model.prepare(0, 0, frame=(720, 1280))
+    # 921,600 px is above PULSE's tile limit: the measured rule lifts it for this program.
+    assert converted.model.maximum_pixels >= 720 * 1280
+    # A live job starts at once: no cold-compile amortisation.
+    assert converted.whole_frame_shape(720, 1280, 0, expected_frames=1) == (720, 1280)
+    assert converted.whole_frame_shape(1280, 720, 0, expected_frames=1) == (1280, 720)
+    # Unmeasured shapes stay off.
+    assert converted.whole_frame_shape(1080, 1920, 0, expected_frames=1) is None
+    assert converted.whole_frame_shape(360, 640, 0, expected_frames=1) is None
+    # The Neural Engine only: the GPU unit is dropped from the program's routes.
+    state = converted.model._state((720, 1280))
+    assert state["remaining"] == [NEURAL_ENGINE]
+
+
+def test_live_student_whole_frame_needs_the_apple_gpu_reference(fake_coreml, monkeypatch):
+    import psutil
+
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+
+    monkeypatch.delenv("LOCALSR_COREML_PULSE_WHOLE", raising=False)
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=3 * 1024**3, total=8 * 1024**3),
+    )
+    identity = VIDEO_CATALOG_BY_ID["localsr_live_x2_v1"].files[0].sha256
+    converted = CoreMLImageDescriptor(
+        tiny_descriptor("PULSE"), units=(NEURAL_ENGINE,), identity=identity
+    )
+    monkeypatch.setattr(converted.model, "_room_to_compile", lambda shape: True)
+    converted.model.fallback_device = torch.device("cpu")
+    assert converted.whole_frame_shape(720, 1280, 0, expected_frames=1) is None
+    converted.model.fallback_device = torch.device("mps")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=1 * 1024**3, total=8 * 1024**3),
+    )
+    assert converted.whole_frame_shape(720, 1280, 0, expected_frames=1) is None
+
+
+def test_photo_s_whole_frame_rule_keeps_its_measured_chip_and_memory(fake_coreml, monkeypatch):
+    import psutil
+
+    from localsr.core.model_catalog import CATALOG_BY_ID
+
+    monkeypatch.delenv("LOCALSR_COREML_PULSE_WHOLE", raising=False)
+    monkeypatch.setattr(coreml_runtime, "_chip_name", lambda: "Apple M2")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=6 * 1024**3, total=16 * 1024**3),
+    )
+    converted = CoreMLImageDescriptor(
+        tiny_descriptor("PULSE"),
+        units=(NEURAL_ENGINE,),
+        identity=CATALOG_BY_ID["localsr_quick_x4_v1"].sha256,
+    )
+    converted.model.fallback_device = torch.device("mps")
+    monkeypatch.setattr(converted.model, "_room_to_compile", lambda shape: True)
+    assert converted.whole_frame_shape(360, 640, 32, expected_frames=100) is None
+
+
 def test_auto_pulse_whole_frame_rejection_retries_as_tiles(fake_coreml, monkeypatch):
     monkeypatch.delenv("LOCALSR_COREML_PULSE_WHOLE", raising=False)
     fake_coreml.behaviours[NEURAL_ENGINE] = "garbage"

@@ -325,6 +325,13 @@ notice, not a replacement for their license texts.
   synthetic faces (no FFHQ or face-recognition model), recorded under Apache-2.0 (NAFNet
   architecture MIT). Optional checksum-pinned download from `HerRei/localsr-models`, not included
   in installers. See `docs/model-licenses.md`.
+- **LocalSR Live ×2** (`localsr_live_x2_v1`, Video · Labs) — PULSE ×2 weights trained by
+  LocalSR under the PolyForm Shield License 1.0.0, an optional checksum-pinned download from
+  `HerRei/localsr-app-models` `v2`, not included in installers. Trained on frames from REDS by
+  Seungjun Nah et al. ("NTIRE 2019 Challenge on Video Deblurring and Super-Resolution: Dataset
+  and Study", CVPR Workshops 2019), licensed under CC BY 4.0
+  (https://creativecommons.org/licenses/by/4.0/), and on public-domain NTIA/ITS HDTV test
+  sequences and NASA video. See `docs/model-licenses.md`.
 - **MI-GAN inpainting model** (Dust & scratches): MIT, copyright 2024 Picsart AI Research
   (PAIR); an optional download pinned by size and SHA-256 from the first author's ONNX
   conversion, not included in installers. Source: https://github.com/Picsart-AI-Research/MI-GAN.

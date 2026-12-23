@@ -109,6 +109,7 @@
     videoModelShortName,
     videoModelSummary,
     videoModelsForJob,
+    LIVE_ENGINE_KIND,
   } from './lib/videoEngines';
   import {
     estimateModelTrials,
@@ -851,12 +852,22 @@
 
   $: flashVsrModels = videoModels.filter((model) => model.engine_kind === 'flashvsr');
   $: kandinskyVsrModels = videoModels.filter((model) => model.engine_kind === 'kandinsky_vsr');
+  $: liveVideoModels = videoModels.filter((model) => model.engine_kind === LIVE_ENGINE_KIND);
   $: seedVrModels = videoModels.filter(
-    (model) => model.engine_kind !== 'flashvsr' && model.engine_kind !== 'kandinsky_vsr',
+    (model) =>
+      model.engine_kind !== 'flashvsr' &&
+      model.engine_kind !== 'kandinsky_vsr' &&
+      model.engine_kind !== LIVE_ENGINE_KIND,
   );
   $: videoFamilies = groupVideoFamilies(videoModels);
   $: seedVrFamilies = groupVideoFamilies(seedVrModels);
-  $: jobVideoFamilies = groupVideoFamilies(jobVideoModels);
+  // Live ×2 runs frame by frame: in a job it has its own head, not "Several frames at once".
+  $: jobLiveFamilies = groupVideoFamilies(
+    jobVideoModels.filter((model) => model.engine_kind === LIVE_ENGINE_KIND),
+  );
+  $: jobVideoFamilies = groupVideoFamilies(
+    jobVideoModels.filter((model) => model.engine_kind !== LIVE_ENGINE_KIND),
+  );
   $: listedBundleFamilies = groupVideoFamilies(listedBundles);
   $: jobBundleFamilies = groupVideoFamilies(jobBundles);
   $: groups = [
@@ -868,7 +879,11 @@
           {
             id: 'job' as GroupId,
             label: $t('modelLibrary.group.forThisJob'),
-            count: jobModels.length + jobVideoFamilies.length + jobBundleFamilies.length,
+            count:
+              jobModels.length +
+              jobLiveFamilies.length +
+              jobVideoFamilies.length +
+              jobBundleFamilies.length,
           },
         ]
       : []),
@@ -2572,6 +2587,16 @@
           </label>
         {/each}
       {:else if group === 'video'}
+        {#if liveVideoModels.length}
+          <div class="list-head">
+            {$t('modelLibrary.listHead.liveVideo')}<span>
+              {$t('modelLibrary.listHead.liveVideoBlurb')}
+            </span>
+          </div>
+          {#each liveVideoModels as model (model.model_id)}
+            {@render videoRow(model)}
+          {/each}
+        {/if}
         {#if flashVsrModels.length}
           <div class="list-head">
             {$t('modelLibrary.listHead.flashvsr')}<span>
@@ -3010,6 +3035,16 @@
             <span>{generativeBlurb($t)}</span>
           </div>
           {#each group === 'job' ? jobBundleFamilies : listedBundleFamilies as family (family.id)}
+            {@render videoFamilyRow(family)}
+          {/each}
+        {/if}
+        {#if group === 'job' && jobLiveFamilies.length}
+          <div class="list-head">
+            {$t('modelLibrary.listHead.liveVideo')}<span>
+              {$t('modelLibrary.listHead.liveVideoBlurb')}
+            </span>
+          </div>
+          {#each jobLiveFamilies as family (family.id)}
             {@render videoFamilyRow(family)}
           {/each}
         {/if}

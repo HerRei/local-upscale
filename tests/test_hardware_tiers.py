@@ -235,3 +235,13 @@ def test_recover_mac_estimate_uses_the_measured_m1_pro_rate() -> None:
     secs, label = ht.estimate_bundle_time("photo_bundle", seedvr2_photo.PHOTO_MODEL_ID, m1_pro)
     assert secs == 25.0 + 16 * 50.0
     assert label == "~825 s (1 MP->16 MP)"
+
+
+def test_live_video_estimate_mirrors_the_app_rate_without_the_gpu_floor() -> None:
+    ht = _import_audit()
+    profile = next(p for p in ht.build_machine_profiles() if p.machine_id == "mps-16g")
+    secs, label = ht.estimate_bundle_time("video", "localsr_live_x2_v1", profile)
+    assert secs == ht.LIVE_SECONDS_PER_FRAME < 0.2
+    assert label.endswith("s/frame (720p)")
+    app = (ht.ROOT / "desktop/src/lib/modelTime.ts").read_text(encoding="utf-8")
+    assert f"LIVE_SECONDS_PER_FRAME = {ht.LIVE_SECONDS_PER_FRAME:g};" in app

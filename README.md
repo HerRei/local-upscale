@@ -214,9 +214,10 @@ plugins in [integrations/](integrations/LICENSE).
 
 Models are not part of LocalSR and keep their authors' licences, which the app
 shows before each download. Most are under Apache-2.0, MIT, BSD-3-Clause or
-CC BY 4.0. LocalSR Faces and Photo Check are under the PolyForm Shield License
-1.0.0: you can use what they make from your photos and videos freely, but not the
-models themselves in a competing app or to train another model. FLUX.3 Image Klein is under the FLUX Kommunity License,
+CC BY 4.0. LocalSR Faces, Photo Check and Live ×2 are under the PolyForm Shield
+License 1.0.0: you can use what they make from your photos and videos freely, but
+not the models themselves in a competing app or to train another model. Live ×2 was
+trained on frames from REDS (Nah et al., CC BY 4.0) and public-domain NTIA and NASA video. FLUX.3 Image Klein is under the FLUX Kommunity License,
 which the app asks you to accept before it downloads it.
 [Model licences](docs/model-licenses.md) lists each one.
 

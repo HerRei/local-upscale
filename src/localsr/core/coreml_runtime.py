@@ -28,6 +28,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -146,6 +147,57 @@ COMPACT_AUTO_MIN_PIXELS = 1920 * 1080
 COMPACT_AUTO_MIN_FRAMES = 60
 
 UNIT_LABELS = {NEURAL_ENGINE: "the Neural Engine", CORE_ML_GPU: "the GPU (Core ML)"}
+
+
+@dataclass(frozen=True)
+class MeasuredWholeFrame:
+    """A PULSE checkpoint and program shape whose whole-frame Neural Engine route was measured.
+
+    Under ``LOCALSR_COREML_PULSE_WHOLE=auto`` (the default) only these pairs run whole frames;
+    every other PULSE checkpoint and shape keeps its tiles unless the variable is ``1``.
+    """
+
+    model_id: str
+    shape: tuple[int, int]
+    # The chip it was measured on, or None where the per-Mac gate (accuracy and speed against
+    # PyTorch) is enough: a program that small runs on the Neural Engine of every Apple chip.
+    chip: str | None
+    minimum_total_gb: int
+    minimum_available_gb: int
+    # Frames a job needs before a cold compile pays for itself; 1 once the program is loaded.
+    cold_frames: int
+    maximum_pixels: int
+
+    @property
+    def sha256(self) -> str:
+        from .model_catalog import CATALOG_BY_ID, VIDEO_CATALOG_BY_ID
+
+        if (image := CATALOG_BY_ID.get(self.model_id)) is not None:
+            return image.sha256
+        return VIDEO_CATALOG_BY_ID[self.model_id].files[0].sha256
+
+
+MEASURED_PULSE_WHOLE_FRAMES: tuple[MeasuredWholeFrame, ...] = (
+    # RC2 Photo S at 640x360: 154.85 -> 90.14 ms/frame, byte-identical. Four to five seconds
+    # to compile, so allow at least 100 frames cold.
+    MeasuredWholeFrame(
+        "localsr_quick_x4_v1", (432, 704), "Apple M1 Pro", 16, 4, 100, MAXIMUM_PIXELS
+    ),
+    # Live x2 (PULSE 32x4) at 1280x720 on an M1 Pro: 24/24 ops on the Neural Engine, 34 ms
+    # per frame, 63 dB against PyTorch (moonshot realtime-ane-video, 2026-12-22). The live
+    # video mode needs the whole frame, so it starts at once; portrait is the same program
+    # turned on its side.
+    MeasuredWholeFrame("localsr_live_x2_v1", (720, 1280), None, 8, 2, 1, 1_100_000),
+    MeasuredWholeFrame("localsr_live_x2_v1", (1280, 720), None, 8, 2, 1, 1_100_000),
+)
+
+
+def measured_whole_frame(identity: str, shape: tuple[int, int]) -> MeasuredWholeFrame | None:
+    """The measured whole-frame rule for this checkpoint digest and program shape, if any."""
+    for rule in MEASURED_PULSE_WHOLE_FRAMES:
+        if rule.shape == tuple(shape) and rule.sha256 == identity:
+            return rule
+    return None
 
 
 @contextlib.contextmanager
@@ -1031,9 +1083,19 @@ class _CoreMLImage(torch.nn.Module):
     def prepare(self, tile_size: int, halo: int, frame: tuple[int, int] | None = None) -> None:
         """Choose the input shape: a square tile, or a whole (height, width) frame."""
         if self.architecture == "PULSE":
+            rule = (
+                measured_whole_frame(
+                    self.identity, self._shape_for(frame[0] + 2 * halo, frame[1] + 2 * halo)
+                )
+                if frame is not None
+                else None
+            )
             self.maximum_pixels = (
                 1_100_000
                 if frame is not None and os.environ.get("LOCALSR_COREML_PULSE_WHOLE") == "1"
+                else rule.maximum_pixels
+                if rule is not None
+                and os.environ.get("LOCALSR_COREML_PULSE_WHOLE", "auto") == "auto"
                 else MAXIMUM_PIXELS_BY_ARCHITECTURE.get(self.architecture, MAXIMUM_PIXELS)
             )
         if frame is not None:
@@ -1253,34 +1315,34 @@ class _CoreMLImage(torch.nn.Module):
             import psutil
 
             memory = psutil.virtual_memory()
-            if memory.available < 4 * 1024**3:
-                return None
             if setting == "1":
+                if memory.available < 4 * 1024**3:
+                    return None
                 return (
                     shape
                     if self._usable(shape, 1_100_000) and self._room_to_compile(shape)
                     else None
                 )
 
-            from .model_catalog import CATALOG_BY_ID
-
-            # RC2 Photo S at 640x360: 154.85 -> 90.14ms/frame, byte-identical.
-            # Four to five seconds to compile, so allow at least 100 frames cold.
+            # Only the measured (checkpoint, shape) pairs are automatic (MEASURED_PULSE_WHOLE_FRAMES).
+            rule = measured_whole_frame(self.identity, shape)
             if (
-                self.identity != CATALOG_BY_ID["localsr_quick_x4_v1"].sha256
+                rule is None
                 or os.environ.get("LOCALSR_COREML_FP16_IO") == "1"
-                or self._pulse_whole_chip != "Apple M1 Pro"
-                or memory.total < 16 * 1024**3
+                or (rule.chip is not None and self._pulse_whole_chip != rule.chip)
+                or memory.total < rule.minimum_total_gb * 1024**3
+                or memory.available < rule.minimum_available_gb * 1024**3
                 or self.fallback_device.type != "mps"
                 or NEURAL_ENGINE not in self.units
-                or shape != (432, 704)
             ):
                 return None
             state = self._state(shape)
             program = state["program"]
             if program is None or state["unit"] not in (None, NEURAL_ENGINE):
                 return None
-            minimum = 1 if state["runner"] is not None and not state["pending"] else 100
+            minimum = (
+                1 if state["runner"] is not None and not state["pending"] else rule.cold_frames
+            )
             if expected_frames is None or expected_frames < minimum:
                 return None
             # Only the measured Neural Engine route is automatic for this program.
@@ -1288,6 +1350,12 @@ class _CoreMLImage(torch.nn.Module):
                 state["remaining"] = [NEURAL_ENGINE]
             else:
                 state["remaining"] = [unit for unit in state["remaining"] if unit == NEURAL_ENGINE]
+            return (
+                shape
+                if self._usable(shape, max(self.maximum_pixels, rule.maximum_pixels))
+                and self._room_to_compile(shape)
+                else None
+            )
         elif self.architecture not in WHOLE_FRAME_ARCHITECTURES:
             return None
         return shape if self._usable(shape) and self._room_to_compile(shape) else None

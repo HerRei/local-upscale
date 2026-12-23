@@ -519,6 +519,8 @@ impl AppState {
             }
         }
         let settings = lock(&self.settings)?.clone();
+        // Live ×2 (Labs) is offered only while its switch is on, or once it is installed.
+        let catalog = crate::catalog::catalog_for_window(catalog, &settings);
         let recipes = lock(&self.recipes)?.clone();
         let capabilities = lock(&self.capabilities)?.clone();
         let engine = lock(&self.engine)?.clone();

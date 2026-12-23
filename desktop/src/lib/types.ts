@@ -797,6 +797,8 @@ export interface UiSettings {
   suggestions?: boolean;
   /** Labs: Recover (SeedVR2-3B Q4) for single photos; off until the user turns it on. */
   photo_recover?: boolean;
+  /** Labs: Live ×2, fast 2× video on the Neural Engine; off until the user turns it on. */
+  live_video?: boolean;
   /** Settings › Labs › Expand: make a photo larger and fill the new area. Off by default. */
   expand?: boolean;
   hardware_video_encode?: boolean;
