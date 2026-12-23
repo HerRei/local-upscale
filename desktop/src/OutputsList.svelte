@@ -538,6 +538,9 @@
                     ? detail(entry.result, group.media, $t)
                     : `${group.media.width} × ${group.media.height}`}
                 </span>
+                {#if entry.result?.prompt?.trim()}
+                  <span class="edit-prompt">{entry.result.prompt.replace(/\s+/g, ' ').trim()}</span>
+                {/if}
                 {#each skippedFixLines(entry.result, $t) as line}
                   <span class="status-note">{line}</span>
                 {/each}

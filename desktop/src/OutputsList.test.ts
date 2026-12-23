@@ -76,8 +76,8 @@ it('lists an upscale and two edits of one input as three rows with their own lab
   const rows = [...list.querySelectorAll<HTMLElement>('.media-copy')];
   expect(rows.map((row) => [...row.children].map((part) => part.textContent))).toEqual([
     ['Original', '1600 × 1067'],
-    ['FLUX.2 klein 4B', '512 × 320 · PNG · 1:01'],
-    ['FLUX.2 klein 4B', '512 × 320 · PNG · 48 s'],
+    ['FLUX.2 klein 4B', '512 × 320 · PNG · 1:01', 'Remove the boat'],
+    ['FLUX.2 klein 4B', '512 × 320 · PNG · 48 s', 'x'.repeat(400)],
     ['SPAN ×4', 'Quick · 4× · PNG · 31 s'],
   ]);
   const tips = [...list.querySelectorAll<HTMLElement>('.media-row > .media-select')].map((row) =>
@@ -125,6 +125,24 @@ it('shows the photo size and Mask in the tooltip for a masked Edit result', () =
     .querySelectorAll<HTMLElement>('.media-row > .media-select')[1]
     ?.getAttribute('title');
   expect(tip).toBe('Show this result\nWarm up the sky\nMask');
+});
+
+it('shows the instruction of an Edit result as one more line in the row (C4)', () => {
+  mount([
+    result('e1', {
+      kind: 'edit',
+      model_label: 'Qwen Image Edit 2511',
+      scale: 0,
+      max_dimension: 512,
+      prompt: 'Make the sky\n  more   dramatic',
+    }),
+    result('plain'),
+  ]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const rows = [...list.querySelectorAll<HTMLElement>('.media-copy')];
+  expect(rows[1]?.querySelector('.edit-prompt')?.textContent).toBe('Make the sky more dramatic');
+  expect(rows[2]?.querySelector('.edit-prompt')).toBeNull();
+  expect(rows[0]?.querySelector('.edit-prompt')).toBeNull();
 });
 
 it('shows reference counts and Mask · references in the tooltip for Edit results', () => {
