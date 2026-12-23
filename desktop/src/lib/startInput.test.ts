@@ -262,3 +262,22 @@ describe('batch admission original-format handoff', () => {
     expect(heicBatch.output_bit_depth).toBe(8);
   });
 });
+
+describe('the speed of a start', () => {
+  const options = { mediaIds: ['source'], task: 'upscale' as const, batchMode: false };
+  const photo = (): UiSettings => ({ ...demoSnapshot().settings, task: 'upscale' });
+
+  it('leaves Balanced out, so a Balanced start input is the same as before', () => {
+    const before = buildStartInput(photo(), options);
+    expect('speed_mode' in before).toBe(false);
+    expect(buildStartInput({ ...photo(), speed_mode: 'balanced' }, options)).toEqual(before);
+  });
+
+  it.each(['faster', 'finest'] as const)('sends %s', (mode) => {
+    expect(buildStartInput({ ...photo(), speed_mode: mode }, options).speed_mode).toBe(mode);
+    expect(
+      buildStartInput({ ...settings(), speed_mode: mode }, { ...options, task: 'video' })
+        .speed_mode,
+    ).toBe(mode);
+  });
+});

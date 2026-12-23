@@ -870,6 +870,9 @@ pub struct UiSettings {
     // Apple silicon: run supported models through Core ML on the Neural Engine.
     #[serde(default = "default_true")]
     pub neural_engine: bool,
+    /// Run settings › Speed: `faster` or `finest`; None is Balanced (`speed_modes.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mode: Option<String>,
     // Direct builds send version, platform and channel after an update check. New installs
     // start with it on and confirm it in the first-launch setup; a saved choice is kept.
     pub anonymous_update_count: bool,
@@ -1310,6 +1313,7 @@ impl Default for UiSettings {
             video_clean_audio: false,
             video_audio_model: String::new(),
             neural_engine: true,
+            speed_mode: None,
             anonymous_update_count: true,
             completion_sound: false,
             check_updates_at_launch: true,
@@ -2865,6 +2869,9 @@ pub struct StartBatchInput {
     pub video_crf: u32,
     #[serde(default = "default_true")]
     pub neural_engine: bool,
+    /// Faster or Finest (`UiSettings::speed_mode`); the window leaves Balanced out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mode: Option<String>,
     pub enable_live_preview: bool,
     pub allow_unsafe_pickle_model: bool,
     #[serde(default = "default_interpolation")]

@@ -18,6 +18,7 @@
     CapabilityInfo,
     CatalogModel,
     EditModel,
+    SpeedMode,
     UiSettings,
   } from './lib/types';
 
@@ -52,6 +53,11 @@
   // run goes to the CPU, which runs FP32.
   $: npuRunning =
     npuSelected && selectedHardware(settings, capabilities, selectedModel) === settings.device_id;
+
+  // Speed changes what Auto picks on a GPU (FP16 or FP32, Neural Engine or not); the CPU, an
+  // ONNX Runtime GPU route and an NPU always run one way, so every speed is the same there.
+  $: speedFixed = settings.device_id === 'cpu' || onnxGpu || npuSelected;
+  $: speedValue = speedFixed ? 'balanced' : (settings.speed_mode ?? 'balanced');
 
   $: automaticDevice =
     settings.task === 'edit' || ownEngine ? undefined : automaticHardwareDevice(capabilities);
@@ -241,6 +247,27 @@
         {$t('runSettings.useDefault')}
       </button>
     </p>
+  {/if}
+  {#if settings.task !== 'edit'}
+    <div class="field-row">
+      <span class="label-with-tip">
+        <label for="speed-mode">{$t('runSettings.speed.label')}</label><HelpTip
+          label={$t('runSettings.speed.label')}
+          text={$t('runSettings.speed.tip')}
+        />
+      </span><select
+        id="speed-mode"
+        disabled={disabled || speedFixed}
+        title={speedFixed ? $t('runSettings.speed.fixed') : undefined}
+        value={speedValue}
+        on:change={(event) =>
+          updateSettings({ speed_mode: event.currentTarget.value as SpeedMode })}
+      >
+        <option value="faster">{$t('runSettings.speed.faster')}</option><option value="balanced">
+          {$t('runSettings.speed.balanced')}
+        </option><option value="finest">{$t('runSettings.speed.finest')}</option>
+      </select>
+    </div>
   {/if}
   {#if !ownEngine && settings.task !== 'edit'}
     <div class="field-grid">

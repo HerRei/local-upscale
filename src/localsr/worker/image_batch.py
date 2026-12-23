@@ -65,6 +65,7 @@ from localsr.core.output_publish import open_verified_source_bytes, open_verifie
 from localsr.core.output_writer import OutputWriter
 from localsr.core.partial_image import fill_unfinished, partial_output_path, saved_tiles
 from localsr.core.pipeline import PipelineStageError, resolve_image_pipeline
+from localsr.core.speed_modes import FINEST, speed_mode_of
 from localsr.core.target_size import require_format_edges
 from localsr.core.tiling import generate_tiles
 from localsr.protocol.messages import (
@@ -130,6 +131,9 @@ def _has_resolved_depth(data: Mapping[str, Any]) -> bool:
 def batch_settings(data: Mapping[str, Any]) -> dict[str, Any] | None:
     """The recipe a photo shares with its batch, or None when it needs the normal runner."""
     if data.get("device") != "mps" or not data.get("neural_engine", True):
+        return None
+    if speed_mode_of(data) == FINEST:
+        # Finest keeps the Neural Engine out: the normal runner takes the GPU route.
         return None
     if data.get("target_size") is not None:
         # Each photo resolves its own size from its own pixels; the normal runner does that.

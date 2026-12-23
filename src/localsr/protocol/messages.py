@@ -110,6 +110,8 @@ class JobRequest:
     photo_bit_depth: str | None = None
     # Mark the finished file as an AI composite (the picture of an Expand edit); left out when off.
     composite_tag: bool = False
+    # Faster or Finest (engine feature speed_modes); None (Balanced) stays off the wire.
+    speed_mode: str | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
@@ -117,6 +119,8 @@ class JobRequest:
             del data["composite_tag"]
         if data["photo_bit_depth"] is None:
             del data["photo_bit_depth"]
+        if data["speed_mode"] is None:
+            del data["speed_mode"]
         if not data["automatic_device"]:
             del data["automatic_device"]
         return json.dumps({"type": "job_request", "data": data})
@@ -260,11 +264,15 @@ class VideoJobRequest:
     av1_film_grain: bool = False
     image_sequence: bool = False
     sequence_fps: float | None = None
+    # Faster or Finest (engine feature speed_modes); None (Balanced) stays off the wire.
+    speed_mode: str | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
         if not data["automatic_device"]:
             del data["automatic_device"]
+        if data["speed_mode"] is None:
+            del data["speed_mode"]
         return json.dumps({"type": "video_job_request", "data": data})
 
 

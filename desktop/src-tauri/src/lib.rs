@@ -85,6 +85,7 @@ mod sequence_proxy;
 mod settings;
 mod shared_files;
 mod snapshot_changes;
+mod speed_modes;
 mod speed_probe;
 mod speeds;
 mod stamps_find;
