@@ -700,7 +700,7 @@ describe('an interrupted job the engine ran out of memory on (lane 457, R2-02)',
     );
     expect(interruptedLabel(ENGINE_MEMORY_REASON, de)).toBe('Zu wenig Speicher');
     expect(interruptedReason(ENGINE_MEMORY_REASON, de)).toBe(
-      'Speicher erschöpft, versuche Sicheren Speicher oder eine kleinere Kachel',
+      'Speicher erschöpft, versuche den Modus „Speicherschonend“ oder eine kleinere Kachel',
     );
   });
 });
