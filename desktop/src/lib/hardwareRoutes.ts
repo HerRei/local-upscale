@@ -1,4 +1,5 @@
 import { formatList, translate, type Translator } from './i18n';
+import { isIntelMacEdition } from './buildEdition';
 import type { AppSnapshot, CapabilityInfo, DeviceInfo } from './types';
 import type { FfmpegPlatform } from './platform';
 
@@ -138,13 +139,15 @@ export function isWindowsArm(
   );
 }
 
-/** Hardware HelpTip copy, with the Snapdragon sentence added on Windows on ARM. */
+/** Hardware HelpTip copy: the Snapdragon sentence on Windows on ARM, and no Neural Engine
+ * sentence in the Intel Mac edition, which runs every model on the CPU. */
 export function hardwareHelpText(
   capabilities: Pick<CapabilityInfo, 'devices'>,
   platform: FfmpegPlatform,
   build?: AppSnapshot['build'],
   tr: Translator = translate,
 ): string {
+  if (isIntelMacEdition(build)) return tr('settings.performance.hardware.tipIntelMac');
   return isWindowsArm(capabilities, platform, build)
     ? tr('settings.performance.hardware.tipArm')
     : tr('settings.performance.hardware.tip');

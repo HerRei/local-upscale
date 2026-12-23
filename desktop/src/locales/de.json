@@ -3221,6 +3221,7 @@
   "settings.performance.hardware.refreshing": "Wird aktualisiert …",
   "settings.performance.hardware.tip": "Der Prozessor, der das Modell ausführt; GPUs sind deutlich schneller als die CPU. Auf dem Mac führt die Neural Engine unterstützte Modelle wie „Schnell“ aus.",
   "settings.performance.hardware.tipArm": "Der Prozessor, der das Modell ausführt; GPUs sind deutlich schneller als die CPU. Auf einem Snapdragon-PC führt die NPU unterstützte Modelle wie „Schnell“ aus.",
+  "settings.performance.hardware.tipIntelMac": "Der Prozessor, der das Modell ausführt. Die Intel-Mac-Edition führt jedes Modell auf der CPU aus.",
   "settings.performance.hardwarePresets.desc": "Passt die Modellauswahl für „Schnell“ und „Beste“ an CPU, NPU, integrierte GPU oder dedizierte GPU an, damit Vorgaben flüssig bleiben. Ausgeschaltet werden immer die Standardmodelle des Katalogs gewählt.",
   "settings.performance.hardwarePresets.label": "Vorgaben „Schnell“ & „Beste“ an Hardware anpassen",
   "settings.performance.keepAwake.descLine1": "Verhindert den Ruhezustand bei Inaktivität, bis die Warteschlange fertig ist. Der Bildschirm kann sich weiterhin ausschalten.",

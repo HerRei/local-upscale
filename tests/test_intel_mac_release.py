@@ -773,3 +773,36 @@ def test_release_macos_intel_real_run_removes_stale_app_packs_before_build_app(
     )
     assert result.returncode == 99, result.stdout + result.stderr
     assert stale.name not in seen.read_text(encoding="utf-8")
+
+
+def test_intel_mac_arch_sweep_runs_catalog_shapes_and_reports_failures(
+    monkeypatch, tmp_path: Path
+) -> None:
+    sweep = _load_module("intel_mac_arch_sweep", SCRIPTS / "intel_mac_arch_sweep.py")
+    quick = "pulse_cacbe07b"  # LocalSR Photo S and its siblings: 2.5 MB of generated weights
+    result = sweep.sweep([quick], mps_check=False)
+    row = result["profiles"][quick]
+    assert row["status"] == "ok", row
+    assert "localsr_quick_x4_v1" in row["models"]
+    assert result["failed"] == []
+
+    def broken(_path, _device):
+        raise RuntimeError("Your CPU does not support FBGEMM.")
+
+    monkeypatch.setattr(sweep, "_run", broken)
+    output = tmp_path / "sweep.json"
+    assert sweep.main(["--output", str(output), "--profile", quick, "--no-mps-check"]) == 1
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["failed"] == [quick]
+    assert "FBGEMM" in report["profiles"][quick]["error"]
+
+
+def test_intel_mac_arch_sweep_covers_every_benchmark_profile() -> None:
+    from localsr.core import benchmark_sweep
+
+    profiles = benchmark_sweep.profiles()["profiles"]
+    workflow = (ROOT / ".github" / "workflows" / "intel-mac-smoke.yml").read_text(encoding="utf-8")
+    assert "scripts/intel_mac_arch_sweep.py" in workflow
+    # The sweep runs every profile by default, so a new catalog shape is covered on Intel.
+    assert "--profile" not in workflow
+    assert len(profiles) >= 10

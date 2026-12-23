@@ -236,9 +236,9 @@ fn ensure_edit_can_start(state: &AppState) -> AppResult<()> {
         .as_ref()
         .is_some_and(|engine| engine.features.iter().any(|f| f == edit_feature))
     {
-        return Err(AppError::Validation(
-            "This worker does not support editing. Update LocalSR.".into(),
-        ));
+        return Err(AppError::Validation(edit_unsupported_message(
+            &crate::types::BuildInfo::current(),
+        )));
     }
     Ok(())
 }
@@ -11190,6 +11190,16 @@ pub fn open_custom_model_tutorial() -> AppResult<()> {
         CUSTOM_MODEL_TUTORIAL_URL,
         "could not open the tutorial",
     )
+}
+
+/// Why editing cannot start when the engine lists no edit step. The Intel Mac edition never
+/// has one (no editing runtime in its build), so an update would not help there.
+pub(crate) fn edit_unsupported_message(build: &crate::types::BuildInfo) -> String {
+    if build.is_intel_mac() {
+        "Editing is not in the Intel Mac edition. Use Fix.".into()
+    } else {
+        "This worker does not support editing. Update LocalSR.".into()
+    }
 }
 
 pub(crate) const INTEL_MAC_HELP_URL: &str = "https://localsr.com/help/#intel-mac";

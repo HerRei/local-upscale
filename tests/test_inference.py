@@ -8,6 +8,7 @@ import torch
 from PIL import Image
 from torch import nn
 
+from localsr.core.hardware import mps_usable
 from localsr.core.image_io import ImageManager
 from localsr.core.inference import (
     InferenceEngine,
@@ -595,7 +596,7 @@ def test_models_on_the_cpu_have_nothing_to_park():
     assert engine.park_models() is False
 
 
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+@pytest.mark.skipif(not mps_usable(), reason="needs an Apple GPU")
 def test_parking_frees_gpu_memory_and_gives_the_same_frame():
     torch.manual_seed(0)
     adapter = _WeightedAdapter(_WeightedModel())
@@ -624,7 +625,7 @@ def test_the_cpu_runs_fp32_when_fp16_was_asked_for():
     assert adapter.model.conv.weight.dtype == torch.float32
 
 
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+@pytest.mark.skipif(not mps_usable(), reason="needs an Apple GPU")
 def test_a_gpu_keeps_fp16():
     adapter = _WeightedAdapter(_WeightedModel())
     adapter.model_info.half_supported = True
@@ -1414,7 +1415,8 @@ def test_tiled_frame_bytes_match_the_model_output_after_the_tile_write(float_out
     assert np.ascontiguousarray(result).tobytes() == np.ascontiguousarray(expected).tobytes()
 
 
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs a GPU device (MPS)")
+# mps_usable(): the Intel Mac edition (PyTorch 2.2) never runs on MPS, even under Rosetta.
+@pytest.mark.skipif(not mps_usable(), reason="needs a GPU device (MPS)")
 def test_gpu_tiles_without_the_metal_hwc_kernel_come_back_interleaved_with_cpu_bytes(
     monkeypatch,
 ):

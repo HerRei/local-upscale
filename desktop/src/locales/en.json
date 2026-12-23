@@ -3221,6 +3221,7 @@
   "settings.performance.hardware.refreshing": "Refreshing…",
   "settings.performance.hardware.tip": "The processor that runs the model; GPUs are much faster than the CPU. On a Mac, the Neural Engine runs supported models like Quick.",
   "settings.performance.hardware.tipArm": "The processor that runs the model; GPUs are much faster than the CPU. On a Snapdragon PC the NPU runs supported models like Quick.",
+  "settings.performance.hardware.tipIntelMac": "The processor that runs the model. The Intel Mac edition runs every model on the CPU.",
   "settings.performance.hardwarePresets.desc": "Scales Quick and Best model picks for CPU, NPU, integrated GPU, or discrete GPU so presets stay responsive. Turn off to always pick the catalog's default models.",
   "settings.performance.hardwarePresets.label": "Tune Quick & Best presets for your hardware",
   "settings.performance.keepAwake.descLine1": "Prevents idle sleep until the queue finishes. The display can still sleep.",

@@ -3135,6 +3135,7 @@
   "settings.performance.hardware.refreshing": "正在刷新…",
   "settings.performance.hardware.tip": "用于运行模型的处理器；GPU 通常比 CPU 快得多。在 Mac 上，Neural Engine 可运行“快速”等支持的模型。",
   "settings.performance.hardware.tipArm": "用于运行模型的处理器；GPU 通常比 CPU 快得多。在 Snapdragon 电脑上，NPU 可运行“快速”等支持的模型。",
+  "settings.performance.hardware.tipIntelMac": "用于运行模型的处理器。Intel Mac 版在 CPU 上运行所有模型。",
   "settings.performance.hardwarePresets.desc": "针对 CPU、NPU、集成显卡或独立显卡调整“快速”和“最佳”预设所选模型，使预设保持流畅响应。关闭后将始终使用目录中的默认模型。",
   "settings.performance.hardwarePresets.label": "根据硬件调整“快速”与“最佳”预设",
   "settings.performance.keepAwake.descLine1": "在队列完成前阻止系统空闲睡眠。显示器仍可正常休眠。",

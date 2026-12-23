@@ -14,6 +14,7 @@ from typing import Any
 import torch
 
 from .coreml_runtime import coreml_available
+from .edition import is_intel_mac_edition
 
 logger = logging.getLogger(__name__)
 
@@ -326,19 +327,6 @@ def _recommended_tiles(free_memory: int) -> list[int]:
     if gib < 12:
         return [64, 128, 192, 256]
     return [64, 128, 192, 256, 320, 384, 512]
-
-
-def is_intel_mac_edition(
-    *,
-    sys_platform: str | None = None,
-    machine: str | None = None,
-) -> bool:
-    """Whether this runtime is the Intel Mac (macOS x86_64) CPU-only Labs edition."""
-    if os.environ.get("LOCALSR_EDITION", "").strip().lower() == "macos-intel":
-        return True
-    plat = sys.platform if sys_platform is None else sys_platform
-    arch = (platform.machine() if machine is None else machine).lower()
-    return plat == "darwin" and arch in {"x86_64", "amd64"}
 
 
 def mps_usable() -> bool:

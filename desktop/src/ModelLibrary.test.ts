@@ -3817,3 +3817,43 @@ describe('GUI campaign (lane 452)', () => {
     expect(detail.scrollTop).toBe(0);
   });
 });
+
+describe('ModelLibrary in the Intel Mac edition', () => {
+  function intelMac(snapshot: AppSnapshot) {
+    snapshot.build = { arch: 'x64', labs: true, emulated: false, edition: 'macos-intel' };
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'macos-x86_64-cpu',
+      engine_version: '0.8.0',
+      features: ['image'],
+      model_formats: ['pth', 'safetensors'],
+      video_engines: ['spandrel_image'],
+    };
+  }
+
+  it('lists no Edit group: the edition ships no editing runtime', () => {
+    renderLibrary(intelMac);
+    expect(screen.queryByRole('button', { name: /^Edit with a prompt/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Video \(Labs\)/ })).toBeTruthy();
+  });
+
+  it('opens on another group when asked for the edit slot', () => {
+    renderLibrary(intelMac, { slot: 'edit' });
+    expect(screen.queryByRole('button', { name: /^Edit with a prompt/ })).toBeNull();
+    expect(screen.queryByText('Choose runtime…')).toBeNull();
+  });
+
+  it('gives temporal video models the edition reason', async () => {
+    const user = userEvent.setup();
+    renderLibrary(intelMac);
+    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
+    await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
+    expect(screen.getAllByText(/Not in the Intel Mac edition/).length).toBeGreaterThan(0);
+  });
+
+  it('keeps the Edit group on Apple silicon', () => {
+    renderLibrary();
+    expect(screen.getByRole('button', { name: /^Edit with a prompt/ })).toBeTruthy();
+  });
+});
