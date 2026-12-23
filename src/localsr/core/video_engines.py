@@ -332,6 +332,12 @@ def resolve_video_engine(kind: str):
                 "Frame-by-frame video upscaling remains available."
             ) from error
         return KandinskyVSREngine
+    if kind == "live_ane":
+        from localsr.core.live_video import LiveEngine, runtime_issue
+
+        if issue := runtime_issue():
+            raise TemporalEngineUnavailable(issue)
+        return LiveEngine
     raise TemporalEngineUnavailable(
         f"Unknown video engine '{kind}'. Frame-by-frame video upscaling remains available."
     )

@@ -336,6 +336,18 @@ describe('the words of a time', () => {
     expect(
       hardwareBundleEstimate('video', 'kandinsky_vsr_2_q8', 'mps', 'Apple M1 Pro', m1Pro),
     ).toBeUndefined();
+    // Live ×2 runs on the Neural Engine at its measured rate, under the diffusion models' floor.
+    const { LIVE_SECONDS_PER_FRAME, videoColdSecondsPerFrame } = await import('./modelTime');
+    expect(LIVE_SECONDS_PER_FRAME).toBeLessThan(0.2);
+    expect(videoColdSecondsPerFrame('localsr_live_x2_v1', 'mps')).toBe(LIVE_SECONDS_PER_FRAME);
+    const liveEst = hardwareBundleEstimate(
+      'video',
+      'localsr_live_x2_v1',
+      'mps',
+      'Apple M1 Pro',
+      m1Pro,
+    );
+    expect(liveEst?.cell.text).toMatch(/^≈ 0\.[1-9] s$/);
 
     const videoClassicCell = timeCell(coremlEst!, sixteen, { forVideo: true });
     expect(videoClassicCell?.basis).toBe('per frame · estimate');

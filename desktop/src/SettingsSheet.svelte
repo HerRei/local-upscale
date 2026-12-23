@@ -228,6 +228,10 @@
   $: photoRecoverShown = Boolean(
     snapshot?.engine?.features.includes('image_seedvr2_recover_labs') || settings.photo_recover,
   );
+  // The host lists the marker wherever the engine runs Live ×2 (Apple silicon with Core ML).
+  $: liveVideoShown = Boolean(
+    snapshot?.engine?.features.includes('video_live_ane_labs') || settings.live_video,
+  );
   $: expandShown = Boolean(snapshot?.engine?.features.includes('edit_expand') || settings.expand);
   $: if (
     section === 'labs' &&
@@ -235,6 +239,7 @@
       settings.suggestions ||
       hardwareVideoShown ||
       photoRecoverShown ||
+      liveVideoShown ||
       expandShown)
   )
     labsKept = true;
@@ -243,6 +248,7 @@
     Boolean(settings.suggestions) ||
     hardwareVideoShown ||
     photoRecoverShown ||
+    liveVideoShown ||
     expandShown ||
     labsKept;
   $: sections = [
@@ -1827,6 +1833,28 @@
               aria-describedby="settings-photo-recover-desc"
               checked={settings.photo_recover ?? false}
               on:change={(event) => setPreference('photo_recover', event.currentTarget.checked)}
+            />
+          </div>
+        {/if}
+        {#if liveVideoShown}
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-live-video">
+                {$t('settings.labs.liveVideo.label')}
+              </label>
+              <p class="setting-desc" id="settings-live-video-desc">
+                {$t('settings.labs.liveVideo.desc')}
+              </p>
+            </div>
+            <input
+              id="settings-live-video"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-label={$t('settings.labs.liveVideo.label')}
+              aria-describedby="settings-live-video-desc"
+              checked={settings.live_video ?? false}
+              on:change={(event) => setPreference('live_video', event.currentTarget.checked)}
             />
           </div>
         {/if}

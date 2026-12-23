@@ -2643,7 +2643,7 @@
                 </select>
               </div>{/if}
             {#if temporalHidesSteps}
-              {#if !(flashVideo && temporalUnavailableReason)}<VideoMemory
+              {#if !(flashVideo && temporalUnavailableReason) && selectedVideoModel?.engine_kind !== 'live_ane'}<VideoMemory
                   model={selectedVideoModel}
                   memoryEngine={videoMemoryEngine}
                   lowMemory={settings.video_low_memory ?? true}

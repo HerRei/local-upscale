@@ -3182,6 +3182,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.preview_patch_shown = current.preview_patch_shown;
     incoming.suggestions = current.suggestions;
     incoming.photo_recover = current.photo_recover;
+    incoming.live_video = current.live_video;
     incoming.expand = current.expand;
     incoming.hardware_video_encode = current.hardware_video_encode;
     incoming.hardware_video_decode = current.hardware_video_decode;
@@ -3423,6 +3424,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             }
             "suggestions" => settings.suggestions = bool_value()?,
             "photo_recover" => settings.photo_recover = bool_value()?,
+            "live_video" => settings.live_video = bool_value()?,
             "expand" => settings.expand = bool_value()?,
             "hardware_video_encode" => settings.hardware_video_encode = bool_value()?,
             "hardware_video_decode" => settings.hardware_video_decode = bool_value()?,
@@ -11624,6 +11626,26 @@ fn validate_recover_labs(
     Ok(())
 }
 
+const LIVE_LABS_OFF: &str =
+    "Live ×2 is a Labs experiment. Turn it on in Settings › Labs, or choose another model.";
+
+/// Live ×2 (Labs) runs only once the user turned it on in Settings › Labs.
+fn validate_live_labs(
+    catalog: &crate::types::CatalogManifest,
+    input: &StartBatchInput,
+    settings: &crate::types::UiSettings,
+) -> AppResult<()> {
+    let live = input.task == "video"
+        && catalog.video_models.iter().any(|model| {
+            model.model_id == input.video_model_id
+                && model.engine_kind == crate::catalog::LIVE_ENGINE_KIND
+        });
+    if live && !settings.live_video {
+        return Err(AppError::Validation(LIVE_LABS_OFF.into()));
+    }
+    Ok(())
+}
+
 /// Which checks `prepare_start_input` runs: a job (queued, tried or timed) writes a file, the
 /// preview patch writes none, so its output folder, format and programs are not checked.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -11654,6 +11676,7 @@ fn prepare_start_input(
         &*lock(&state.settings)?,
         scope,
     )?;
+    validate_live_labs(&*lock(&state.catalog)?, input, &*lock(&state.settings)?)?;
     match scope {
         StartScope::Job => validate_start(input, state)?,
         StartScope::Patch => validate_start_input(input, external_codecs_available(state))?,

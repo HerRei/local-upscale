@@ -21,7 +21,8 @@ type VideoModel = Pick<
   | 'min_rocm_vram_gb'
   | 'unsupported_backends'
 >;
-type Engine = Pick<EngineInfo, 'video_engines'> | null | undefined;
+type Engine =
+  (Pick<EngineInfo, 'video_engines'> & Partial<Pick<EngineInfo, 'features'>>) | null | undefined;
 type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'> &
   Partial<Pick<CapabilityInfo, 'system_ram_available'>>;
 
@@ -40,6 +41,11 @@ export function isVideoTooHeavy(entry: VideoUnavailable | undefined): boolean {
   return Boolean(entry && videoMemoryShortages.has(entry));
 }
 
+/** Live ×2 (Labs): whole frames on the Neural Engine, streamed (`core/live_video.py`). */
+export const LIVE_ENGINE_KIND = 'live_ane';
+/** The engine runs Live ×2, so Settings › Labs can offer its switch (`catalog.rs`). */
+export const LIVE_LABS_FEATURE = 'video_live_ane_labs';
+
 /** An engine's name in running text; one this version does not know keeps its catalog id. */
 export function videoEngineName(kind: string): string {
   return kind === 'seedvr2'
@@ -48,7 +54,9 @@ export function videoEngineName(kind: string): string {
       ? 'FlashVSR'
       : kind === 'kandinsky_vsr'
         ? 'Kandinsky VSR'
-        : kind;
+        : kind === LIVE_ENGINE_KIND
+          ? 'Live ×2'
+          : kind;
 }
 
 /** The two ways a video is upscaled, as the "?" tips next to those words explain them. */
@@ -428,6 +436,20 @@ export function videoModelUnavailable(
       memoryRequirementIssue('Kandinsky VSR', model, capabilities, deviceId, tr) ??
       liveMemoryIssue('Kandinsky VSR', capabilities, deviceId, 2.6, 2.25, 5.9, tr)
     );
+  }
+  if (model.engine_kind === LIVE_ENGINE_KIND) {
+    if (!engine) return unavailable(VIDEO_UNAVAILABLE_COPY.notStarted('Live ×2', tr), defaultTag);
+    if (!listed)
+      // The host hides the engine while the Labs switch is off; elsewhere it never runs.
+      return engine.features?.includes(LIVE_LABS_FEATURE)
+        ? unavailable(
+            tr('modelLibrary.video.unavail.liveLabsOff'),
+            tr('modelLibrary.video.unavail.liveLabsOffTag'),
+          )
+        : unavailable(tr('modelLibrary.video.unavail.liveNeedsAppleSilicon'), defaultTag);
+    if (deviceId !== 'mps')
+      return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice('Live ×2', tr), defaultTag);
+    return undefined;
   }
   return listed
     ? undefined

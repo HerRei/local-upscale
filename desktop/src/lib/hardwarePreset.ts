@@ -439,6 +439,7 @@ function isSeedvr2SevenB(modelId: string): boolean {
  * - Quick: FlashVSR -> SeedVR2-3B Q4 -> Kandinsky VSR -> remaining compatible 3B.
  * - Best: Full on >= 22 GB cards or >= 48 GB Macs; FP8 on 14-<22 GB cards (never Mac); Q4 below.
  * - SeedVR2-7B Q4 and Sharp Q4 are manual Labs variants only and are never picked by a preset.
+ * - Live ×2 (Labs) is never picked by a preset either.
  */
 export function chooseVideoBundleForPreset(
   availableBundles: CatalogVideoModel[],
@@ -452,6 +453,8 @@ export function chooseVideoBundleForPreset(
     if (backend && bundle.unsupported_backends?.includes(backend)) return false;
     if (backend === 'mps' && /fp8/i.test(bundle.model_id)) return false;
     if (isSeedvr2SevenB(bundle.model_id)) return false;
+    // Live ×2 (Labs) only enlarges, fast: a manual choice, never a preset's.
+    if (bundle.engine_kind === 'live_ane') return false;
     const preview = previews?.[bundle.model_id];
     if (preview && (!preview.admitted || !preview.preset_eligible)) return false;
     return true;

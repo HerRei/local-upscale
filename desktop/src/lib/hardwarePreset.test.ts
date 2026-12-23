@@ -494,6 +494,17 @@ describe('hardware-aware Quick and Best presets', () => {
     expect(chooseVideoBundleForPreset(videoBundles, 'best', MAC_8GB)?.model_id).toBe(
       'seedvr2_3b_q4',
     );
+    // Live ×2 (Labs) is a manual choice: no preset picks it, even when it is all there is.
+    const live = {
+      model_id: 'localsr_live_x2_v1',
+      engine_kind: 'live_ane',
+      installed: true,
+    } as CatalogVideoModel;
+    expect(chooseVideoBundleForPreset([live], 'quick', MAC_8GB)).toBeUndefined();
+    expect(chooseVideoBundleForPreset([live], 'best', MAC_8GB)).toBeUndefined();
+    expect(chooseVideoBundleForPreset([live, ...videoBundles], 'quick', MAC_8GB)?.model_id).toBe(
+      'flashvsr_v11',
+    );
   });
 
   it('never picks FP8 on a 32 GB Mac Best preset and returns undefined when all video models are filtered out', () => {

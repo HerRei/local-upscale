@@ -54,6 +54,15 @@
 - **Kandinsky VSR 2.0 video upscaling (Labs).** Adds Kandinsky VSR 2.0 video upscaling with
   automatic low-memory plans, streamed execution, out-of-memory step-down, and a staged weight
   cache.
+- **Live ×2 video upscaling on the Neural Engine (Labs, Apple silicon).** Turn on Live ×2 in
+  Settings › Labs to list `localsr_live_x2_v1`, a 78,060-parameter PULSE model distilled from
+  LocalSR Photo M, among the video models. It doubles videos up to 1280×720 in one streamed pass
+  (decoding, the Neural Engine and the hardware encoder run side by side, with bounded queues,
+  Stop and the source audio kept) at about LIVE_FPS frames a second on an M1 Pro. The weights are
+  a checksum-pinned download from `HerRei/localsr-app-models` `v2` under the PolyForm Shield
+  License 1.0.0; trained on frames from REDS (Nah et al., CC BY 4.0) and public-domain NTIA and
+  NASA video. Photo S's measured whole-frame Neural Engine rule is now a table of checkpoint and
+  frame shape (`coreml_runtime.MEASURED_PULSE_WHOLE_FRAMES`).
 - **Kandinsky 5.0 I2I Lite INT8 prompt editing (Labs).** Adds Kandinsky 5.0 I2I Lite (INT8) for
   prompt-based photo editing, with live GPU memory planning and 32-row VAE decode bands.
 - **Look control with Strict and More detail modes.** Choose **Strict** or **More detail** in the

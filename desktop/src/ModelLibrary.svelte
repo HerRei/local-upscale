@@ -109,6 +109,7 @@
     videoModelShortName,
     videoModelSummary,
     videoModelsForJob,
+    LIVE_ENGINE_KIND,
   } from './lib/videoEngines';
   import {
     estimateModelTrials,
@@ -851,8 +852,12 @@
 
   $: flashVsrModels = videoModels.filter((model) => model.engine_kind === 'flashvsr');
   $: kandinskyVsrModels = videoModels.filter((model) => model.engine_kind === 'kandinsky_vsr');
+  $: liveVideoModels = videoModels.filter((model) => model.engine_kind === LIVE_ENGINE_KIND);
   $: seedVrModels = videoModels.filter(
-    (model) => model.engine_kind !== 'flashvsr' && model.engine_kind !== 'kandinsky_vsr',
+    (model) =>
+      model.engine_kind !== 'flashvsr' &&
+      model.engine_kind !== 'kandinsky_vsr' &&
+      model.engine_kind !== LIVE_ENGINE_KIND,
   );
   $: videoFamilies = groupVideoFamilies(videoModels);
   $: seedVrFamilies = groupVideoFamilies(seedVrModels);
@@ -2572,6 +2577,16 @@
           </label>
         {/each}
       {:else if group === 'video'}
+        {#if liveVideoModels.length}
+          <div class="list-head">
+            {$t('modelLibrary.listHead.liveVideo')}<span>
+              {$t('modelLibrary.listHead.liveVideoBlurb')}
+            </span>
+          </div>
+          {#each liveVideoModels as model (model.model_id)}
+            {@render videoRow(model)}
+          {/each}
+        {/if}
         {#if flashVsrModels.length}
           <div class="list-head">
             {$t('modelLibrary.listHead.flashvsr')}<span>

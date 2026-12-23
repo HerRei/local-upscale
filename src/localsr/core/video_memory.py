@@ -22,6 +22,7 @@ _TEMPORAL_ENGINE_NAMES = {
     "seedvr2": "SeedVR2",
     "flashvsr": "FlashVSR",
     "kandinsky_vsr": "Kandinsky VSR 2.0",
+    "live_ane": "Live ×2",
 }
 
 
@@ -161,7 +162,8 @@ def preview_video_bundle(
     unit = "Apple GPU" if is_mps else ("GPU" if is_cuda else "")
     missing = _missing_bundle_bytes(model, installed_files)
     # SeedVR2-7B variants are manual Labs choices only, never automatic defaults (SPEC §1).
-    preset_ok = not is_seedvr2_7b(model.model_id)
+    # Live ×2 (Labs) is a manual choice too: presets restore, it only enlarges, and fast.
+    preset_ok = not is_seedvr2_7b(model.model_id) and model.engine_kind != "live_ane"
 
     min_vram_gb = _effective_vram_gb(model, is_rocm)
     req_gpu = int(min_vram_gb * GIB) if is_cuda else 0

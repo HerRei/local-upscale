@@ -1,0 +1,236 @@
+"""The Live ×2 (Labs) video job: refusals, the streamed run, audio passthrough and stops."""
+
+from __future__ import annotations
+
+import json
+import threading
+from fractions import Fraction
+from pathlib import Path
+from types import SimpleNamespace
+
+import av
+import numpy as np
+import pytest
+
+import localsr.worker.server as server_module
+from localsr.core import live_video
+from localsr.worker import live_job
+from localsr.worker.server import WorkerServer
+
+
+def _make_video(path: Path, count: int, *, width=64, height=48, fps=25, audio=True) -> Path:
+    with av.open(str(path), mode="w") as container:
+        stream = container.add_stream("libvpx-vp9", rate=fps)
+        stream.width, stream.height = width, height
+        stream.pix_fmt = "yuv420p"
+        stream.options = {"lossless": "1"}
+        stream.time_base = Fraction(1, fps)
+        sound = container.add_stream("aac", rate=44100) if audio else None
+        for index in range(count):
+            rgb = np.full((height, width, 3), 20 + (index * 7) % 200, dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = index
+            frame.time_base = Fraction(1, fps)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+        if sound is not None:
+            pts = 0
+            while pts < 44100 * count // fps:
+                block = av.AudioFrame(format="fltp", layout="mono", samples=1024)
+                block.sample_rate = 44100
+                block.pts = pts
+                for plane in block.planes:
+                    plane.update(bytes(plane.buffer_size))
+                for packet in sound.encode(block):
+                    container.mux(packet)
+                pts += 1024
+            for packet in sound.encode():
+                container.mux(packet)
+    return path
+
+
+class _Nearest:
+    """Stands in for the Neural Engine program: nearest ×2."""
+
+    instances: list = []
+
+    def __init__(self, checkpoint, shape, *, expected_frames=1, cancel_event=None, **_kw):
+        self.checkpoint, self.shape, self.expected_frames = checkpoint, shape, expected_frames
+        self.calls = 0
+        self.closed = False
+        self.unit = "CPU_AND_NE"
+        self.on_call = None
+        _Nearest.instances.append(self)
+
+    def __call__(self, rgb):
+        self.calls += 1
+        if self.on_call is not None:
+            self.on_call(self)
+        return rgb.repeat(2, axis=0).repeat(2, axis=1)
+
+    def close(self):
+        self.closed = True
+
+
+def _worker(tmp_path, cancel=None, keep_partial=False):
+    bundle = tmp_path / "bundle"
+    bundle.mkdir(exist_ok=True)
+    worker = SimpleNamespace(
+        cancel_event=cancel or threading.Event(),
+        _emit_live_preview=lambda _packet: None,
+        _keep_partial_for_job=lambda _job: keep_partial,
+        _verify_temporal_bundle=lambda data, job_id="": bundle,
+    )
+    worker._create_video_preview_encoders = lambda job_id, data: (
+        WorkerServer._create_video_preview_encoders(worker, job_id, data)
+    )
+    return worker
+
+
+def _request(source: Path, output: Path, **extra):
+    return {
+        "video_path": str(source),
+        "output_video_path": str(output),
+        "model_kind": "live_ane",
+        "video_model_id": "localsr_live_x2_v1",
+        "bundle_dir": "unused",
+        "video_codec": "vp9",
+        "container": "mp4",
+        "preview_enabled": False,
+        **extra,
+    }
+
+
+@pytest.fixture
+def messages(monkeypatch):
+    sent: list[dict] = []
+    monkeypatch.setattr(
+        server_module, "send_message", lambda msg: sent.append(json.loads(msg.to_json()))
+    )
+    monkeypatch.setattr(live_job, "runtime_issue", lambda: None)
+    _Nearest.instances.clear()
+    return sent
+
+
+def test_live_job_doubles_every_frame_and_keeps_the_sound(tmp_path, messages):
+    source = _make_video(tmp_path / "in.mp4", 30)
+    output = tmp_path / "out.mp4"
+    live_job.run_live_video_job(
+        _worker(tmp_path), "live-1", _request(source, output), upscaler_factory=_Nearest
+    )
+    assert output.is_file()
+    with av.open(str(output)) as result:
+        video = result.streams.video[0]
+        assert (video.width, video.height) == (128, 96)
+        assert len(result.streams.audio) == 1
+        frames = sum(1 for _ in result.decode(video=0))
+    assert frames == 30
+    (upscaler,) = _Nearest.instances
+    assert upscaler.calls == 30 and upscaler.closed
+    assert upscaler.shape == live_video.LANDSCAPE_SHAPE
+    assert upscaler.expected_frames == 30
+    assert upscaler.checkpoint.name == "2xLocalSRLive_PULSE-32x4.safetensors"
+    done = [m for m in messages if m["type"] == "video_job_completed"]
+    assert len(done) == 1 and done[0]["data"]["frames_processed"] == 30
+    assert done[0]["data"]["partial"] is False
+    progress = [m for m in messages if m["type"] == "video_frame_completed"]
+    assert progress and progress[-1]["data"]["frames_processed"] == 30
+
+
+def test_live_job_refuses_a_video_larger_than_720p_before_loading(tmp_path, messages):
+    source = _make_video(tmp_path / "big.mp4", 2, width=1920, height=1080, audio=False)
+    with pytest.raises(ValueError, match="1280×720"):
+        live_job.run_live_video_job(
+            _worker(tmp_path),
+            "live-2",
+            _request(source, tmp_path / "out.mp4"),
+            upscaler_factory=_Nearest,
+        )
+    assert _Nearest.instances == []
+    assert not (tmp_path / "out.mp4").exists()
+
+
+def test_live_job_runs_portrait_video_in_the_upright_program(tmp_path, messages):
+    source = _make_video(tmp_path / "tall.mp4", 3, width=48, height=64, audio=False)
+    live_job.run_live_video_job(
+        _worker(tmp_path),
+        "live-3",
+        _request(source, tmp_path / "out.mp4"),
+        upscaler_factory=_Nearest,
+    )
+    assert _Nearest.instances[0].shape == live_video.PORTRAIT_SHAPE
+
+
+def test_live_job_stop_reports_cancelled_and_publishes_nothing(tmp_path, messages):
+    source = _make_video(tmp_path / "in.mp4", 40, audio=False)
+    cancel = threading.Event()
+
+    def stop_after_five(upscaler):
+        if upscaler.calls == 5:
+            cancel.set()
+
+    def factory(*args, **kwargs):
+        made = _Nearest(*args, **kwargs)
+        made.on_call = stop_after_five
+        return made
+
+    output = tmp_path / "out.mp4"
+    live_job.run_live_video_job(
+        _worker(tmp_path, cancel), "live-4", _request(source, output), upscaler_factory=factory
+    )
+    ends = [m["type"] for m in messages if m["type"] in {"job_cancelled", "video_job_completed"}]
+    assert ends == ["job_cancelled"]
+    assert not output.exists()
+    assert _Nearest.instances[0].closed
+
+
+@pytest.mark.parametrize(
+    ("extra", "needle"),
+    [
+        ({"video_bit_depth": 10}, "8-bit"),
+        ({"video_codec": "prores_hq"}, "8-bit"),
+        ({"container": "sequence"}, "8-bit"),
+        ({"hdr_mode": "preserve"}, "SDR"),
+        ({"fps": 50.0}, "frame rate"),
+        ({"interpolation": "x2"}, "interpolation"),
+    ],
+)
+def test_live_job_refuses_what_the_live_mode_cannot_write(tmp_path, messages, extra, needle):
+    with pytest.raises(ValueError, match=needle):
+        live_job.run_live_video_job(
+            _worker(tmp_path),
+            "live-5",
+            _request(tmp_path / "missing.mp4", tmp_path / "out.mp4", **extra),
+            upscaler_factory=_Nearest,
+        )
+    assert _Nearest.instances == []
+
+
+def test_live_job_refuses_off_apple_silicon(tmp_path, monkeypatch):
+    monkeypatch.setattr(live_job, "runtime_issue", lambda: live_video.NOT_APPLE_SILICON)
+    with pytest.raises(ValueError, match="Apple silicon"):
+        live_job.run_live_video_job(
+            _worker(tmp_path), "live-6", _request(tmp_path / "x.mp4", tmp_path / "o.mp4")
+        )
+
+
+def test_engine_lists_live_mode_only_where_it_runs(monkeypatch):
+    monkeypatch.setattr(live_video, "runtime_issue", lambda: None)
+    assert "live_ane" in server_module._video_engines()
+    monkeypatch.setattr(live_video, "runtime_issue", lambda: live_video.NOT_APPLE_SILICON)
+    assert "live_ane" not in server_module._video_engines()
+
+
+def test_video_job_dispatches_live_requests_to_the_live_job(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        live_job, "run_live_video_job", lambda server, job_id, data: calls.append(job_id)
+    )
+    monkeypatch.setattr(server_module, "send_message", lambda _msg: None)
+    worker = SimpleNamespace(cancel_event=threading.Event())
+    WorkerServer._run_video_job(
+        worker, "live-7", _request(tmp_path / "in.mp4", tmp_path / "out.mp4")
+    )
+    assert calls == ["live-7"]

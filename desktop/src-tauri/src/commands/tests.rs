@@ -20153,3 +20153,131 @@ mod recover {
         assert!(prepare_request(&state).unwrap().is_none());
     }
 }
+
+/// Live ×2 (Labs): fast 2× video on the Neural Engine, behind its switch in Settings › Labs.
+mod live_video {
+    use super::*;
+    use crate::catalog::{LIVE_ENGINE_KIND, LIVE_LABS_FEATURE};
+
+    const LIVE_MODEL_ID: &str = "localsr_live_x2_v1";
+
+    fn live_input() -> StartBatchInput {
+        let mut video = input("video");
+        video.video_model_id = LIVE_MODEL_ID.into();
+        video
+    }
+
+    #[test]
+    fn the_catalog_lists_live_as_a_shield_video_bundle_of_the_live_engine() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let live = catalog
+            .video_models
+            .iter()
+            .find(|model| model.model_id == LIVE_MODEL_ID)
+            .unwrap();
+        assert_eq!(live.engine_kind, LIVE_ENGINE_KIND);
+        assert_eq!(live.license_name, "PolyForm-Shield-1.0.0");
+        assert_eq!(
+            LIVE_ENGINE_KIND
+                .parse::<crate::protocol::VideoModelKind>()
+                .unwrap(),
+            crate::protocol::VideoModelKind::LiveAne
+        );
+    }
+
+    #[test]
+    fn a_live_job_starts_only_while_the_switch_is_on() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let mut settings = UiSettings::default();
+        assert!(!settings.live_video);
+        let refused = validate_live_labs(&catalog, &live_input(), &settings)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("Settings › Labs"), "{refused}");
+        settings.live_video = true;
+        assert!(validate_live_labs(&catalog, &live_input(), &settings).is_ok());
+        // Other video models never ask for the switch.
+        let mut other = input("video");
+        other.video_model_id = "seedvr2_3b".into();
+        assert!(validate_live_labs(&catalog, &other, &UiSettings::default()).is_ok());
+    }
+
+    #[test]
+    fn starting_a_live_job_with_the_switch_off_is_refused() {
+        let (_directory, state) = estimate_state();
+        let refused = start_jobs_checked(&state, live_input())
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("Labs"), "{refused}");
+    }
+
+    #[test]
+    fn the_window_sees_the_live_engine_only_while_the_switch_is_on() {
+        let (_directory, state) = estimate_state();
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .video_engines
+            .push(LIVE_ENGINE_KIND.into());
+        let engine = state.snapshot().unwrap().engine.unwrap();
+        assert!(!engine.video_engines.iter().any(|kind| kind == LIVE_ENGINE_KIND));
+        assert!(engine.features.iter().any(|f| f == LIVE_LABS_FEATURE));
+
+        apply_preference(&state, "live_video", &serde_json::json!(true)).unwrap();
+        let engine = state.snapshot().unwrap().engine.unwrap();
+        assert!(engine.video_engines.iter().any(|kind| kind == LIVE_ENGINE_KIND));
+        assert!(engine.features.iter().any(|f| f == LIVE_LABS_FEATURE));
+
+        // An engine without the live mode (not Apple silicon) offers no switch at all.
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .video_engines
+            .retain(|kind| kind != LIVE_ENGINE_KIND);
+        let engine = state.snapshot().unwrap().engine.unwrap();
+        assert!(!engine.features.iter().any(|f| f == LIVE_LABS_FEATURE));
+    }
+
+    #[test]
+    fn the_window_lists_live_only_while_the_switch_is_on_or_once_installed() {
+        let (_directory, state) = estimate_state();
+        let listed = |state: &AppState| {
+            state
+                .snapshot()
+                .unwrap()
+                .catalog
+                .video_models
+                .iter()
+                .any(|model| model.model_id == LIVE_MODEL_ID)
+        };
+        assert!(lock(&state.catalog)
+            .unwrap()
+            .video_models
+            .iter()
+            .any(|model| model.model_id == LIVE_MODEL_ID));
+        assert!(!listed(&state));
+        apply_preference(&state, "live_video", &serde_json::json!(true)).unwrap();
+        assert!(listed(&state));
+        apply_preference(&state, "live_video", &serde_json::json!(false)).unwrap();
+        for model in &mut lock(&state.catalog).unwrap().video_models {
+            if model.model_id == LIVE_MODEL_ID {
+                model.installed = true;
+            }
+        }
+        assert!(listed(&state));
+    }
+
+    #[test]
+    fn saving_settings_keeps_the_live_switch_the_user_set_in_labs() {
+        let (_directory, state) = estimate_state();
+        let mut incoming = lock(&state.settings).unwrap().clone();
+        incoming.live_video = true;
+        save_settings_checked(&state, incoming).unwrap();
+        assert!(!lock(&state.settings).unwrap().live_video);
+        apply_preference(&state, "live_video", &serde_json::json!(true)).unwrap();
+        assert!(lock(&state.settings).unwrap().live_video);
+        assert!(apply_preference(&state, "live_video", &serde_json::json!("yes")).is_err());
+    }
+}

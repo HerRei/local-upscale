@@ -97,8 +97,29 @@ pub const RECOVER_FEATURE: &str = "image_seedvr2_recover";
 /// What the window sees instead while the Labs switch is off: the switch can be offered.
 pub const RECOVER_LABS_FEATURE: &str = "image_seedvr2_recover_labs";
 
-/// The engine as the window sees it: Recover's feature only while the user's Labs switch is
-/// on, and a marker that the switch can be offered whenever the engine runs Recover.
+/// Live ×2 (Labs): the video engine kind that streams whole frames through the Neural Engine
+/// (`core/live_video.py`). The engine lists it on Apple silicon Macs with Core ML.
+pub const LIVE_ENGINE_KIND: &str = "live_ane";
+/// What the window sees while the engine runs Live ×2: its Labs switch can be offered.
+pub const LIVE_LABS_FEATURE: &str = "video_live_ane_labs";
+
+/// The catalog as the window sees it: Live ×2 (Labs) only while the user's switch is on, or
+/// once it is installed (so it can still be read about and removed).
+pub fn catalog_for_window(
+    mut catalog: CatalogManifest,
+    settings: &crate::types::UiSettings,
+) -> CatalogManifest {
+    if !settings.live_video {
+        catalog
+            .video_models
+            .retain(|model| model.engine_kind != LIVE_ENGINE_KIND || model.installed);
+    }
+    catalog
+}
+
+/// The engine as the window sees it: Recover's feature and Live ×2's engine only while the
+/// user's Labs switch for each is on, and a marker that the switch can be offered whenever the
+/// engine runs it.
 pub fn engine_for_window(
     mut engine: crate::types::EngineInfo,
     settings: &crate::types::UiSettings,
@@ -109,6 +130,14 @@ pub fn engine_for_window(
         }
         if !engine.features.iter().any(|f| f == RECOVER_LABS_FEATURE) {
             engine.features.push(RECOVER_LABS_FEATURE.into());
+        }
+    }
+    if engine.video_engines.iter().any(|kind| kind == LIVE_ENGINE_KIND) {
+        if !settings.live_video {
+            engine.video_engines.retain(|kind| kind != LIVE_ENGINE_KIND);
+        }
+        if !engine.features.iter().any(|f| f == LIVE_LABS_FEATURE) {
+            engine.features.push(LIVE_LABS_FEATURE.into());
         }
     }
     engine

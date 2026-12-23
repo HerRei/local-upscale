@@ -609,6 +609,37 @@ author sets those.
 
 ## Video restoration (Labs)
 
+### LocalSR Live ×2 (`localsr_live_x2_v1`) · Labs
+
+Doubles videos up to 1280×720 in real time on the Neural Engine of Apple silicon Macs (the Live
+×2 video mode, `core/live_video.py`), offered only while its switch in Settings › Labs is on.
+
+- File: `2xLocalSRLive_PULSE-32x4.safetensors` (PULSE, width 32, 4 blocks, ×2, 78,060
+  parameters), `313,192` bytes, SHA-256
+  `bfc55174cc2719d86e15407c6f2e0eef1d4fe3fc6fc172e96972c86083ad9227`, published in
+  [`HerRei/localsr-app-models` `v2`](https://github.com/HerRei/localsr-app-models/releases/tag/v2).
+- Weights and licence: [PolyForm Shield License 1.0.0](https://github.com/HerRei/localsr-app-models/blob/main/LICENSE)
+  with the media output clarifications and required notice in
+  [`NOTICE.md`](https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md) (commercial rights
+  in user photos and videos processed through LocalSR are unrestricted; competing apps, plugins,
+  hosted APIs, and model distillation are not permitted). The PULSE architecture code is LocalSR's
+  own (`src/localsr/image_models/pulse`).
+- Training: an L1 distillation of LocalSR Photo M (`localsr_best_x4_v1`, own model, CC BY 4.0) run
+  on whole frames and resized to ×2, the app's own ×4 + resample route; no GAN or perceptual loss.
+  14,176 crop pairs from 1,772 frames:
+  - REDS (`train_sharp`, 1,180 frames; half of all training frames went through an x264 CRF 20–34
+    round trip): Seungjun Nah, Sungyong Baik, Seokil Hong, Gyeongsik Moon, Sanghyun Son, Radu
+    Timofte and Kyoung Mu Lee, "NTIRE 2019 Challenge on Video Deblurring and Super-Resolution:
+    Dataset and Study", CVPR Workshops 2019. Licensed under
+    [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the REDS4 clips (000, 011, 015,
+    020) were left out.
+  - NTIA/ITS HDTV test sequences (6 clips × 30 frames): works of the US government, public domain.
+  - NASA 4K video (9 clips, 20–50 frames each): works of NASA, public domain in the US; NASA's
+    media guidelines ask not to imply endorsement, which LocalSR does not.
+- Evaluation: `Notes/080-work/moonshots-1222/realtime-ane-video/REPORT.md` (held-out NASA clips
+  against true 1440p frames: rs25 39.83 dB / LPIPS 0.054 against 39.12 / 0.072 for Photo S ×4 +
+  Lanczos; Core ML against PyTorch 63–67 dB; 24 of 24 ops on the Neural Engine of an M1 Pro).
+
 ### FlashVSR v1.1 Tiny
 
 - The bundled Triton block-sparse attention kernel is adapted from OpenImagingLab's

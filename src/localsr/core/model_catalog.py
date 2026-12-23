@@ -334,6 +334,15 @@ STEP_DOWNLOADS: dict[str, CatalogModel] = {
 # Release tag on HerRei/localsr-app-models holding LocalSR Faces and Photo Check v2 (`v1`).
 UNSET_REVISION = "revision-not-set"
 FACES_MODEL_REVISION = "v1"
+# Release tag on HerRei/localsr-app-models that will hold LocalSR Live ×2 (Labs). Not published
+# yet: the coordinator uploads the folder prepared in lane 442 before the release.
+LIVE_MODEL_REVISION = "v2"
+LIVE_MODEL_ID = "localsr_live_x2_v1"
+# The engine kind of the live video mode (core/live_video.py).
+LIVE_ENGINE_KIND = "live_ane"
+LIVE_TRAINING_CREDIT = (
+    "Trained on frames from REDS (Nah et al., CC BY 4.0) and public-domain NTIA and NASA video"
+)
 # Release tag on HerRei/localsr-models holding Anime S and Illustration S (`v2`).
 LOCALSR_MODELS_V2_RELEASE = "v2"
 # Release tag on HerRei/localsr-models for Film S/M and Old Video S/M. While it is UNSET_REVISION
@@ -2418,6 +2427,54 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.SLOW,
         unsupported_backends=("mps",),
+    ),
+    # Live ×2 (Labs): LocalSR's own PULSE 32x4 ×2 student (78,060 parameters) of Photo M,
+    # which runs whole 720p frames on the Neural Engine in a streaming decode -> predict ->
+    # encode loop (core/live_video.py). Apple silicon only; offered only while the user's
+    # Settings › Labs switch is on. Published in HerRei/localsr-app-models under
+    # PolyForm-Shield-1.0.0; its training frames come from REDS (CC BY 4.0), NTIA and NASA
+    # (public domain), credited in docs/model-licenses.md and THIRD_PARTY_NOTICES.md.
+    CatalogVideoModel(
+        model_id=LIVE_MODEL_ID,
+        detail=ModelDetail.FAITHFUL,
+        variant="×2",
+        name="LocalSR Live ×2 — Labs",
+        summary="Fast 2× video upscaling for clips up to 720p",
+        description=(
+            "Upscales videos up to 1280×720 to twice their size on the Neural Engine of Apple "
+            "silicon Macs: about LIVE_FPS frames a second on an M1 Pro, hardware encoding "
+            "included. A small model (PULSE, 78,000 parameters) trained from LocalSR Photo M; "
+            "it sharpens edges and removes compression blocks without drawing new detail. "
+            f"{LIVE_TRAINING_CREDIT}."
+        ),
+        family="localsr_live",
+        engine_kind=LIVE_ENGINE_KIND,
+        architecture="PULSE",
+        scales=(2,),
+        files=(
+            ModelFile(
+                role="weights",
+                filename="2xLocalSRLive_PULSE-32x4.safetensors",
+                size_bytes=313_192,
+                sha256="bfc55174cc2719d86e15407c6f2e0eef1d4fe3fc6fc172e96972c86083ad9227",
+                download_url=(
+                    "https://github.com/HerRei/localsr-app-models/releases/download/"
+                    f"{LIVE_MODEL_REVISION}/2xLocalSRLive_PULSE-32x4.safetensors"
+                ),
+            ),
+        ),
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-app-models",
+        # One 720p program and a few frames in flight: well under a GB.
+        min_unified_memory_gb=8,
+        min_vram_gb=0,
+        temporal_window=1,
+        temporal_overlap=0,
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        # The Neural Engine only: no NVIDIA, AMD, Intel or CPU route.
+        unsupported_backends=("cuda", "rocm", "directml", "xpu", "openvino", "qnn", "cpu"),
     ),
 )
 VIDEO_CATALOG_BY_ID = {model.model_id: model for model in VIDEO_MODEL_CATALOG}

@@ -82,6 +82,8 @@ from localsr.video_models.rife.engine import torch_device_for as rife_device_for
 
 GIB = 1024**3
 MIB = 1024**2
+# Mirror of modelTime.ts LIVE_SECONDS_PER_FRAME (Live ×2 per 720p frame, M1 Pro, encoder included).
+LIVE_SECONDS_PER_FRAME = 0.05
 
 DISCRETE_VRAM_TIERS_GB = (2, 3, 4, 6, 8, 10, 11, 12, 16, 20, 22, 24)
 DISCRETE_RAM_TIERS_GB = (8, 16, 32)
@@ -552,6 +554,10 @@ def estimate_bundle_time(
     if kind == "video":
         if mid == "kandinsky_vsr_2_q8":
             return None, ""
+        if mid == "localsr_live_x2_v1":
+            # Neural Engine, measured with the hardware encoder: no GPU multiplier, no floor.
+            secs = LIVE_SECONDS_PER_FRAME
+            return secs, f"~{secs:g} s/frame (720p)"
         if "flashvsr" in mid:
             base = 25.0
         elif "7b" in mid:

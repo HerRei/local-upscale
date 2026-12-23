@@ -433,8 +433,16 @@ export interface BundleEstimate {
  * the RX 9060 XT runs (29 frames 480×270 → 1080p: 0.71× v1.1 with the FP16 decoder, 0.75× with BF16; 45
  * frames: 0.68-0.80×). Base measured 0.73-0.84× v1.1 there (45 frames), so its CUDA 0.8× holds on ROCm.
  */
+/**
+ * Live ×2 (Labs) per 720p frame on an M1 Pro, hardware encoding included
+ * (`scripts/live_video_bench.py`). It runs on the Neural Engine, so the GPU multiplier and the
+ * 0.2 s floor of the diffusion models do not apply.
+ */
+export const LIVE_SECONDS_PER_FRAME = 0.05;
+
 export function videoColdSecondsPerFrame(modelId: string, deviceType = ''): number {
   const id = modelId.toLowerCase();
+  if (id === 'localsr_live_x2_v1') return LIVE_SECONDS_PER_FRAME;
   const rocm = deviceType.toLowerCase().startsWith('rocm');
   if (id.includes('flashvsr_plus_turbo')) return rocm ? 18 : 13;
   if (id.includes('flashvsr_plus_base')) return 20;
@@ -463,7 +471,8 @@ export function hardwareBundleEstimate(
   if (kind === 'video') {
     if (id === 'kandinsky_vsr_2_q8') return undefined;
     const baseM1PerFrame = videoColdSecondsPerFrame(id, hardware?.device?.type ?? deviceId);
-    const seconds = Math.max(0.2, baseM1PerFrame * mult);
+    const seconds =
+      id === 'localsr_live_x2_v1' ? baseM1PerFrame : Math.max(0.2, baseM1PerFrame * mult);
     const text = formatRoughDuration(seconds, true, tr);
     if (!text) return undefined;
     const duration = spokenRoughDuration(seconds, true, tr);

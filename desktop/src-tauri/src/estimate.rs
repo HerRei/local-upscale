@@ -668,6 +668,8 @@ impl<'a> Estimator<'a> {
             "tile1024" => class.kandinsky_tile_seconds,
             "run" => class.fixed_seconds.get(id).copied().unwrap_or(1.0),
             "frame" if work.stage == "interpolate" => 0.38,
+            // Live ×2: 34 ms per 720p frame on an M1 Pro Neural Engine, 41 ms in the stream.
+            "frame" if id == "localsr_live_x2_v1" => 0.05,
             "frame" if id.contains("flashvsr") => 42.0,
             "frame" if id.contains("7b") => {
                 if id.contains("q4") {
