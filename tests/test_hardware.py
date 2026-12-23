@@ -504,6 +504,11 @@ def test_macos_memory_readings_mean_what_the_system_tools_say():
 
 def test_mps_snapshot_exposes_allocator_and_pressure(monkeypatch):
     gib = 1024**3
+    # An Apple silicon Mac: the Intel Mac edition never reports MPS, so the CI smoke on
+    # macos-15-intel must not take this path.
+    monkeypatch.setattr(hardware.sys, "platform", "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 5 * gib))
     monkeypatch.setattr(hardware.torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: True)

@@ -267,6 +267,8 @@ def test_the_analysis_size_follows_the_device_budget(monkeypatch):
     assert lowlight.analysis_size(900, 1200, lowlight.ANALYSIS_PIXELS) == (900, 1200)
 
     # The Apple GPU: the allocator cap of the engine, a share of the recommended working set.
+    # An Apple silicon engine: the Intel Mac edition never reports MPS (CI smoke on Intel).
+    monkeypatch.setattr("localsr.core.hardware.is_intel_mac_edition", lambda **_: False)
     monkeypatch.setattr(torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 12_713_115_648, raising=False)
@@ -492,6 +494,9 @@ def test_it_runs_after_repair_and_before_the_fixes(monkeypatch, tmp_path):
 
     from localsr.worker import image_job
 
+    # The harness approves an unverified .pth checkpoint, which the Intel Mac edition refuses
+    # by design (tests/test_checkpoint_security.py); this test is about the step order.
+    monkeypatch.setattr("localsr.core.hardware.is_intel_mac_edition", lambda **_: False)
     harness = Harness(monkeypatch, tmp_path)
     with Image.open(harness.image) as opened:
         photo = np.asarray(opened.convert("RGB")).copy()
