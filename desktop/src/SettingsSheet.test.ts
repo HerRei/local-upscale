@@ -1339,7 +1339,7 @@ describe('SettingsSheet', () => {
     });
     expect(
       screen.getByText(
-        'Auto skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
+        'Automatic skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
       ),
     ).toBeTruthy();
 

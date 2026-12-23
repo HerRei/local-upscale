@@ -69,7 +69,7 @@ describe('setting hints', () => {
     });
     expect(screen.getByRole('button', { name: 'About Hardware' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'About Safe memory mode' })).toBeTruthy();
-    for (const name of ['Tile', 'Halo', 'Precision']) {
+    for (const name of ['Tile', 'Tile overlap', 'Precision']) {
       const select = screen.getByLabelText(name);
       expect(select.tagName).toBe('SELECT');
       const tipTrigger = screen.getByRole('button', { name: `About ${name}` });

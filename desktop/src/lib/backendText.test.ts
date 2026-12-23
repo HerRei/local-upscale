@@ -52,7 +52,7 @@ describe('backend text in German', () => {
     ],
     [
       'Your AMD Radeon RX 7900 XT can run LocalSR much faster with the DirectML edition.',
-      'Deine AMD Radeon RX 7900 XT kann LocalSR mit der DirectML-Ausgabe deutlich schneller ausführen.',
+      'Deine AMD Radeon RX 7900 XT kann LocalSR mit der DirectML-Edition deutlich schneller ausführen.',
     ],
     [
       'Preparing for this Mac (once) · 65%',
@@ -172,7 +172,7 @@ describe('backend text in German', () => {
     [
       "Your NVIDIA driver (550.54) is older than 580, which LocalSR's CUDA engine needs for your NVIDIA GeForce RTX 3060. Update your NVIDIA driver, or use the DirectML engine on this computer.",
       true,
-      'Dein NVIDIA-Treiber (550.54) ist älter als 580, den LocalSRs CUDA-Engine für deine NVIDIA GeForce RTX 3060 benötigt. LocalSR verwendet auf diesem Computer die DirectML-Engine; aktualisiere deinen NVIDIA-Treiber, um CUDA zu verwenden.',
+      'Dein NVIDIA-Treiber (550.54) ist älter als Version 580, die LocalSRs CUDA-Engine für deine NVIDIA GeForce RTX 3060 benötigt. LocalSR verwendet auf diesem Computer die DirectML-Engine; aktualisiere deinen NVIDIA-Treiber, um CUDA zu verwenden.',
     ],
     [
       'Your NVIDIA GeForce 8800 GT cannot run DirectML (it needs Direct3D 12). Use the CPU engine (slower than a graphics card) on this computer.',
@@ -227,7 +227,7 @@ describe('progress wording of an Expand run', () => {
     );
     setExpandRun(null);
     expect(editProgressDetail(editing(3, 'Editing · pass 1 of 2 · step 3 of 4'))).toBe(
-      'Bearbeitung · Durchgang 1 von 2 · Schritt 3 von 4',
+      'Bearbeiten · Durchgang 1 von 2 · Schritt 3 von 4',
     );
   });
 });

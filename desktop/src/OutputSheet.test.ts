@@ -471,19 +471,19 @@ describe('Image sequence and ProRes 422 HQ output', () => {
 
   it('disables Image sequence in Container while De-flicker, added frames, slow motion or Colour is on', () => {
     const cases: [Partial<UiSettings>, string][] = [
-      [{ deflicker: true }, 'Turn off De-flicker first: it works on 8-bit pictures.'],
-      [{ video_interpolation: 'x2' }, 'Turn off added frames first: they work on 8-bit pictures.'],
+      [{ deflicker: true }, 'Turn off De-flicker first: it only works in 8-bit.'],
+      [{ video_interpolation: 'x2' }, 'Turn off added frames first: they only work in 8-bit.'],
       [
         { video_interpolation: 'x2', video_slow_motion: true },
-        'Turn off added frames first: they work on 8-bit pictures.',
+        'Turn off added frames first: they only work in 8-bit.',
       ],
       [
         { fix_stages: [{ fix: 'colour', model_id: 'ddcolor_modelscope' }] },
-        'Turn off Colour first: it works on 8-bit pictures.',
+        'Turn off Colour first: it only works in 8-bit.',
       ],
       [
         { deflicker: true, video_interpolation: 'fps60' },
-        'Turn off De-flicker and added frames first: they work on 8-bit pictures.',
+        'Turn off De-flicker and added frames first: they only work in 8-bit.',
       ],
     ];
     for (const [patch, expected] of cases) {
@@ -804,7 +804,7 @@ describe('Bit depth row', () => {
     });
     expect(segment('10-bit').disabled).toBe(true);
     expect(segment('10-bit').getAttribute('title')).toBe(
-      'Turn off De-flicker and added frames first: they work on 8-bit pictures.',
+      'Turn off De-flicker and added frames first: they only work in 8-bit.',
     );
   });
 

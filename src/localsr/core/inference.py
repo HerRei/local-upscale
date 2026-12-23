@@ -1723,7 +1723,7 @@ class InferenceEngine:
                     announce_key = (skipped_id, gpu_guard.normalize_family(architecture) or "*")
                     if announce_key not in self._announced_auto_skips:
                         self._announced_auto_skips.add(announce_key)
-                        note = f"Auto skipped {skipped_name} after it crashed last time."
+                        note = f"Automatic skipped {skipped_name} after it crashed last time."
                         self.add_note(note)
                         if self.status_callback is not None:
                             self.status_callback(note)

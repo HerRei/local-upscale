@@ -76,7 +76,7 @@ it('does not promise an install by itself for a download that Update did not sta
   updateState.set({ ...available, stage: 'downloaded', downloaded: available.size });
   render(UpdateNotice, { processing: true });
   expect(
-    await screen.findByText('Restart to Update once the current queue finishes.'),
+    await screen.findByText('Restart to update once the current queue finishes.'),
   ).toBeTruthy();
   expect(screen.queryByText('It installs as soon as the current queue finishes.')).toBeNull();
 });
@@ -126,7 +126,7 @@ it('explains how to recover unreadable settings before updating', () => {
     screen.getByText('Settings could not be read. Open Details to recover them before updating.'),
   ).toBeTruthy();
   expect(
-    (screen.getByRole('button', { name: 'Restart to Update' }) as HTMLButtonElement).disabled,
+    (screen.getByRole('button', { name: 'Restart to update' }) as HTMLButtonElement).disabled,
   ).toBe(true);
 });
 
@@ -166,7 +166,7 @@ it('sends a portable copy to the download page with the folder to move, never up
   expect(await screen.findByText('LocalSR 0.7.1-beta is available')).toBeTruthy();
   expect(
     screen.getByText(
-      'A portable copy is updated by hand: download the new zip and move LocalSR-Data into it.',
+      'A portable copy is updated by hand: unpack the new zip, quit LocalSR, and move LocalSR-Data into the new folder.',
     ),
   ).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();

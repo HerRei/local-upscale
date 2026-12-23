@@ -1289,7 +1289,7 @@ PENDING_DIAGNOSIS_MODEL = CatalogModel(
     stage="diagnosis",
     filename="localsr_diagnosis_v2.onnx",
     description=(
-        "Looks jointly at nine places of a photo at its own pixels to score sensor noise and "
+        "Looks at nine regions of a photo together, at 1:1 pixels, to score sensor noise and "
         "JPEG/WebP/HEIC/AVIF compression damage for Suggestions (trained on CC0 photos). "
         "Runs on the CPU in well under a second."
     ),
@@ -1531,7 +1531,7 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
         role="Printed scans, newspapers, and archival documents",
         stage="upscale",
         description=(
-            "Compact ×4 scan upscaler (PULSE, 64×8) for printed documents, newspapers, and "
+            "Compact ×4 scan upscaler (PULSE, 64 channels, 8 blocks) for printed documents, newspapers, and "
             "archival plates. Planned model; weights are not published yet."
         ),
         size_bytes=0,
@@ -1559,7 +1559,7 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
         role="Detailed printed scans and archival plates",
         stage="upscale",
         description=(
-            "×4 scan upscaler (PULSE, 96×12) for detailed printed documents and archival plates. "
+            "×4 scan upscaler (PULSE, 96 channels, 12 blocks) for detailed printed documents and archival plates. "
             "Planned model; weights are not published yet."
         ),
         size_bytes=0,
@@ -2277,8 +2277,8 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
             "(MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take "
             "hours. Needs 8 GB unified or 12 GB GPU memory. "
             "FlashVSR on 8 GB Apple silicon Macs needs 5 GB of free memory. It upscales 480p "
-            "and 720p inputs up to 2160p, but much more slowly than with 16 GB: with the 8 GB "
-            "memory budget, an M1 Pro took about two to three minutes per 2160p frame. SDR "
+            "and 720p inputs up to 2160p, but much more slowly than with 16 GB: about two to "
+            "three minutes per 2160p frame on an M1 Pro held to the 8 GB memory budget. SDR "
             "output only."
         ),
         summary="Video upscaling in one diffusion step",

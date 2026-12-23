@@ -104,6 +104,16 @@ it('takes the Error message verbatim and stringifies non-Error values', () => {
 });
 
 describe('coded backend errors and localization', () => {
+  it('still recognises the lowercase English detail that older builds stored', async () => {
+    expect(plainError('the inference engine is not ready').message).toBe(
+      'The inference engine is not ready.',
+    );
+    await setLocalePreference('de');
+    expect(plainError('that model is not being downloaded').message).not.toMatch(
+      /that model is not being downloaded/,
+    );
+  });
+
   it('translates coded Rust and Python errors while preserving raw English detail', () => {
     const simple = plainError({
       code: 'errors.host.updateInstalling',

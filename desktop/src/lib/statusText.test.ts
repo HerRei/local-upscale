@@ -556,7 +556,7 @@ const detailDefaults = {
   videoResult: undefined,
   effectiveStatusTitle: 'Ready',
 };
-const readyDetail = 'The isolated inference engine is ready.';
+const readyDetail = 'The engine is ready.';
 const outputWritten = 'Saved.';
 
 it.each([

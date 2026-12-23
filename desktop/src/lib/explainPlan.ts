@@ -1,3 +1,4 @@
+import { contentDisplayName } from './autopilot';
 import { formatBytes } from './format';
 import { strengthLabel } from './fixRows';
 import { formatNumber, translate, type Translator } from './i18n';
@@ -74,11 +75,14 @@ export function explainPlan(
         sentences.push(tr('suggestions.explain.pinned', { name, quality: cap(plan.quality) }));
       else if (reason('quality_rank') && reason('fits'))
         sentences.push(
-          tr('suggestions.explain.bestModel', {
-            name,
-            content: content ? `${content} ` : '',
-            quality: cap(plan.quality),
-          }),
+          // The content is a word of its own: German and Chinese cannot glue it to "model".
+          content
+            ? tr('suggestions.explain.bestModelFor', {
+                name,
+                content: contentDisplayName(content, false, tr),
+                quality: cap(plan.quality),
+              })
+            : tr('suggestions.explain.bestModel', { name, quality: cap(plan.quality) }),
         );
       else if (reason('content_fit'))
         sentences.push(

@@ -541,7 +541,7 @@ describe('SPEC Delivery checks row D: 84 profiles and presentation invariants', 
     expect(fitFor(pickedOn2Gb!, gpu2)).not.toBe('too_heavy');
     expect(pins['upscale/photo/best']).toBe('hat_l_x4_imagenet');
     expect(skippedPinNotice(snapshot, 'upscale', 'best', 'photo', pins, 'upscale', gpu2)).toBe(
-      `${displayName(snapshot.catalog.models.find((m) => m.model_id === 'hat_l_x4_imagenet')!)} won’t fit here. Using ${displayName(pickedOn2Gb!)} for this job.`,
+      `${displayName(snapshot.catalog.models.find((m) => m.model_id === 'hat_l_x4_imagenet')!)} won’t fit in memory here. Using ${displayName(pickedOn2Gb!)} for this job.`,
     );
 
     // Device swap back to 24 GB GPU restores the preserved pin cleanly.

@@ -887,7 +887,7 @@ def plan_edit(
 
     if over_minimum:
         if exact_size and requested_limit != 512:
-            raise EditAdmissionError("size_limit", "This staged plan supports 512 px.")
+            raise EditAdmissionError("size_limit", "Low-memory editing supports 512 px only.")
         limit = ALLOWED_EDIT_DIMENSIONS[-1]
         activations = activation_memory(False, limit)
         process_limit = int(total_bytes * 1.1 + activations)

@@ -1203,7 +1203,7 @@ pub fn send(state: &AppState, message: &Value) -> AppResult<()> {
         let sender = guard.as_ref().ok_or_else(|| {
             AppError::coded(
                 "errors.host.engineNotReady",
-                "the inference engine is not ready",
+                "The inference engine is not ready.",
             )
         })?;
         sender
@@ -5156,8 +5156,8 @@ fn start_failure_for(
             "unavailable",
             "No engine yet",
             format!(
-                "This portable copy carries no engine: the {} engine is larger than one \
-                 download may be. Download it, or import its files under Settings › \
+                "This portable copy carries no engine: the {} engine is too large for a \
+                 single download. Download it, or import its files under Settings › \
                  Performance › Engine.",
                 backend_name(backend)
             ),

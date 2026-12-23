@@ -112,9 +112,9 @@ describe('Remove objects rows', () => {
   it('the value title says what a click does, and counts the queue', () => {
     const facts = { marks: 0, marked: 0, photos: 1, open: true };
     expect(areasTitle(facts)).toBe('Paint over what should go');
-    expect(areasTitle({ ...facts, marks: 3 })).toBe('3 areas on this photo. Click to change them.');
+    expect(areasTitle({ ...facts, marks: 3 })).toBe('3 areas on this photo. Click to change.');
     expect(areasTitle({ ...facts, marks: 3, marked: 2, photos: 4 })).toBe(
-      '3 areas on this photo. Click to change them. 2 of 4 photos have areas.',
+      '3 areas on this photo. Click to change. 2 of 4 photos have areas.',
     );
     expect(areasTitle({ ...facts, marked: 1, photos: 4 })).toBe(
       'Paint over what should go. 1 of 4 photos has areas.',
@@ -373,7 +373,7 @@ describe('fixRows', () => {
         [model],
         emptyDownloads,
       ),
-    ).toBe('Needs your file');
+    ).toBe('Needs your model file');
 
     expect(
       fixRowValue(
@@ -508,7 +508,7 @@ describe('fixRows', () => {
             none,
             true,
           ),
-        ).toBe('Needs your file');
+        ).toBe('Needs your model file');
         expect(
           fixRowValue(
             row,
@@ -647,10 +647,10 @@ describe('fixRows, Dust & scratches', () => {
     const facts = { marks: 0, marked: 0, photos: 1, open: true };
     expect(marksTitle(facts)).toBe('Paint over the marks on this photo');
     expect(marksTitle({ ...facts, marks: 3, marked: 1 })).toBe(
-      '3 marks on this photo. Click to change them.',
+      '3 marks on this photo. Click to change.',
     );
     expect(marksTitle({ ...facts, marks: 3, marked: 5, photos: 30 })).toBe(
-      '3 marks on this photo. Click to change them. 5 of 30 photos have marks.',
+      '3 marks on this photo. Click to change. 5 of 30 photos have marks.',
     );
     expect(marksTitle({ ...facts, marked: 1, photos: 3 })).toBe(
       'Paint over the marks on this photo. 1 of 3 photos has marks.',
@@ -951,7 +951,7 @@ describe('fixRows, low light', () => {
     expect(fixRowFits('jpeg', catalog, unit('cuda:0', 'cuda', 3))).toBe(true);
     expect(fixRowFits('noise', catalog, unit('cuda:0', 'cuda', 2))).toBe(true);
     expect(fixRowBlockedReason('jpeg', unit('cuda:0', 'cuda', 1))).toBe(
-      'JPEG artifacts needs more GPU memory. Continue without JPEG artifacts.',
+      'JPEG artifacts need more GPU memory. Continue without JPEG artifacts.',
     );
   });
 });

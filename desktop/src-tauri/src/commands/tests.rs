@@ -11231,13 +11231,13 @@ pub(crate) mod edit_batches {
         for (other, refusal) in [
             (
                 "clip",
-                "the chosen task does not match one or more media items",
+                "The chosen task does not match one or more media items.",
             ),
             (
                 "waiting",
                 "the preview for waiting.png is still being prepared",
             ),
-            ("gone", "a selected media item no longer exists"),
+            ("gone", "A selected media item no longer exists."),
         ] {
             let error = start_edit_checked(&state, edit_input(&["a", other, "b"]))
                 .unwrap_err()

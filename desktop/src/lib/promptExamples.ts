@@ -58,7 +58,7 @@ export const PROMPT_EXAMPLES: PromptExample[] = [
     category: 'light',
     prompt:
       'Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.',
-    note: 'Repaints the photo. To only add colour, use Fix › Colour.',
+    note: 'Repaints the photo. To only add colour, use Clean up › Colour.',
   },
   {
     title: 'Golden hour',

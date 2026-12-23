@@ -1894,7 +1894,9 @@
           ].includes(entry.reason),
       )
     )
-      return $t('modelSizes.emptyWithAlternative', { alternative: $t('recipes.plan.fix') });
+      return $t('modelSizes.emptyWithAlternative', {
+        alternative: $t('enhance.panel.task.upscaleAndRestore'),
+      });
     if (first?.reason === 'runtime') return backendDetail(first.message, $t);
     if (first?.reason === 'mac_minimum') {
       const minimum = previews
@@ -10967,7 +10969,7 @@
       };
       showModal(
         trashMoveOneDialogTitle(name, trashWord, $t),
-        trashMoveAllDialogBody(trashWord, $t),
+        trashMoveAllDialogBody(trashWord, $t, 1),
       );
       modalConfirm = {
         label: $t('statusBar.action.moveToTrash', { trash: trashWord }),
@@ -11060,7 +11062,7 @@
     const count = movableOutputTotal();
     if (count === 0 || snapshot.runtime.active_job_id || trashingAllOutputs) return;
     const titleFor = (n: number) => trashMoveAllDialogTitle(n, trashWord);
-    showModal(titleFor(count), trashMoveAllDialogBody(trashWord));
+    showModal(titleFor(count), trashMoveAllDialogBody(trashWord, $t, count));
     modalConfirm = {
       label: $t('statusBar.action.moveToTrash', { trash: trashWord }),
       cancelLast: true,

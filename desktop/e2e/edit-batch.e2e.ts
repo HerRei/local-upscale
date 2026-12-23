@@ -238,7 +238,7 @@ test('edit all three, one painted, then upscale each', async ({ page }) => {
   const editAll = page.getByRole('button', { name: 'Edit all 3' });
   await expect(editAll).toHaveAttribute(
     'title',
-    'Edits 3 photos one after another, each with this instruction and seed 42. 1 of them have a painted area and change only there.',
+    'Edits 3 photos one after another, each with this instruction and seed 42. 1 of them has a painted area and changes only there.',
   );
 
   await page.getByRole('checkbox', { name: 'Upscale the result' }).check();

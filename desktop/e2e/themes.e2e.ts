@@ -203,7 +203,7 @@ for (const appearance of ['dark', 'light'] as const) {
     await showPane(page, 'enhance');
     await page.locator('.foot-plan').click();
     const state = page.locator('.plan-row .state').first();
-    await expect(state).toContainText('Needs your file');
+    await expect(state).toContainText('Needs your model file');
     expect(await contrastOnPage(state)).toBeGreaterThanOrEqual(7);
   });
 }

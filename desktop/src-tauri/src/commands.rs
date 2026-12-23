@@ -644,7 +644,7 @@ fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::
     for id in ids {
         let media = database
             .get_media(id)?
-            .ok_or_else(|| AppError::Validation("a selected media item no longer exists".into()))?;
+            .ok_or_else(|| AppError::Validation("A selected media item no longer exists.".into()))?;
         state.grants.check_media_input(Path::new(&media.path))?;
         if media.probe_status == "failed" {
             return Err(AppError::Validation(format!(
@@ -666,14 +666,14 @@ fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::
         }
         if media.kind != "image" {
             return Err(AppError::Validation(
-                "the chosen task does not match one or more media items".into(),
+                "The chosen task does not match one or more media items.".into(),
             ));
         }
         photos.push(media);
     }
     if photos.is_empty() {
         return Err(AppError::Validation(
-            "choose at least one media item".into(),
+            "Choose at least one media item.".into(),
         ));
     }
     Ok(photos)
@@ -3799,7 +3799,7 @@ fn store_recipe(state: &AppState, recipe: Recipe) -> AppResult<()> {
             if recipes.len() >= crate::types::MAX_RECIPES {
                 return Err(AppError::coded(
                     "errors.host.recipeLimitReached",
-                    "recipe limit reached",
+                    "Recipe limit reached.",
                 ));
             }
             recipes.push(recipe);
@@ -4153,7 +4153,7 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
             selected.push(database.get_media(id)?.ok_or_else(|| {
                 AppError::coded(
                     "errors.host.mediaMissing",
-                    "a selected media item no longer exists",
+                    "A selected media item no longer exists.",
                 )
             })?);
         }
@@ -4162,13 +4162,13 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
     if media.is_empty() {
         return Err(AppError::coded(
             "errors.host.chooseAtLeastOneMedia",
-            "choose at least one media item",
+            "Choose at least one media item.",
         ));
     }
     if !input.batch_mode && media.len() != 1 {
         return Err(AppError::coded(
             "errors.host.singleModeOneMedia",
-            "single mode accepts exactly one media item",
+            "Single mode accepts exactly one media item.",
         ));
     }
 
@@ -4199,7 +4199,7 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         if wants_video != (item.kind == "video") {
             return Err(AppError::coded(
                 "errors.host.taskMediaMismatch",
-                "the chosen task does not match one or more media items",
+                "The chosen task does not match one or more media items.",
             ));
         }
     }
@@ -7459,7 +7459,7 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
     if lock(&state.runtime)?.worker != "ready" {
         return Err(AppError::coded(
             "errors.host.waitWorkerReady",
-            "wait for the inference worker to become ready",
+            "Wait for the inference worker to become ready.",
         ));
     }
     let engine = lock(&state.engine)?.clone();
@@ -7843,7 +7843,7 @@ pub fn export_benchmark(state: State<'_, Arc<AppState>>, destination: String) ->
     let result = lock(&state.latest_benchmark)?.clone().ok_or_else(|| {
         AppError::coded(
             "errors.host.runBenchmarkBeforeExport",
-            "run a benchmark before exporting it",
+            "Run a benchmark before exporting it.",
         )
     })?;
     write_benchmark_export(&resolved, &serde_json::to_vec_pretty(&result)?)?;
@@ -8101,7 +8101,7 @@ fn request_latest_comparison(state: &AppState, media_id: String) -> AppResult<()
             .ok_or_else(|| {
                 AppError::coded(
                     "errors.host.imageNoCompletedOutput",
-                    "this image has no completed output",
+                    "This image has no completed output.",
                 )
             })?
     };
@@ -9245,7 +9245,7 @@ pub fn open_result(state: State<'_, Arc<AppState>>, path: String) -> AppResult<(
     if !is_openable_output(&authorized) && !crate::results::is_sequence_result(&authorized) {
         return Err(AppError::coded(
             "errors.host.fileTypeNotOpened",
-            "this file type is not opened from LocalSR; use Show in Finder or Show in folder instead",
+            "This file type is not opened from LocalSR; use Show in Finder or Show in folder instead.",
         ));
     }
     let display = authorized.to_string_lossy().into_owned();
@@ -12846,7 +12846,7 @@ pub(crate) fn removal_model(
             let share = (over.share * 100.0).ceil() as u32;
             let limit = (over.limit * 100.0).floor() as u32;
             return Err(AppError::Validation(format!(
-                "One painted object covers {share} % of the photo. Generative fills up to {limit} %; above that it tends to invent something new. Paint less, or use MI-GAN."
+                "One painted object covers {share}% of the photo. Generative fills up to {limit}%; above that it tends to invent something new. Paint less, or use MI-GAN."
             )));
         }
         // Automatic never picks the generative bundle above the limit (C12 / W-15).

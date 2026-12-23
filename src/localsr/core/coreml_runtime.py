@@ -1353,7 +1353,7 @@ class _CoreMLImage(torch.nn.Module):
             state["low_space"] = True
             self._status(
                 f"Not enough free disk space to prepare {self.architecture} for "
-                f"{shape[1]}x{shape[0]} px frames ({needed / 1024**3:.1f} GB needed, "
+                f"{shape[1]} × {shape[0]} px frames ({needed / 1024**3:.1f} GB needed, "
                 f"{free / 1024**3:.1f} GB free). Using smaller tiles instead."
             )
         return False

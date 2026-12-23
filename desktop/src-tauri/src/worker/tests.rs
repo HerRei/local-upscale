@@ -8249,8 +8249,8 @@ fn a_portable_copy_without_any_engine_waits_for_one_instead_of_failing() {
     assert_eq!((worker, title), ("unavailable", "No engine yet"));
     assert_eq!(
         detail,
-        "This portable copy carries no engine: the NVIDIA CUDA engine is larger than one \
-         download may be. Download it, or import its files under Settings › Performance › \
+        "This portable copy carries no engine: the NVIDIA CUDA engine is too large for a \
+         single download. Download it, or import its files under Settings › Performance › \
          Engine."
     );
     assert!(!detail.contains("missing its bundled inference engine"));

@@ -448,7 +448,7 @@ describe("the check's model is missing (section 6)", () => {
       action: { kind: 'cancel', label: 'Cancel' },
     });
     expect(missing({ phase: 'downloading', percent: 42 })).toMatchObject({
-      text: 'Downloading the check… 42 %',
+      text: 'Downloading the check model… 42%',
       action: { kind: 'cancel', label: 'Cancel' },
     });
     const verifying = missing({ phase: 'verifying' });
@@ -468,7 +468,7 @@ describe("the check's model is missing (section 6)", () => {
     expect(
       missing({ phase: 'failed', message: 'The model server did not deliver this model.' }),
     ).toMatchObject({
-      text: 'Could not download the check.',
+      text: 'Could not download the check model.',
       action: { kind: 'retry_download', label: 'Try again' },
       title: 'The model server did not deliver this model.',
     });
@@ -1069,7 +1069,7 @@ describe('full 0.7.0 multi-field recipes (photo and video)', () => {
       }),
       recipeContext(),
     )!;
-    expect(astro.found.text).toBe('Not offered: astro photos are not checked.');
+    expect(astro.found.text).toBe('Not offered: astro photos are not checked');
     expect(astro.found.tip).toContain('Suggestions are calibrated');
   });
 

@@ -78,14 +78,14 @@ describe('AutoSkippedDeviceNotice', () => {
     });
     expect(
       screen.getByText(
-        'Auto skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
+        'Automatic skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
       ),
     ).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: 'OK' }));
     expect(
       screen.queryByText(
-        'Auto skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
+        'Automatic skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
       ),
     ).toBeNull();
     first.unmount();
@@ -98,7 +98,7 @@ describe('AutoSkippedDeviceNotice', () => {
     });
     expect(
       screen.queryByText(
-        'Auto skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
+        'Automatic skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
       ),
     ).toBeNull();
     second.unmount();
@@ -111,7 +111,7 @@ describe('AutoSkippedDeviceNotice', () => {
     });
     expect(
       screen.getByText(
-        'Auto skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
+        'Automatic skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
       ),
     ).toBeTruthy();
   });

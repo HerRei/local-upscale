@@ -670,7 +670,7 @@ class HardwareDecodedInput:
             remaining = count
             timing_error = (
                 "Hardware video decoding could not preserve the video's timing. "
-                "Turn off hardware video decoding under Settings > Labs and run again."
+                "Turn off hardware video decoding under Settings › Labs and run again."
             )
             for frame in software.decode(source):
                 if remaining:

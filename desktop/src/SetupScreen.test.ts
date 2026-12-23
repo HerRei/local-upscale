@@ -162,7 +162,7 @@ it('dispatches only at Done with all choices and preserves hidden Store fields',
     events: { finish },
   });
   expect(screen.getAllByRole('switch')).toHaveLength(1);
-  expect(screen.getByText('You can change all of this later in Settings → Privacy.')).toBeTruthy();
+  expect(screen.getByText('You can change all of this later in Settings › Privacy.')).toBeTruthy();
   await next(user);
   await user.click(screen.getByRole('button', { name: 'Back' }));
   await next(user);

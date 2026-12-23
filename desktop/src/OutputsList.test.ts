@@ -825,7 +825,7 @@ describe('#248 Move to Trash in OutputsList', () => {
     await fireEvent.click(more);
     const menu = screen.getByRole('menu', { name: 'More output actions' });
     expect(within(menu).getByRole('menuitem', { name: 'Clear list' })).toBeTruthy();
-    const moveAll = within(menu).getByRole('menuitem', { name: 'Move all 2 to Trash…' });
+    const moveAll = within(menu).getByRole('menuitem', { name: 'Move 2 to Trash…' });
     await fireEvent.click(moveAll);
     expect(trashAllOutputs).toHaveBeenCalledTimes(1);
   });

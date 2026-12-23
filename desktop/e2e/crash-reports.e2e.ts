@@ -34,7 +34,7 @@ test('review shows the report before opening an issue', async ({ page }) => {
   await expect(dialog.locator('textarea[readonly]')).toHaveValue(
     JSON.stringify(report.report, null, 2),
   );
-  await dialog.getByRole('button', { name: 'Open GitHub Issue' }).click();
+  await dialog.getByRole('button', { name: 'Open GitHub issue' }).click();
   await expect.poll(async () => (await hostCalls(page, 'delete_crash_report')).length).toBe(1);
   const calls = await hostCalls(page, 'open_bug_report');
   const url = new URL((calls[0].args as { url: string }).url);

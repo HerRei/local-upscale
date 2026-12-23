@@ -1000,7 +1000,7 @@ describe('Edit task', () => {
 
     await waitFor(() =>
       expect(document.querySelector('.panel-foot .inline-warning')?.textContent).toContain(
-        'No size fits right now. Use Fix.',
+        'No size fits right now. Use Upscale & restore.',
       ),
     );
     expect(screen.queryByText('Checking memory…')).toBeNull();
@@ -1016,7 +1016,9 @@ describe('Edit task', () => {
     api.previewEditMemory.mockResolvedValue({ device: 'mps', busy: true, results: [] });
     await mountWith(snapshot);
 
-    await waitFor(() => expect(screen.getByText('Can’t check memory. Use Fix.')).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByText('Can’t check memory. Use Upscale & restore.')).toBeTruthy(),
+    );
     expect(screen.queryByText('Checking memory…')).toBeNull();
     expect(screen.getByRole('button', { name: 'Check again' })).toBeTruthy();
   });
@@ -2258,7 +2260,7 @@ describe('Prompt examples', () => {
     );
     expect(buttons.some((button) => /^Colourise B&W/.test(button.textContent ?? ''))).toBe(true);
     expect(
-      within(list).getByText('Repaints the photo. To only add colour, use Fix \u203a Colour.'),
+      within(list).getByText('Repaints the photo. To only add colour, use Clean up \u203a Colour.'),
     );
   });
 
@@ -2692,7 +2694,7 @@ describe('LocalSR desktop interface', () => {
     expect(await screen.findByRole('heading', { name: 'Performance & Diagnostics' })).toBeTruthy();
     expect(screen.getByText('Apple GPU (Metal)')).toBeTruthy();
     await user.click(
-      within(screen.getByRole('dialog')).getByRole('button', { name: 'Run Benchmark' }),
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Run benchmark' }),
     );
     await waitFor(() => expect(api.startBenchmark).toHaveBeenCalledTimes(1));
     expect(api.downloadModel).not.toHaveBeenCalled();
@@ -2705,7 +2707,7 @@ describe('LocalSR desktop interface', () => {
     const user = await mountWith(snapshot);
     await chooseMenuItem('view.performance');
     await user.click(
-      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Run Benchmark' }),
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Run benchmark' }),
     );
     await waitFor(() => expect(api.startBenchmark).toHaveBeenCalledTimes(1));
     expect(api.startBenchmark).toHaveBeenCalledWith(
@@ -2788,7 +2790,7 @@ describe('LocalSR desktop interface', () => {
     expect(
       dialog.getByText('Wait for the current model download to finish before benchmarking.'),
     ).toBeTruthy();
-    await user.click(dialog.getByRole('button', { name: 'Run Benchmark' }));
+    await user.click(dialog.getByRole('button', { name: 'Run benchmark' }));
     expect(api.startBenchmark).not.toHaveBeenCalled();
     expect(api.downloadModel).not.toHaveBeenCalled();
     expect(api.cancelDownload).not.toHaveBeenCalled();
@@ -2799,10 +2801,10 @@ describe('LocalSR desktop interface', () => {
     const user = await mountWith(readySnapshot());
     await chooseMenuItem('view.performance');
     const dialog = within(await screen.findByRole('dialog'));
-    await user.click(dialog.getByRole('button', { name: 'Run Benchmark' }));
+    await user.click(dialog.getByRole('button', { name: 'Run benchmark' }));
     expect((await dialog.findByRole('alert')).textContent).toContain('selected device unavailable');
     expect(
-      (dialog.getByRole('button', { name: 'Run Benchmark' }) as HTMLButtonElement).disabled,
+      (dialog.getByRole('button', { name: 'Run benchmark' }) as HTMLButtonElement).disabled,
     ).toBe(false);
     expect(api.downloadModel).not.toHaveBeenCalled();
   });
@@ -2930,7 +2932,7 @@ describe('LocalSR desktop interface', () => {
     expect(
       await within(dialog).findByText('Warming up 1 iteration · then measuring 5 frames'),
     ).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Cancel Benchmark' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cancel benchmark' })).toBeTruthy();
 
     callback({
       type: 'benchmark_progress',
@@ -5599,7 +5601,7 @@ describe('LocalSR desktop interface', () => {
         });
         expect(startButtons()[1].textContent?.trim()).toBe('Edit all 3');
         expect(startButtons()[1].getAttribute('title')).toBe(
-          'Edits 3 photos one after another, each with this instruction and seed 42. 1 of them have a painted area and change only there.',
+          'Edits 3 photos one after another, each with this instruction and seed 42. 1 of them has a painted area and changes only there.',
         );
 
         // Ticking Upscale the result adds the chained upscale download to Start and adds its time in the foot.
@@ -8658,7 +8660,7 @@ describe('Several fixes in one pass', () => {
     const user = await mountWith(snapshot);
     await openAdvancedSettings(user);
     expect(within(rows()[0]).getByText('No model for this fix')).toBeTruthy();
-    expect(rows()[0].textContent).not.toContain('Needs your file');
+    expect(rows()[0].textContent).not.toContain('Needs your model file');
     expect(screen.queryByRole('button', { name: /then upscale$/ })).toBeNull();
     expect((screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement).disabled).toBe(
       true,
@@ -8942,7 +8944,7 @@ describe('Comparing saved results', () => {
     const user = await mountWith(snapshot);
     await waitFor(() => {
       const alert = document.querySelector('.comparison-error');
-      expect(alert?.textContent).toContain('the inference engine is not ready');
+      expect(alert?.textContent).toContain('The inference engine is not ready');
       expect(alert?.textContent).not.toContain('[object Object]');
     });
 
@@ -8952,7 +8954,7 @@ describe('Comparing saved results', () => {
     await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
     await waitFor(() => {
       const alert = document.querySelector('.compare-request-error');
-      expect(alert?.textContent).toContain('the inference engine is not ready');
+      expect(alert?.textContent).toContain('The inference engine is not ready');
       expect(alert?.textContent).not.toContain('[object Object]');
     });
   });
@@ -9839,7 +9841,7 @@ describe('Comparing saved results', () => {
     expect(screen.queryByRole('button', { name: /^Compare these/ })).toBeNull();
     await user.click(output);
     await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
-    await user.click(screen.getByRole('button', { name: 'Remove old from the compare' }));
+    await user.click(screen.getByRole('button', { name: 'Remove old from Compare' }));
     expect(previewTabSelected()).toBe(true);
   });
 
@@ -10242,9 +10244,9 @@ describe('Comparing saved results', () => {
     expect(document.querySelector('.compare-pane')).toBeTruthy();
 
     // Removing a slot so picks drop below 2 leaves Compare with a short status note.
-    await user.click(screen.getByRole('button', { name: 'Remove old from the compare' }));
+    await user.click(screen.getByRole('button', { name: 'Remove old from Compare' }));
     expect(document.querySelector('.compare-pane')).toBeNull();
-    expect(screen.getByText(/Left Compare/i)).toBeTruthy();
+    expect(screen.getByText(/Compare closed/i)).toBeTruthy();
   });
 
   it('routes Fit to Window and Actual Pixels menu actions to ComparePane while Compare is open', async () => {
@@ -11289,13 +11291,13 @@ describe('report a problem', () => {
       ),
     ).toBeTruthy();
     await user.type(within(dialog).getByLabelText('What happened?'), 'It stopped');
-    await user.click(within(dialog).getByRole('button', { name: 'Open GitHub Issue' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Open GitHub issue' }));
     await waitFor(() => expect(api.openBugReport).toHaveBeenCalled());
     let url = new URL(api.openBugReport.mock.calls.at(-1)![0]);
     expect(url.searchParams.get('what-happened')).toBe('It stopped');
     expect(url.searchParams.get('hardware')).not.toContain('alice');
     await user.click(within(dialog).getByLabelText('Include diagnostics'));
-    await user.click(within(dialog).getByRole('button', { name: 'Open GitHub Issue' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Open GitHub issue' }));
     url = new URL(api.openBugReport.mock.calls.at(-1)![0]);
     expect(url.searchParams.has('hardware')).toBe(false);
   });
@@ -11309,7 +11311,7 @@ it('copies long report diagnostics and tells the user to paste them', async () =
   const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   nativeMenu?.('help.report-problem');
   const dialog = await screen.findByRole('dialog', { name: 'Report a problem' });
-  await user.click(within(dialog).getByRole('button', { name: 'Open GitHub Issue' }));
+  await user.click(within(dialog).getByRole('button', { name: 'Open GitHub issue' }));
   await waitFor(() => expect(writeText).toHaveBeenCalled());
   expect(
     await within(dialog).findByText('Diagnostics were copied to your clipboard; paste them here.'),
@@ -11354,7 +11356,7 @@ describe('crash reports', () => {
     const preview = reportDialog.querySelector('textarea[readonly]') as HTMLTextAreaElement;
     expect(preview.value).toBe(JSON.stringify(sampleReport.report, null, 2));
 
-    await user.click(within(reportDialog).getByRole('button', { name: 'Open GitHub Issue' }));
+    await user.click(within(reportDialog).getByRole('button', { name: 'Open GitHub issue' }));
     await waitFor(() => expect(api.openBugReport).toHaveBeenCalledTimes(1));
     expect(api.deleteCrashReport).toHaveBeenCalledWith(sampleReport.id);
 
@@ -13411,11 +13413,11 @@ describe('Settings sheet', () => {
     // Opening System Integrations from Settings > General stacks above Settings and closes back to it on Esc.
     await user.click(within(settingsDialog).getByRole('tab', { name: 'General' }));
     await user.click(within(settingsDialog).getByRole('button', { name: 'Manage…' }));
-    const integrationsDialog = await screen.findByRole('dialog', { name: 'System Integrations' });
+    const integrationsDialog = await screen.findByRole('dialog', { name: 'System integrations' });
     expect(integrationsDialog).toBeTruthy();
     await user.keyboard('{Escape}');
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'System Integrations' })).toBeNull(),
+      expect(screen.queryByRole('dialog', { name: 'System integrations' })).toBeNull(),
     );
     expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
   });
@@ -16156,7 +16158,7 @@ describe('Plan sheet', () => {
     expect(fixLabels).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
 
     // This run controls live inside the sheet.
-    for (const label of ['Hardware', 'Tile', 'Halo', 'Precision']) {
+    for (const label of ['Hardware', 'Tile', 'Tile overlap', 'Precision']) {
       expect(within(sheet).getByLabelText(label)).toBeTruthy();
     }
     expect(within(sheet).getByRole('checkbox', { name: 'Safe memory mode' })).toBeTruthy();
@@ -16174,7 +16176,7 @@ describe('Plan sheet', () => {
 
     await user.click(screen.getByRole('button', { name: /^Advanced settings\b/ }));
     const sheet = screen.getByRole('group', { name: 'Advanced settings' });
-    for (const label of ['Hardware', 'Tile', 'Halo', 'Precision']) {
+    for (const label of ['Hardware', 'Tile', 'Tile overlap', 'Precision']) {
       expect((within(sheet).getByLabelText(label) as HTMLSelectElement).disabled).toBe(false);
     }
     expect(
@@ -21191,7 +21193,7 @@ describe('Dust & scratches', () => {
   it('with 3 marks the value reads 3 marks and opens painting only when pressed', async () => {
     const user = await mountWith(ticked(scratchedSnapshot([3])));
     expect(value()!.textContent?.trim()).toBe('3 marks');
-    expect(value()!.title).toBe('3 marks on this photo. Click to change them.');
+    expect(value()!.title).toBe('3 marks on this photo. Click to change.');
     expect(toolbar()).toBeNull();
     await user.click(value()!);
     await waitFor(() => expect(toolbar()).toBeTruthy());
@@ -22124,7 +22126,7 @@ describe('Kandinsky ImageSR', () => {
     expect(within(row).getByText('Upscale 4×')).toBeTruthy();
     expect(row.textContent).toContain('Creativity Balanced · Labs');
     expect(within(sheet).queryByLabelText('Tile')).toBeNull();
-    expect(within(sheet).queryByLabelText('Halo')).toBeNull();
+    expect(within(sheet).queryByLabelText('Tile overlap')).toBeNull();
     expect(within(sheet).queryByLabelText('Precision')).toBeNull();
     expect(within(sheet).queryByRole('checkbox', { name: /Safe memory/ })).toBeNull();
   });
@@ -22583,9 +22585,7 @@ describe('Bit depth', () => {
     const sheet = await openOutputSheet(user);
     const ten = within(sheet).getByRole('radio', { name: '10-bit' }) as HTMLButtonElement;
     expect(ten.disabled).toBe(true);
-    expect(ten.getAttribute('title')).toBe(
-      'Turn off De-flicker first: it works on 8-bit pictures.',
-    );
+    expect(ten.getAttribute('title')).toBe('Turn off De-flicker first: it only works in 8-bit.');
   });
 
   it('is not there without the engine feature', async () => {
@@ -22790,7 +22790,7 @@ describe('Image sequence as a video', () => {
       const startBtn = document.querySelector('.status-actions .start') as HTMLButtonElement | null;
       expect(startBtn).toBeTruthy();
       expect(startBtn!.disabled).toBe(true);
-      expect(startBtn!.title).toBe('Turn off added frames first: they work on 8-bit pictures.');
+      expect(startBtn!.title).toBe('Turn off added frames first: they only work in 8-bit.');
     });
   });
 
@@ -22814,7 +22814,7 @@ describe('Image sequence as a video', () => {
       const startBtn = document.querySelector('.status-actions .start') as HTMLButtonElement | null;
       expect(startBtn).toBeTruthy();
       expect(startBtn!.disabled).toBe(true);
-      expect(startBtn!.title).toBe('Turn off added frames first: they work on 8-bit pictures.');
+      expect(startBtn!.title).toBe('Turn off added frames first: they only work in 8-bit.');
     });
     await user.click(document.querySelector('.status-actions .start') as HTMLButtonElement);
     expect(api.downloadModel).not.toHaveBeenCalled();
@@ -22822,9 +22822,7 @@ describe('Image sequence as a video', () => {
 
     await chooseMenuItem('file.start');
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain(
-      'Turn off added frames first: they work on 8-bit pictures.',
-    );
+    expect(alert.textContent).toContain('Turn off added frames first: they only work in 8-bit.');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.downloadModel).not.toHaveBeenCalled();
     expect(api.startJobs).not.toHaveBeenCalled();
@@ -22910,7 +22908,7 @@ describe('Remove objects', () => {
     cleanup();
     const user = await mountWith(tickedRemove(objectsSnapshot({ remove_marks: 3, remove_rev: 1 })));
     expect(value()!.textContent?.trim()).toBe('3 areas');
-    expect(value()!.title).toBe('3 areas on this photo. Click to change them.');
+    expect(value()!.title).toBe('3 areas on this photo. Click to change.');
     expect(toolbar()).toBeNull();
     await user.click(value()!);
     await waitFor(() => expect(toolbar()).toBeTruthy());
@@ -23099,7 +23097,7 @@ describe('Remove objects', () => {
     ];
     const user = await mountWith(snapshot);
     const expectedTitle =
-      'One painted object covers 24 % of the photo. Generative fills up to 15 %; above that it tends to invent something new. Paint less, or use MI-GAN.';
+      'One painted object covers 24% of the photo. Generative fills up to 15%; above that it tends to invent something new. Paint less, or use MI-GAN.';
 
     const note = within(foot()).getByText(
       /Remove objects: the painted area is too large for Generative\./,
@@ -23161,7 +23159,7 @@ describe('Remove objects', () => {
     expect(onlyOne.disabled).toBe(false);
     expect(all.disabled).toBe(true);
     expect(all.title).toBe(
-      'One painted object covers 21 % of the photo. Generative fills up to 15 %; above that it tends to invent something new. Paint less, or use MI-GAN.',
+      'One painted object covers 21% of the photo. Generative fills up to 15%; above that it tends to invent something new. Paint less, or use MI-GAN.',
     );
   });
 });
@@ -27831,7 +27829,7 @@ describe('Focus-the-photo mode and F2 E-7 Preview/Compare header', () => {
     await user.click(screen.getByRole('button', { name: 'Compare these 2' }));
     await waitFor(() => expect(compareOpenNow()).toBe(true));
     await user.click(screen.getByRole('tab', { name: /Inputs/ }));
-    const removeBtn = screen.getByRole('button', { name: 'Remove Original from the compare' });
+    const removeBtn = screen.getByRole('button', { name: 'Remove Original from Compare' });
     removeBtn.focus();
     await user.click(removeBtn);
     await waitFor(() => expect(compareOpenNow()).toBe(false));
@@ -27861,7 +27859,7 @@ describe('Focus-the-photo mode and F2 E-7 Preview/Compare header', () => {
       name: 'Removing a pick below 2',
       leavesCompare: true,
       trigger: async (user) => {
-        await user.click(screen.getByRole('button', { name: 'Remove Original from the compare' }));
+        await user.click(screen.getByRole('button', { name: 'Remove Original from Compare' }));
       },
     },
     {
@@ -28435,7 +28433,7 @@ describe('W-20 and W-22 in App', () => {
     });
 
     const user = await mountWith(snap);
-    await waitFor(() => expect(screen.getByText('Making a playback copy… 40 %')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Making a playback copy… 40%')).toBeTruthy());
     expect(screen.queryByText('An image sequence is shown by its first frame.')).toBeNull();
 
     await user.click(
@@ -28656,7 +28654,7 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     await screen.findByRole('checkbox', { name: 'new, photo.png' });
 
     await user.click(screen.getByRole('button', { name: 'More output actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move all 2 to Trash…' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move 2 to Trash…' }));
 
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Move all 2 outputs to the Trash?');
@@ -28674,7 +28672,7 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
 
     // Open again and confirm Move to Trash.
     await user.click(screen.getByRole('button', { name: 'More output actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move all 2 to Trash…' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move 2 to Trash…' }));
     await user.click(
       within(screen.getByRole('dialog')).getByRole('button', { name: 'Move to Trash' }),
     );
@@ -28744,9 +28742,9 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     expect(chainedBtn.disabled).toBe(true);
     expect(chainedBtn.title).toBe('A job in the queue uses this file.');
 
-    // Only 1 movable output: foot menu says Move all 1 to Trash… and dialog uses singular title.
+    // Only 1 movable output: foot menu says Move 1 to Trash… and dialog uses singular title.
     await user.click(screen.getByRole('button', { name: 'More output actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move all 1 to Trash…' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move 1 to Trash…' }));
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Move this output to the Trash?');
     await user.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
@@ -28820,7 +28818,7 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     await screen.findByRole('checkbox', { name: 'normal-out, clip.mp4' });
 
     await user.click(screen.getByRole('button', { name: 'More output actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move all 1 to Trash…' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move 1 to Trash…' }));
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Move this output to the Trash?');
     await user.click(within(dialog).getByRole('button', { name: 'Move to Trash' }));
@@ -28873,7 +28871,7 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
     await screen.findByRole('checkbox', { name: 'new, photo.png' });
 
     await user.click(screen.getByRole('button', { name: 'More output actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move all 2 to Recycle Bin…' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move 2 to Recycle Bin…' }));
     await user.click(
       within(screen.getByRole('dialog')).getByRole('button', { name: 'Move to Recycle Bin' }),
     );
@@ -28905,10 +28903,11 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
 
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Move new.png to the Trash?');
+    // One file: the body speaks of one file, not of several.
     expect(dialog.textContent).toContain(
-      'The files leave their folders. You can put them back from the Trash. Originals are not touched.',
+      'The file leaves its folder. You can put it back from the Trash. The original is not touched.',
     );
-    expect(dialog.textContent).toContain('You can turn this back on in Settings > General.');
+    expect(dialog.textContent).toContain('You can turn this back on in Settings › General.');
     const dontAsk = within(dialog).getByRole('checkbox', {
       name: "Don't ask again",
     }) as HTMLInputElement;
@@ -29024,7 +29023,7 @@ describe('#248 Move to Trash in Outputs and StatusBar', () => {
 
     // Move all still opens its confirmation dialog with Cancel focused and no Don't ask again.
     await user.click(screen.getByRole('button', { name: 'More output actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move all 2 to Trash…' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Move 2 to Trash…' }));
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Move all 2 outputs to the Trash?');
     expect(within(dialog).queryByRole('checkbox', { name: "Don't ask again" })).toBeNull();
