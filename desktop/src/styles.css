@@ -1900,15 +1900,16 @@ select:focus-visible {
 }
 /* The ✕ is drawn over the row's end, as in Outputs (R9): at rest it is hidden, so the size and
    megapixel line keeps that room at 1024 px; while it shows, the text ends before it
-   (GUI campaign E4). */
+   (GUI campaign E4). Only rows with that ✕ (Inputs) give way: an Outputs row makes its own room
+   for its trash button, and both together cut its duration off. */
 .media-row > .remove {
   position: absolute;
   right: 10px;
   top: 50%;
   transform: translateY(-50%);
 }
-.media-row:hover > .media-select,
-.media-row:focus-within > .media-select,
+.media-row:has(> .remove):hover > .media-select,
+.media-row:has(> .remove):focus-within > .media-select,
 .media-row:has(> .remove.queued-remove) > .media-select,
 .media-row:has(> .row-retry) > .media-select {
   padding-right: calc(24px + var(--space-2));
