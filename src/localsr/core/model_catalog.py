@@ -2437,7 +2437,6 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     CatalogVideoModel(
         model_id=LIVE_MODEL_ID,
         detail=ModelDetail.FAITHFUL,
-        variant="×2",
         name="LocalSR Live ×2 — Labs",
         summary="Fast 2× video upscaling for clips up to 720p",
         description=(

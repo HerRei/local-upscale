@@ -3597,7 +3597,7 @@
         "qnn",
         "cpu"
       ],
-      "variant": "\u00d72"
+      "variant": ""
     },
     {
       "architecture": "Gated Shift-NAFNet",

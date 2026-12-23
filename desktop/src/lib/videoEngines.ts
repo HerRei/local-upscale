@@ -73,6 +73,19 @@ export function severalFramesTip(tr: Translator = translate): string {
   return tr('modelLibrary.video.severalFramesTip');
 }
 
+/** Live ×2 (Labs) runs frame by frame on the Neural Engine, not on several frames at once. */
+export function isLiveVideo(model: { engine_kind?: string } | null | undefined): boolean {
+  return model?.engine_kind === LIVE_ENGINE_KIND;
+}
+
+/** The help text for a video model: Live ×2 has its own, the others read several frames. */
+export function videoModelTip(
+  model: { engine_kind?: string } | null | undefined,
+  tr: Translator = translate,
+): string {
+  return isLiveVideo(model) ? tr('modelLibrary.video.liveTip') : severalFramesTip(tr);
+}
+
 /** Catalog name before the tier suffix (` — Labs`). */
 export function videoModelShortName(model: Pick<CatalogVideoModel, 'name'>): string {
   return model.name.split(' — ')[0];

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import platform
+import sys
 import threading
 import time
 from pathlib import Path
@@ -49,21 +51,19 @@ def test_too_large_message_names_the_limit_and_the_video():
 
 
 def test_runtime_issue_refuses_off_apple_silicon(monkeypatch):
-    monkeypatch.setattr(live_video.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     assert live_video.runtime_issue() == live_video.NOT_APPLE_SILICON
-    monkeypatch.setattr(live_video.sys, "platform", "darwin")
-    monkeypatch.setattr(live_video.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
     assert live_video.runtime_issue() == live_video.NOT_APPLE_SILICON
 
 
 def test_runtime_issue_honours_the_core_ml_switch(monkeypatch):
-    monkeypatch.setattr(live_video.sys, "platform", "darwin")
-    monkeypatch.setattr(live_video.platform, "machine", lambda: "arm64")
-    monkeypatch.setattr(
-        live_video.importlib.util,
-        "find_spec",
-        lambda name: None,
-    )
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    from localsr.core import video_engines
+
+    monkeypatch.setattr(video_engines, "find_spec", lambda name: None)
     assert live_video.runtime_issue() == live_video.NO_CORE_ML
 
 

@@ -328,10 +328,10 @@ def _encode_chw_jpeg(image, max_dimension: int, quality: int = 78, alpha=None) -
 
 
 def _video_engines() -> list[str]:
-    from localsr.core.live_video import runtime_issue as live_runtime_issue
     from localsr.core.video_engines import (
         flashvsr_runtime_issue,
         kandinsky_vsr_runtime_issue,
+        live_runtime_issue,
         seedvr2_runtime_issue,
     )
 
@@ -5644,6 +5644,7 @@ DEFERRED_IMPORTS = (
     "localsr.worker.diagnosis",
     "localsr.worker.image_batch",
     "localsr.worker.image_job",
+    "localsr.worker.live_job",
     "localsr.worker.model_speeds",
     "localsr.worker.patch_preview",
     "localsr.worker.sequence_proxy",

@@ -10,18 +10,17 @@ overlap. A stop ends every stage at its next frame.
 
 from __future__ import annotations
 
-import importlib.util
 import logging
-import os
-import platform
-import sys
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 from .model_catalog import LIVE_ENGINE_KIND, LIVE_MODEL_ID, VIDEO_CATALOG_BY_ID
+from .video_engines import LIVE_NO_CORE_ML, LIVE_NOT_APPLE_SILICON, live_runtime_issue
 
 logger = logging.getLogger(__name__)
 
@@ -35,10 +34,8 @@ PORTRAIT_SHAPE = (1280, 720)
 # Frames in flight between two stages. Four 1440p frames are 44 MB.
 QUEUE_DEPTH = 4
 
-NOT_APPLE_SILICON = "Live ×2 runs on the Neural Engine of Apple silicon Macs only."
-NO_CORE_ML = (
-    "Live ×2 needs Core ML, which this build of LocalSR cannot load. Choose another video model."
-)
+NOT_APPLE_SILICON = LIVE_NOT_APPLE_SILICON
+NO_CORE_ML = LIVE_NO_CORE_ML
 NO_NEURAL_ENGINE = (
     "Live ×2 could not start on the Neural Engine of this Mac. Choose another video model."
 )
@@ -49,18 +46,8 @@ class LiveVideoUnavailable(RuntimeError):
 
 
 def runtime_issue() -> str | None:
-    """Why this engine cannot offer the live mode, or None."""
-    if sys.platform != "darwin" or platform.machine().lower() != "arm64":
-        return NOT_APPLE_SILICON
-    # coreml_runtime.coreml_available without importing that module (and PyTorch with it) at
-    # the engine's handshake: coremltools' native module is there.
-    spec = importlib.util.find_spec("coremltools")
-    locations = spec.submodule_search_locations if spec is not None else None
-    if not any(any(Path(place).glob("libcoremlpython*.so")) for place in (locations or ())):
-        return NO_CORE_ML
-    if os.environ.get("LOCALSR_DISABLE_COREML", "").strip().lower() in {"1", "true", "yes", "on"}:
-        return NO_CORE_ML
-    return None
+    """Why this engine cannot offer the live mode, or None (video_engines.live_runtime_issue)."""
+    return live_runtime_issue()
 
 
 def too_large_message(width: int, height: int) -> str:
@@ -155,6 +142,7 @@ class LiveUpscaler:
         return getattr(self.model, "active_unit", None)
 
     def __call__(self, rgb: np.ndarray) -> np.ndarray:
+        import numpy as np
         import torch
 
         height, width = rgb.shape[:2]

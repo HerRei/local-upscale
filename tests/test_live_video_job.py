@@ -217,9 +217,11 @@ def test_live_job_refuses_off_apple_silicon(tmp_path, monkeypatch):
 
 
 def test_engine_lists_live_mode_only_where_it_runs(monkeypatch):
-    monkeypatch.setattr(live_video, "runtime_issue", lambda: None)
+    from localsr.core import video_engines
+
+    monkeypatch.setattr(video_engines, "live_runtime_issue", lambda: None)
     assert "live_ane" in server_module._video_engines()
-    monkeypatch.setattr(live_video, "runtime_issue", lambda: live_video.NOT_APPLE_SILICON)
+    monkeypatch.setattr(video_engines, "live_runtime_issue", lambda: live_video.NOT_APPLE_SILICON)
     assert "live_ane" not in server_module._video_engines()
 
 

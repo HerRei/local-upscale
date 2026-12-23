@@ -93,7 +93,11 @@ test('the library lists Live ×2 only while its switch is on', async ({ page }) 
 
 test('Live ×2 is not offered on a Mac whose engine does not run it', async ({ page }) => {
   await openApp(page, scene('en', false, { features: ['image_multi_fix', 'video_interpolation'] }));
-  const settings = await openSettingsLabs(page, 'en');
+  await emit(page, 'native-menu-action', 'app.settings');
+  const settings = page.getByRole('dialog', { name: text.en.settings });
+  await expect(settings).toBeVisible();
+  const labs = settings.getByRole('tab', { name: 'Labs' });
+  if (await labs.isVisible()) await labs.click();
   await expect(settings.getByRole('switch', { name: text.en.switch })).toHaveCount(0);
 });
 

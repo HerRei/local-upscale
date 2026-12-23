@@ -5,10 +5,13 @@ import type { CatalogManifest, CatalogVideoModel, DeviceInfo } from './types';
 import {
   LIVE_ENGINE_KIND,
   LIVE_LABS_FEATURE,
+  isLiveVideo,
+  severalFramesTip,
   videoAvailability,
   videoEngineName,
   videoModelShortName,
   videoModelSummary,
+  videoModelTip,
   videoModelUnavailable,
   videoModelsForJob,
   videoUnavailableSummary,
@@ -333,6 +336,11 @@ describe('per-model availability and library helpers', () => {
     );
     expect(videoModelUnavailable(live, null, mac(16), 'mps')?.tag).toBe('Unavailable');
     expect(videoEngineName(LIVE_ENGINE_KIND)).toBe('Live ×2');
+    // It runs frame by frame: its help text is its own, not the several-frames one.
+    expect(isLiveVideo(live)).toBe(true);
+    expect(isLiveVideo(flash)).toBe(false);
+    expect(videoModelTip(live)).toMatch(/^Live ×2: a small model doubles each frame/);
+    expect(videoModelTip(flash)).toBe(severalFramesTip());
   });
 
   it('lets an engine this version does not know run when the worker lists it', () => {

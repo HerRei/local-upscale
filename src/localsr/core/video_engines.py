@@ -53,6 +53,27 @@ def seedvr2_runtime_issue() -> str | None:
     return None
 
 
+LIVE_NOT_APPLE_SILICON = "Live ×2 runs on the Neural Engine of Apple silicon Macs only."
+LIVE_NO_CORE_ML = (
+    "Live ×2 needs Core ML, which this build of LocalSR cannot load. Choose another video model."
+)
+
+
+def live_runtime_issue() -> str | None:
+    """Live ×2 (Labs) runs on the Neural Engine of Apple silicon Macs, through Core ML."""
+    if sys.platform != "darwin" or platform.machine().lower() != "arm64":
+        return LIVE_NOT_APPLE_SILICON
+    # coreml_runtime.coreml_available without importing that module (and PyTorch with it) at
+    # the engine's handshake: coremltools' native module is there.
+    spec = find_spec("coremltools")
+    locations = spec.submodule_search_locations if spec is not None else None
+    if not any(any(Path(place).glob("libcoremlpython*.so")) for place in (locations or ())):
+        return LIVE_NO_CORE_ML
+    if os.environ.get("LOCALSR_DISABLE_COREML", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return LIVE_NO_CORE_ML
+    return None
+
+
 def kandinsky_vsr_runtime_issue() -> str | None:
     """Kandinsky VSR 2.0 needs Diffusers 0.42, PyTorch 2.5 and gguf."""
     missing = (

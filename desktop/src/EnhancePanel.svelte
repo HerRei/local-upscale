@@ -142,7 +142,8 @@
   import {
     hidesVideoSteps,
     keepsSteps,
-    severalFramesTip,
+    isLiveVideo,
+    videoModelTip,
     takesTuning,
     videoModelShortName,
     videoModelsForJob,
@@ -1390,7 +1391,9 @@
     if (usingTemporalVideo && selectedVideoModel) {
       return [
         chosenByYou,
-        $t('enhance.panel.model.severalFramesAtOnce'),
+        isLiveVideo(selectedVideoModel)
+          ? $t('enhance.panel.model.liveNeuralEngine')
+          : $t('enhance.panel.model.severalFramesAtOnce'),
         $t('common.labs'),
         selectedVideoModel.installed
           ? $t('engine.meta.installed')
@@ -2483,7 +2486,9 @@
                 <div class="panel-key">
                   <span class="panel-label">{$t('benchmark.task.defaultModel')}</span><HelpTip
                     label={$t('benchmark.task.defaultModel')}
-                    text={usingTemporalVideo ? severalFramesTip($t) : $t('enhance.panel.model.tip')}
+                    text={usingTemporalVideo
+                      ? videoModelTip(selectedVideoModel, $t)
+                      : $t('enhance.panel.model.tip')}
                   />
                 </div>
                 <div class="upscale-model-control">
