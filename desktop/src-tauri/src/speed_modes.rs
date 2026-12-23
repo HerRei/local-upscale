@@ -76,6 +76,9 @@ mod tests {
         assert!(engine_runs(Some("finest"), Some(&new)));
         assert_eq!(for_engine(Some("finest"), Some(&old)), None);
         assert_eq!(for_engine(Some("balanced"), Some(&new)), None);
-        assert_eq!(for_engine(Some("finest"), Some(&new)).as_deref(), Some("finest"));
+        assert_eq!(
+            for_engine(Some("finest"), Some(&new)).as_deref(),
+            Some("finest")
+        );
     }
 }
