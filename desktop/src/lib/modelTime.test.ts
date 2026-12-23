@@ -420,4 +420,41 @@ describe('the words of a time', () => {
     expect(hardwareDurationMultiplier('mps', mac('Apple M5 Pro'))).toBeCloseTo(0.72);
     expect(hardwareDurationMultiplier('mps', mac('Apple M5 Max'))).toBeCloseTo(0.56 * 0.72);
   });
+  it('times FlashVSR+ Turbo on ROCm by the RX 9060 XT runs, CUDA by the RTX 4060 Ti clip', async () => {
+    const { hardwareBundleEstimate, videoColdSecondsPerFrame } = await import('./modelTime');
+    // Lane 410 (RX 9060 XT, 29 frames 480×270 → 1920×1080): Turbo 1.150 vs v1.1 1.534 s/frame with the BF16
+    // decoder (0.75×), 0.927 vs 1.313 with FP16 (0.71×). The CUDA ratio (42 / 79 s = 0.53×) is too fast there.
+    const ratio = (type: string) =>
+      videoColdSecondsPerFrame('flashvsr_plus_turbo', type)! /
+      videoColdSecondsPerFrame('flashvsr_v11', type)!;
+    expect(ratio('rocm')).toBeGreaterThanOrEqual(0.7);
+    expect(ratio('rocm')).toBeLessThanOrEqual(0.75);
+    // Lane 425 (RX 9060 XT, 45 frames, 6 and 15 tiles): Base 0.73-0.84× v1.1.
+    const base =
+      videoColdSecondsPerFrame('flashvsr_plus_base', 'rocm')! /
+      videoColdSecondsPerFrame('flashvsr_v11', 'rocm')!;
+    expect(base).toBeGreaterThanOrEqual(0.73);
+    expect(base).toBeLessThanOrEqual(0.84);
+    // Unmeasured elsewhere: keep the contributor's CUDA numbers.
+    expect(videoColdSecondsPerFrame('flashvsr_plus_turbo', 'cuda')).toBe(13);
+    expect(videoColdSecondsPerFrame('flashvsr_plus_base', 'cuda')).toBe(20);
+    expect(videoColdSecondsPerFrame('flashvsr_v11', 'cuda')).toBe(25);
+    expect(videoColdSecondsPerFrame('flashvsr_v11', 'rocm')).toBe(25);
+    const card = (type: string) => ({
+      device: {
+        id: `${type}:0`,
+        type,
+        name: 'AMD Radeon RX 9060 XT',
+        total_memory: 16 * 1024 ** 3,
+        free_memory: 15 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: false,
+        recommended_tile_sizes: [256],
+      },
+    });
+    const cell = (type: string) =>
+      hardwareBundleEstimate('video', 'flashvsr_plus_turbo', 'cuda:0', 'GPU', card(type))?.cell
+        .text;
+    expect(cell('rocm')).not.toBe(cell('cuda'));
+  });
 });

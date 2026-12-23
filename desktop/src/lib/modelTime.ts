@@ -428,6 +428,23 @@ export interface BundleEstimate {
 }
 
 /**
+ * Seconds per frame of a video model on an M1 Pro before `hardwareDurationMultiplier`. FlashVSR+ is scaled from
+ * v1.1: on CUDA by one 1920×1024 clip on an RTX 4060 Ti (v1.1 79 s, Turbo 42 s, Base 63 s); Turbo on ROCm by
+ * the RX 9060 XT runs (29 frames 480×270 → 1080p: 0.71× v1.1 with the FP16 decoder, 0.75× with BF16; 45
+ * frames: 0.68-0.80×). Base measured 0.73-0.84× v1.1 there (45 frames), so its CUDA 0.8× holds on ROCm.
+ */
+export function videoColdSecondsPerFrame(modelId: string, deviceType = ''): number {
+  const id = modelId.toLowerCase();
+  const rocm = deviceType.toLowerCase().startsWith('rocm');
+  if (id.includes('flashvsr_plus_turbo')) return rocm ? 18 : 13;
+  if (id.includes('flashvsr_plus_base')) return 20;
+  if (id.includes('flashvsr')) return 25;
+  if (id.includes('7b')) return id.includes('q4') ? 68 : 82;
+  if (id.includes('3b')) return id.includes('q4') ? 36 : 44;
+  return 38;
+}
+
+/**
  * Cold-start hardware speed estimate for Video, Interpolation, Edit, Kandinsky, and WindowSeat
  * before the user has run that model. Once run once, `saved_model_runs` replaces this forever.
  */
@@ -445,13 +462,7 @@ export function hardwareBundleEstimate(
   const basisText = tr('modelLibrary.time.basis.hardware', { unit: unitName });
   if (kind === 'video') {
     if (id === 'kandinsky_vsr_2_q8') return undefined;
-    let baseM1PerFrame = 38;
-    // FlashVSR+ scaled from v1.1 by one 1920×1024 clip on an RTX 4060 Ti: 79 s, Turbo 42 s, Base 63 s.
-    if (id.includes('flashvsr_plus_turbo')) baseM1PerFrame = 13;
-    else if (id.includes('flashvsr_plus_base')) baseM1PerFrame = 20;
-    else if (id.includes('flashvsr')) baseM1PerFrame = 25;
-    else if (id.includes('7b')) baseM1PerFrame = id.includes('q4') ? 68 : 82;
-    else if (id.includes('3b')) baseM1PerFrame = id.includes('q4') ? 36 : 44;
+    const baseM1PerFrame = videoColdSecondsPerFrame(id, hardware?.device?.type ?? deviceId);
     const seconds = Math.max(0.2, baseM1PerFrame * mult);
     const text = formatRoughDuration(seconds, true, tr);
     if (!text) return undefined;
