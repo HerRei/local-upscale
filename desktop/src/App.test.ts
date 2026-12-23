@@ -22341,7 +22341,7 @@ describe('Custom size', () => {
 
   it('the first press stores the long edge the head shows and opens the popover on the number', async () => {
     const user = await mountWith(photoSnapshot());
-    expect(head()).toBe('1600×1067 → 6400 × 4268');
+    expect(head()).toBe('1600 × 1067 → 6400 × 4268');
     await user.click(custom()!);
     await waitFor(() => expect(lastTarget()).toEqual({ kind: 'long_edge', pixels: 6400 }));
     const popover = await screen.findByRole('group', { name: 'Size' });
@@ -22350,7 +22350,7 @@ describe('Custom size', () => {
     await waitFor(() => expect(document.activeElement).toBe(number));
     expect(custom()!.getAttribute('aria-checked')).toBe('true');
     // The head now reads the photo's own result.
-    expect(head()).toBe('1600×1067 → 6400 × 4268');
+    expect(head()).toBe('1600 × 1067 → 6400 × 4268');
     // No segment of the factors is pressed any more.
     for (const name of ['2×', '3×', '4×']) {
       expect(screen.getByRole('radio', { name }).getAttribute('aria-checked')).toBe('false');
@@ -22373,7 +22373,7 @@ describe('Custom size', () => {
     expect((api.saveSettings.mock.calls.at(-1)?.[0] as UiSettings).output_scale).toBe(2);
     expect(screen.getByRole('radio', { name: '2×' }).getAttribute('aria-checked')).toBe('true');
     expect(custom()!.getAttribute('aria-checked')).toBe('false');
-    expect(head()).toBe('1600×1067 → 3200 × 2134');
+    expect(head()).toBe('1600 × 1067 → 3200 × 2134');
   });
 
   it('Same size after Custom clears the target and Custom goes with Restore', async () => {
@@ -22390,7 +22390,7 @@ describe('Custom size', () => {
     const one = readySnapshot([{ ...image('photo', true), width: 6000, height: 4000 }]);
     one.settings.target_size = { kind: 'long_edge', pixels: 3000 };
     await mountWith(one);
-    expect(head()).toBe('6000×4000 → 3000 × 2000');
+    expect(head()).toBe('6000 × 4000 → 3000 × 2000');
     cleanup();
     const none = readySnapshot([]);
     none.settings.task = 'upscale';
@@ -22407,7 +22407,7 @@ describe('Custom size', () => {
     several.settings.batch_mode = true;
     several.settings.target_size = { kind: 'print', width: 20, height: 30, unit: 'cm', ppi: 300 };
     await mountWith(several);
-    expect(head()).toBe('6000×4000 → 20 × 30 cm at 300 PPI');
+    expect(head()).toBe('6000 × 4000 → 20 × 30 cm at 300 PPI');
   });
 
   it('the Size tip describes Custom for a photo and not for a video', async () => {
@@ -24997,7 +24997,7 @@ describe('ui3 fixes', () => {
     const detail = () => document.querySelector('.status-detail')?.textContent?.trim();
     const planTitle = () => document.querySelector('.foot-plan')?.getAttribute('title');
 
-    await waitFor(() => expect(head()).toBe('512×512 → Invalid size'));
+    await waitFor(() => expect(head()).toBe('512 × 512 → Invalid size'));
     expect(detail()).toContain('Invalid size');
     expect(detail()).toContain('The size must be from 1 to 65535 pixels.');
     expect(detail()).not.toContain('2500');
@@ -25007,7 +25007,7 @@ describe('ui3 fixes', () => {
 
     await user.clear(edgeField);
     await user.type(edgeField, '2000{Enter}');
-    await waitFor(() => expect(head()).toBe('512×512 → 2000 × 2000'));
+    await waitFor(() => expect(head()).toBe('512 × 512 → 2000 × 2000'));
     expect(detail()).toContain('512 × 512 → 2000 × 2000');
   });
 

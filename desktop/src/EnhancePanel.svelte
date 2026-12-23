@@ -1558,7 +1558,7 @@
         }${slowLength ? ` · ${slowLength}` : ''}`
       : '';
     if (selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0 && out && !restoring) {
-      return `${selectedMedia.width}×${selectedMedia.height} → ${out}`;
+      return `${selectedMedia.width} × ${selectedMedia.height} → ${out}`;
     }
     return out || facts;
   })();
