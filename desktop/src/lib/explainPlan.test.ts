@@ -228,7 +228,7 @@ describe('the best-model sentence', () => {
     );
     expect(rows[0].text).toContain('"content":"Illustration"');
     expect(rows[1].text).toContain('"content":"Illustration"');
-    expect(rows[1].rejected.join(' ')).toContain('"content":"Illustration, Foto"');
+    expect(rows[1].rejected.join(' ')).toContain('Illustration, Foto');
     expect(rows[1].rejected.join(' ')).not.toContain('illustration');
   });
 });

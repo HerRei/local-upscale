@@ -1372,7 +1372,7 @@ describe('Edit task', () => {
     await waitFor(() => expect(stages.textContent).toContain('Larger than this GPU'));
     expect(stages.textContent).not.toContain('May not fit right now');
     expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'Larger than this GPU: needs 8 GB of graphics memory, the card has 4 GB. The edit may be very slow or run out of memory.',
+      'Larger than this GPU: needs 8 GB of GPU memory, the card has 4 GB. The edit may be very slow or run out of memory.',
     );
     await userAllowed.type(screen.getByLabelText('What to change'), 'Add snow');
     const start = screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement;
@@ -4189,7 +4189,7 @@ describe('LocalSR desktop interface', () => {
       16,
       true,
       'Needs 12 GB GPU',
-      /^FlashVSR needs 12 GB of graphics memory\. This GPU has 8 GB\.$/,
+      /^FlashVSR needs 12 GB of GPU memory\. This GPU has 8 GB\.$/,
       true,
     ],
     [
@@ -4391,7 +4391,7 @@ describe('LocalSR desktop interface', () => {
     const redraw = screen.getByRole('radio', { name: 'Redraw' }) as HTMLButtonElement;
     expect(redraw.disabled).toBe(true);
     expect(redraw.getAttribute('title')).toBe(
-      'SeedVR2 needs 8 GB of graphics memory. This GPU has 4 GB.',
+      'SeedVR2 needs 8 GB of GPU memory. This GPU has 4 GB.',
     );
 
     // Quick and Best stay frame by frame.
@@ -20852,16 +20852,16 @@ describe('Reflections', () => {
     ).toEqual(['Small', 'Medium', 'Large']);
     expect(size('Large').getAttribute('aria-checked')).toBe('true');
     expect(size('Small').getAttribute('title')).toBe(
-      '7.9 GB download · needs 8 GB of graphics memory · may remove strong reflections only partly',
+      '7.9 GB download · needs 8 GB of GPU memory · may remove strong reflections only partly',
     );
     expect(size('Medium').getAttribute('title')).toBe(
-      '10.2 GB download · needs 12 GB of graphics memory',
+      '10.2 GB download · needs 12 GB of GPU memory',
     );
     expect(size('Large').getAttribute('title')).toBe(
-      '13.5 GB download · needs 16 GB of graphics memory',
+      '13.5 GB download · needs 16 GB of GPU memory',
     );
     const text = popover.textContent!.replace(/\s+/g, ' ');
-    expect(text).toContain('Labs · 13.5 GB download · needs 16 GB of graphics memory');
+    expect(text).toContain('Labs · 13.5 GB download · needs 16 GB of GPU memory');
     await user.click(within(rowOf()).getByRole('button', { name: 'About Reflections' }));
     expect(screen.getByRole('tooltip').textContent).toContain(
       'Removes window or glass reflections from photos taken through a pane.',
@@ -20894,7 +20894,7 @@ describe('Reflections', () => {
     await openGreen2FixTray(user, 'Reflections');
     expect(size('Medium').getAttribute('aria-checked')).toBe('true');
     expect(size('Large').disabled).toBe(true);
-    expect(size('Large').getAttribute('title')).toBe('Needs 16 GB of graphics memory.');
+    expect(size('Large').getAttribute('title')).toBe('Needs 16 GB of GPU memory.');
     expect(size('Small').disabled).toBe(false);
   });
 
@@ -20930,7 +20930,7 @@ describe('Reflections', () => {
     snapshot.settings.step_stages = [stored('windowseat_q4')];
     const user = await mountWith(snapshot);
     expect(rowOf().getAttribute('title')).toBe(
-      'Large needs 16 GB of graphics memory. Choose a smaller size.',
+      'Large needs 16 GB of GPU memory. Choose a smaller size.',
     );
     await user.click(value()!);
     expect(size('Large').getAttribute('aria-checked')).toBe('true');
