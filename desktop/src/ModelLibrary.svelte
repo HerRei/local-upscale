@@ -2412,7 +2412,7 @@
                 {#if model.model_id === bestId}<span class="pill best">
                     {$t('benchmark.role.best')}
                   </span>{/if}
-                {#if model.support_tier === 'labs'}<span class="pill labs">
+                {#if model.support_tier === 'labs' && !legacy}<span class="pill labs">
                     {$t('common.labs')}
                   </span>{/if}
                 {#if model.commercial_use_allowed !== true}<span class="pill warn">
@@ -2645,7 +2645,7 @@
           >
             <div>
               <div class="name">{model.name}</div>
-              <div class="role">{modelDescription(model, $t)}</div>
+              <div class="role">{modelSummary(model, $t)}</div>
               <div class="pills">
                 <span class="pill">{model.license_name}</span>
               </div>
@@ -4513,7 +4513,7 @@
             <h3 title={displayName(selected)}>{displayName(selected)}</h3>
             {#if strict}<span class="pill">{$t('modelLibrary.pill.strictFaithful')}</span>{/if}
             {#if leg}<span class="pill legacy">{$t('modelLibrary.pill.legacy')}</span>{/if}
-            {#if selected.support_tier === 'labs'}<span class="pill labs">
+            {#if selected.support_tier === 'labs' && !leg}<span class="pill labs">
                 {$t('common.labs')}
               </span>{/if}
           </div>

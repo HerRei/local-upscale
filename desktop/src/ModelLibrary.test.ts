@@ -136,6 +136,18 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     expect(openSource).toHaveBeenCalledWith('dpdfnet8_48khz_hr');
   });
 
+  it('shows the short summary, not the whole description, on an audio row (M44)', async () => {
+    const user = userEvent.setup();
+    const snapshot = demoSnapshot();
+    renderLibrary();
+    await user.click(screen.getByRole('button', { name: /^Audio/ }));
+    const model = snapshot.catalog.audio_models?.find((m) => m.model_id === 'dpdfnet8_48khz_hr');
+    expect(model?.summary).toBeTruthy();
+    const row = screen.getByRole('button', { name: /^DPDFNet\b/ });
+    expect(row.querySelector('.role')?.textContent).toBe(model?.summary);
+    expect(row.querySelector('.role')?.textContent).not.toBe(model?.description);
+  });
+
   it('shows source link, license link, and commercial-use note for interpolation models', async () => {
     const user = userEvent.setup();
     const { openLicense, openSource } = renderLibrary();
@@ -2054,11 +2066,30 @@ describe('Library details', () => {
   });
 
   it('shows Labs on the name line of a Labs model', () => {
+    renderLibrary(
+      (snapshot) => {
+        const model = snapshot.catalog.models.find((m) => m.model_id === 'hat_s_x4');
+        if (model) model.support_tier = 'labs';
+      },
+      { select: 'hat_s_x4' },
+    );
+    const line = detail().querySelector('.title-block .title-line');
+    expect(line?.querySelector('.pill.labs')?.textContent).toBe('Labs');
+    expect(line?.querySelector('.pill.legacy')).toBeNull();
+  });
+
+  it('shows only the Legacy pill on a Legacy Labs model, in the row and the details (M41)', () => {
     renderLibrary(timedMac, { select: 'realplksr_hfa2k_anime_x4' });
     const line = detail().querySelector('.title-block .title-line');
     expect(line?.querySelector('h3')?.textContent).toBe('RealPLKSR ×4 HFA2k');
-    expect(line?.querySelector('.pill.labs')?.textContent).toBe('Labs');
+    expect(line?.querySelector('.pill.legacy')?.textContent).toBe('Legacy');
+    expect(line?.querySelector('.pill.labs')).toBeNull();
+    const row = [...document.querySelectorAll('[aria-label="Models"] .row')].find((node) =>
+      node.querySelector('.name')?.textContent?.startsWith('RealPLKSR ×4 HFA2k'),
+    );
+    expect(row?.querySelector('.pill.labs')).toBeNull();
   });
+
 
   it('gives a step model Time here only when it has one', async () => {
     renderLibrary(
