@@ -62,14 +62,16 @@ def test_release_identity_checks_run_without_third_party_packages(command):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_the_hook_refuses_numpy():
+def test_the_hook_refuses_numpy(tmp_path):
     """The guard itself works: a script that imports numpy fails under it."""
+    script = tmp_path / "uses_numpy.py"
+    script.write_text("import numpy\n", encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, "-c", _RUNNER, "-c-unused"],
+        [sys.executable, "-c", _RUNNER, str(script)],
         cwd=ROOT,
         capture_output=True,
         text=True,
         timeout=60,
-        input="",
     )
     assert result.returncode != 0
+    assert "numpy is not installed in the release-identity venv" in result.stderr
