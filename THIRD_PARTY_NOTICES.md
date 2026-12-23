@@ -552,7 +552,7 @@ commercial workflow.
   `b11770ac6a3cf9325dcf81742c12b1c4e257880f`; an optional download on demand, not included in
   installers.
 - **FLUX.3 Image Klein** — Black Forest Labs (FLUX Kommunity License v1.0,
-  https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md).
+  https://huggingface.co/unsloth/flux-3-image-klein-GGUF/blob/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md).
   The model-library Colour example uses the Q4_K_M diffusion GGUF by Unsloth,
   https://huggingface.co/unsloth/flux-3-image-klein-GGUF at revision
   `12ef13ce920d53f45fe805093910c899668b9e76` (`flux-3-image-klein-Q4_K_M.gguf`,
