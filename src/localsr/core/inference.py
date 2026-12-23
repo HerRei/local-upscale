@@ -27,6 +27,16 @@ from .rocm_env import configure_rocm_env_for_device, rocm_gfx_arch
 from .tile_statistics import TileStatistics, has_group_norm, sample_tiles
 from .tiling import TileCoordinates, generate_tiles, make_tile
 
+# Networks where every output pixel sees the whole input: DAT pools its channel attention over
+# the tile and anchors its 8x32 attention windows at the tile's corner. Pixels mirrored around a
+# tile at the picture's edge change that whole tile, not only the border band (4xBHI DAT2: 42 dB
+# against a plain FP32 run), so their edge tiles stop at the picture's edge, as upstream runs them.
+EDGE_CUT_ARCHITECTURES = frozenset({"DAT"})
+
+
+def _cuts_edges(model_info: Any) -> bool:
+    return getattr(model_info, "architecture", "") in EDGE_CUT_ARCHITECTURES
+
 
 def _tile_compute_pixels(tile: TileCoordinates, model_info: Any, model: Any) -> int:
     """Padded input pixels the model actually runs for one tile."""
@@ -35,8 +45,10 @@ def _tile_compute_pixels(tile: TileCoordinates, model_info: Any, model: Any) -> 
         fh, fw = int(fixed_shape[0]), int(fixed_shape[1])
         if fh > 0 and fw > 0:
             return fh * fw
-    tw = int(tile.halo_w) + int(tile.pad_left) + int(tile.pad_right)
-    th = int(tile.halo_h) + int(tile.pad_top) + int(tile.pad_bottom)
+    tw, th = int(tile.halo_w), int(tile.halo_h)
+    if not _cuts_edges(model_info):
+        tw += int(tile.pad_left) + int(tile.pad_right)
+        th += int(tile.pad_top) + int(tile.pad_bottom)
     mult = max(1, int(getattr(model_info, "size_requirements_mult", 1) or 1))
     min_size = max(1, int(getattr(model_info, "size_requirements_min", 1) or 1))
     square = bool(getattr(model_info, "size_requirements_square", False))
@@ -2560,7 +2572,8 @@ class InferenceEngine:
         tile_size: int | None = None,
     ) -> tuple[torch.Tensor, int, int]:
         """A tile's network input and the core's offset inside it: a fixed window for a
-        fixed-shape backend, else the tile with its halo and edge padding."""
+        fixed-shape backend, else the tile with its halo and edge padding (none for
+        EDGE_CUT_ARCHITECTURES: their edge tiles stop at the picture's edge)."""
         fixed_shape = getattr(model, "fixed_input_shape", None)
         phase = getattr(model, "window_phase", 1)
         # Match the better-context fixed window on PyTorch's partial ESRGAN
@@ -2593,6 +2606,8 @@ class InferenceEngine:
         tile_input = img_tensor[
             :, tile.halo_y : tile.halo_y + tile.halo_h, tile.halo_x : tile.halo_x + tile.halo_w
         ]
+        if _cuts_edges(model_info):
+            return tile_input, halo - tile.pad_top, halo - tile.pad_left
 
         if tile.pad_left > 0 or tile.pad_right > 0 or tile.pad_top > 0 or tile.pad_bottom > 0:
             if (
