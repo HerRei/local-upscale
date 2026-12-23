@@ -51,8 +51,7 @@
   // An NPU computes in FP16 whatever the saved precision says; a model it does not
   // run goes to the CPU, which runs FP32.
   $: npuRunning =
-    npuSelected &&
-    selectedHardware(settings, capabilities, selectedModel?.architecture) === settings.device_id;
+    npuSelected && selectedHardware(settings, capabilities, selectedModel) === settings.device_id;
 
   $: automaticDevice =
     settings.task === 'edit' || ownEngine ? undefined : automaticHardwareDevice(capabilities);
@@ -67,7 +66,7 @@
         ? editingDevices(capabilities, model)
         : ownEngine
           ? capabilities.devices
-          : hardwareChoices(capabilities, selectedModel?.architecture),
+          : hardwareChoices(capabilities, selectedModel),
       automaticLabel,
     );
   }
@@ -86,7 +85,7 @@
         ? choice.device_id
         : automatic && choice.automatic_device
           ? 'auto'
-          : selectedHardware(choice, capabilities, selectedModel?.architecture);
+          : selectedHardware(choice, capabilities, selectedModel);
   }
 
   $: hardwareGroups = hardwareGroupsFor(
@@ -187,7 +186,7 @@
                 ...hardwarePreferencePatch(
                   event.currentTarget.value,
                   automaticDevice,
-                  selectedModel?.architecture,
+                  selectedModel,
                 ),
                 ...(settings.automatic_device && event.currentTarget.value !== 'auto'
                   ? { automatic_device: false }

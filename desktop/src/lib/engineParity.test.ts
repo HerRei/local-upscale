@@ -81,11 +81,17 @@ describe('architectures the engine treats alike', () => {
       ]),
     );
     expect(Object.keys(units).length).toBeGreaterThan(3);
+    // load_model gives a model that shares the photo's statistics across tiles no Core ML units.
+    expect(engineSource('inference.py')).toMatch(
+      /if getattr\(model_info, "shared_tile_statistics", False\)\s+else coreml_units_for_checkpoint/,
+    );
     for (const model of catalog) {
-      const offered = hardwareChoices(capabilities, model.architecture).some(
+      const offered = hardwareChoices(capabilities, model).some(
         (entry) => entry.id === NEURAL_ENGINE_ID,
       );
-      expect(offered, model.model_id).toBe(units[engineName(model)] === 'NEURAL_ENGINE');
+      expect(offered, model.model_id).toBe(
+        units[engineName(model)] === 'NEURAL_ENGINE' && !model.shared_tile_statistics,
+      );
     }
     // Best illustration is an ESRGAN checkpoint.
     const hfa2k = catalog.find((model) => model.model_id === 'esrgan_hfa2k_x4')!;

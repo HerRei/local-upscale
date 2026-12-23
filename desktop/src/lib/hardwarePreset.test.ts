@@ -164,7 +164,10 @@ describe('classifyHardware and planHardwareTag', () => {
     const model = (id: string) => snapshot.catalog.models.find((entry) => entry.model_id === id)!;
     const pulseM = model('localsr_best_x4_v1');
     const nafnet = snapshot.catalog.models.find((entry) => entry.architecture === 'NAFNet')!;
-    const plksr = snapshot.catalog.models.find((entry) => entry.architecture === 'RealPLKSR')!;
+    // The 1x RealPLKSR denoiser shares the photo's statistics across tiles, so it stays on
+    // PyTorch; the x4 RealPLKSR upscalers (Best) run on the Neural Engine.
+    const plksrDenoise = model('denoise_realplksr_1x');
+    const plksrBest = model('realplksr_nomoswebphoto_x4');
     const hat = snapshot.catalog.models.find((entry) => entry.architecture === 'HAT')!;
     const ddcolor = snapshot.catalog.models.find((entry) => entry.architecture === 'DDColor')!;
     const stage = (
@@ -204,12 +207,23 @@ describe('classifyHardware and planHardwareTag', () => {
     expect(planHardwareTag(pulseOnly, macOff, macCaps, macDevice)).toBe('GPU');
     expect(
       planHardwareTag(
-        [stage('upscale', 'primary', 'Upscale ×4', plksr)],
+        [stage('upscale', 'primary', 'Upscale ×4', plksrDenoise)],
         macOn,
         macCaps,
         macDevice,
       ),
     ).toBe('GPU');
+    const bestOnly = [stage('upscale', 'primary', 'Upscale ×4', plksrBest)];
+    expect(planHardwareTag(bestOnly, macOn, macCaps, macDevice)).toBe('Neural Engine');
+    expect(
+      planHardwareTag(
+        [stage('restore', 'fix', 'Noise', plksrDenoise), ...bestOnly],
+        macOn,
+        macCaps,
+        macDevice,
+      ),
+    ).toBe('Neural Engine + GPU');
+    expect(planHardwareTag(bestOnly, macOff, macCaps, macDevice)).toBe('GPU');
     expect(
       planHardwareTag(
         [

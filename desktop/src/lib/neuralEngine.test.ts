@@ -13,6 +13,7 @@ import {
 } from './neuralEngine';
 import type { CapabilityInfo, DeviceInfo } from './types';
 import { automaticHardwareDevice, groupedHardware } from './hardwareRoutes';
+import { demoSnapshot } from './demo';
 
 function device(id: string, extra: Partial<DeviceInfo> = {}): DeviceInfo {
   return {
@@ -83,6 +84,61 @@ describe('Neural Engine hardware entry', () => {
     expect(engineLabel({ ...on, neural_engine: false }, caps, 'SPAN', 'Apple GPU (Metal)')).toBe(
       'Apple GPU (Metal)',
     );
+  });
+});
+
+describe('RealPLKSR on the Neural Engine', () => {
+  // Core ML takes every RealPLKSR checkpoint except the 1x denoiser, which shares the photo's
+  // group-norm statistics across tiles and so runs on PyTorch (load_model in inference.py).
+  const catalog = demoSnapshot().catalog.models;
+  const plksr = catalog.filter((model) => model.architecture === 'RealPLKSR');
+  const denoiser = plksr.find((model) => model.model_id === 'denoise_realplksr_1x')!;
+  const upscalers = plksr.filter((model) => model !== denoiser);
+  const on = { device_id: 'mps', neural_engine: true };
+  const caps = {
+    devices: [
+      device('mps', { neural_engine: true, total_memory: 16 * 1024 ** 3 }),
+      device('cpu', { name: 'CPU', total_memory: 16 * 1024 ** 3 }),
+    ],
+  } as CapabilityInfo;
+  const mps = caps.devices[0];
+
+  it('covers the denoiser and the x4 upscalers of the catalog', () => {
+    expect(denoiser.shared_tile_statistics).toBe(true);
+    expect(upscalers.map((model) => model.model_id).sort()).toEqual([
+      'localsr_cgi_art_x4',
+      'localsr_manga_x4',
+      'realplksr_hfa2k_anime_x4',
+      'realplksr_nomoswebphoto_x4',
+    ]);
+  });
+
+  it('runs the x4 upscalers on the Neural Engine', () => {
+    for (const model of upscalers) {
+      expect(acceleratorFor(caps, model), model.model_id).toBe('Neural Engine');
+      expect(runsOnAccelerator(on, caps, model), model.model_id).toBe('Neural Engine');
+      expect(selectedHardware(on, caps, model), model.model_id).toBe(NEURAL_ENGINE_ID);
+      expect(hardwareChoices(caps, model)[0].id, model.model_id).toBe(NEURAL_ENGINE_ID);
+      expect(engineLabel(on, caps, model, 'Apple GPU (Metal)'), model.model_id).toBe(
+        'Neural Engine',
+      );
+      // Two own checkpoints have no memory estimate yet, which leaves their fit line out.
+      const sized = { ...model, vram_estimate_mb: 1024 };
+      expect(fitLine(sized, on, caps, mps)?.unit, model.model_id).toBe('Neural Engine');
+    }
+  });
+
+  it('keeps the 1x denoiser on the Apple GPU, where it runs', () => {
+    expect(acceleratorFor(caps, denoiser)).toBeUndefined();
+    expect(runsOnAccelerator(on, caps, denoiser)).toBeUndefined();
+    expect(selectedHardware(on, caps, denoiser)).toBe('mps');
+    expect(hardwareChoices(caps, denoiser).map((entry) => entry.id)).toEqual(['mps', 'cpu']);
+    expect(hardwarePatch('mps', denoiser)).toEqual({ device_id: 'mps' });
+    expect(engineLabel(on, caps, denoiser, 'Apple GPU (Metal)')).toBe(
+      'Apple GPU (Metal) · this model is unsupported on the Neural Engine',
+    );
+    expect(denoiser.vram_estimate_mb).toBeGreaterThan(0);
+    expect(fitLine(denoiser, on, caps, mps)?.unit).toBe('Apple GPU (Metal)');
   });
 });
 

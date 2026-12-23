@@ -1125,7 +1125,7 @@
   // The accelerator the selected hardware will use for a model: the Neural Engine on a Mac,
   // an Intel NPU elsewhere. Memoised per model id: rows and details read it on every render.
   $: accelerator = (model: CatalogModel) =>
-    runsOnAccelerator(settings, snapshot.capabilities, model.architecture);
+    runsOnAccelerator(settings, snapshot.capabilities, model);
   $: fitLines = new Map(
     models.map((model) => [
       model.model_id,
