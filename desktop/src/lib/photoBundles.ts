@@ -36,9 +36,9 @@ function bundleFeature(model: Pick<CatalogVideoModel, 'engine_kind'>): string {
 }
 
 /**
- * Where Recover's time is not measured on this kind of hardware, a note that says so: Macs
- * (lane 136's video stage profile, not a photo run) and AMD cards other than the Radeon VII
- * (the RX 9060 XT was not measured). Empty for other models and measured hardware.
+ * Where Recover's time is not measured on this kind of hardware, a note that says so: AMD
+ * cards other than the Radeon VII (the RX 9060 XT was not measured). Macs are timed (an M1 Pro,
+ * lane 441). Empty for other models and measured hardware.
  */
 export function recoverTimeNote(
   modelId: string,
@@ -47,7 +47,6 @@ export function recoverTimeNote(
 ): string {
   if (modelId !== RECOVER_MODEL_ID || !device) return '';
   const type = device.type.toLowerCase();
-  if (type === 'mps') return tr('modelLibrary.photoBundle.recover.macNotTimed');
   if (type === 'rocm' && !/radeon vii\b/i.test(device.name))
     return tr('modelLibrary.photoBundle.recover.amdNotTimed');
   return '';

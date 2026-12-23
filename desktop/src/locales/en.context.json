@@ -2137,7 +2137,6 @@
   "modelLibrary.photoBundle.plan.runsInParts": "Plan note when a generative photo bundle offloads or runs in stages.",
   "modelLibrary.photoBundle.plan.usesHostRam": "Plan note when a generative photo bundle spills weights into host RAM.",
   "modelLibrary.photoBundle.recover.amdNotTimed": "Note on the plan line for Recover (Labs) on an AMD card other than the Radeon VII, the only AMD card it was timed on.",
-  "modelLibrary.photoBundle.recover.macNotTimed": "Note on the plan line for Recover (Labs) on a Mac: its speed was measured on NVIDIA and AMD cards only.",
   "modelLibrary.photoBundle.req.notOnCpu": "Short tag and requirement label for GPU-only photo bundles when CPU is selected.",
   "modelLibrary.photoBundle.req.notOnDevice": "Short tag and requirement label for photo bundles on unsupported backends.",
   "modelLibrary.photoBundle.req.unavailableMac": "Requirement label when a photo bundle is unavailable on Mac.",
