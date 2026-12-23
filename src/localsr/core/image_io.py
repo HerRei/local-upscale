@@ -545,6 +545,58 @@ def _png_header_bits(source: str | Path | bytes) -> int:
     return 8
 
 
+def _avif_sample_bits(source: str | Path | bytes) -> int:
+    """The bits per sample an AVIF's `pixi` box names, 8 when it names none. The box sits in
+    the file's `meta` box near its start; Pillow's AVIF decoder always delivers 8 bits."""
+    try:
+        if isinstance(source, bytes):
+            head = source[: 1 << 20]
+        else:
+            with open(source, "rb") as file:
+                head = file.read(1 << 20)
+    except OSError:
+        return 8
+    at = head.find(b"pixi")
+    if at < 0 or len(head) <= at + 9:
+        return 8
+    channels = head[at + 8]
+    bits = [b for b in head[at + 9 : at + 9 + channels] if 0 < b <= 16]
+    return max(bits) if bits else 8
+
+
+def _read_avif_wide(source: str | Path | bytes, width: int, height: int) -> np.ndarray | None:
+    """A high-bit-depth AVIF as float32 RGB in 0..1, through the AV1 decoder LocalSR ships for
+    video, in the colours its video frames get. None when this way does not fit the file (an
+    alpha or grid image, HDR, another size than Pillow reads): the 8-bit decode then stays."""
+    import av
+
+    from .video_io import _frame_rgb
+
+    options = {"max_pixels": str(MAX_INPUT_PIXELS)}
+    try:
+        if isinstance(source, bytes):
+            opened = av.open(io.BytesIO(source), format="avif", options=options)
+        else:
+            opened = av.open(str(source), options={**options, "protocol_whitelist": "file"})
+    except (av.FFmpegError, OSError, ValueError):
+        return None
+    with opened as container:
+        streams = container.streams.video
+        if len(streams) != 1:
+            return None
+        stream = streams[0]
+        if getattr(stream.codec_context, "color_trc", None) in (16, 18):
+            return None
+        try:
+            frame = next(container.decode(stream))
+            rgb = _frame_rgb(stream, frame, "tone_map", high_depth=True)
+        except (StopIteration, av.FFmpegError, ValueError):
+            return None
+    if rgb.ndim != 3 or rgb.shape[:2] != (height, width) or rgb.shape[2] != 3:
+        return None
+    return np.clip(rgb, 0.0, 1.0).astype(np.float32, copy=False)
+
+
 def _detect_source_format_and_bits(
     path: str | Path,
     metadata_img: Image.Image | None,
@@ -570,6 +622,8 @@ def _detect_source_format_and_bits(
     fmt = (metadata_img.format or Path(path).suffix.lstrip(".") or "image").lower()
     if fmt == "png":
         return "png", _png_header_bits(verified_bytes if verified_bytes is not None else path)
+    if fmt == "avif":
+        return "avif", _avif_sample_bits(verified_bytes if verified_bytes is not None else path)
     if fmt == "tiff":
         max_bits = 0
         if isinstance(raw_bits, tuple) and raw_bits:
@@ -676,7 +730,8 @@ def resolve_output_bit_depth(
             bits = probe_source_bits(
                 source_path, expected_source_file_identity=expected_source_file_identity
             )
-        return 16 if (bits or 8) >= 16 else 8
+        # A 10- or 12-bit source (AVIF) is high bit depth too.
+        return 16 if (bits or 8) > 8 else 8
     raise ValueError("photo_bit_depth must be 'auto', '8' or '16'.")
 
 
@@ -1941,6 +1996,19 @@ class ImageManager:
                         pixels16[..., 0] if colour == 4 else pixels16[..., :3]
                     )
                 arr_float = pixels16.astype(np.float32) / 65535.0
+        elif (
+            metadata_img.format == "AVIF"
+            and metadata_img.mode == "RGB"
+            and _avif_sample_bits(verified_bytes if verified_bytes is not None else path) > 8
+        ):
+            wide = _read_avif_wide(
+                verified_bytes if verified_bytes is not None else path,
+                metadata_img.width,
+                metadata_img.height,
+            )
+            if wide is not None:
+                self.original_mode = "RGB"
+                arr_float = apply_exif_orientation(wide, orientation)
         elif metadata_img.format == "TIFF" and metadata_img.mode != "F":
             photometric = getattr(metadata_img, "tag_v2", {}).get(262)
             has_wide_samples = (isinstance(raw_bits, int) and raw_bits > 8) or (

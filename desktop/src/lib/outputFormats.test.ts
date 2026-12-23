@@ -769,6 +769,12 @@ describe('photo bit depth row (W-07)', () => {
       value: 'auto',
       resolved: 16,
     });
+    // A 10-bit AVIF is high bit depth too (R1-03).
+    expect(photoDepthRow(photoSettings({ output_format: 'png' }), { bits: 10 })).toEqual({
+      shown: true,
+      value: 'auto',
+      resolved: 16,
+    });
     expect(photoDepthRow(photoSettings({ output_format: 'png' }), { bits: 8 })).toEqual({
       shown: true,
       value: 'auto',

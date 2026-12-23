@@ -1505,3 +1505,48 @@ def test_16bit_gray_tiff_unspecified_extra_sample_loads_gray_without_alpha(tmp_p
             np.abs(dec_png[..., 0].astype(np.int32) - gray_extra[..., 0].astype(np.int32)).max()
             <= 1
         )
+
+
+def _write_avif_10bit(path: Path, height: int = 64, width: int = 96) -> np.ndarray:
+    """A 10-bit AVIF of smooth ramps (the low bits carry the gradient) and its 16-bit source."""
+    import av
+
+    if "libsvtav1" not in av.codecs_available or "avif" not in av.formats_available:
+        pytest.skip("this PyAV build cannot write AVIF")
+    ramp_x = np.linspace(0.05, 0.95, width)[None, :] * np.ones((height, 1))
+    ramp_y = np.linspace(0.05, 0.95, height)[:, None] * np.ones((1, width))
+    rgb = np.stack([ramp_x, 1.0 - ramp_x, ramp_y], axis=2)
+    source = np.round(rgb * 65535).astype(np.uint16)
+    with av.open(str(path), "w", format="avif") as container:
+        stream = container.add_stream("libsvtav1", rate=1)
+        stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p10le"
+        stream.options = {"crf": "4"}
+        frame = av.VideoFrame.from_ndarray(source, format="rgb48le").reformat(format="yuv420p10le")
+        frame.pts = 0
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return source
+
+
+def test_a_10bit_avif_keeps_its_high_bits(tmp_path):
+    """R1-03: a 10-bit AVIF was read as 8-bit ("AVIF · 8-bit", an 8-bit PNG out). It counts as
+    high bit depth, as a 16-bit PNG or TIFF does, and loads without dropping the low bits."""
+    from localsr.core.image_io import probe_source_bits, resolve_output_bit_depth
+
+    path = tmp_path / "avif_10bit.avif"
+    _write_avif_10bit(path)
+    assert probe_source_bits(path) == 10
+    assert resolve_output_bit_depth("png", photo_bit_depth="auto", source_path=path) == 16
+
+    manager = ImageManager()
+    wide = manager.load(str(path), bit_depth=16)["tensor"].permute(1, 2, 0).numpy()
+    # More than 256 levels survive in each channel.
+    assert len(np.unique(np.round(wide[..., 0] * 65535))) > 256
+    # The colours are those of the 8-bit decode, to a few 8-bit steps.
+    narrow = ImageManager().load(str(path), bit_depth=8)["tensor"].permute(1, 2, 0).numpy()
+    assert wide.shape == narrow.shape == (64, 96, 3)
+    assert np.abs(wide - narrow).max() <= 5 / 255
+    preview = ImageManager()._load(str(path), preview_dimension=64)
+    assert (preview["source_format"], preview["bits"]) == ("avif", 10)
