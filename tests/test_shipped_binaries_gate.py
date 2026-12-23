@@ -1929,6 +1929,81 @@ def test_windows_cudnn_review_names_the_shipped_cudnn_version() -> None:
     assert f"cuDNN {pinned.group(1)}" in entry["basis"]
 
 
+def test_windows_cuda_13_2_renamed_runtime_files_pass_release_mode_gate(tmp_path: Path) -> None:
+    """RC2 Windows run 50975842872: besides the two cuDNN DLLs, release mode also flagged the
+    CUDA 13.2 renames of two files 0.7.x already shipped (cupti64_2025.3.0.dll ->
+    cupti64_2026.1.2.dll, nvrtc-builtins64_130.dll -> nvrtc-builtins64_132.dll)."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_windows_tree(tmp_path / "tree")
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    for name in CUDNN_9_WINDOWS_DLLS:
+        _write(
+            tree / f"engine/_internal/torch/lib/{name}.dll",
+            build_minimal_pe(company_name="Windows (R) Win 7 DDK provider"),
+        )
+    # Real version resources: CUPTI says NVIDIA Corporation, nvrtc-builtins has none.
+    _write(
+        tree / "engine/_internal/torch/lib/cupti64_2026.1.2.dll",
+        build_minimal_pe(company_name="NVIDIA Corporation"),
+    )
+    _write(tree / "engine/_internal/torch/lib/nvrtc-builtins64_132.dll", build_minimal_pe())
+    prev_files = gate.load_previous_files(ROOT / "packaging/windows/previous-engine-files.txt")
+    manifest = gate.load_manifest(MANIFEST_PATH)
+
+    for preview_mode in (True, False):
+        report = gate.verify_trees(
+            [tree],
+            platform_name="windows",
+            manifest=manifest,
+            preview=preview_mode,
+            previous_files=prev_files,
+            check_notices=True,
+        )
+        assert report["passed"], (preview_mode, report)
+        assert report["new_review_required"] == []
+        assert report["warnings"] == []
+        assert report["vendor_mismatches"] == []
+
+    entry = next(e for e in manifest["entries"] if e["id"] == "nvidia-cuda-attachment-a-windows")
+    assert entry["review_on_new"] is True
+    assert sorted(entry["reviewed_new_files"]) == [
+        "engine/_internal/torch/lib/cupti64_2026.1.2.dll",
+        "engine/_internal/torch/lib/nvrtc-builtins64_132.dll",
+    ]
+
+    # A later CUPTI or NVRTC rename still needs a review in release mode.
+    (tree / "engine/_internal/torch/lib/cupti64_2026.1.2.dll").unlink()
+    _write(
+        tree / "engine/_internal/torch/lib/cupti64_2027.1.0.dll",
+        build_minimal_pe(company_name="NVIDIA Corporation"),
+    )
+    later = gate.verify_trees(
+        [tree],
+        platform_name="windows",
+        manifest=manifest,
+        preview=False,
+        previous_files=prev_files,
+        check_notices=True,
+    )
+    assert not later["passed"]
+    assert [item["file"] for item in later["new_review_required"]] == [
+        "engine/_internal/torch/lib/cupti64_2027.1.0.dll"
+    ]
+
+
+def test_windows_cuda_review_names_the_locked_cuda_version() -> None:
+    """The Attachment A review names the CUDA build of the pinned Windows torch wheel (+cu132 =
+    CUDA 13.2), so a CUDA bump in the lock fails here until the record is reviewed again."""
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    entry = next(e for e in manifest["entries"] if e["id"] == "nvidia-cuda-attachment-a-windows")
+    lock = (ROOT / "requirements/locks/windows-x86_64-cuda.txt").read_text(encoding="utf-8")
+    pinned = re.search(r"^torch==[0-9.]+\+cu([0-9]+)([0-9]) ", lock, re.MULTILINE)
+    assert pinned is not None
+    assert f"CUDA {pinned.group(1)}.{pinned.group(2)}" in entry["basis"]
+
+
 def test_gate_fails_on_a_tree_without_native_files(tmp_path: Path) -> None:
     """A wrong or empty path must not pass as a clean package (regression review L15)."""
     import verify_shipped_binaries as gate
