@@ -11896,6 +11896,7 @@
       {showJobProgress}
       {showProgressNumbers}
       savingJobIds={savingShownIds}
+      previewJobIds={sectionJobIds}
       engineJobIds={snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds}
       compactHidden={page !== 'media'}
       scopeWarning={Boolean(selectedMedia) && !mediaMatchesTask}
