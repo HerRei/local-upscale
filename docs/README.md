@@ -14,6 +14,7 @@ New here? Start with the [project README](../README.md) and the
 | [Image editing](image-editing.md) | The Edit task, the Qwen and FLUX.2 bundles, memory needs per platform and the memory guards |
 | [Video](video-support.md) | Formats, timing, rotation, audio, HDR, SeedVR2 and the other Labs features |
 | [Platforms](platforms.md) | Engines per operating system, what has been tested on which hardware |
+| [Intel Macs](intel-mac.md) | What the Intel Mac Labs edition runs, what it leaves out and why |
 | [Metadata and colour](metadata.md) | EXIF, ICC profiles, RAW input, alpha channels |
 | [Automation](automation.md) | The `localsr` command line, watch folders and benchmarks |
 | [Lightroom and Photoshop plugins](adobe-plugins.md) | Sending photos from Adobe's apps to LocalSR and getting the results back |
