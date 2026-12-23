@@ -91,10 +91,13 @@ COMMENT_BLOCKS = re.compile(
     r"|<!--.*?-->",
     re.S | re.M,
 )
-LICENCE_WORDS = re.compile(r"copyright|licen[cs]e|SPDX-License-Identifier|permission is|redistribution", re.I)
+LICENCE_WORDS = re.compile(
+    r"copyright|licen[cs]e|SPDX-License-Identifier|permission is|redistribution", re.I
+)
 # A holder line starts with the copyright; "must retain the above copyright notice" does not.
 COPYRIGHT_LINE = re.compile(
-    r"^\s*(?:portions\s+(?:are\s+)?)?(?:copyright\b|\(c\)\s*\d|©)|^\s*all rights reserved\.?\s*$", re.I
+    r"^\s*(?:portions\s+(?:are\s+)?)?(?:copyright\b|\(c\)\s*\d|©)|^\s*all rights reserved\.?\s*$",
+    re.I,
 )
 MARKER = re.compile(r"^[ \t]*(?:/\*+|\*+/|\*(?!/)|//+|#+|<!--|-->)?[ \t]?")
 
@@ -210,21 +213,29 @@ def render(groups: dict[str, Group], scanned: int, without: int, source: str) ->
         out.append("=" * 78)
         out.extend(sorted(group.copyrights) or ["(no copyright line in these headers)"])
         out.append("")
-        out.extend(group.text or ["(the files name only their copyright; see the component's licence file)"])
+        out.extend(
+            group.text
+            or ["(the files name only their copyright; see the component's licence file)"]
+        )
         out.append("")
     return "\n".join(out) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--dir", action="store_true", help="SOURCE is an unpacked tree, not a tarball")
+    parser.add_argument(
+        "--dir", action="store_true", help="SOURCE is an unpacked tree, not a tarball"
+    )
     parser.add_argument("source")
     parser.add_argument("out")
     args = parser.parse_args(argv)
     files = from_dir(args.source) if args.dir else from_tarball(args.source)
     groups, scanned, without = collect(files)
     if scanned == 0 or not groups:
-        print(f"webkitgtk_file_notices: no source files with notices in {args.source}", file=sys.stderr)
+        print(
+            f"webkitgtk_file_notices: no source files with notices in {args.source}",
+            file=sys.stderr,
+        )
         return 1
     with open(args.out, "w", encoding="utf-8") as handle:
         handle.write(render(groups, scanned, without, os.path.basename(args.source.rstrip("/"))))

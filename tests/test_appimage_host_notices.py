@@ -400,7 +400,9 @@ def test_webkitgtk_notice_names_every_compiled_in_component():
 def test_webkitgtk_notice_says_how_to_use_a_modified_webkitgtk():
     """LGPL-2.1 section 6: the user must be able to swap in a modified library."""
     text = NOTICES.read_text(encoding="utf-8")
-    section = re.sub(r"\s+", " ", text.split("## Linux AppImage WebKitGTK notice", 1)[1].split("\n## ", 1)[0])
+    section = re.sub(
+        r"\s+", " ", text.split("## Linux AppImage WebKitGTK notice", 1)[1].split("\n## ", 1)[0]
+    )
     for step in (
         "--appimage-extract",
         "scripts/build_webkitgtk.sh build OUT",

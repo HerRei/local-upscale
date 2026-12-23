@@ -50,7 +50,9 @@ TREE = {
     "Source/WebCore/dom/B.cpp": BSD.format(year=2012, holder="Google Inc."),
     "Source/WebKit/glib/C.h": LGPL,
     "Source/ThirdParty/pdfjs/web/locale/de/viewer.ftl": MPL,
-    "Source/ThirdParty/ANGLE/third_party/zlib/google/zip.cc": BSD.format(year=2019, holder="The Chromium Authors"),
+    "Source/ThirdParty/ANGLE/third_party/zlib/google/zip.cc": BSD.format(
+        year=2019, holder="The Chromium Authors"
+    ),
     # Never compiled into what ships: these must not appear.
     "Source/WebCore/tests/T.cpp": BSD.format(year=2001, holder="Test Holder"),
     "Source/ThirdParty/ANGLE/third_party/jdk/J.java": BSD.format(year=2002, holder="JDK Holder"),

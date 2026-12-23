@@ -2464,4 +2464,7 @@ def test_page_and_api_offer_the_source_under_the_agpl(monkeypatch):
     snippet = (root / "Caddyfile.leaderboard.snippet").read_text(encoding="utf-8")
     assert "/source" in snippet.split("@paths not path", 1)[1].split("\n", 1)[0]
     unit = (root / "localsr-leaderboard.service").read_text(encoding="utf-8")
-    assert "Environment=LOCALSR_LEADERBOARD_SOURCE=https://github.com/HerRei/local-upscale/tree/" in unit
+    assert (
+        "Environment=LOCALSR_LEADERBOARD_SOURCE=https://github.com/HerRei/local-upscale/tree/"
+        in unit
+    )

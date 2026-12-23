@@ -73,7 +73,13 @@ def test_terms_are_the_ones_the_notices_pass_on_word_for_word() -> None:
     page_terms = _bullets(page.split("\nTHIRD_PARTY_NOTICES.md", 1)[0])
     assert page_terms == _bullets(section)
     assert len(page_terms) == 5
-    for term in ("licensed, not sold", "reverse engineer", "stand-alone offering", "trademarks", "U.S. $5.00"):
+    for term in (
+        "licensed, not sold",
+        "reverse engineer",
+        "stand-alone offering",
+        "trademarks",
+        "U.S. $5.00",
+    ):
         assert any(term in item for item in page_terms), term
 
 
@@ -134,7 +140,10 @@ def test_every_windows_zip_carries_the_terms_and_says_so(tmp_path: Path, engine:
     portable.stage("windows", folder, host=host, engine=engine_dir)
     assert (folder / "LICENSE-WINDOWS.txt").read_bytes() == TERMS.read_bytes()
     readme = _flat((folder / portable.README_FILE).read_text(encoding="utf-8"))
-    assert "Microsoft Visual C++ runtime files in the engine is subject to the terms in LICENSE-WINDOWS.txt" in readme
+    assert (
+        "Microsoft Visual C++ runtime files in the engine is subject to the terms in LICENSE-WINDOWS.txt"
+        in readme
+    )
     assert "which apply only to those Microsoft files" in readme
     archive = tmp_path / "out.zip"
     portable.zip_folder(folder, archive, "windows")

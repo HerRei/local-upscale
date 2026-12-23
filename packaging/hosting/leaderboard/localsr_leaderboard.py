@@ -51,6 +51,8 @@ def source_url() -> str:
     if re.fullmatch(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._~/%-]*", url):
         return url
     return SOURCE_DEFAULT
+
+
 # Stored runs, hidden ones included, before new runs are refused as "full" (memory stays bounded).
 MAX_ROWS = 5000
 # How long a statement waits for another connection's lock (the owner CLI) before giving up.

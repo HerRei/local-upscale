@@ -25,7 +25,11 @@ SPEC.loader.exec_module(smoke)
 def write_licences(install_dir: Path) -> None:
     """The licence files the Windows installer puts beside LocalSR.exe."""
     for name in smoke.WINDOWS_LICENCE_FILES:
-        text = "AGPL-3.0-only\nMicrosoft Visual C++ runtime files\n" if name == "LICENSE-WINDOWS.txt" else name
+        text = (
+            "AGPL-3.0-only\nMicrosoft Visual C++ runtime files\n"
+            if name == "LICENSE-WINDOWS.txt"
+            else name
+        )
         (install_dir / name).write_text(text, encoding="utf-8")
 
 

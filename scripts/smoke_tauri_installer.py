@@ -210,7 +210,12 @@ def smoke_macos(artifact: Path, report: Path, env: dict[str, str], timeout: floa
 
 # The licence files the Windows installer puts beside LocalSR.exe. LICENSE-WINDOWS.txt is also
 # the installer's licence page, with the end-user terms of the Microsoft Visual C++ runtime.
-WINDOWS_LICENCE_FILES = ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md", "LICENSE-WINDOWS.txt")
+WINDOWS_LICENCE_FILES = (
+    "LICENSE",
+    "LICENSE-EXCEPTIONS",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE-WINDOWS.txt",
+)
 
 
 def check_installed_windows_licences(install_dir: Path) -> None:
