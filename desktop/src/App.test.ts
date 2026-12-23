@@ -31550,3 +31550,43 @@ describe('GUI campaign help (lane 452)', () => {
     expect(document.getElementById(tipId!)?.getAttribute('role')).toBe('tooltip');
   });
 });
+
+describe('real-app findings (lane 457)', () => {
+  const oomReason = 'ran out of memory, try Safe memory or a smaller tile';
+  const oomSnapshot = (): AppSnapshot => {
+    const current = readySnapshot([video('clip', true)]);
+    current.settings.task = 'video';
+    current.jobs = [
+      {
+        id: 'oom',
+        media_id: 'clip',
+        media_name: 'clip.mp4',
+        media_kind: 'video',
+        status: 'interrupted',
+        progress: 3,
+        output_path: '',
+        error: oomReason,
+        created_at: 10,
+        kind: 'video',
+      },
+    ];
+    return current;
+  };
+
+  it('keeps "ran out of memory" on the status line and the row after the engine restarts (R2-02)', async () => {
+    const current = oomSnapshot();
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(current));
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent ?? '').toMatch(
+        /^Interrupted/,
+      ),
+    );
+    expect(document.querySelector('.status-copy')?.textContent ?? '').toContain(
+      'ran out of memory',
+    );
+    const row = document.querySelector('.media-pane .media-row');
+    expect(row?.textContent ?? '').toMatch(/out of memory/i);
+  });
+});

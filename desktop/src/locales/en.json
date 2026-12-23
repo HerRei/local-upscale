@@ -2882,6 +2882,7 @@
   "queue.row.moreWaiting": "and {{count}} more waiting",
   "queue.row.moveAria": "Move {{name}}",
   "queue.row.notInQueue": "Not in the queue",
+  "queue.row.outOfMemory": "Out of memory",
   "queue.row.progressAria": "Progress of {{name}}",
   "queue.row.removeAria": "Remove {{name}}",
   "queue.row.reorderStatus": "{{name}} is now {{position}} of {{total}} waiting.",

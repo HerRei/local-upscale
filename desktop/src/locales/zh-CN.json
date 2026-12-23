@@ -2811,6 +2811,7 @@
   "queue.row.moreWaiting": "另有 {{count}} 个任务等待中",
   "queue.row.moveAria": "移动 {{name}}",
   "queue.row.notInQueue": "未在队列中",
+  "queue.row.outOfMemory": "内存不足",
   "queue.row.progressAria": "{{name}} 的进度",
   "queue.row.removeAria": "移除 {{name}}",
   "queue.row.reorderStatus": "{{name}} 当前排在等待队列第 {{position}} 位（共 {{total}} 个）。",

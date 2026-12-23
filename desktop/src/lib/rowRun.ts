@@ -435,11 +435,21 @@ export const EMPTY_QUEUE_ROW: QueueRowState = {
   cancelled: undefined,
 };
 
+/** What the host stores on a job whose engine the system killed for memory (`EngineCrash`). */
+export const ENGINE_MEMORY_REASON = 'ran out of memory, try Safe memory or a smaller tile';
+
 export function interruptedReason(error?: string, tr: Translator = translate): string {
   if (!error || error === 'The desktop host stopped before the job finished.') {
     return tr('queue.row.interruptedClosed');
   }
-  return error;
+  return backendDetail(error, tr);
+}
+
+/** The row's badge for an interrupted job: a job the engine ran out of memory on says so. */
+export function interruptedLabel(error?: string, tr: Translator = translate): string {
+  return error?.trim() === ENGINE_MEMORY_REASON
+    ? tr('queue.row.outOfMemory')
+    : tr('queue.row.interrupted');
 }
 
 /**

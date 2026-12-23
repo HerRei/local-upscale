@@ -2882,6 +2882,7 @@
   "queue.row.moreWaiting": "und {{count}} weitere warten",
   "queue.row.moveAria": "{{name}} verschieben",
   "queue.row.notInQueue": "Nicht in Warteschlange",
+  "queue.row.outOfMemory": "Zu wenig Speicher",
   "queue.row.progressAria": "Fortschritt von {{name}}",
   "queue.row.removeAria": "{{name}} entfernen",
   "queue.row.reorderStatus": "{{name}} steht jetzt an Position {{position}} von {{total}} in der Warteschlange.",
