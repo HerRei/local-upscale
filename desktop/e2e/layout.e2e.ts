@@ -823,7 +823,7 @@ test.describe('contrast and targets', () => {
       row.locator('.time b'),
       row.locator('.time span').first(),
       row.locator('.pill.best'),
-      row.getByTitle('Runs well here · Apple GPU'),
+      row.getByTitle('Runs well here · Neural Engine'),
     ];
     for (const label of checks) expect(await contrastOnPage(label)).toBeGreaterThanOrEqual(4.5);
   });
