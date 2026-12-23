@@ -978,7 +978,9 @@ def test_realesrgan_runs_fp16_off_apple_only_where_its_own_backend_entry_passed(
         assert auto(arch, "rocm-gfx906", speed_mode="faster") == fp16
         assert auto(arch, "cuda-sm89", speed_mode="faster") == fp32
         assert auto(arch, "cuda-sm75", speed_mode="finest") == fp32
-        assert resolve_precision("auto", "cuda", arch, False, gate=gate, backend="cuda-sm75") == fp32
+        assert (
+            resolve_precision("auto", "cuda", arch, False, gate=gate, backend="cuda-sm75") == fp32
+        )
 
 
 def test_committed_gate_turns_on_esrgan_fp16_only_on_turing():
@@ -1013,9 +1015,10 @@ def test_committed_gate_turns_on_esrgan_fp16_only_on_turing():
         # Apple keeps its own decision, and Faster on ROCm is as before.
         assert resolve_precision("auto", "mps", arch, True) == fp16
         for backend in ("rocm-gfx1200", "rocm-gfx906"):
-            assert resolve_precision(
-                "auto", "cuda", arch, True, backend=backend, speed_mode="faster"
-            ) == fp16
+            assert (
+                resolve_precision("auto", "cuda", arch, True, backend=backend, speed_mode="faster")
+                == fp16
+            )
 
 
 def _fake_cuda(monkeypatch, *, hip, name="gfx1200", major=12, minor=0, index=0):
