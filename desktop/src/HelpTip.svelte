@@ -89,7 +89,8 @@
       }
     }
     if (found.length === 0) {
-      const row = el.closest('.panel-row, .field-row, .setting-row, .expert-row');
+      // `.plan-row`: the Model rows of the Enhance pane, whose trigger sits in a popover anchor.
+      const row = el.closest('.panel-row, .field-row, .setting-row, .expert-row, .plan-row');
       if (row) {
         add(
           row.querySelector('input, select, textarea, [role="radiogroup"], button:not(.help-tip)'),

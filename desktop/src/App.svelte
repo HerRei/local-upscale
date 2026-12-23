@@ -33,6 +33,7 @@
   import {
     hasOpenModalDialog,
     isShortcutBlockedTarget,
+    isStraySelectAll,
     isTextFieldTarget,
     nextWorkspacePane,
     PANE_ORDER,
@@ -8700,6 +8701,11 @@
   }
 
   function previewMenuKeyDown(event: KeyboardEvent): void {
+    // Cmd/Ctrl+A outside a text field selected every label of the window (GUI campaign A-17).
+    if (isStraySelectAll(event)) {
+      event.preventDefault();
+      return;
+    }
     if (!previewMenuOpen) return;
     if (event.key === 'Escape') {
       previewMenuOpen = false;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { afterUpdate } from 'svelte';
   import Icon from './Icon.svelte';
   import MoreMenu, { type MoreMenuItem } from './MoreMenu.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
@@ -582,6 +583,42 @@
     }
     return items;
   })();
+
+  // A start or cancel swaps or disables the button that had the keyboard focus; the focus then
+  // moves to the bar's next action instead of falling to the page (GUI campaign A-21).
+  let actionsEl: HTMLElement | undefined;
+  let focusedAction: HTMLElement | null = null;
+  function rememberActionFocus(event: FocusEvent): void {
+    focusedAction = event.target instanceof HTMLElement ? event.target : null;
+  }
+  function forgetActionFocus(event: FocusEvent): void {
+    const target = event.target;
+    // The user moved on (Tab, a click elsewhere): the button is still there and enabled.
+    if (
+      target instanceof HTMLButtonElement &&
+      target.isConnected &&
+      !target.disabled &&
+      !(event.relatedTarget instanceof Node && actionsEl?.contains(event.relatedTarget))
+    ) {
+      focusedAction = null;
+    }
+  }
+  afterUpdate(() => {
+    const lost = focusedAction;
+    if (!lost || !actionsEl) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== lost) {
+      if (!actionsEl.contains(active)) focusedAction = null;
+      return;
+    }
+    const gone = !lost.isConnected || (lost as HTMLButtonElement).disabled;
+    if (!gone) return;
+    const next =
+      actionsEl.querySelector<HTMLElement>('button.danger:not(:disabled)') ??
+      actionsEl.querySelector<HTMLElement>('button.primary:not(:disabled)') ??
+      actionsEl.querySelector<HTMLElement>('button:not(:disabled)');
+    if (next && next !== lost) next.focus();
+  });
 </script>
 
 <div
@@ -642,7 +679,10 @@
         .filter(Boolean)
         .join(', ')}
     />{/if}
-  <div class="status-actions">
+  <div class="status-actions" bind:this={actionsEl}
+    on:focusin={rememberActionFocus}
+    on:focusout={forgetActionFocus}
+  >
     {#if showEngineRetryDirect}<button
         type="button"
         class="button"

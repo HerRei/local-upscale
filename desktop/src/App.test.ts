@@ -31400,3 +31400,66 @@ describe('Expand (Labs) from the window', () => {
     );
   });
 });
+
+describe('GUI campaign fixes (lane 452)', () => {
+  it('keeps the keyboard focus in the status bar when Start swaps its buttons (A-21)', async () => {
+    const state = readySnapshot([image('p1', true), image('p2', false)]);
+    state.settings.task = 'upscale';
+    api.startJobs.mockImplementationOnce(async () => {
+      state.runtime.active_job_id = 'j1';
+      state.jobs = ['p1', 'p2'].map((id, index) => ({
+        id: `j${index + 1}`,
+        media_id: id,
+        media_name: `${id}.png`,
+        media_kind: 'image' as const,
+        status: index === 0 ? ('running' as const) : ('queued' as const),
+        progress: index === 0 ? 10 : 0,
+        output_path: '',
+        error: '',
+        created_at: 2001 + index,
+      }));
+    });
+    const user = await mountWith(state);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    const all = await screen.findByRole('button', { name: 'Upscale all 2' });
+    all.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Upscale all 2' })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement?.closest('.status-actions')).toBeTruthy(),
+    );
+  });
+
+  it('Ctrl+A on a photo row does not select every label of the window (A-17)', async () => {
+    await mountWith(readySnapshot([image('photo', true)]));
+    const row = document.querySelector<HTMLElement>('.media-select')!;
+    row.focus();
+    const event = new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true });
+    row.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('ArrowDown on the open Model trigger moves into its menu (A-06)', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    const trigger = screen.getByRole('button', { name: /^Upscale model/ });
+    await user.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(trigger);
+    await user.keyboard('{ArrowDown}');
+    expect(document.activeElement?.getAttribute('role')).toBe('menuitemradio');
+  });
+});
+
+describe('GUI campaign help (lane 452)', () => {
+  it('links the Model row help to its trigger, so "?" opens it from the keyboard (A-11)', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    const trigger = screen.getByRole('button', { name: /^Upscale model/ });
+    trigger.focus();
+    await user.keyboard('?');
+    const tipId = trigger.getAttribute('aria-describedby');
+    expect(tipId).toBeTruthy();
+    await waitFor(() => expect(document.getElementById(tipId!)?.hidden).toBe(false));
+    expect(document.getElementById(tipId!)?.getAttribute('role')).toBe('tooltip');
+  });
+});
