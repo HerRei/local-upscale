@@ -52,6 +52,30 @@ describe('timeText', () => {
       }
     },
   );
+  it('writes Chinese estimates with 秒, 分钟 and 小时, ranges and counts included (C7)', () => {
+    setLocalePreference('zh-CN');
+    try {
+      const range = timeText(estimate(), { form: 'line' });
+      expect(range.text).toBe('约 2 至 8 分钟');
+      const counted = timeText(estimate({ seconds: 1680, low: 1500, high: 1800 }), {
+        form: 'foot',
+        count: 12,
+        kind: 'edits',
+      });
+      expect(counted.text).toBe('25 至 30 分钟（12 edits）');
+      expect(timeText(estimate({ low: 40, high: 180 }), { form: 'foot' }).text).toBe(
+        '40 秒 至 3 分钟',
+      );
+      expect(
+        timeText(estimate({ seconds: 4800, low: 4800, high: 4800 }), { form: 'cell' }).text,
+      ).toBe('≈ 1 小时 20 分钟');
+      // The spoken text keeps its own words.
+      expect(range.spoken).toContain('分钟');
+      expect(range.spoken).not.toContain('min');
+    } finally {
+      resetLocaleForTests();
+    }
+  });
   it('uses the old host number as a job estimate', () => {
     expect(timeText(240, { form: 'cell' })).toMatchObject({ text: '≈ 4 min', label: '' });
   });
