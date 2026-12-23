@@ -61,6 +61,12 @@ pub struct CatalogModel {
     pub recommended_halo: u32,
     #[serde(default)]
     pub shared_tile_statistics: bool,
+    /// The Core ML units the engine runs this checkpoint on, in the order it tries them
+    /// (`CPU_AND_NE` is the Neural Engine, `CPU_AND_GPU` the GPU); empty when it runs on PyTorch.
+    /// Exported from coreml_runtime.catalog_coreml_units, the rule load_model uses, so the host
+    /// keeps no list of its own.
+    #[serde(default)]
+    pub core_ml_units: Vec<String>,
     pub source_url: String,
     pub license_name: String,
     pub license_url: String,

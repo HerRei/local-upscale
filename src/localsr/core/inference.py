@@ -1805,12 +1805,10 @@ class InferenceEngine:
             # A model that shares the photo's statistics runs on PyTorch: a compiled program
             # cannot take them.
             catalog_entry = CATALOG_BY_FILENAME.get(os.path.basename(model_path))
-            coreml_units = (
-                ()
-                if getattr(model_info, "shared_tile_statistics", False)
-                else coreml_units_for_checkpoint(
-                    getattr(catalog_entry, "model_id", None), architecture
-                )
+            coreml_units = coreml_units_for_checkpoint(
+                getattr(catalog_entry, "model_id", None),
+                architecture,
+                shared_tile_statistics=bool(getattr(model_info, "shared_tile_statistics", False)),
             )
             if (
                 not coreml_units

@@ -74,6 +74,7 @@ describe('architectures the engine treats alike', () => {
   } as CapabilityInfo;
 
   it('offers the Neural Engine for the models Core ML runs on it, as the engine lists them', () => {
+    // COMPUTE_UNITS (by architecture) and COMPUTE_UNITS_BY_CHECKPOINT (by model id) alike.
     const units = Object.fromEntries(
       [...engineSource('coreml_runtime.py').matchAll(/^ {4}"(\w+)": \((\w+),/gm)].map((match) => [
         match[1],
@@ -81,17 +82,28 @@ describe('architectures the engine treats alike', () => {
       ]),
     );
     expect(Object.keys(units).length).toBeGreaterThan(3);
-    // load_model gives a model that shares the photo's statistics across tiles no Core ML units.
+    // load_model asks with the catalog's statistics flag: a model that shares the photo's
+    // statistics across tiles gets no Core ML units.
     expect(engineSource('inference.py')).toMatch(
-      /if getattr\(model_info, "shared_tile_statistics", False\)\s+else coreml_units_for_checkpoint/,
+      /coreml_units_for_checkpoint\([\s\S]{0,200}?shared_tile_statistics=/,
     );
     for (const model of catalog) {
+      const rule =
+        !model.shared_tile_statistics &&
+        (units[model.model_id] ?? units[engineName(model)]) === 'NEURAL_ENGINE';
+      // The catalog's exported units, which the host's estimates and Benchmark read too.
+      expect(model.core_ml_units?.[0] === 'CPU_AND_NE', model.model_id).toBe(rule);
       const offered = hardwareChoices(capabilities, model).some(
         (entry) => entry.id === NEURAL_ENGINE_ID,
       );
-      expect(offered, model.model_id).toBe(
-        units[engineName(model)] === 'NEURAL_ENGINE' && !model.shared_tile_statistics,
-      );
+      expect(offered, model.model_id).toBe(rule);
+      // A caller with only the architecture agrees, except for the per-checkpoint rules.
+      if (!model.shared_tile_statistics && !(model.model_id in units)) {
+        const byName = hardwareChoices(capabilities, model.architecture).some(
+          (entry) => entry.id === NEURAL_ENGINE_ID,
+        );
+        expect(byName, model.model_id).toBe(rule);
+      }
     }
     // Best illustration is an ESRGAN checkpoint.
     const hfa2k = catalog.find((model) => model.model_id === 'esrgan_hfa2k_x4')!;

@@ -142,6 +142,34 @@ describe('RealPLKSR on the Neural Engine', () => {
   });
 });
 
+describe('the catalog names what Core ML runs', () => {
+  // The catalog's core_ml_units come from the engine's rule (coreml_runtime.catalog_coreml_units).
+  const catalog = demoSnapshot().catalog.models;
+  const model = (id: string) => catalog.find((entry) => entry.model_id === id)!;
+  const on = { device_id: 'mps', neural_engine: true };
+  const caps = capabilities(true);
+
+  it('shows the face model on the Neural Engine, where Core ML runs it', () => {
+    const faces = model('localsr_faces_x1');
+    expect(faces.architecture).toBe('NAFNet');
+    expect(acceleratorFor(caps, faces)).toBe('Neural Engine');
+    expect(runsOnAccelerator(on, caps, faces)).toBe('Neural Engine');
+    // Other NAFNet checkpoints stay on PyTorch.
+    expect(acceleratorFor(caps, model('nafnet_sidd_width64'))).toBeUndefined();
+  });
+
+  it('follows the catalog entry over the architecture', () => {
+    const span = model('span_photo_x4');
+    expect(acceleratorFor(caps, { ...span, core_ml_units: [] })).toBeUndefined();
+    expect(acceleratorFor(caps, { ...model('hat_s_x4'), core_ml_units: ['CPU_AND_NE'] })).toBe(
+      'Neural Engine',
+    );
+    expect(engineLabel(on, caps, { ...span, core_ml_units: ['CPU_AND_GPU'] }, 'GPU')).toBe(
+      'Apple GPU (Core ML)',
+    );
+  });
+});
+
 it('distinguishes automatic hardware from explicitly choosing the same accelerator', () => {
   const machine = {
     devices: [device('directml:0'), device('cpu')],

@@ -115,7 +115,10 @@ def run_benchmark(
     monkeypatch.setattr(benchmark_v3, "_run_v3_builtin_cleanup", lambda **_k: None)
     monkeypatch.setattr(benchmark_v3, "MEASURE_TARGET_SECONDS", 0.5)
     monkeypatch.setattr(benchmark_v3, "WARMUP_MAX_SECONDS", 0.5)
-    monkeypatch.setattr("localsr.core.coreml_runtime.coreml_units_for", lambda arch: ("all",))
+    # Core ML runs every model here; the phase asks per checkpoint (coreml_units_for_checkpoint).
+    monkeypatch.setattr(
+        "localsr.core.coreml_runtime.coreml_units_for", lambda arch: (benchmark_v3.NEURAL_ENGINE,)
+    )
     monkeypatch.setattr(
         benchmark_v3, "coreml_units_for", lambda arch: (benchmark_v3.NEURAL_ENGINE,)
     )
@@ -279,7 +282,13 @@ def test_the_model_speed_phase_only_adds_real_neural_engine_routes(monkeypatch, 
         SPAN.architecture: (NEURAL_ENGINE, CORE_ML_GPU),
         gpu_only.architecture: (CORE_ML_GPU,),
     }
-    monkeypatch.setattr(benchmark_v3, "coreml_units_for", unit_choices.get)
+    monkeypatch.setattr(
+        benchmark_v3,
+        "coreml_units_for_checkpoint",
+        lambda _model_id, architecture, shared_tile_statistics=False: (
+            () if shared_tile_statistics else unit_choices.get(architecture, ())
+        ),
+    )
     items = benchmark_v3.plan_model_speed_items(
         devices=DEVICES,
         winner_id="mps",
@@ -289,6 +298,37 @@ def test_the_model_speed_phase_only_adds_real_neural_engine_routes(monkeypatch, 
         include_kandinsky=False,
     )
     assert {item.model_id for item in items if item.neural_engine} == {SPAN.model_id}
+
+
+def test_the_model_speed_phase_times_on_the_neural_engine_what_jobs_run_there(
+    monkeypatch, tmp_path
+):
+    """The catalog names RealPLKSR and RealESRGAN differently from the checkpoints; the
+    Benchmark must still time the Neural Engine row of every model a job runs there."""
+    from localsr.core import coreml_runtime
+
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    monkeypatch.delenv(coreml_runtime.DISABLE_ENV, raising=False)
+    best = CATALOG_BY_ID["realplksr_nomoswebphoto_x4"]
+    esrgan = CATALOG_BY_ID["realesrgan_x4plus"]
+    shared = CATALOG_BY_ID["denoise_realplksr_1x"]
+    hat = CATALOG_BY_ID["hat_s_x4"]
+    store = FakeStore(
+        tmp_path, {SPAN.model_id, best.model_id, esrgan.model_id, shared.model_id, hat.model_id}
+    )
+    items = benchmark_v3.plan_model_speed_items(
+        devices=DEVICES,
+        winner_id="mps",
+        store=store,
+        precision="auto",
+        tile=256,
+        include_kandinsky=False,
+    )
+    assert {item.model_id for item in items if item.neural_engine} == {
+        SPAN.model_id,
+        best.model_id,
+        esrgan.model_id,
+    }
 
 
 def test_the_phase_uses_the_requests_precision_and_tile_and_at_most_a_few_seconds(

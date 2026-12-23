@@ -281,9 +281,17 @@ def coreml_units_for(architecture: str) -> tuple[str, ...]:
     ):
         return (NEURAL_ENGINE, CORE_ML_GPU) if coreml_available() else ()
     units = COREML_UNITS_OVERRIDE if COREML_UNITS_OVERRIDE is not None else COMPUTE_UNITS
+    architecture = _engine_architecture(architecture)
     if not units.get(architecture) or not coreml_available():
         return ()
     return units[architecture]
+
+
+def _engine_architecture(architecture: str) -> str:
+    """The checkpoint's (Spandrel's) name for a catalog architecture: `RealPLKSR` -> `PLKSR`."""
+    from .inference import _GATE_ARCH_ALIASES
+
+    return _GATE_ARCH_ALIASES.get(architecture, architecture)
 
 
 def compact_sustained_auto_load_eligible(architecture: str, scale: int) -> bool:
@@ -305,18 +313,38 @@ def compact_sustained_auto_load_eligible(architecture: str, scale: int) -> bool:
 
 
 def coreml_units_for_checkpoint(
-    model_id: str | None, architecture: str | None = None
+    model_id: str | None,
+    architecture: str | None = None,
+    *,
+    shared_tile_statistics: bool = False,
 ) -> tuple[str, ...]:
     """Return the Core ML compute units for a catalog checkpoint, or its architecture's default.
 
     Used for per-checkpoint exceptions to ``COMPUTE_UNITS`` (see ``COMPUTE_UNITS_BY_CHECKPOINT``).
+    A checkpoint that shares the photo's group-norm statistics across tiles gets none: a
+    compiled program cannot take them, so it runs on PyTorch (core/tile_statistics.py).
     """
-    if _coreml_disabled():
+    if _coreml_disabled() or shared_tile_statistics:
         return ()
     if model_id and model_id in COMPUTE_UNITS_BY_CHECKPOINT:
         units = COMPUTE_UNITS_BY_CHECKPOINT[model_id]
         return units if units and coreml_available() else ()
     return coreml_units_for(architecture) if architecture else ()
+
+
+def catalog_coreml_units(model) -> tuple[str, ...]:
+    """The Core ML units the rule gives a catalog model, whatever this Mac has.
+
+    The same rule as ``coreml_units_for_checkpoint`` (which load_model and the Benchmark use)
+    without asking whether this process can run Core ML; the desktop catalog exports it as
+    ``core_ml_units``, so the window's labels, the host's estimates, its Benchmark plan and its
+    install-time compile follow the engine instead of keeping lists of their own.
+    """
+    if model.shared_tile_statistics:
+        return ()
+    if model.model_id in COMPUTE_UNITS_BY_CHECKPOINT:
+        return COMPUTE_UNITS_BY_CHECKPOINT[model.model_id]
+    return COMPUTE_UNITS.get(_engine_architecture(model.architecture), ())
 
 
 # Tests replace the policy without patching the module's constant.
