@@ -6015,6 +6015,31 @@
     }
   }
 
+  /** "Next to each original" and "Ask when I start" have no fixed folder: open the one that
+   * holds the newest result, or say there is none yet. Folder mode opens the fixed folder. */
+  async function openOutputFolder(): Promise<void> {
+    const location = settings.output_location ?? 'folder';
+    if (location === 'folder') {
+      await api.openOutputDirectory();
+      return;
+    }
+    const newest = snapshot.jobs
+      .filter((job) => job.status === 'completed' && Boolean(job.output_path))
+      .reduce<JobRecord | undefined>(
+        (best, job) => (!best || job.created_at >= best.created_at ? job : best),
+        undefined,
+      );
+    if (!newest) {
+      showModal($t('native.menu.openOutput'), $t('app.openOutput.noResultYet'));
+      return;
+    }
+    try {
+      await api.revealResult(newest.output_path);
+    } catch {
+      showModal($t('native.menu.openOutput'), $t('app.openOutput.noResultYet'));
+    }
+  }
+
   function setContent(content: UiSettings['content'], preserveSize = false): void {
     if (
       settings.content !== content &&
@@ -10280,7 +10305,7 @@
           await openImageSequence(true);
           break;
         case 'file.open-output':
-          await api.openOutputDirectory();
+          await openOutputFolder();
           break;
         case 'file.save-result-as':
           if (canSaveResultAs && !savingResultCopy) await saveResultAs();

@@ -10176,6 +10176,60 @@ describe('Comparing saved results', () => {
     expect(document.querySelector('.compare-pane')).toBeNull();
   });
 
+  it('opens the folder of the newest result for Open Output Folder when results go beside the original (B83)', async () => {
+    let menuAction: ((action: string) => void) | undefined;
+    api.listenForNativeMenu.mockImplementation(async (handler) => {
+      menuAction = handler;
+      return () => undefined;
+    });
+    api.revealResult.mockClear();
+    api.openOutputDirectory.mockClear();
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.settings.output_location = 'beside';
+    snapshot.jobs = [
+      { ...completedJob('old'), created_at: 1 },
+      { ...completedJob('new'), created_at: 5 },
+    ];
+    await mountWith(snapshot);
+    menuAction?.('file.open-output');
+    await waitFor(() => expect(api.revealResult).toHaveBeenCalledWith('/out/new.png'));
+    expect(api.openOutputDirectory).not.toHaveBeenCalled();
+  });
+
+  it('says there is no result yet instead of opening an empty folder when results go beside the original (B83)', async () => {
+    let menuAction: ((action: string) => void) | undefined;
+    api.listenForNativeMenu.mockImplementation(async (handler) => {
+      menuAction = handler;
+      return () => undefined;
+    });
+    api.revealResult.mockClear();
+    api.openOutputDirectory.mockClear();
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.settings.output_location = 'ask';
+    snapshot.jobs = [];
+    await mountWith(snapshot);
+    menuAction?.('file.open-output');
+    expect(
+      await screen.findByText('No result yet. This opens the folder of the newest result.'),
+    ).toBeTruthy();
+    expect(api.revealResult).not.toHaveBeenCalled();
+    expect(api.openOutputDirectory).not.toHaveBeenCalled();
+  });
+
+  it('keeps Open Output Folder on the fixed folder in Folder mode (B83)', async () => {
+    let menuAction: ((action: string) => void) | undefined;
+    api.listenForNativeMenu.mockImplementation(async (handler) => {
+      menuAction = handler;
+      return () => undefined;
+    });
+    api.openOutputDirectory.mockClear();
+    const snapshot = pairHost(readySnapshot([image('photo', true)]));
+    snapshot.settings.output_location = 'folder';
+    await mountWith(snapshot);
+    menuAction?.('file.open-output');
+    await waitFor(() => expect(api.openOutputDirectory).toHaveBeenCalledTimes(1));
+  });
+
   it('opens Compare empty state with Show Outputs from View menu when fewer than two items are picked', async () => {
     let menuAction: ((action: string) => void) | undefined;
     api.listenForNativeMenu.mockImplementation(async (handler) => {
