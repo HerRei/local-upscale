@@ -92,7 +92,7 @@
     photoDepthRow,
     sdrToHdrOffered,
   } from './lib/outputFormats';
-  import { formatBytes, formatDuration } from './lib/format';
+  import { formatBytes, formatDuration, keepUnits } from './lib/format';
   import { formatList, formatNumber, t, type Translator } from './lib/i18n';
   import {
     choosePresetModel,
@@ -2651,7 +2651,7 @@
                             name={pathFileName(settings.custom_model_path)}
                             title={settings.custom_model_path}
                           />{:else}{$t('enhance.panel.needsYou.safetensorsRecommended')}{/if}
-                      </span>{:else}{upscaleModelNote}{/if}
+                      </span>{:else}{keepUnits(upscaleModelNote)}{/if}
                   </p>
                 {/if}
                 {#if patchLink === 'photo' && !usingTemporalVideo && !upscalerPick && primaryStage?.custom === undefined}
