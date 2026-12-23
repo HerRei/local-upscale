@@ -3440,7 +3440,7 @@ function hostScript(scenario: Scenario): void {
             enhanced_path: '',
             original_url: fixtureOf(''),
             enhanced_url: args.resultId ? fixtureOf(args.resultId) : '',
-            playback_note: '',
+            playback_note: scenario.playbackNote ?? '',
           };
         if (scenario.videoSource && !args.resultId)
           return {
