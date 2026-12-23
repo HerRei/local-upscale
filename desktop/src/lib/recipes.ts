@@ -38,15 +38,19 @@ import type {
 /** The menu and library cut an Edit recipe's instruction after this many characters. */
 const EDIT_LINE_CHARACTERS = 48;
 
-/** The second line of an Edit recipe: `Edit · ` and the instruction on one line, cut with `…`. */
+/**
+ * The second line of an Edit recipe: `Edit · ` and the instruction on one line, cut with `…`
+ * (`uncut`: the whole instruction, for a tooltip).
+ */
 export function editRecipeLine(
   recipe: Pick<Recipe, 'edit_prompt'>,
   tr: Translator = translate,
+  uncut = false,
 ): string {
   const text = (recipe.edit_prompt ?? '').replace(/\s+/g, ' ').trim();
   const characters = Array.from(text);
   const prompt =
-    characters.length > EDIT_LINE_CHARACTERS
+    !uncut && characters.length > EDIT_LINE_CHARACTERS
       ? `${characters.slice(0, EDIT_LINE_CHARACTERS).join('').trimEnd()}…`
       : text;
   return tr('recipes.plan.editLine', { prompt });

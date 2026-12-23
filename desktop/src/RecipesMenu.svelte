@@ -75,6 +75,7 @@
               class:active
               aria-pressed={active}
               disabled={row.disabled}
+              title={recipePlanLine(row.recipe, catalog, $t, true)}
               on:click={() => {
                 applyRecipe(row.recipe);
                 onClose();
