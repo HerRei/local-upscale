@@ -2371,7 +2371,7 @@ fn handle_worker_envelope(
                 let _ = builder.show();
             }
         }
-        "job_failed" => {
+        "job_failed" if failed_notice_allowed(state) => {
             let strings = state.native_strings_snapshot();
             let title = strings.get(
                 "native.notification.failedTitle",
@@ -5738,6 +5738,12 @@ fn collect_skipped_steps(
         });
     }
     skipped
+}
+
+/// Failure notifications follow the same switch as finish notifications ("Notify when a file
+/// finishes"): with it off, a failed job shows only in the window.
+pub(crate) fn failed_notice_allowed(state: &AppState) -> bool {
+    lock(&state.settings).is_ok_and(|settings| settings.notify_on_finish)
 }
 
 pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> {

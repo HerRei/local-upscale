@@ -562,6 +562,16 @@ fn c9_named_skipped_fix_notification_and_job_notes() {
 }
 
 #[test]
+fn b82_failure_notification_follows_notify_on_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = test_state(dir.path(), &["image"]);
+    lock(&state.settings).unwrap().notify_on_finish = true;
+    assert!(worker::failed_notice_allowed(&state));
+    lock(&state.settings).unwrap().notify_on_finish = false;
+    assert!(!worker::failed_notice_allowed(&state));
+}
+
+#[test]
 fn c12_remove_generative_share_threshold_and_disjoint_blobs() {
     let dir = tempfile::tempdir().unwrap();
     let state = test_state(dir.path(), &["image", "image_remove_objects_generative"]);

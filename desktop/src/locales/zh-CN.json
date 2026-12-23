@@ -3073,7 +3073,7 @@
   "settings.general.menuBar.labelTray": "在系统托盘中显示 LocalSR",
   "settings.general.menuBarMono.desc": "与系统自带图标一致的黑白样式。关闭时显示彩色应用图标。",
   "settings.general.menuBarMono.label": "单色菜单栏图标",
-  "settings.general.notifyFinish.desc": "显示带有文件名的桌面通知。任务失败时总会通知。",
+  "settings.general.notifyFinish.desc": "文件完成时显示带有文件名的桌面通知；任务失败时也会通知。",
   "settings.general.notifyFinish.label": "文件完成时通知",
   "settings.general.openOutputOnFinish.desc": "文件处理完成后自动打开输出文件夹。",
   "settings.general.openOutputOnFinish.label": "在{{fileManager}}中显示完成的文件",

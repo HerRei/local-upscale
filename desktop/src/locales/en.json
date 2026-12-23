@@ -3144,7 +3144,7 @@
   "settings.general.menuBar.labelTray": "Show LocalSR in the system tray",
   "settings.general.menuBarMono.desc": "Black or white like the system's own icons. Off shows the coloured app icon.",
   "settings.general.menuBarMono.label": "Monochrome menu bar icon",
-  "settings.general.notifyFinish.desc": "Shows a desktop notification with the file name. A job that fails always notifies.",
+  "settings.general.notifyFinish.desc": "Shows a desktop notification with the file name when a file finishes, and one when a job fails.",
   "settings.general.notifyFinish.label": "Notify when a file finishes",
   "settings.general.openOutputOnFinish.desc": "Opens the output folder automatically when a file finishes processing.",
   "settings.general.openOutputOnFinish.label": "Reveal finished files in {{fileManager}}",

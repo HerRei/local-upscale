@@ -3144,7 +3144,7 @@
   "settings.general.menuBar.labelTray": "LocalSR im Infobereich anzeigen",
   "settings.general.menuBarMono.desc": "Schwarz oder weiß wie die System-Symbole. Ausgeschaltet wird das farbige App-Symbol angezeigt.",
   "settings.general.menuBarMono.label": "Einfarbiges Menüleisten-Symbol",
-  "settings.general.notifyFinish.desc": "Zeigt eine Desktop-Benachrichtigung mit dem Dateinamen. Bei einem fehlgeschlagenen Auftrag kommt immer eine Benachrichtigung.",
+  "settings.general.notifyFinish.desc": "Zeigt eine Desktop-Benachrichtigung mit dem Dateinamen, wenn eine Datei fertig ist, und eine, wenn ein Auftrag fehlschlägt.",
   "settings.general.notifyFinish.label": "Benachrichtigen, wenn eine Datei fertig ist",
   "settings.general.openOutputOnFinish.desc": "Öffnet den Ausgabeordner automatisch, sobald eine Datei fertig verarbeitet ist.",
   "settings.general.openOutputOnFinish.label": "Fertige Dateien im {{fileManager}} zeigen",
