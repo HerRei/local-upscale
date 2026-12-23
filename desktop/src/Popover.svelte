@@ -199,6 +199,18 @@
     }
   }
 
+  // An open surface is entered with the arrow keys from its trigger, as a menu button's menu is:
+  // a pointer opens it with the focus left on the trigger (GUI campaign A-06).
+  function enterOpenSurface(event: KeyboardEvent): void {
+    if (!open || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+    const target =
+      surfaceEl?.querySelector<HTMLElement>('[data-autofocus]:not(:disabled)') ??
+      surfaceEl?.querySelector<HTMLElement>(FOCUSABLE);
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
+  }
+
   function onWindowClick(event: MouseEvent): void {
     if (!open) return;
     const path = event.composedPath();
@@ -282,6 +294,7 @@
       on:keydown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') usedPointer = false;
         triggerKeydown?.(event);
+        if (!event.defaultPrevented && triggerRole !== 'radio') enterOpenSurface(event);
       }}
       on:click={handleTriggerClick}
     >

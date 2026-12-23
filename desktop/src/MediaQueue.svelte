@@ -67,6 +67,8 @@
     showJobProgress?: boolean;
     showProgressNumbers?: boolean;
     savingJobIds?: ReadonlySet<string> | undefined;
+    /** Section previews: their stop or failure does not mark the video's row. */
+    previewJobIds?: ReadonlySet<string>;
     /** The jobs of the batch the engine was sent; they cannot be removed from under it. */
     engineJobIds?: string[];
     compactHidden?: boolean;
@@ -88,6 +90,8 @@
     /** When Start is enabled, moves keyboard focus directly to the primary Start button. */
     onSkipToStart?: (() => void) | undefined;
     skipToStartHref?: string;
+    /** Rows that Upscale all leaves out, with the reason: the window's own size and model checks. */
+    skipReasons?: ReadonlyMap<string, string>;
   }
 
   let {
@@ -125,6 +129,7 @@
     showJobProgress = true,
     showProgressNumbers = true,
     savingJobIds = undefined,
+    previewJobIds = undefined,
     engineJobIds = [],
     compactHidden = false,
     scopeWarning,
@@ -143,7 +148,15 @@
     clearMedia,
     onSkipToStart = undefined,
     skipToStartHref = '#action-start',
+    skipReasons = new Map<string, string>(),
   }: Props = $props();
+
+  /** ` · 1.7 MP` in the reader's number format; none under 0.1 MP, where W × H says it all. */
+  function megapixelPart(width: number, height: number): string {
+    const mp = (width * height) / 1_000_000;
+    if (mp < 0.05) return '';
+    return ` · ${formatNumber(mp, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MP`;
+  }
 
   let paneEl: HTMLElement | undefined = $state();
 
@@ -202,6 +215,7 @@
         batchJobIds,
         savingJobIds ? { savingJobIds } : undefined,
         $t,
+        previewJobIds,
       ),
     );
     return keptRows;
@@ -949,7 +963,7 @@
                   {media.probe_status === 'pending'
                     ? $t('viewer.activity.preparingPreview')
                     : media.width
-                      ? `${media.width} × ${media.height}${media.kind === 'video' ? ` · ${formatDuration(media.duration_seconds)}` : ` · ${((media.width * media.height) / 1_000_000).toFixed(1)} MP`}`
+                      ? `${media.width} × ${media.height}${media.kind === 'video' ? ` · ${formatDuration(media.duration_seconds)}` : megapixelPart(media.width, media.height)}`
                       : $t('viewer.activity.preparingPreview')}
                 </span>{/if}
               {#if media.hdr_format}<small class="queue-state">{media.hdr_format} HDR</small>{/if}
@@ -985,6 +999,11 @@
                 </small>{:else if !inflight.has(media.id) && media.skip_reason}<small
                   class="queue-state skipped"
                   title={backendDetail(media.skip_reason, $t)}
+                >
+                  {$t('performance.v3.skipped')}
+                </small>{:else if !inflight.has(media.id) && skipReasons.has(media.id)}<small
+                  class="queue-state skipped"
+                  title={skipReasons.get(media.id)}
                 >
                   {$t('performance.v3.skipped')}
                 </small>{/if}

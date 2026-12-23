@@ -141,7 +141,7 @@ test.describe('downloads', () => {
       'title',
       /28 MB download/,
     );
-    await page.getByRole('button', { name: 'Download 28 MB, then upscale' }).click();
+    await page.getByRole('button', { name: 'Download 28 MB, then upscale all 2' }).click();
     await expect(page.locator('.status-copy strong')).toContainText('Downloading MI-GAN');
     expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
     await progressDownload(page, 'migan', 60);

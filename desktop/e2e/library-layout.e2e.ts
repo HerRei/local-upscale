@@ -579,6 +579,35 @@ test.describe('Model library layout & consistency guard', () => {
     expect(violations, JSON.stringify(violations, null, 2)).toEqual([]);
   });
 
+  test('at 880 × 640 a lone download card spans the strip and every rail entry fits (D-02, E8)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 880, height: 640 });
+    await openApp(page, { ...fullMacScenario, concurrentDownloads: true });
+    await showEnhance(page, 'en');
+    const dialog = await openLibrary(page, 'en');
+    const rail = dialog.locator('.rail');
+    const fit = await rail.evaluate((node) => ({
+      client: node.clientHeight,
+      scroll: node.scrollHeight,
+    }));
+    expect(fit.scroll, 'the nine rail entries need no scrolling').toBeLessThanOrEqual(fit.client);
+    const lastEntry = rail.locator('.rail-item').last();
+    const railBox = (await rail.boundingBox())!;
+    const lastBox = (await lastEntry.boundingBox())!;
+    expect(lastBox.y + lastBox.height).toBeLessThanOrEqual(railBox.y + railBox.height + 0.5);
+
+    await dialog.locator('.list .row', { hasText: 'HAT-S' }).click();
+    await dialog.locator('.detail .pinned button.button.primary').click();
+    await progressDownload(page, 'hat_s_x4', 42, 34_000_000, 81_000_000);
+    const strip = dialog.locator('.library-downloads');
+    await expect(strip).toHaveCount(1);
+    const card = strip.locator('.library-download-item').first();
+    const stripBox = (await strip.boundingBox())!;
+    const cardBox = (await card.boundingBox())!;
+    expect(cardBox.width).toBeGreaterThan(stripBox.width - 48);
+  });
+
   test('Kandinsky sizes card: no overflow, no duplicate memory fact, plain descriptions, clean title', async ({
     page,
   }, testInfo) => {

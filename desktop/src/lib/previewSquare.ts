@@ -777,6 +777,8 @@ export function sectionDisabledReasonFor(
     sectionSequence: boolean;
     previewVideoWaiting: boolean;
     previewVideoReady: boolean;
+    /** The viewer could not play the video: nothing is loading any more. */
+    previewVideoFailed?: boolean;
     hasNothingToRun: boolean;
   },
   tr: Translator = translate,
@@ -788,7 +790,9 @@ export function sectionDisabledReasonFor(
       : input.sectionSequence
         ? tr('viewer.patch.playbackCopyReady')
         : !input.previewVideoReady
-          ? tr('viewer.patch.videoPlaybackLoads')
+          ? input.previewVideoFailed
+            ? tr('viewer.patch.videoPlaybackFailed')
+            : tr('viewer.patch.videoPlaybackLoads')
           : input.hasNothingToRun
             ? tr('viewer.patch.tickFixOrSize')
             : '';

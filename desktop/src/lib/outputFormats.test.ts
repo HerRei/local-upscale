@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { demoSnapshot } from './demo';
 import {
+  evenSizeBlockReason,
   AV1_FILM_GRAIN_FEATURE,
   av1ExportSelected,
   av1FilmGrainOffered,
@@ -828,5 +829,22 @@ describe('photo bit depth row (W-07)', () => {
     expect(
       photoDepthRow(photoSettings({ task: 'video', output_format: 'png' }), { bits: 16 }).shown,
     ).toBe(false);
+  });
+});
+
+describe('evenSizeBlockReason (GUI campaign B13)', () => {
+  it('refuses an odd H.264 or HEVC output before the engine does', () => {
+    expect(evenSizeBlockReason('h264', 1923, 1437)).toBe(
+      'H.264 needs an even width and height; this output would be 1923 × 1437. Choose another scale, or AV1, VP9 or FFV1.',
+    );
+    expect(evenSizeBlockReason('hevc', 1922, 1437)).toMatch(/^HEVC needs an even width/);
+  });
+
+  it('lets even sizes, other codecs and Automatic through (Automatic picks AV1 for odd sizes)', () => {
+    expect(evenSizeBlockReason('h264', 1922, 1438)).toBeNull();
+    for (const codec of ['auto', 'av1', 'vp9', 'ffv1', 'prores'] as const) {
+      expect(evenSizeBlockReason(codec, 1923, 1437)).toBeNull();
+    }
+    expect(evenSizeBlockReason('h264', 0, 0)).toBeNull();
   });
 });

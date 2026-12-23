@@ -311,6 +311,33 @@ describe('queueRowStates', () => {
     );
     expect((states.get('redone') as { cancelled?: JobRecord })?.cancelled).toBeUndefined();
   });
+
+  it('a stopped or failed section preview leaves the video row as it was (GUI campaign B19)', () => {
+    const jobs = [
+      job('full', 'clip', { status: 'completed', media_kind: 'video', created_at: 1_000 }),
+      job('stopped-section', 'clip', {
+        status: 'cancelled',
+        media_kind: 'video',
+        error: 'Cancelled by the user.',
+        created_at: 2_000,
+      }),
+      job('failed-section', 'other', {
+        status: 'failed',
+        media_kind: 'video',
+        error: 'Preview failed.',
+        created_at: 2_000,
+      }),
+    ];
+    const previews = new Set(['stopped-section', 'failed-section']);
+    const states = queueRowStates(jobs, '', [], undefined, undefined, previews);
+    expect(states.get('clip')?.cancelled).toBeUndefined();
+    expect(states.get('clip')?.failed).toBeUndefined();
+    expect(states.get('other')?.failed).toBeUndefined();
+    // Without the preview ids the rows read as before.
+    const plain = queueRowStates(jobs, '', []);
+    expect(plain.get('clip')?.cancelled?.id).toBe('stopped-section');
+    expect(plain.get('other')?.failed?.id).toBe('failed-section');
+  });
 });
 
 describe('liveQueueRow', () => {

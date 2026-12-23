@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatDuration, formatRoughDuration, spokenRoughDuration } from './format';
+import {
+  formatBytes,
+  formatDuration,
+  formatRoughDuration,
+  keepUnits,
+  spokenRoughDuration,
+} from './format';
 
 describe('format', () => {
   it('formats bounded human-readable values', () => {
@@ -73,5 +79,29 @@ describe('W-22 #10: timeline end duration', () => {
     expect(formatTimelineEnd(11.4)).toBe('0:11');
     expect(formatTimelineEnd(59.6)).toBe('1:00');
     expect(formatTimelineEnd(0.45, true)).toBe('0.45 s');
+  });
+});
+
+describe('keepSizeTogether (GUI campaign A-16)', () => {
+  it('joins a size and its unit with no-break spaces and leaves the rest alone', async () => {
+    const { keepSizeTogether } = await import('./format');
+    expect(keepSizeTogether('Upscale ×4 to 6400 × 4268 px')).toBe(
+      'Upscale ×4 to 6400\u00a0×\u00a04268\u00a0px',
+    );
+    expect(keepSizeTogether('1920 × 1080')).toBe('1920\u00a0×\u00a01080');
+    expect(keepSizeTogether('Upscale 4×')).toBe('Upscale 4×');
+  });
+});
+
+describe('keepUnits (GUI campaign B02, D-04)', () => {
+  it('ties a size to its unit and leaves other spaces alone', () => {
+    expect(keepUnits('Labs · 7.3 GB download')).toBe('Labs · 7.3\u00a0GB download');
+    expect(keepUnits('12,3 GB herunterladen · 8 MB')).toBe(
+      '12,3\u00a0GB herunterladen · 8\u00a0MB',
+    );
+    expect(keepUnits('4 steps · 2 Boxes')).toBe('4 steps · 2 Boxes');
+    expect(keepUnits('Apple Neural Engine · 16 GB Unified · macOS (arm64)')).toBe(
+      'Apple Neural Engine · 16\u00a0GB Unified · macOS (arm64)',
+    );
   });
 });

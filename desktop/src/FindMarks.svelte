@@ -10,7 +10,6 @@
   import StepModelSelect from './StepModelSelect.svelte';
   import { countText, sensitivityStops, triggerText } from './lib/foundMarks';
   import { t } from './lib/i18n';
-  import { STEP_MODEL_TIPS } from './lib/stepRows';
   import type { CatalogModel, DeviceInfo, UiSettings } from './lib/types';
 
   /** Marks the search found on the open photo (`repair_found`). */
@@ -133,8 +132,8 @@
         {models}
         {settings}
         {updateSettings}
-        label={$t('paint.findMarks.finderLabel')}
-        tip={STEP_MODEL_TIPS.repair}
+        label={$t('paint.findMarks.fillLabel')}
+        tip={$t('paint.findMarks.fillTip')}
         {disabled}
         device={activeDevice}
       />

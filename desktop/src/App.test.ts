@@ -907,6 +907,26 @@ describe('Completion sound switch', () => {
   });
 });
 
+describe('A refused settings save (GUI campaign D-06)', () => {
+  it('puts the switch back, so it shows what the settings file holds', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    await chooseMenuItem('app.settings');
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' });
+    api.setPreference.mockRejectedValueOnce(
+      new Error('Could not write settings.json: Permission denied (os error 13)'),
+    );
+    const sound = within(dialog).getByRole('switch', {
+      name: 'Play a sound with the notification',
+    }) as HTMLInputElement;
+    const before = sound.checked;
+    await user.click(sound);
+    expect(api.setPreference).toHaveBeenCalledWith('completion_sound', !before);
+    await waitFor(() => expect(document.body.textContent).toContain('Could not save settings'));
+    await waitFor(() => expect(sound.checked).toBe(before));
+  });
+});
+
 describe('Update switches', () => {
   it('go to the host on their own, even during a job, and never through a full save', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
@@ -1738,6 +1758,10 @@ describe('Edit task', () => {
     await userBlocked.type(screen.getByLabelText('What to change'), 'Add snow');
     expect(screen.getByRole('status', { name: '' }).textContent?.replace(/\s+/g, ' ').trim()).toBe(
       'Your edit model needs about 21 GB of system memory; this computer has 16 GB. Choose a smaller model.',
+    );
+    // The warning card says it in full: the model row does not say "Too heavy" a second time (C10).
+    expect(screen.getByRole('list', { name: 'Stages' }).textContent).not.toContain(
+      'Too heavy for this computer',
     );
     expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
 
@@ -3328,6 +3352,36 @@ describe('LocalSR desktop interface', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
   }
 
+  it('gives back the per-frame model after a look at Redraw (B09, video)', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      quality: 'quick',
+      selected_model_id: 'localsr_quick_x4_v1',
+      selected_video_model_id: 'frame_by_frame',
+    });
+    snapshot.settings.device_id = 'cuda:0';
+    snapshot.capabilities.devices[0] = {
+      ...snapshot.capabilities.devices[0],
+      id: 'cuda:0',
+      type: 'rocm',
+      name: 'AMD GPU',
+    };
+    const user = await mountWith(snapshot);
+    const method = () => screen.getByRole('radiogroup', { name: 'Method' });
+    const saved = () => api.saveSettings.mock.calls.at(-1)![0] as UiSettings;
+    await useGreen2Upscaler(user, /^LocalSR Photo M/);
+    await waitFor(() => expect(saved().selected_model_id).not.toBe('localsr_quick_x4_v1'));
+    const picked = saved().selected_model_id;
+    expect(green2CustomLine()!.textContent).toContain('1 custom');
+    await user.click(within(method()).getByRole('radio', { name: 'Redraw' }));
+    expect(saved().selected_video_model_id).not.toBe('frame_by_frame');
+    await user.click(within(method()).getByRole('radio', { name: 'Per frame' }));
+    expect(saved().selected_video_model_id).toBe('frame_by_frame');
+    expect(saved().selected_model_id).toBe(picked);
+    expect(green2CustomLine()!.textContent).toContain('1 custom');
+  });
+
   it('switches SeedVR2 to SDR, preserves the custom HDR option, and submits the chosen resolution', async () => {
     const media = { ...video('hdr', true), width: 2160, height: 3840, hdr_format: 'HLG' as const };
     const snapshot = readySnapshot([media]);
@@ -3894,6 +3948,52 @@ describe('LocalSR desktop interface', () => {
       await mountWith(snapshot);
       const start = await screen.findByRole('button', { name: 'Upscale' });
       await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(blocked));
+    },
+  );
+
+  it('a target below the source says so in the note style of the panel, without the SDR tag (GUI campaign B18)', async () => {
+    const snapshot = readySnapshot([{ ...video('clip', true), width: 1920, height: 1080 }]);
+    snapshot.catalog.video_models.forEach((model) => (model.installed = true));
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      selected_video_model_id: 'seedvr2_3b_q4',
+      video_target_resolution: 720,
+    });
+    await mountWith(snapshot);
+    const note = await waitFor(() => {
+      const found = document.querySelector('.target-reduces-note');
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(note.classList.contains('video-target-note')).toBe(true);
+    expect(note.textContent?.trim()).toBe(
+      'This setting reduces 1920 × 1080 to 1280 × 720. Fine detail will be lost. Choose a larger output for a quality comparison.',
+    );
+  });
+
+  it.each([
+    ['h264', 3, true],
+    ['hevc', 3, true],
+    ['h264', 2, false],
+    ['av1', 3, false],
+  ] as const)(
+    'an odd output size with %s at %i× is refused before the start (GUI campaign B13)',
+    async (codec, scale, blocked) => {
+      const snapshot = readySnapshot([{ ...video('clip', true), width: 641, height: 479 }]);
+      Object.assign(snapshot.settings, {
+        task: 'video',
+        video_codec: codec,
+        video_container: 'mp4',
+      });
+      const user = await mountWith(snapshot);
+      await user.click(screen.getByRole('radio', { name: `${scale}×` }));
+      const start = await screen.findByRole('button', { name: /^(Download .*, then )?upscale$/i });
+      if (blocked) {
+        await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(true));
+        expect(start.getAttribute('title') ?? '').toMatch(/needs an even width and height/);
+      } else {
+        expect(start.getAttribute('title') ?? '').not.toMatch(/even width/);
+      }
     },
   );
 
@@ -5709,7 +5809,7 @@ describe('LocalSR desktop interface', () => {
       )!.installed = false;
       const user = await mountWith(snapshot);
       const [one, all] = startButtons();
-      expect(one.textContent?.trim()).toBe('Upscale this one');
+      expect(one.textContent?.trim()).toMatch(/^Download [\d.]+ MB, then upscale this one$/);
       expect(one.getAttribute('title')).toMatch(/^Downloads [\d.]+ MB first/);
       expect(all.textContent?.trim()).toMatch(/^Download [\d.]+ MB, then upscale all 2$/);
       await user.click(all);
@@ -6036,6 +6136,25 @@ describe('LocalSR desktop interface', () => {
         'Waiting for the engine to stop.',
       );
       expect(screen.getByRole('button', { name: 'Stopping…' }).matches(':disabled')).toBe(true);
+    });
+
+    it('says one file is stopping and the others stay waiting, and keeps the Cancel all label', async () => {
+      const current = stopping();
+      current.runtime.active_batch_job_ids = [];
+      current.jobs = [
+        lane('j2', 'b', 'cancelling'),
+        lane('j3', 'c', 'queued'),
+        lane('j4', 'd', 'queued'),
+      ];
+      await mountNow(current);
+      await waitFor(() => expect(strong()).toBe('Stopping…'));
+      const detail = document.querySelector('.status-detail')!.textContent;
+      expect(detail).toContain('Stopping this file. The others stay waiting.');
+      expect(detail).not.toContain('Waiting for the engine to stop.');
+      const cancelAll = screen.getByRole('button', { name: 'Cancel all' }) as HTMLButtonElement;
+      expect(cancelAll.disabled).toBe(true);
+      expect(cancelAll.getAttribute('title')).toBe('Stopping this file. The others stay waiting.');
+      expect(screen.queryByRole('button', { name: 'Stopping…' })).toBeNull();
     });
 
     it('returns to idle with one Stopped line and the idle buttons', async () => {
@@ -16051,6 +16170,8 @@ describe('Slow motion', () => {
     const trigger = document.querySelector('.foot-output') as HTMLButtonElement;
     expect(trigger.textContent).toContain('no sound');
     expect(trigger.textContent).not.toContain('sound cleaned');
+    // The line can be cut at its end; the whole of it is always the button's title (GUI campaign B16).
+    expect(trigger.getAttribute('title')).toContain('no sound');
     const audioRow = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
     const tick = within(audioRow).getByRole('checkbox', {
       name: 'Audio noise',
@@ -16968,7 +17089,9 @@ describe('Download, then start: only what Start was pressed for', () => {
     );
     const user = await mountWith(snapshot);
     const host = followingHost(snapshot);
-    const only = screen.queryByRole('button', { name: /^Upscale this one$/ });
+    const only = screen.queryByRole('button', {
+      name: /^(Upscale this one|Download [\d.]+ MB, then upscale this one)$/,
+    });
     if (only) await user.click(only);
     else
       await user.click(screen.getByRole('button', { name: /^Download [\d.]+ MB, then upscale$/ }));
@@ -21553,7 +21676,9 @@ describe('Dust & scratches', () => {
     }
     const rowTitle = () => box()!.closest('.fix-row')!.getAttribute('title');
     const startButton = () =>
-      screen.queryByRole('button', { name: /^Download [\d.]+ MB, then (?!preview$)/ });
+      screen.queryByRole('button', {
+        name: /^Download [\d.]+ MB, then (?!preview$)(?!.* this one$)/,
+      });
     const tip = () => toolbar()!.querySelector<HTMLElement>('.help-tip-text')!.textContent ?? '';
     const tipParagraphs = () =>
       [...toolbar()!.querySelectorAll<HTMLElement>('.help-tip-para')].map(
@@ -21779,6 +21904,62 @@ describe('Kandinsky ImageSR', () => {
     expect(footPlanTitle()).toBe('Noise → Upscale 4×');
   });
 
+  it('goes back to the preset the user had when Faithful follows a Redraw model pick (GUI A-02)', async () => {
+    const snapshot = kandinskySnapshot({ installed: true, gpuGb: 24 });
+    snapshot.settings.quality = 'quick';
+    const user = await mountWith(snapshot);
+    const method = () => screen.getByRole('radiogroup', { name: 'Method' });
+    await user.click(within(method()).getByRole('radio', { name: 'Redraw' }));
+    expect(savedSettings().quality).toBe('quick');
+    const redrawModel = savedSettings().selected_model_id;
+    await user.click(screen.getByRole('button', { name: /^Upscale model/ }));
+    const other = screen
+      .getAllByRole('menuitemradio')
+      .find(
+        (item) =>
+          item.getAttribute('aria-checked') !== 'true' && !(item as HTMLButtonElement).disabled,
+      );
+    expect(other).toBeTruthy();
+    await user.click(other!);
+    expect(savedSettings().selected_model_id).not.toBe(redrawModel);
+    expect(savedSettings().quality).toBe('custom');
+    await user.click(within(method()).getByRole('radio', { name: 'Faithful' }));
+    // Not Best (the slot `custom` used to fall back to): the Quick the user left for Redraw.
+    expect(savedSettings().quality).toBe('quick');
+    expect(screen.getByRole('radio', { name: /^Quick/ }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('gives back the model picked for the job after a look at Redraw (B09, photo)', async () => {
+    const snapshot = kandinskySnapshot({ installed: true, gpuGb: 24 });
+    snapshot.settings.quality = 'quick';
+    const user = await mountWith(snapshot);
+    const method = () => screen.getByRole('radiogroup', { name: 'Method' });
+    await useGreen2Upscaler(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() => expect(savedSettings().selected_model_id).toBe('hat_l_x4_imagenet'));
+    expect(green2CustomLine()!.textContent).toContain('1 custom');
+    await user.click(within(method()).getByRole('radio', { name: 'Redraw' }));
+    expect(savedSettings().selected_model_id).not.toBe('hat_l_x4_imagenet');
+    await user.click(within(method()).getByRole('radio', { name: 'Faithful' }));
+    expect(savedSettings().selected_model_id).toBe('hat_l_x4_imagenet');
+    expect(savedSettings().quality).toBe('quick');
+    expect(green2CustomLine()!.textContent).toContain('1 custom');
+  });
+
+  it('does not give the pick back after Best was pressed inside Redraw (B09)', async () => {
+    const snapshot = kandinskySnapshot({ installed: true, gpuGb: 24 });
+    snapshot.settings.quality = 'quick';
+    const user = await mountWith(snapshot);
+    const method = () => screen.getByRole('radiogroup', { name: 'Method' });
+    await useGreen2Upscaler(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() => expect(savedSettings().selected_model_id).toBe('hat_l_x4_imagenet'));
+    await user.click(within(method()).getByRole('radio', { name: 'Redraw' }));
+    await user.click(screen.getByRole('radio', { name: /^Best/ }));
+    await user.click(within(method()).getByRole('radio', { name: 'Faithful' }));
+    expect(savedSettings().selected_model_id).not.toBe('hat_l_x4_imagenet');
+    expect(savedSettings().quality).toBe('best');
+    expect(green2CustomLine()).toBeNull();
+  });
+
   it('shows the Creativity line only for a model that has it', async () => {
     const snapshot = kandinskySnapshot({ installed: true });
     snapshot.settings.selected_model_id = 'span_photo_x4';
@@ -21917,6 +22098,17 @@ describe('Kandinsky ImageSR', () => {
     expect(screen.getByRole('radio', { name: 'Same size' }).getAttribute('aria-checked')).toBe(
       'true',
     );
+  });
+
+  it('says why a model cannot run once, in the warning, not again under the Model row (GUI C13)', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = BF16;
+    await mountWith(snapshot);
+    const reason = 'Kandinsky ImageSR 2.0 BF16 needs 24 GB of memory. This Mac has 16 GB.';
+    expect(document.querySelector('.inline-warning')?.textContent?.trim()).toBe(reason);
+    const note = document.querySelector('.upscale-model-row .plan-note')?.textContent ?? '';
+    expect(note).not.toContain('needs 24 GB');
   });
 
   it('says why BF16 cannot run on a 16 GB Mac and keeps Start off until Q8 is taken', async () => {
@@ -22341,7 +22533,7 @@ describe('Custom size', () => {
 
   it('the first press stores the long edge the head shows and opens the popover on the number', async () => {
     const user = await mountWith(photoSnapshot());
-    expect(head()).toBe('1600×1067 → 6400 × 4268');
+    expect(head()).toBe('1600 × 1067 → 6400 × 4268');
     await user.click(custom()!);
     await waitFor(() => expect(lastTarget()).toEqual({ kind: 'long_edge', pixels: 6400 }));
     const popover = await screen.findByRole('group', { name: 'Size' });
@@ -22350,7 +22542,7 @@ describe('Custom size', () => {
     await waitFor(() => expect(document.activeElement).toBe(number));
     expect(custom()!.getAttribute('aria-checked')).toBe('true');
     // The head now reads the photo's own result.
-    expect(head()).toBe('1600×1067 → 6400 × 4268');
+    expect(head()).toBe('1600 × 1067 → 6400 × 4268');
     // No segment of the factors is pressed any more.
     for (const name of ['2×', '3×', '4×']) {
       expect(screen.getByRole('radio', { name }).getAttribute('aria-checked')).toBe('false');
@@ -22373,7 +22565,7 @@ describe('Custom size', () => {
     expect((api.saveSettings.mock.calls.at(-1)?.[0] as UiSettings).output_scale).toBe(2);
     expect(screen.getByRole('radio', { name: '2×' }).getAttribute('aria-checked')).toBe('true');
     expect(custom()!.getAttribute('aria-checked')).toBe('false');
-    expect(head()).toBe('1600×1067 → 3200 × 2134');
+    expect(head()).toBe('1600 × 1067 → 3200 × 2134');
   });
 
   it('Same size after Custom clears the target and Custom goes with Restore', async () => {
@@ -22390,7 +22582,7 @@ describe('Custom size', () => {
     const one = readySnapshot([{ ...image('photo', true), width: 6000, height: 4000 }]);
     one.settings.target_size = { kind: 'long_edge', pixels: 3000 };
     await mountWith(one);
-    expect(head()).toBe('6000×4000 → 3000 × 2000');
+    expect(head()).toBe('6000 × 4000 → 3000 × 2000');
     cleanup();
     const none = readySnapshot([]);
     none.settings.task = 'upscale';
@@ -22407,7 +22599,7 @@ describe('Custom size', () => {
     several.settings.batch_mode = true;
     several.settings.target_size = { kind: 'print', width: 20, height: 30, unit: 'cm', ppi: 300 };
     await mountWith(several);
-    expect(head()).toBe('6000×4000 → 20 × 30 cm at 300 PPI');
+    expect(head()).toBe('6000 × 4000 → 20 × 30 cm at 300 PPI');
   });
 
   it('the Size tip describes Custom for a photo and not for a video', async () => {
@@ -24997,7 +25189,7 @@ describe('ui3 fixes', () => {
     const detail = () => document.querySelector('.status-detail')?.textContent?.trim();
     const planTitle = () => document.querySelector('.foot-plan')?.getAttribute('title');
 
-    await waitFor(() => expect(head()).toBe('512×512 → Invalid size'));
+    await waitFor(() => expect(head()).toBe('512 × 512 → Invalid size'));
     expect(detail()).toContain('Invalid size');
     expect(detail()).toContain('The size must be from 1 to 65535 pixels.');
     expect(detail()).not.toContain('2500');
@@ -25007,7 +25199,7 @@ describe('ui3 fixes', () => {
 
     await user.clear(edgeField);
     await user.type(edgeField, '2000{Enter}');
-    await waitFor(() => expect(head()).toBe('512×512 → 2000 × 2000'));
+    await waitFor(() => expect(head()).toBe('512 × 512 → 2000 × 2000'));
     expect(detail()).toContain('512 × 512 → 2000 × 2000');
   });
 
@@ -26000,6 +26192,31 @@ describe('Status line and row state after stops and damaged batches', () => {
     expect(rowStatus?.getAttribute('title')).toBe(
       'FFmpeg could not encode the video; try another codec or format.',
     );
+  });
+
+  it('a failed section preview the window never saw leaves the video row unmarked (B19, host flag)', async () => {
+    const state = readySnapshot([video('clip', true)]);
+    state.settings.task = 'video';
+    const base = {
+      media_id: 'clip',
+      media_name: 'clip.mp4',
+      media_kind: 'video' as const,
+      progress: 0,
+      output_path: '',
+      created_at: 20,
+    };
+    state.jobs = [
+      { ...base, id: 'job-section', status: 'failed', error: 'Preview failed.', section: true },
+      { ...base, id: 'job-whole', status: 'failed', error: 'Export failed.', created_at: 10 },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(state));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    render(App);
+    await waitFor(() => expect(document.querySelector('.media-row')).not.toBeNull());
+    // The whole-video failure shows; the section preview, flagged by the host, does not.
+    const failed = document.querySelectorAll('.media-row .queue-state.failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0].getAttribute('title')).toBe('Export failed.');
   });
 
   it('refuses WebP above 16383 px at native 4× scale per scope and counts failures when a batch finishes with a failed item', async () => {
@@ -30152,6 +30369,29 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
     );
   });
 
+  it('marks the oversize photos as Skipped before Start, as the note promises (GUI A-09)', async () => {
+    const p1 = { ...image('p1', true), width: 1000, height: 1000 };
+    const p2 = { ...image('p2', false), width: 1000, height: 1000 };
+    const wide = { ...image('wide', false), width: 20000, height: 200 };
+    const huge = { ...image('huge', false), width: 30000, height: 30000 };
+    const state = readySnapshot([p1, p2, wide, huge]);
+    Object.assign(state.settings, { task: 'upscale', output_scale: 4, target_size: null });
+    await mountWith(state);
+    const allBtn = (await screen.findByRole('button', {
+      name: 'Upscale all 4',
+    })) as HTMLButtonElement;
+    expect(allBtn.title).toContain('2 photos are skipped. Their rows say why.');
+    const rows = document.querySelectorAll<HTMLElement>('.media-row');
+    expect(rows[0].querySelector('.queue-state.skipped')).toBeNull();
+    expect(rows[1].querySelector('.queue-state.skipped')).toBeNull();
+    for (const index of [2, 3]) {
+      const badge = rows[index].querySelector<HTMLElement>('.queue-state.skipped');
+      expect(badge?.textContent?.trim()).toBe('Skipped');
+      expect(badge?.title).toBeTruthy();
+      expect(badge?.title).not.toContain('JPEG');
+    }
+  });
+
   it('one oversize photo is skipped and the rest start', async () => {
     const p1 = { ...image('p1', true), width: 1000, height: 1000 };
     const p2 = { ...image('p2', false), width: 1000, height: 1000 };
@@ -31355,5 +31595,71 @@ describe('Expand (Labs) from the window', () => {
     expect(document.querySelector('.status-line-2')?.textContent).toContain(
       '640 × 480 → 800 × 480',
     );
+  });
+});
+
+describe('GUI campaign fixes (lane 452)', () => {
+  it('keeps the keyboard focus in the status bar when Start swaps its buttons (A-21)', async () => {
+    const state = readySnapshot([image('p1', true), image('p2', false)]);
+    state.settings.task = 'upscale';
+    api.startJobs.mockImplementationOnce(async () => {
+      state.runtime.active_job_id = 'j1';
+      state.jobs = ['p1', 'p2'].map((id, index) => ({
+        id: `j${index + 1}`,
+        media_id: id,
+        media_name: `${id}.png`,
+        media_kind: 'image' as const,
+        status: index === 0 ? ('running' as const) : ('queued' as const),
+        progress: index === 0 ? 10 : 0,
+        output_path: '',
+        error: '',
+        created_at: 2001 + index,
+      }));
+    });
+    const user = await mountWith(state);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    const all = await screen.findByRole('button', { name: 'Upscale all 2' });
+    all.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Upscale all 2' })).toBeNull());
+    await waitFor(() => expect(document.activeElement?.closest('.status-actions')).toBeTruthy());
+  });
+
+  it('Ctrl+A on a photo row does not select every label of the window (A-17)', async () => {
+    await mountWith(readySnapshot([image('photo', true)]));
+    const row = document.querySelector<HTMLElement>('.media-select')!;
+    row.focus();
+    const event = new KeyboardEvent('keydown', {
+      key: 'a',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    row.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('ArrowDown on the open Model trigger moves into its menu (A-06)', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    const trigger = screen.getByRole('button', { name: /^Upscale model/ });
+    await user.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(trigger);
+    await user.keyboard('{ArrowDown}');
+    expect(document.activeElement?.getAttribute('role')).toBe('menuitemradio');
+  });
+});
+
+describe('GUI campaign help (lane 452)', () => {
+  it('links the Model row help to its trigger, so "?" opens it from the keyboard (A-11)', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    const trigger = screen.getByRole('button', { name: /^Upscale model/ });
+    trigger.focus();
+    await user.keyboard('?');
+    const tipId = trigger.getAttribute('aria-describedby');
+    expect(tipId).toBeTruthy();
+    await waitFor(() => expect(document.getElementById(tipId!)?.hidden).toBe(false));
+    expect(document.getElementById(tipId!)?.getAttribute('role')).toBe('tooltip');
   });
 });

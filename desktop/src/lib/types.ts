@@ -493,6 +493,8 @@ export interface QueueSummary {
 }
 
 export interface JobRecord {
+  /** Whether the job ran a section of a video (a preview), as the host read it from the request. */
+  section?: boolean;
   chained_from?: string;
   estimate?: Estimate | null;
   /** The primary model of the recorded request, and its catalog name. */

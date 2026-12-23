@@ -456,6 +456,11 @@ describe('Image sequence and ProRes 422 HQ output', () => {
     expect(document.getElementById('crf')).toBeNull();
   });
 
+  it('lossless FFV1 has no quality slider (GUI campaign B07)', () => {
+    renderSheet(video({ video_container: 'mkv', video_codec: 'ffv1' }), base);
+    expect(document.getElementById('crf')).toBeNull();
+  });
+
   it('the quality slider stays for the codecs that use it', () => {
     renderSheet(video(), base);
     expect(document.getElementById('crf')).not.toBeNull();

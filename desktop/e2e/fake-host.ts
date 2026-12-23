@@ -3859,6 +3859,7 @@ function hostScript(scenario: Scenario): void {
               error: '',
               created_at: 1794160000 + sectionJobs,
               section_clip: true,
+              section: true,
             },
             ...snapshot.jobs,
           ];

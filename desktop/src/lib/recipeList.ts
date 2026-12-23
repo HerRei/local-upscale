@@ -110,8 +110,9 @@ export function recipePlanLine(
   recipe: Recipe,
   catalog: CatalogSubset,
   tr: Translator = translate,
+  uncut = false,
 ): string {
-  if (recipe.task === 'edit') return editRecipeLine(recipe, tr);
+  if (recipe.task === 'edit') return editRecipeLine(recipe, tr, uncut);
   const restoring = isRestoreRecipe(recipe, catalog);
   const isVideo = recipe.task === 'video';
   const temporalVideo =

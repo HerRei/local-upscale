@@ -13,6 +13,14 @@ export function formatDuration(seconds: number, locale?: string): string {
   return formatDurationIntl(seconds, locale);
 }
 
+/**
+ * `7.3 GB` with a no-break space, so a line that wraps never parts a size from its unit
+ * (`7.3⏎GB download`). For text that is shown; titles and spoken names keep the plain space.
+ */
+export function keepUnits(text: string): string {
+  return text.replace(/(\d) (B|KB|MB|GB|TB)(?![\p{L}\d])/gu, '$1\u00a0$2');
+}
+
 export function formatVideoClock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
   const total = Math.round(seconds);
@@ -110,4 +118,16 @@ export function spokenRoughDuration(
     count: parts.amount,
     formatted: fmt(parts.amount),
   });
+}
+
+/**
+ * `6400 × 4268 px` with no-break spaces, so a narrow label column wraps before the size and never
+ * inside it (`to 6400 ×` / `4268 px`). Only the display changes; the text reads the same.
+ */
+export function keepSizeTogether(text: string): string {
+  return text.replace(
+    /(\d+) × (\d+)(?: (px))?/g,
+    (_match, width: string, height: string, unit?: string) =>
+      `${width}\u00a0×\u00a0${height}${unit ? `\u00a0${unit}` : ''}`,
+  );
 }

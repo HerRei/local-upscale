@@ -1114,9 +1114,9 @@ describe('Examples', () => {
     const after = picture.getAttribute('src');
     expect(within(detail).getByText('Example · Noise')).toBeTruthy();
     const group = within(detail).getByRole('radiogroup', { name: 'Example picture' });
-    expect(
-      within(group).getByRole('radio', { name: 'RealPLKSR Denoise' }).getAttribute('aria-checked'),
-    ).toBe('true');
+    expect(within(group).getByRole('radio', { name: 'Result' }).getAttribute('aria-checked')).toBe(
+      'true',
+    );
     await user.click(within(group).getByRole('radio', { name: 'Original' }));
     expect(
       within(detail)
@@ -1303,7 +1303,7 @@ describe('Examples', () => {
     ).toEqual(['Original', 'Large', 'Small']);
     await user.click(screen.getByRole('button', { name: /^SwinIR/ }));
     const radios = within(detail).getAllByRole('radio');
-    expect(radios.map((radio) => radio.textContent)).toEqual(['Original', 'SwinIR ×4 Real']);
+    expect(radios.map((radio) => radio.textContent)).toEqual(['Original', 'Result']);
     expect(radios[1].getAttribute('aria-checked')).toBe('true');
   });
 
@@ -1382,6 +1382,20 @@ describe('Examples', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("names a one-size model's example Result on the switch and the badge, not its full name (D-03)", () => {
+    renderLibrary(undefined, { select: 'denoise_realplksr_1x' });
+    const detail = screen.getByLabelText('Model details');
+    const group = within(detail).getByRole('radiogroup', { name: 'Example picture' });
+    expect(
+      within(group)
+        .getAllByRole('radio')
+        .map((radio) => radio.textContent?.trim()),
+    ).toEqual(['Original', 'Result']);
+    // The split picture's right badge says Result too, not "RealPLKSR Denoise".
+    expect(detail.querySelector('.divider-labels')?.textContent).toContain('Result');
+    expect(detail.querySelector('.divider-labels')?.textContent).not.toContain('RealPLKSR');
   });
 
   it('says so when the source page cannot be opened', async () => {
@@ -3721,5 +3735,33 @@ describe('ModelLibrary local quant and optimisation notes', () => {
 
     await user.click(screen.getByRole('button', { name: /^FlashVSR v1\.1/ }));
     expect(screen.getByRole('button', { name: /MLX/i })).toBeTruthy();
+  });
+});
+
+describe('GUI campaign (lane 452)', () => {
+  it('explains Your own file in the details pane when no file is chosen (D-09)', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => {
+      snapshot.settings.custom_models = [];
+    });
+    await user.click(screen.getByRole('button', { name: /^Your own file/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(detail.textContent).toContain("You are responsible for the model's licence.");
+  });
+
+  it('shows another model from the top of the details pane (A-04)', async () => {
+    const user = userEvent.setup();
+    renderLibrary();
+    const detail = screen.getByLabelText('Model details');
+    await user.click(screen.getByRole('button', { name: /HAT-S ×4/ }));
+    // jsdom has no layout: scrollTop is a plain stored number here.
+    detail.scrollTop = 210;
+    expect(detail.scrollTop).toBe(210);
+    const other = screen
+      .getAllByRole('button', { pressed: false })
+      .find((button) => button.closest('.detail') === null && button.getAttribute('aria-pressed'));
+    expect(other).toBeTruthy();
+    await user.click(other!);
+    expect(detail.scrollTop).toBe(0);
   });
 });

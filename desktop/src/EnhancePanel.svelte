@@ -92,7 +92,7 @@
     photoDepthRow,
     sdrToHdrOffered,
   } from './lib/outputFormats';
-  import { formatBytes, formatDuration } from './lib/format';
+  import { formatBytes, formatDuration, keepUnits } from './lib/format';
   import { formatList, formatNumber, t, type Translator } from './lib/i18n';
   import {
     choosePresetModel,
@@ -1441,7 +1441,9 @@
             : $t('enhance.fix.downloadSize', {
                 size: formatBytes(chosenPhotoModel.total_size_bytes),
               }),
-        photoModelReason || photoModelPlanNote(photoPlans[chosenPhotoModel.model_id], $t),
+        // Why the model cannot run is the warning under the panel; said here too it was the same
+        // sentence twice, once cut short (GUI campaign C13).
+        photoModelReason ? '' : photoModelPlanNote(photoPlans[chosenPhotoModel.model_id], $t),
         photoModelReason ? '' : recoverTimeNote(chosenPhotoModel.model_id, activeDevice, $t),
       ]
         .filter(Boolean)
@@ -1561,7 +1563,7 @@
         }${slowLength ? ` · ${slowLength}` : ''}`
       : '';
     if (selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0 && out && !restoring) {
-      return `${selectedMedia.width}×${selectedMedia.height} → ${out}`;
+      return `${selectedMedia.width} × ${selectedMedia.height} → ${out}`;
     }
     return out || facts;
   })();
@@ -2656,7 +2658,7 @@
                             name={pathFileName(settings.custom_model_path)}
                             title={settings.custom_model_path}
                           />{:else}{$t('enhance.panel.needsYou.safetensorsRecommended')}{/if}
-                      </span>{:else}{upscaleModelNote}{/if}
+                      </span>{:else}{keepUnits(upscaleModelNote)}{/if}
                   </p>
                 {/if}
                 {#if patchLink === 'photo' && !usingTemporalVideo && !upscalerPick && primaryStage?.custom === undefined}
@@ -2746,12 +2748,13 @@
                   on:change={(event) => updateSettings({ video_low_memory: event.detail })}
                 />{/if}
               {#if selectedMedia && settings.video_target_resolution && settings.video_target_resolution < Math.min(selectedMedia.width, selectedMedia.height)}<p
-                  class="notice"
+                  class="video-target-note target-reduces-note"
                 >
                   {$t('enhance.panel.size.targetReducesNotice', {
                     width: formatNumber(selectedMedia.width, { useGrouping: false }),
                     height: formatNumber(selectedMedia.height, { useGrouping: false }),
-                    output: outputDimensions,
+                    // The size alone: the summary's `· SDR` tag does not belong in the sentence.
+                    output: outputDimensions.split(' · ')[0],
                   })}
                 </p>{/if}
             {/if}
@@ -3263,7 +3266,10 @@
                     : ''}
                 {@const fitText =
                   editFit === 'too_heavy' && (!editOverMinimum || editSysState?.minimumExceedsTotal)
-                    ? editFitLabel('too_heavy', $t)
+                    ? // The warning card below gives the reason in full: not "Too heavy" twice.
+                      editNote
+                      ? ''
+                      : editFitLabel('too_heavy', $t)
                     : editOverMinimum
                       ? $t('enhance.panel.edit.largerThanGpu')
                       : editFit !== 'unknown' && editFit !== 'runs'
@@ -3790,7 +3796,7 @@
           placement="sheet"
           label={$t('recipes.field.output')}
           triggerClass="foot-line foot-output foot-trigger"
-          triggerTitle={outputLineTitle !== outputLineText ? outputLineTitle : undefined}
+          triggerTitle={outputLineTitle}
           let:close
         >
           <svelte:fragment slot="trigger">
@@ -4115,13 +4121,14 @@
     line-height: 1.35;
   }
   .upscale-model-row {
-    grid-template-columns: 76px minmax(0, 1fr);
+    /* The key column grows with the interface scale, as in the shared rows (styles.css). */
+    grid-template-columns: calc(76px + var(--panel-key-extra, 0px)) minmax(0, 1fr);
     margin-top: var(--space-4);
     padding: 0;
     gap: 0;
   }
   .edit-model-row {
-    grid-template-columns: 68px minmax(0, 1fr);
+    grid-template-columns: calc(68px + var(--panel-key-extra, 0px)) minmax(0, 1fr);
   }
   .upscale-model-control {
     display: flex;

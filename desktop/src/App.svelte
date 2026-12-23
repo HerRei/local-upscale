@@ -11,6 +11,7 @@
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import { trackScrollbarWidth } from './lib/scrollbarWidth';
   import {
+    evenSizeBlockReason,
     highDepthBlockReason,
     highDepthLock,
     isRawName,
@@ -33,6 +34,7 @@
   import {
     hasOpenModalDialog,
     isShortcutBlockedTarget,
+    isStraySelectAll,
     isTextFieldTarget,
     nextWorkspacePane,
     PANE_ORDER,
@@ -1471,6 +1473,9 @@
       : snapshot.jobs.some((job) => job.status === 'cancelling'));
   // A cancel asked for, the engine not yet idle: what the window says until it is.
   $: stoppingJobs = snapshot.jobs.filter((job) => job.status === 'cancelling').length;
+  // One file is stopping while others wait: the queue itself is not being cancelled.
+  $: stoppingOne =
+    cancelling && stoppingJobs <= 1 && snapshot.jobs.some((job) => job.status === 'queued');
   let keepingStoppedPart = false;
   let stopCannotKeep: { jobId: string; text: string } | null = null;
   $: stoppingDetail =
@@ -1479,9 +1484,11 @@
       : '') ||
     (keepingStoppedPart
       ? $t('app.stop.savingFinishedPart')
-      : stoppingJobs > 1
-        ? $t('app.stop.stoppingPhotos', { count: stoppingJobs })
-        : $t('app.stop.waitingEngine'));
+      : stoppingOne
+        ? $t('app.stop.oneOthersWait')
+        : stoppingJobs > 1
+          ? $t('app.stop.stoppingPhotos', { count: stoppingJobs })
+          : $t('app.stop.waitingEngine'));
   let stopWasOn = false;
   /** Jobs that ended as a kept, unfinished result in this session. */
   const keptJobIds = new Set<string>();
@@ -2278,7 +2285,20 @@
       settings.video_codec === 'tiff16')
       ? $t('app.video.sequenceSdrOnly')
       : null;
-  $: videoFormatBlockReason = videoSequenceHdrConflict || videoHighDepthConflict || '';
+  // H.264 and HEVC need an even output size; a target resolution is even by construction.
+  $: videoEvenSizeConflict =
+    settings.task === 'video' &&
+    selectedMedia?.kind === 'video' &&
+    !(usingTemporalVideo && settings.video_target_resolution)
+      ? evenSizeBlockReason(
+          settings.video_codec,
+          selectedMedia.width * (restoring ? 1 : settings.output_scale),
+          selectedMedia.height * (restoring ? 1 : settings.output_scale),
+          $t,
+        )
+      : null;
+  $: videoFormatBlockReason =
+    videoSequenceHdrConflict || videoHighDepthConflict || videoEvenSizeConflict || '';
   $: licenseReviewModel =
     !usingTemporalVideo &&
     selectedModel &&
@@ -2704,6 +2724,8 @@
     problemAll: string;
     skippedIds: Set<string>;
     skippedReasons: string[];
+    /** Each skipped photo's full reason, for its row's Skipped badge. */
+    skippedById?: Map<string, string>;
   } => {
     if (settings.task !== 'upscale' && settings.task !== 'denoise') {
       return { problemAll: '', skippedIds: new Set(), skippedReasons: [] };
@@ -2739,6 +2761,7 @@
       problemAll: '',
       skippedIds: new Set(refused.map((entry) => entry.media.id)),
       skippedReasons: refused.map((entry) => entry.short),
+      skippedById: new Map(refused.map((entry) => [entry.media.id, entry.full])),
     };
   })();
   $: sizeProblemOne = targetSizeProblemFor(
@@ -3024,7 +3047,8 @@
   $: addEnabledTitle = $t('app.queue.addEnabledTitle');
   /** Why a press would add nothing; `forOpen` for the open file's button. First match wins. */
   function addReason(forOpen: boolean): string {
-    if (cancelling) return $t('app.queue.addQueueCancelling');
+    if (cancelling)
+      return stoppingOne ? $t('app.queue.addQueueStoppingOne') : $t('app.queue.addQueueCancelling');
     if (settings.task === 'edit' && !editInstructionReady)
       return expandModeNow
         ? $t('startReasons.expandSetSizeFirst')
@@ -3050,6 +3074,7 @@
     addSizeProblem,
     editInstructionReady,
     cancelling,
+    stoppingOne,
     startBlockReason,
     addOpen,
     mediaMatchesTask,
@@ -3960,9 +3985,17 @@
     if (quickModel && settings.selected_model_id === quickModel.model_id) return 'quick';
     return 'custom';
   })();
+  // The preset in use before a model was picked by hand: Method back to Faithful (or Per frame)
+  // after a Redraw model pick returns to it instead of the `custom` slot's Best.
+  let lastPresetQuality: 'quick' | 'best' | '' = '';
+  $: if (activeQuality === 'quick' || activeQuality === 'best') lastPresetQuality = activeQuality;
   // Models chosen in a row's list for this job (docs/design/gui-070-round.md, part 2). They live
   // in the window only: nothing here reaches `preset_pins`, and quitting forgets them.
   let sessionPicks: SessionPicks = NO_PICKS;
+  // The picks held when Method went from Faithful / Per frame to Redraw, and the quality that
+  // Redraw took over. A look at Redraw and back gives the picks back, as long as nothing
+  // touched them or the preset in between (B09).
+  let picksBeforeRedraw: { picks: SessionPicks; quality: Quality } | null = null;
   const planClient = createPlanClient(fetchPlan);
   const planState = planClient.state;
   let planErrorRecorded = false;
@@ -4029,6 +4062,7 @@
     stages: PlanStage[];
     runnableCount: number;
     blockedReasons: string[];
+    blockedById?: Map<string, string>;
   } => {
     if (!allHasOwnSettings) {
       return {
@@ -4043,25 +4077,31 @@
     }
     const stages: PlanStage[] = [];
     const blockedReasons: string[] = [];
+    const blockedById = new Map<string, string>();
     let runnableCount = 0;
     for (const media of queueableMedia) {
       if (batchSizeCheck.skippedIds.has(media.id)) continue;
       const itemStages = itemPlanStages(media);
       const blockedStage = itemStages.find((stage) => stage.needsFile || stage.missing);
       if (blockedStage) {
-        blockedReasons.push(
-          blockedStage.needsFile
-            ? $t('app.plan.stageNeedsFile', { stage: blockedStage.label })
-            : $t('app.plan.stageUnavailable', { stage: blockedStage.label }),
-        );
+        const reason = blockedStage.needsFile
+          ? $t('app.plan.stageNeedsFile', { stage: blockedStage.label })
+          : $t('app.plan.stageUnavailable', { stage: blockedStage.label });
+        blockedReasons.push(reason);
+        blockedById.set(media.id, reason);
         continue;
       }
       runnableCount += 1;
       stages.push(...itemStages);
     }
     if (startRepairDownload) stages.push(startRepairDownload);
-    return { stages, runnableCount, blockedReasons };
+    return { stages, runnableCount, blockedReasons, blockedById };
   })();
+  // Why a row of Upscale all is left out: what the queue note's "Their rows say why" points at.
+  $: rowSkipReasons = new Map<string, string>([
+    ...(batchSizeCheck.skippedById ?? []),
+    ...(allQueuePlanInfo.blockedById ?? []),
+  ]);
   $: allDownloads = pendingDownloads(allQueuePlanInfo.stages, $keptDownloadBytes);
   $: allDownloadsTermsOk = allDownloads.stages.every((stage) =>
     stageTargets(stage).every(
@@ -4426,6 +4466,8 @@
   }
   $: sectionJobIds = (() => {
     const ids = new Set<string>(seenSectionJobIds);
+    // The host marks every job that ran a part of a video, also one that left no clip.
+    for (const job of snapshot.jobs) if (job.section) ids.add(job.id);
     for (const list of Object.values(sectionClips)) {
       for (const row of list) ids.add(row.job_id);
     }
@@ -6805,7 +6847,7 @@
       | NonNullable<UiSettings['stopped_job_result']>
       | NonNullable<UiSettings['folder_frames']>
       | NonNullable<UiSettings['language']>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!api.isTauri()) {
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [name]: value } };
       if (name === 'language') {
@@ -6822,7 +6864,7 @@
       ) {
         themeForRefresh(snapshot.settings);
       }
-      return;
+      return true;
     }
     try {
       await api.setPreference(name, value);
@@ -6846,8 +6888,10 @@
       ) {
         themeForRefresh(snapshot.settings);
       }
+      return true;
     } catch (error) {
       reportError($t('app.error.saveSettings'), error);
+      return false;
     } finally {
       scheduleRefresh();
       if (name === 'crash_reports') void refreshCrashReports();
@@ -7748,6 +7792,18 @@
     if (refusedWhileLocked() || !settings.task || settings.task === 'edit') return;
     const targetQuality = qualitySlot(activeQuality);
     if (method === 'generative') {
+      const inRedraw =
+        settings.task === 'video'
+          ? usingTemporalVideo
+          : availablePhotoBundlesForDevice().some(
+              (bundle) => bundle.model_id === settings.selected_model_id,
+            );
+      picksBeforeRedraw =
+        !inRedraw && sessionPicks !== NO_PICKS && activeQuality === targetQuality
+          ? { picks: sessionPicks, quality: targetQuality }
+          : inRedraw
+            ? picksBeforeRedraw
+            : null;
       if (settings.task === 'video') {
         const bundle = chooseVideoBundleForPreset(
           availableVideoBundlesForDevice(),
@@ -7791,7 +7847,10 @@
       termsAccepted = {};
       return;
     }
-    // Switching back to Faithful (photo) or Per frame (video): restore the active Preset's classical model.
+    // Switching back to Faithful (photo) or Per frame (video): restore the active Preset's classical
+    // model; after a Redraw model pick (custom), the preset that was in use before it.
+    const faithfulQuality =
+      activeQuality === 'custom' && lastPresetQuality ? lastPresetQuality : targetQuality;
     let switchedTask = false;
     if (chosenPhotoModel && settings.output_scale === 1) {
       const open = currentOpenMedia();
@@ -7803,9 +7862,18 @@
       setTask('denoise');
       switchedTask = settingsHistory.past.at(-1) !== prevTop;
     }
-    sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
+    if (
+      picksBeforeRedraw &&
+      sessionPicks === picksBeforeRedraw.picks &&
+      activeQuality === picksBeforeRedraw.quality
+    ) {
+      // Nothing changed the preset or the picks inside Redraw: the picks come back with it.
+    } else {
+      sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
+    }
+    picksBeforeRedraw = null;
     resolveRecipe(
-      { quality: targetQuality },
+      { quality: faithfulQuality },
       { keepScale: true, preserveSize, coalesceHistory: switchedTask },
     );
   }
@@ -8528,6 +8596,7 @@
   let previewMenuBtn: HTMLButtonElement | undefined;
   let previewVideoReady = false;
   let previewVideoWaiting = false;
+  let previewVideoFailed = false;
   $: previewMediaReason = previewMediaReasonFor(selectedMedia, preparingNote);
   $: squareOffered = isSquareOffered({
     task: settings.task,
@@ -8574,6 +8643,7 @@
     sectionSequence,
     previewVideoWaiting,
     previewVideoReady,
+    previewVideoFailed,
     hasNothingToRun,
   });
   $: footPreviewDisabled = isFootPreviewDisabled({
@@ -8683,6 +8753,11 @@
   }
 
   function previewMenuKeyDown(event: KeyboardEvent): void {
+    // Cmd/Ctrl+A outside a text field selected every label of the window (GUI campaign A-17).
+    if (isStraySelectAll(event)) {
+      event.preventDefault();
+      return;
+    }
     if (!previewMenuOpen) return;
     if (event.key === 'Escape') {
       previewMenuOpen = false;
@@ -11647,6 +11722,7 @@
     settings,
     booting,
     cancelling,
+    stoppingOne,
     saving,
     savingShown,
     optimisticRun: Boolean(optimisticRun),
@@ -11841,6 +11917,7 @@
   >
     <MediaQueue
       bind:this={mediaQueue}
+      skipReasons={rowSkipReasons}
       groups={compareGroups}
       thumbnailsActive={!booting &&
         snapshot.runtime.worker === 'ready' &&
@@ -11880,6 +11957,7 @@
       {showJobProgress}
       {showProgressNumbers}
       savingJobIds={savingShownIds}
+      previewJobIds={sectionJobIds}
       engineJobIds={snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds}
       compactHidden={page !== 'media'}
       scopeWarning={Boolean(selectedMedia) && !mediaMatchesTask}
@@ -12118,6 +12196,7 @@
           {patchJobBusy}
           bind:videoPlayerReady={previewVideoReady}
           bind:videoWaiting={previewVideoWaiting}
+          bind:videoFailed={previewVideoFailed}
           patch={patchAnswerA}
           patchB={(!patchOwnerId || patchOn) && patchCompare ? patchAnswerB : null}
           {patchPending}
@@ -12303,7 +12382,7 @@
     {actionError}
     onShowErrorDetails={openDetailsDialog}
     portable={snapshot.portable ?? null}
-    setPreference={(name, value) => void setPreference(name, value)}
+    setPreference={(name, value) => setPreference(name, value)}
     updateSettings={updateDefaults}
     {chooseModelFolder}
     {resetModelFolder}

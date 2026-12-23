@@ -115,6 +115,18 @@ function roundedBound(value: number, direction: 'down' | 'up', frames: boolean):
 function duration(seconds: number, frames: boolean, tr: Translator): string {
   return formatRoughDuration(seconds, frames, tr).replace(/^≈ /, '');
 }
+/** The unit marks of a shown duration in the language of the window ("min" is 分钟 in Chinese). */
+function localUnits(text: string, tr: Translator): string {
+  return text.replace(/\b(\d+(?:\.\d+)?) (s|min|h)\b/g, (_, n: string, unit: string) => {
+    const key =
+      unit === 's'
+        ? 'estimate.time.unitSecond'
+        : unit === 'min'
+          ? 'estimate.time.unitMinute'
+          : 'estimate.time.unitHour';
+    return `${n} ${tr(key)}`;
+  });
+}
 function spokenDuration(text: string, underOneShort: string, tr: Translator): string {
   if (text === underOneShort) return tr('modelLibrary.duration.underOneSecondSpoken');
   return text.replace(/\b(\d+(?:\.\d+)?) (s|min|h)\b/g, (_, n: string, unit: string) => {
@@ -202,20 +214,26 @@ export function timeText(
     }
   }
   const hasQualifier = isUpperBound || figure === underOneShort;
+  // What is shown carries the language's unit marks; the spoken text below is built from `figure`.
+  const shownFigure = localUnits(figure, tr);
   const baseText =
     hasQualifier || options.form === 'foot'
-      ? figure
+      ? shownFigure
       : options.form === 'line'
-        ? tr('estimate.time.about', { duration: figure })
-        : `≈ ${figure}`;
+        ? tr('estimate.time.about', { duration: shownFigure })
+        : `≈ ${shownFigure}`;
   const hasCount = Boolean(options.count && options.count > 1);
   const countKind = options.kind ?? tr('estimate.time.kindPhotos');
   const text = hasCount
     ? tr('estimate.time.forCount', { duration: baseText, count: options.count!, kind: countKind })
     : baseText;
   const bareText = hasCount
-    ? tr('estimate.time.forCount', { duration: figure, count: options.count!, kind: countKind })
-    : figure;
+    ? tr('estimate.time.forCount', {
+        duration: shownFigure,
+        count: options.count!,
+        kind: countKind,
+      })
+    : shownFigure;
   const dateInfo = dateText(estimate.measured_at, false, tr);
   const date = dateInfo.text;
   const weakest = (estimate.parts ?? []).find((part) => part.source === estimate.source);
