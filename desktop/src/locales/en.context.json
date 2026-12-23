@@ -3852,7 +3852,7 @@
   "videoMemory.recoveryCudaEnable": "OOM recovery lead sentence on CUDA/ROCm when free GPU memory could not be read and Reduce GPU memory is off.",
   "videoMemory.recoverySuffix": "OOM recovery advice sentence in the video memory card.",
   "videoMemory.reduceGpuMemory": "Checkbox label in the SeedVR2 memory panel enabling CPU block/tensor offload.",
-  "videoMemory.requestedOutputLabel": "Lead-in label before the bold output dimensions in the video memory card.",
+  "videoMemory.requestedOutput": "Sentence in the video memory panel naming the output size; {{size}} is set in bold, e.g. '3840 × 2160 · 2×'. The next sentence follows it.",
   "videoMemory.seedvr2Apple": "SeedVR2 memory details on Apple Silicon.",
   "videoMemory.seedvr2CudaPlan": "SeedVR2 clip, VAE tile, and free-VRAM plan summary on CUDA/ROCm.",
   "videoMemory.seedvr2FullGpu": "SeedVR2 CUDA/ROCm plan details when Reduce GPU memory is unchecked.",

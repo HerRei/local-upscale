@@ -3758,7 +3758,7 @@
   "videoMemory.recoveryCudaEnable": "请开启“减少显存占用”。",
   "videoMemory.recoverySuffix": "请选择更小的输出分辨率、更换其他视频模型，或在大型视频上使用分块 HAT-S。",
   "videoMemory.reduceGpuMemory": "减少显存占用",
-  "videoMemory.requestedOutputLabel": "目标输出：",
+  "videoMemory.requestedOutput": "目标输出：{{size}}。",
   "videoMemory.seedvr2Apple": "自动使用共享系统内存，并采用较小分块与较短片段。不使用 CPU 块卸载。节省内存模式仅适用于逐帧处理模型。",
   "videoMemory.seedvr2CudaPlan": "128 px VAE 分块 · 片段长度及 CPU 块/张量卸载会在任务开始时根据可用显存自动选择。",
   "videoMemory.seedvr2FullGpu": "当可用显存足以容纳模型时，模型会保留在 GPU 上，使用更长的片段并关闭卸载；否则仍会以 5 帧片段运行，并将 32 个扩散块和中间张量卸载到 CPU。取消勾选“减少显存占用”仅在无法读取可用显存时才会保持关闭卸载。",

@@ -3852,7 +3852,7 @@
   "videoMemory.recoveryCudaEnable": "Enable Reduce GPU memory.",
   "videoMemory.recoverySuffix": "Choose a smaller Output resolution, another video model, or tiled HAT-S for large video.",
   "videoMemory.reduceGpuMemory": "Reduce GPU memory",
-  "videoMemory.requestedOutputLabel": "Requested output:",
+  "videoMemory.requestedOutput": "Requested output: {{size}}.",
   "videoMemory.seedvr2Apple": "Uses shared system memory with small tiles and short clips automatically. CPU block offload is not used. Safe memory mode belongs to frame-by-frame models.",
   "videoMemory.seedvr2CudaPlan": "128 px VAE tiles · clip length and CPU block/tensor offload are chosen from free GPU memory at job start.",
   "videoMemory.seedvr2FullGpu": "When free GPU memory fits the model, it stays on the GPU with longer clips and offload off; otherwise it still runs 5-frame clips with 32 diffusion blocks and intermediate tensors offloaded to CPU. Unchecking Reduce GPU memory only keeps offload off if free GPU memory cannot be read.",
