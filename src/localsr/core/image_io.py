@@ -2146,31 +2146,38 @@ class ImageManager:
             identity_kw["expected_dir_identity"] = expected_dir_identity
         if expected_scratch_dir_identity is not None:
             identity_kw["expected_scratch_dir_identity"] = expected_scratch_dir_identity
-        self.save_from_writer(
-            writer_mmap=writer_mmap,
-            destination_path=destination_path,
-            format=format,
-            quality=quality,
-            preserve_metadata=preserve_metadata,
-            icc_profile=icc_profile,
-            safe_exif=safe_exif,
-            scale=scale,
-            output_scale=output_scale,
-            temporary_directory=temporary_directory,
-            cancel_event=cancel_event,
-            **identity_kw,
-            **({"output_bit_depth": output_bit_depth} if output_bit_depth != 8 else {}),
-            **({"raw_source": raw_source} if raw_source is not None else {}),
-            **({"fits_source": fits_source} if fits_source is not None else {}),
-            **({"fits_header": fits_header} if fits_header is not None else {}),
-            **({"fits_mono": fits_mono} if fits_mono is not None else {}),
-            **({"fits_value_range": fits_value_range} if fits_value_range is not None else {}),
-            **({"target_pixels": target_pixels} if target_pixels is not None else {}),
-            **({"ppi": ppi} if ppi is not None else {}),
-            **({"on_picture": on_picture} if on_picture is not None else {}),
-            **({"strip_precompressor": precompressed} if precompressed is not None else {}),
-            **({"composite_tag": True} if composite_tag else {}),
-        )
+        # The save owns the precompressor now. A save that stops before it writes (a Stop,
+        # a failed folder check) must still close it: its strips read the writer's memmap,
+        # and the caller unmaps that next. close() can run twice.
+        try:
+            self.save_from_writer(
+                writer_mmap=writer_mmap,
+                destination_path=destination_path,
+                format=format,
+                quality=quality,
+                preserve_metadata=preserve_metadata,
+                icc_profile=icc_profile,
+                safe_exif=safe_exif,
+                scale=scale,
+                output_scale=output_scale,
+                temporary_directory=temporary_directory,
+                cancel_event=cancel_event,
+                **identity_kw,
+                **({"output_bit_depth": output_bit_depth} if output_bit_depth != 8 else {}),
+                **({"raw_source": raw_source} if raw_source is not None else {}),
+                **({"fits_source": fits_source} if fits_source is not None else {}),
+                **({"fits_header": fits_header} if fits_header is not None else {}),
+                **({"fits_mono": fits_mono} if fits_mono is not None else {}),
+                **({"fits_value_range": fits_value_range} if fits_value_range is not None else {}),
+                **({"target_pixels": target_pixels} if target_pixels is not None else {}),
+                **({"ppi": ppi} if ppi is not None else {}),
+                **({"on_picture": on_picture} if on_picture is not None else {}),
+                **({"strip_precompressor": precompressed} if precompressed is not None else {}),
+                **({"composite_tag": True} if composite_tag else {}),
+            )
+        finally:
+            if precompressed is not None:
+                precompressed.close(cancel=True)
 
     def _alpha_at(self, size: tuple[int, int]) -> Image.Image:
         """The alpha channel as 8-bit, at `size`.

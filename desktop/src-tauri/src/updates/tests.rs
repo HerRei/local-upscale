@@ -5765,6 +5765,41 @@ fn macos_fallback_install_refuses_when_bundle_parent_is_not_writable() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn macos_fallback_install_sees_through_a_linked_install_folder() {
+    // The running app's path is resolved first, so an install folder reached through a
+    // symlink is judged by the real folder: a read-only one is still refused, never handed
+    // to the plugin's administrator prompt as "not replaceable".
+    use crate::macos_bundle_installer::{check_delta_swap_bundle, BundleSwapEligibility};
+    use crate::native_strings::NativeStrings;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real-apps");
+    let exe = real.join("LocalSR.app/Contents/MacOS/localsr-next");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"#!/bin/sh\n").unwrap();
+    let linked = dir.path().join("linked-apps");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let through_link = linked.join("LocalSR.app/Contents/MacOS/localsr-next");
+
+    assert!(matches!(
+        check_delta_swap_bundle(&through_link),
+        BundleSwapEligibility::Eligible(_)
+    ));
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o555)).unwrap();
+    let eligibility = check_delta_swap_bundle(&through_link);
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+    if unsafe { libc::geteuid() } != 0 {
+        assert_eq!(eligibility, BundleSwapEligibility::ParentNotWritable);
+        assert!(matches!(
+            macos_fallback_install_decision(&eligibility, &NativeStrings::default()),
+            MacosFallbackInstallDecision::RefuseAdminRequired(_)
+        ));
+    }
+}
+
 #[test]
 fn l3_intel_mac_feed_key_isolation_edition_not_ready_and_app_archive_engine_source() {
     assert_eq!(

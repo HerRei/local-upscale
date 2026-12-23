@@ -289,3 +289,70 @@ def test_dropping_the_precompressor_waits_for_running_strips(tmp_path, monkeypat
     else:
         pre.close(cancel=True)
     assert running == []
+
+
+_STOPPED_SAVE_CHILD = """
+import sys, tempfile, threading
+from pathlib import Path
+import numpy as np
+from localsr.core import png_writer
+from localsr.core.image_io import ImageManager
+from localsr.core.output_writer import OutputWriter
+from localsr.core.tiling import generate_tiles
+
+fmt, bit_depth, tmp = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+width, height = 384, 320
+dtype = np.uint16 if bit_depth == 16 else np.uint8
+planes = np.random.default_rng(0).integers(
+    0, np.iinfo(dtype).max, (3, height, width), dtype=dtype
+)
+tiles = list(generate_tiles(width // 2, height // 2, tile_size=64, halo=0, scale=2))
+with OutputWriter((3, height, width), dtype=dtype, temporary_directory=tmp) as writer:
+    pre = png_writer.StripPrecompressor(
+        fmt=fmt, size=(width, height), bit_depth=bit_depth, channels=3, grayscale=False,
+        filter_mode="sub" if (fmt == "png" and bit_depth == 16)
+        else ("" if fmt == "tiff" else "average"),
+        level=2 if bit_depth == 16 else 3,
+    )
+    for t in tiles:
+        writer.write_tile(planes[:, t.out_y:t.out_y + t.out_h, t.out_x:t.out_x + t.out_w],
+                          t.out_x, t.out_y)
+        pre.on_tile_completed(writer.mmap, t, width, height)
+    writer.strip_precompressor = pre
+    cancel = threading.Event()
+    cancel.set()
+    try:
+        ImageManager().save(
+            writer, str(Path(tmp) / ("o." + fmt)), format="tif" if fmt == "tiff" else fmt,
+            quality=95, preserve_metadata=False, icc_profile=None, safe_exif={}, scale=2,
+            output_scale=2, output_bit_depth=bit_depth, cancel_event=cancel,
+        )
+        result = "saved"
+    except Exception as exc:
+        result = type(exc).__name__
+    print("RESULT", result, "closed=%s pool=%s" % (pre.closed, pre._pool is not None), flush=True)
+"""
+
+
+@pytest.mark.parametrize("fmt,bit_depth", [("png", 8), ("png", 16), ("tiff", 16)])
+def test_a_save_stopped_before_it_writes_closes_the_precompressor(tmp_path, fmt, bit_depth):
+    # The save takes the precompressor off the writer. If it then stops before it writes,
+    # nobody else closes it, and its strips read the writer's memmap after it is unmapped:
+    # the worker dies with SIGSEGV. A child process, so a crash fails this test only.
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    src = str(Path(png_writer.__file__).resolve().parents[2])
+    env = {**os.environ, "PYTHONPATH": src + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    done = subprocess.run(
+        [sys.executable, "-c", _STOPPED_SAVE_CHILD, fmt, str(bit_depth), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+    )
+    assert done.returncode == 0, (done.returncode, done.stdout, done.stderr[-2000:])
+    assert "RESULT saved" not in done.stdout
+    assert "closed=True pool=False" in done.stdout, done.stdout

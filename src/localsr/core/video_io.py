@@ -1896,7 +1896,9 @@ def _user_stream_export(
     final = _owned_output_temporary(destination, "external", temporary_directory)
     muxed = None
     auxiliary_path = None
-    high_depth = bool(hdr_format) or video_bit_depth == 10
+    # ProRes HQ is always 10-bit 4:2:2 (the window keeps 8 as the stored value); the
+    # encoder reads NUT for it, which cannot carry the source tracks.
+    high_depth = bool(hdr_format) or video_bit_depth == 10 or video_codec == "prores_hq"
     pixel_format = (
         "yuv422p10le" if video_codec == "prores_hq" else "yuv420p10le" if high_depth else "yuv420p"
     )
@@ -1976,6 +1978,7 @@ def _user_stream_export(
             )
             final, muxed = muxed, final
             muxed.unlink(missing_ok=True)
+            muxed = None  # the name is free now; a later step reserves its own
         if video_codec == "prores_hq" and abs(written_seconds(str(final)) - last_end) > 0.0005:
             muxed = _owned_output_temporary(destination, "mux", temporary_directory)
             _restore_prores_last_duration(
@@ -2222,6 +2225,7 @@ def _external_export(
                     reencode_audio=master_options.get("reencode_audio", False),
                     source_start_seconds=master_options.get("source_start_seconds", 0.0),
                     warning_callback=master_options.get("warning_callback"),
+                    note_callback=master_options.get("note_callback"),
                 )
             )
         if user is not None:
@@ -2484,6 +2488,7 @@ class _MasterSoundtrack:
     reencode_audio: bool
     source_start_seconds: float
     warning_callback: Callable[[str], None] | None
+    note_callback: Callable[[str], None] | None = None
 
     def add_to(
         self,
@@ -2502,8 +2507,15 @@ class _MasterSoundtrack:
         source = Path(self.audio_source) if self.audio_source else None
         subtitles = Path(self.subtitle_source) if self.subtitle_source else None
         source_ok = source is not None and source.is_file()
-        if not source_ok and not (subtitles is not None and subtitles.is_file()):
+        subtitles_ok = subtitles is not None and subtitles.is_file()
+        if not source_ok and not subtitles_ok:
             return False
+        # The helper takes only the decoded sound: say so when the source has subtitles.
+        if _has_subtitle_streams(subtitles if subtitles_ok else source):
+            message = subtitle_omitted_note(container_format)
+            for callback in (self.note_callback, self.warning_callback):
+                if callback is not None:
+                    callback(message)
         with tempfile.TemporaryDirectory(
             prefix="localsr-media-", dir=temporary_directory or destination.parent
         ) as scratch:
