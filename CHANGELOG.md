@@ -188,6 +188,11 @@
   "Edit is for photos."; unpainted Dust & scratches reads `Paint…`; Clear uses singular wording
   for a single item; disabled buttons on the engine card, zoom bar and report dialog explain why
   they are off; and `KNOWN_LIMITATIONS.md` is shortened to a single user-facing page.
+- **De-flicker steadies pans and camera shake.** The shimmer blend now follows the original's
+  optical flow, so a slow pan or a shaky shot is blended with the previous frame where the picture
+  is now, not where it was (which softened pans). With LocalSR Quick on test clips: 36 % less
+  shimmer on a slow pan (was 20 %), 31 % under camera shake with grain (was 13 %), still shots
+  unchanged, no ghosting on moving objects. It costs about 15 ms more per frame.
 
 ### Fixed
 

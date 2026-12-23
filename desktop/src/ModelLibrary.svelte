@@ -22,6 +22,7 @@
   } from './lib/dereflect';
   import { keptTrialSettings, trialIncompatibility, trialTime } from './lib/modelTrials';
   import { modelDisplayName } from './lib/modelNames';
+  import { expandAddonOf } from './lib/expandUi';
   import { fixLabel, modelDescription, modelRole, modelSummary, stepLabel } from './lib/modelCopy';
   import {
     choosePresetModel,
@@ -517,9 +518,17 @@
     ...comingSoon(snapshot.edit.step_models ?? []),
   ];
   // The speed add-ons (Quick's Lightning file) list with their model while the engine can use them.
-  $: editAddons = available(snapshot.edit.addons ?? []).filter((addon) =>
-    (snapshot.engine?.features ?? []).includes(EDIT_LIGHTNING_FEATURE),
+  $: editAddons = available(snapshot.edit.addons ?? []).filter(
+    (addon) =>
+      addon.kind === 'speed_addon' &&
+      (snapshot.engine?.features ?? []).includes(EDIT_LIGHTNING_FEATURE),
   );
+  // The Expand add-on (Labs) lists with FLUX.2 klein 4B once Settings › Labs › Expand is on.
+  $: expandAddonShown = settings.expand
+    ? expandAddonOf(snapshot.edit.addons, snapshot.engine?.features)
+    : undefined;
+  const addonName = (model: Pick<EditModel, 'name' | 'kind'>): string =>
+    model.kind === 'task_addon' ? $t('expand.addon.name') : editAddonName(model);
   $: chosenEdit =
     settings.edit_model_id === '__custom__'
       ? undefined
@@ -1125,7 +1134,7 @@
   // The accelerator the selected hardware will use for a model: the Neural Engine on a Mac,
   // an Intel NPU elsewhere. Memoised per model id: rows and details read it on every render.
   $: accelerator = (model: CatalogModel) =>
-    runsOnAccelerator(settings, snapshot.capabilities, model.architecture);
+    runsOnAccelerator(settings, snapshot.capabilities, model);
   $: fitLines = new Map(
     models.map((model) => [
       model.model_id,
@@ -1891,7 +1900,8 @@
   }
 
   function removeHeadingName(model: RemovableModel): string {
-    if ('kind' in model && model.kind === 'speed_addon') return editAddonName(model);
+    if ('kind' in model && (model.kind === 'speed_addon' || model.kind === 'task_addon'))
+      return addonName(model);
     if ('native_scale' in model) return displayName(model);
     return model.name;
   }
@@ -2694,7 +2704,7 @@
                 <div class="role">
                   {editFamilySummary(family.id, $t)}
                 </div>
-                {#if isChosen || family.addons.length > 0 || rep.terms_acceptance_required || rep.support_tier === 'labs'}
+                {#if isChosen || family.addons.length > 0 || expandAddonShown?.family === family.id || rep.terms_acceptance_required || rep.support_tier === 'labs'}
                   <div class="pills">
                     {#if isChosen}<span class="pill chosen">
                         {$t('modelLibrary.pill.chosen')}
@@ -2704,6 +2714,11 @@
                       </span>{/if}
                     {#if family.addons.length > 0}<span class="pill">
                         {$t('modelLibrary.edit.lightningPill')}
+                      </span>{/if}
+                    {#if expandAddonShown && expandAddonShown.family === family.id}<span
+                        class="pill labs"
+                      >
+                        {$t('expand.addon.name')} · {$t('common.labs')}
                       </span>{/if}
                     {#if rep.terms_acceptance_required}<span class="pill warn">
                         {rep.family === 'flux-3-image-klein'
@@ -3145,7 +3160,9 @@
             >
               <button class="row-select" type="button" on:click={() => selectRow(model)}>
                 <div class="name">
-                  {model.kind === 'speed_addon' ? editAddonName(model) : model.name}
+                  {model.kind === 'speed_addon' || model.kind === 'task_addon'
+                    ? addonName(model)
+                    : model.name}
                 </div>
                 <div class="role">
                   {model.kind === 'step_model'
@@ -3958,9 +3975,10 @@
           ? dereflectSizeFit(selectedEdit, snapshot.capabilities, reflectionDevice)
           : editFit(selectedEdit)}
         {@const isCustomEdit = selectedEdit.model_id === '__custom__'}
-        {@const isAddon = selectedEdit.kind === 'speed_addon'}
+        {@const isExpandAddon = selectedEdit.kind === 'task_addon'}
+        {@const isAddon = selectedEdit.kind === 'speed_addon' || isExpandAddon}
         {@const memory = editPreviews?.find((entry) => entry.model_id === selectedEdit.model_id)}
-        {@const timed = !isCustomEdit && fit !== 'too_heavy'}
+        {@const timed = !isCustomEdit && !isExpandAddon && fit !== 'too_heavy'}
         {@const editEst = !timed
           ? undefined
           : isReflection
@@ -3969,7 +3987,7 @@
         {@const editTitle = isCustomEdit
           ? editFamilyLabel(selectedEdit.family)
           : isAddon
-            ? editAddonName(selectedEdit)
+            ? addonName(selectedEdit)
             : sizeLines.length
               ? isReflection
                 ? DEREFLECT_FAMILY.label
@@ -3996,7 +4014,7 @@
         <div class="title-block">
           <div class="title-line">
             <h3 title={editTitle}>{editTitle}</h3>
-            {#if isReflection || selectedEdit.support_tier === 'labs'}
+            {#if isReflection || isExpandAddon || selectedEdit.support_tier === 'labs'}
               <span class="pill labs">{$t('common.labs')}</span>
             {/if}
           </div>
@@ -4018,6 +4036,9 @@
         <p class="model-description">
           {#if isReflection}
             {$t('modelLibrary.edit.reflectionDescription')}
+          {:else if isExpandAddon}
+            {modelDescription(selectedEdit, $t)}
+            {$t('expand.addon.note')}
           {:else if isAddon}
             {$t('modelLibrary.edit.addonDescription', {
               family: editFamilyLabel(selectedEdit.family),
@@ -4219,6 +4240,69 @@
               </div>
             </div>
           {/if}
+        {/if}
+
+        {#if !isReflection && !isAddon && !isCustomEdit && expandAddonShown && expandAddonShown.family === selectedEdit.family}
+          {@const expandDl = downloadMap.get(expandAddonShown.model_id)}
+          {@const expandErr = downloadErrors[expandAddonShown.model_id]}
+          <div class="addon-toggle-card expand-addon-card">
+            <div class="addon-toggle-copy">
+              <span class="addon-toggle-head">
+                <b>{$t('expand.addon.name')}</b>
+                <span class="pill labs">{$t('common.labs')}</span>
+                <span class="addon-toggle-size">{fmtBytes(expandAddonShown.total_size_bytes)}</span>
+              </span>
+              <span class="addon-toggle-desc">{modelDescription(expandAddonShown, $t)}</span>
+            </div>
+            {#if expandErr}<InlineMessage
+                raw={expandErr}
+                context={modelLine(expandAddonShown)}
+              />{/if}
+            <div class="addon-toggle-actions">
+              {#if expandAddonShown.installed}
+                <span class="ok">{$t('modelLibrary.installedBadgeShort')}</span>
+                <button
+                  type="button"
+                  class="link-button"
+                  disabled={busy || removing || inQueue(expandAddonShown)}
+                  title={inQueue(expandAddonShown) ? inQueueTitle : undefined}
+                  on:click={(event) => void askRemove(expandAddonShown, event)}
+                >
+                  {$t('modelLibrary.action.removeAddon')}
+                </button>
+              {:else if expandDl}
+                <span class="downloading">
+                  {expandDl.phase === 'preparing'
+                    ? downloadRowStatus(expandDl)
+                    : expandDl.status === 'queued'
+                      ? $t('modelLibrary.download.waitingEllipsis')
+                      : $t('modelLibrary.download.downloadingPercent', {
+                          percent: fmtInt(Math.round(expandDl.progress)),
+                        })}
+                </span>
+                {#if expandDl.phase !== 'preparing'}
+                  <button
+                    type="button"
+                    class="link-button"
+                    on:click={() => void cancelDownload(expandAddonShown.model_id)}
+                  >
+                    {$t('statusBar.action.cancel')}
+                  </button>
+                {/if}
+              {:else}
+                <button
+                  type="button"
+                  class="button compact"
+                  disabled={busy}
+                  on:click={() => void download(expandAddonShown)}
+                >
+                  {$t('modelLibrary.action.downloadSize', {
+                    size: fmtBytes(expandAddonShown.total_size_bytes),
+                  })}
+                </button>
+              {/if}
+            </div>
+          </div>
         {/if}
 
         <dl class="kv">

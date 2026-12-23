@@ -7,6 +7,10 @@ use crate::{
     portable_copy::PortableCopy,
 };
 
+/// Linux and the other Unix systems: macOS keeps `~/Library` 0700 already, and Windows
+/// keeps `%LOCALAPPDATA%` to the account.
+const OWNER_ONLY_PROFILE: bool = cfg!(all(unix, not(target_os = "macos")));
+
 #[derive(Clone, Debug)]
 pub struct AppPaths {
     pub next_root: PathBuf,
@@ -48,13 +52,17 @@ impl AppPaths {
                 "LocalSR cannot write to its portable folder: {reason}"
             )));
         }
-        Self::laid_out(
+        let paths = Self::laid_out(
             copy,
             base.data_local_dir(),
             base.cache_dir(),
             default_output,
         )?
-        .create_startup_directories()
+        .create_startup_directories()?;
+        if OWNER_ONLY_PROFILE {
+            paths.restrict_to_owner();
+        }
+        Ok(paths)
     }
 
     fn create_startup_directories(self) -> AppResult<Self> {
@@ -65,6 +73,48 @@ impl AppPaths {
         // Sequence proxies are optional; their cache is created when a proxy is requested.
         Ok(self)
     }
+
+    /// The account's `LocalSR` data and cache folders, which hold the queue (with the paths
+    /// of the user's pictures), the settings and the previews. Neither for a portable copy: its
+    /// folder travels to computers where the same person has another user ID.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn private_roots(&self) -> Vec<PathBuf> {
+        if self.is_portable_copy() {
+            return Vec::new();
+        }
+        self.model_root
+            .parent()
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain([self.cache_base.join("LocalSR")])
+            .collect()
+    }
+
+    /// Make the profile and cache readable by this account only: where home folders can be
+    /// entered by other accounts (Debian, older Ubuntu), the umask leaves them 0755. A
+    /// folder that cannot be changed is logged and left as it is.
+    #[cfg(unix)]
+    fn restrict_to_owner(&self) {
+        use std::os::unix::fs::PermissionsExt;
+
+        for root in self.private_roots() {
+            let result = std::fs::symlink_metadata(&root).and_then(|metadata| {
+                if !metadata.is_dir() || metadata.permissions().mode() & 0o077 == 0 {
+                    return Ok(());
+                }
+                std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+            });
+            if let Err(error) = result {
+                eprintln!(
+                    "LocalSR could not limit {} to this account: {error}",
+                    root.display()
+                );
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn restrict_to_owner(&self) {}
 
     /// Where every file goes, the one place that decides it. Normally in the account's
     /// folders: `<local data>/LocalSR` (`next`, `models`) and `<cache>/LocalSR`. In a portable
@@ -1774,6 +1824,43 @@ impl AppPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_account_profile_and_cache_become_owner_only_but_a_portable_copy_does_not() {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert_eq!(OWNER_ONLY_PROFILE, cfg!(target_os = "linux"));
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::laid_out(
+            None,
+            &dir.path().join("data"),
+            &dir.path().join("cache"),
+            dir.path().join("output"),
+        )
+        .unwrap()
+        .create_startup_directories()
+        .unwrap();
+        let data_root = dir.path().join("data/LocalSR");
+        let cache_root = dir.path().join("cache/LocalSR");
+        assert_eq!(
+            paths.private_roots(),
+            vec![data_root.clone(), cache_root.clone()]
+        );
+        // What a umask of 022 left in earlier versions.
+        for root in [&data_root, &cache_root] {
+            std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        paths.restrict_to_owner();
+        assert_eq!(mode(&data_root), 0o700);
+        assert_eq!(mode(&cache_root), 0o700);
+        assert!(paths.work_root.is_dir() && paths.preview_root.is_dir());
+
+        let folder = tempfile::tempdir().unwrap();
+        let portable = AppPaths::portable_under(folder.path());
+        assert!(portable.private_roots().is_empty());
+    }
 
     #[test]
     fn data_loss_discovery_succeeds_without_a_sequence_proxy_directory() {

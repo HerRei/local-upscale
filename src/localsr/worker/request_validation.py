@@ -491,6 +491,16 @@ def validate_edit_job(data: Any) -> None:
     _check_paths(data["image_path"], data["output_path"])
     _check_mask_path(data.get("mask_path"), "edit job request")
     _check_reference_paths(data.get("reference_paths"))
+    if data.get("expand") is not None and not data.get("expand_lora_path"):
+        raise InvalidRequest(
+            'The edit job request has "expand" but no "expand_lora_path" (the Expand add-on).'
+        )
+    if data.get("expand_upscale_model_path") is not None and data.get("expand") is None:
+        raise InvalidRequest(
+            'The edit job request has "expand_upscale_model_path" but no "expand".'
+        )
+    if not data.get("prompt") and data.get("expand") is None:
+        raise InvalidRequest('The edit job request has an empty "prompt" without "expand".')
     if data.get("speed", "full") == "lightning" and "lightning_lora_path" not in data:
         raise InvalidRequest(
             'The edit job request has "speed" lightning but no "lightning_lora_path".'

@@ -341,6 +341,7 @@ describe('help tips in RunSettings', () => {
       [
         'Hardware',
         'Run at low priority',
+        'Speed',
         'Tile',
         'Halo',
         'Precision',
@@ -348,7 +349,7 @@ describe('help tips in RunSettings', () => {
         'Memory pressure',
       ],
     ],
-    ['video', true, ['Hardware', 'Run at low priority', 'Memory pressure']],
+    ['video', true, ['Hardware', 'Run at low priority', 'Speed', 'Memory pressure']],
   ] as const)(
     'every control in %s (temporal=%s) has a short plain tip',
     (task, temporal, expected) => {
@@ -404,5 +405,78 @@ describe('slot before the memory line', () => {
     const slot = withSlot.getByTestId('expert-slot');
     const card = withSlot.container.querySelector('.hardware-card')!;
     expect(slot.nextElementSibling).toBe(card);
+  });
+});
+
+describe('Speed', () => {
+  function mount(patch: Partial<UiSettings>, update = vi.fn()) {
+    render(RunSettings, {
+      settings: { ...demoSnapshot().settings, task: 'upscale', device_id: 'mps', ...patch },
+      selectedModel: undefined,
+      capabilities: base,
+      usingTemporalVideo: false,
+      updateSettings: update,
+      refreshCapabilities: async () => true,
+    });
+    return screen.getByLabelText('Speed') as HTMLSelectElement;
+  }
+
+  it('offers Faster, Balanced and Finest, shows Balanced without a choice and saves a pick', async () => {
+    const update = vi.fn();
+    const select = mount({}, update);
+    expect(options('Speed')).toEqual(['faster', 'balanced', 'finest']);
+    expect([...select.options].map((option) => option.textContent?.trim())).toEqual([
+      'Faster',
+      'Balanced',
+      'Finest',
+    ]);
+    expect(select.value).toBe('balanced');
+    expect(select.disabled).toBe(false);
+    await fireEvent.change(select, { target: { value: 'finest' } });
+    expect(update).toHaveBeenLastCalledWith({ speed_mode: 'finest' });
+    expect(screen.getByRole('button', { name: 'About Speed' })).toBeTruthy();
+    expect(document.getElementById('help-speed')?.textContent).toContain(
+      'Balanced suits most runs.',
+    );
+  });
+
+  it('shows the saved choice', () => {
+    expect(mount({ speed_mode: 'faster' }).value).toBe('faster');
+  });
+
+  it('is fixed at Balanced on the CPU, which always runs one way', () => {
+    const select = mount({ device_id: 'cpu', speed_mode: 'finest' });
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe('balanced');
+    expect(select.title).toContain('every speed gives the same result');
+  });
+
+  it('is fixed on an ONNX Runtime GPU route', () => {
+    expect(mount({ device_id: 'directml:0', speed_mode: 'faster' }).disabled).toBe(true);
+  });
+
+  it('also shows for a video model with its own engine, whose steps it still affects', () => {
+    render(RunSettings, {
+      settings: { ...demoSnapshot().settings, task: 'video', device_id: 'mps' },
+      selectedModel: undefined,
+      capabilities: base,
+      usingTemporalVideo: true,
+      updateSettings: vi.fn(),
+      refreshCapabilities: async () => true,
+    });
+    expect(screen.getByLabelText('Speed')).toBeTruthy();
+    expect(screen.queryByLabelText('Precision')).toBeNull();
+  });
+
+  it('is not offered for an edit', () => {
+    render(RunSettings, {
+      settings: { ...demoSnapshot().settings, task: 'edit', device_id: 'mps' },
+      selectedModel: undefined,
+      capabilities: base,
+      usingTemporalVideo: false,
+      updateSettings: vi.fn(),
+      refreshCapabilities: async () => true,
+    });
+    expect(screen.queryByLabelText('Speed')).toBeNull();
   });
 });

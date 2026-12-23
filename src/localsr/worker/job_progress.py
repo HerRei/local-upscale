@@ -841,6 +841,12 @@ class ImageJobProgress:
                         stage_index=self.active_index,
                         regions=1,
                     )
+                    if force:
+                        # The encoder keeps one pending frame, and the step's finished picture
+                        # replaces it: wait until this last region's frame has been sent.
+                        flush = getattr(self.preview, "flush", None)
+                        if callable(flush):
+                            flush()
         self.emit(
             TileUpdate(
                 job_id=self.job_id,

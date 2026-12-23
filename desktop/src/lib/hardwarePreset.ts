@@ -144,7 +144,7 @@ function stageUnitAndStep(
   if (stage.model) {
     const step = stage.role === 'primary' && !stage.fix ? displayName(stage.model) : stage.label;
     const arch = stage.model.architecture;
-    const accel = runsOnAccelerator(settings, capabilities, arch);
+    const accel = runsOnAccelerator(settings, capabilities, stage.model);
     if (accel) return { unit: accel, step };
     if (device?.type.toLowerCase() === 'npu') return { unit: 'CPU', step };
     if (

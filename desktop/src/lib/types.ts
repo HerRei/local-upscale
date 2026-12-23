@@ -37,6 +37,9 @@ export interface CatalogModel {
   speed_tier: number;
   recommended_halo: number;
   shared_tile_statistics?: boolean;
+  /** The Core ML units the engine runs it on, in order (`CPU_AND_NE` first: the Neural Engine);
+   *  empty when it runs on PyTorch. Exported from coreml_runtime.catalog_coreml_units. */
+  core_ml_units?: string[];
   source_url: string;
   license_name: string;
   license_url: string;
@@ -97,6 +100,12 @@ export interface ModelFile {
 
 /** How an edit samples (the engine's words): `lightning` is Quick, `full` is Best. */
 export type EditSpeed = 'full' | 'lightning';
+/**
+ * Run settings › Speed: what Auto picks for models that run in tiles. Balanced (also when
+ * absent) is the behaviour without a mode; Faster allows FP16 where the FP16 gate measured a
+ * finite speedup above 45 dB, Finest keeps FP32 and leaves the Neural Engine out.
+ */
+export type SpeedMode = 'faster' | 'balanced' | 'finest';
 
 export interface EditComponentLicense {
   part: string;
@@ -112,7 +121,7 @@ export interface EditModel {
    * Set on a speed add-on and on a pipeline step's model (Reflections' sizes); neither is a
    * model to edit with.
    */
-  kind?: 'speed_addon' | 'step_model';
+  kind?: 'speed_addon' | 'step_model' | 'task_addon';
   /** The speed an add-on gives. */
   speed?: EditSpeed;
   /** A step model's task: the `model_task` of the step it serves (`dereflect`). */
@@ -248,6 +257,8 @@ export interface StartEditInput {
   speed?: EditSpeed;
   /** Reference image ids for this edit, in order. */
   reference_ids?: string[];
+  /** Expand (Labs): pixels to add on each side of the photo. Absent for an ordinary edit. */
+  expand?: { left: number; top: number; right: number; bottom: number };
 }
 
 export interface CatalogVideoModel {
@@ -536,6 +547,8 @@ export interface DeviceInfo {
   recommended_tile_sizes: number[];
   /** Apple GPU entries: supported models can also run through Core ML on the Neural Engine. */
   neural_engine?: boolean;
+  /** DirectML adapters: a name that stays when Windows changes the `directml:N` order. */
+  identity?: string;
 }
 
 /** Weight-free planner preview returned by the worker for one candidate model. */
@@ -782,6 +795,8 @@ export interface UiSettings {
   preview_patch_shown?: boolean;
   /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
   suggestions?: boolean;
+  /** Settings › Labs › Expand: make a photo larger and fill the new area. Off by default. */
+  expand?: boolean;
   hardware_video_encode?: boolean;
   hardware_video_decode?: boolean;
   suggest_look?: 'strict' | 'natural' | 'more_detail';
@@ -833,11 +848,17 @@ export interface UiSettings {
   automatic_device?: boolean;
   /** Host-owned marker for the saved hardware default migration. */
   automatic_device_migrated?: boolean;
+  /** Host-owned: the identity of the hand-picked DirectML adapter, so the pick follows it. */
+  device_identity?: string;
+  /** Host-owned: the name of a picked graphics card that is gone (LocalSR switched to Automatic). */
+  device_pick_lost?: string;
   tile_size: number;
   halo: number;
   precision: string;
   safe_memory: boolean;
   neural_engine?: boolean;
+  /** Run settings › Speed; missing means Balanced (engine feature `speed_modes`). */
+  speed_mode?: SpeedMode;
   deflicker: boolean;
   deflicker_window: number;
   video_hdr_mode?: 'tone_map' | 'preserve';
@@ -1588,6 +1609,9 @@ export interface CompareVideoSources {
   width: number;
   height: number;
   duration: number;
+  /** A playback window: where it starts on the shared timeline, and that timeline's length. */
+  window_start?: number;
+  full_duration?: number;
   slots: CompareVideoSlot[];
 }
 
@@ -1758,6 +1782,8 @@ export interface StartBatchInput {
   precision: string;
   safe_memory: boolean;
   neural_engine?: boolean;
+  /** Faster or Finest; omitted for Balanced, so a Balanced start input stays the same. */
+  speed_mode?: Exclude<SpeedMode, 'balanced'>;
   deflicker: boolean;
   deflicker_window: number;
   video_hdr_mode?: 'tone_map' | 'preserve';

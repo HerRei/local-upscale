@@ -35,8 +35,10 @@
       : view.settings.task === 'edit'
         ? 'edit'
         : 'upscale';
-  $: actionVerbTitle =
-    actionVerb === 'restore'
+  $: expanding = Boolean(view.expand) && view.settings.task === 'edit';
+  $: actionVerbTitle = expanding
+    ? $t('statusBar.action.expand')
+    : actionVerb === 'restore'
       ? $t('statusBar.action.restore')
       : actionVerb === 'edit'
         ? $t('statusBar.action.edit')
@@ -47,8 +49,9 @@
       : actionVerb === 'edit'
         ? $t('statusBar.action.editThisOne')
         : $t('statusBar.action.upscaleThisOne');
-  $: downloadThenAction =
-    actionVerb === 'restore'
+  $: downloadThenAction = expanding
+    ? $t('statusBar.action.downloadThenExpand', { size: formatBytes(view.downloads.bytes) })
+    : actionVerb === 'restore'
       ? $t('statusBar.action.downloadThenRestore', { size: formatBytes(view.downloads.bytes) })
       : actionVerb === 'edit'
         ? $t('statusBar.action.downloadThenEdit', { size: formatBytes(view.downloads.bytes) })
@@ -407,7 +410,17 @@
       view.runtime.worker === 'failed' ||
       isCouldNotFinishTitle(view.effectiveStatusTitle, $t),
     );
-    const rawBase = view.idleSummary || view.effectiveStatusDetail;
+    // An expansion is set: Ready says what the new size is.
+    const expandLine =
+      expanding && view.expand && isReadyTitle(view.effectiveStatusTitle, $t)
+        ? $t('statusBar.expand.sizeLine', {
+            width: formatNumber(view.expand.width),
+            height: formatNumber(view.expand.height),
+            newWidth: formatNumber(view.expand.newWidth),
+            newHeight: formatNumber(view.expand.newHeight),
+          })
+        : '';
+    const rawBase = expandLine || view.idleSummary || view.effectiveStatusDetail;
     const base = isFailureLine && rawBase ? plainError(rawBase, '', $t).message : rawBase;
     const includeSkipped = Boolean(
       view.skippedUnreadableNote &&
@@ -920,6 +933,26 @@
           {view.startAfterDownload
             ? $t('statusBar.action.startsWhenDownloaded')
             : `${$t('statusBar.action.whenDownloaded', { action: actionVerbTitle })}${askEllipsis}`}
+        </button>
+      {:else if expanding && view.expand?.tryAnotherSeed != null && actions.tryAnother}
+        <button
+          id="action-start"
+          type="button"
+          class="button primary start"
+          class:pressed={pressedButton === 'start'}
+          disabled={!view.canStart}
+          title={$t('statusBar.action.tryAnotherTitle', { seed: view.expand.tryAnotherSeed })}
+          on:pointerdown={() => pressStart('start')}
+          on:pointerup={clearPress}
+          on:pointerleave={clearPress}
+          on:pointercancel={clearPress}
+          on:blur={clearPress}
+          on:click={() => {
+            clearPress();
+            void actions.tryAnother?.();
+          }}
+        >
+          {$t('statusBar.action.tryAnother')}
         </button>
       {:else if !view.batchLabel || view.queueSelection.length}
         <button

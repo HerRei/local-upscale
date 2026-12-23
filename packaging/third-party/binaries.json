@@ -324,19 +324,6 @@
       "reviewed_new_files": ["engine/_internal/VCRUNTIME140_THREADS.dll"]
     },
     {
-      "id": "microsoft-dbghelp",
-      "glob": "engine/_internal/dbghelp.dll",
-      "platforms": ["windows"],
-      "component": "Microsoft Debugging Tools Redistributable (dbghelp.dll)",
-      "licence": "LicenseRef-Microsoft-Windows-SDK-Redistributable",
-      "vendor": "Microsoft",
-      "basis": "Debugging Tools for Windows redistributable DLL listed in Windows SDK redist.txt (https://learn.microsoft.com/en-us/windows/win32/debug/debug-help-library).",
-      "notice": "THIRD_PARTY_NOTICES.md",
-      "source": "none",
-      "reviewed": "2026-12-20",
-      "review_on_new": true
-    },
-    {
       "id": "microsoft-directml",
       "glob": "engine/_internal/onnxruntime/capi/DirectML.dll",
       "platforms": ["windows"],

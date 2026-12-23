@@ -676,3 +676,77 @@ export class SingleVideoCompareSync {
     }
   }
 }
+
+/** The host cuts Compare playback windows at multiples of this many seconds (lane 437). */
+export const COMPARE_WINDOW_SECONDS = 10;
+
+const windowOf = (time: number) =>
+  Math.floor(Math.max(0, time) / COMPARE_WINDOW_SECONDS) * COMPARE_WINDOW_SECONDS;
+
+/**
+ * One 10 s playback window of a longer Compare timeline, seen by the clock as the whole
+ * timeline: its time is the window's start plus the element's own time, and its length the
+ * timeline's. Setting a time outside the window asks for that window instead (`outside`).
+ * With `full` 0 (a window's sound), the length ends where the element ends.
+ */
+export class WindowedComparePlayer implements ComparePlayer {
+  constructor(
+    private element: ComparePlayer,
+    readonly start: number,
+    private full = 0,
+    private outside: (time: number) => void = () => {},
+  ) {}
+  /** Where the loaded window ends on the timeline. */
+  get end(): number {
+    return this.start + length(this.element);
+  }
+  /** Whether the timeline goes on after this window. */
+  get continues(): boolean {
+    return this.full > 0 && length(this.element) > 0 && this.end < this.full - 0.001;
+  }
+  get currentTime(): number {
+    return this.start + (this.element.currentTime || 0);
+  }
+  set currentTime(time: number) {
+    const local = time - this.start;
+    const own = length(this.element);
+    // A few milliseconds before the start (a frame's rounding) still belong to this window, and
+    // so does a time just past a window that ends early (29.97 fps): the host would serve it again.
+    const later = windowOf(time) > this.start + 0.001;
+    if (this.full > 0 && (local < -0.002 || (own > 0 && local >= own && this.continues && later))) {
+      this.outside(time);
+      return;
+    }
+    this.element.currentTime = Math.max(0, own > 0 ? Math.min(local, own) : local);
+  }
+  get duration(): number {
+    return this.full > 0 ? this.full : this.end;
+  }
+  get paused(): boolean {
+    return this.element.paused;
+  }
+  get seeking(): boolean {
+    return this.element.seeking;
+  }
+  get readyState(): number {
+    return this.element.readyState;
+  }
+  get playbackRate(): number {
+    return this.element.playbackRate;
+  }
+  set playbackRate(value: number) {
+    this.element.playbackRate = value;
+  }
+  get muted(): boolean {
+    return this.element.muted;
+  }
+  set muted(value: boolean) {
+    this.element.muted = value;
+  }
+  play(): Promise<void> {
+    return this.element.play();
+  }
+  pause(): void {
+    this.element.pause();
+  }
+}

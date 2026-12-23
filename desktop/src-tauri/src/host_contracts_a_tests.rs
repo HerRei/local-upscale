@@ -55,6 +55,7 @@ fn test_state(root: &Path, features: &[&str]) -> Arc<AppState> {
                 is_integrated: false,
                 recommended_tile_sizes: vec![256],
                 neural_engine: false,
+                identity: None,
             },
             DeviceInfo {
                 id: "cuda:0".into(),
@@ -67,6 +68,7 @@ fn test_state(root: &Path, features: &[&str]) -> Arc<AppState> {
                 is_integrated: false,
                 recommended_tile_sizes: vec![256],
                 neural_engine: false,
+                identity: None,
             },
         ],
         ..CapabilityInfo::default()
@@ -434,6 +436,7 @@ fn c9_cpu_ram_and_custom_gguf_refusal_before_start() {
         edit_allow_over_minimum: Some(allow_over),
         speed: "full".into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
 
     let err = commands::start_edit_checked(&state, make_input(1024, false))

@@ -1053,8 +1053,12 @@ def _eval_classic_model(
             and profile.free_memory_bytes >= max(4 * GIB, model.vram_estimate_mb * MIB * 4)
         )
         coreml_units = (
-            coreml_units_for_checkpoint(model.model_id, model.architecture)
-            if profile.backend == "mps" and not model.shared_tile_statistics
+            coreml_units_for_checkpoint(
+                model.model_id,
+                model.architecture,
+                shared_tile_statistics=model.shared_tile_statistics,
+            )
+            if profile.backend == "mps"
             else ()
         )
         route = (

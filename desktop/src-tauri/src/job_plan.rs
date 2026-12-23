@@ -1209,6 +1209,7 @@ pub fn build_start_input(
         precision: settings.precision.clone(),
         safe_memory: settings.safe_memory,
         neural_engine: settings.neural_engine,
+        speed_mode: crate::speed_modes::job_mode(settings.speed_mode.as_deref()),
         deflicker: if using_temporal_video {
             false
         } else {

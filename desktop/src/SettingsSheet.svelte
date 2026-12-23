@@ -224,10 +224,18 @@
     settings.hardware_video_decode,
   );
   $: hardwareVideoShown = hardwareEncodeShown || hardwareDecodeShown;
-  $: if (section === 'labs' && (suggestionsAvailable || settings.suggestions || hardwareVideoShown))
+  $: expandShown = Boolean(snapshot?.engine?.features.includes('edit_expand') || settings.expand);
+  $: if (
+    section === 'labs' &&
+    (suggestionsAvailable || settings.suggestions || hardwareVideoShown || expandShown)
+  )
     labsKept = true;
   $: labsShown =
-    suggestionsAvailable || Boolean(settings.suggestions) || hardwareVideoShown || labsKept;
+    suggestionsAvailable ||
+    Boolean(settings.suggestions) ||
+    hardwareVideoShown ||
+    expandShown ||
+    labsKept;
   $: sections = [
     { id: 'general' as const, label: $t('settings.section.general') },
     { id: 'appearance' as const, label: $t('settings.section.appearance') },
@@ -1190,6 +1198,13 @@
               </button>
             </p>
           {/if}
+          {#if settings.device_pick_lost}
+            <p class="settings-note" role="status" data-testid="hardware-pick-lost">
+              {$t('settings.performance.hardware.pickLostNote', {
+                device: settings.device_pick_lost,
+              })}
+            </p>
+          {/if}
           {#if onnxGpu && !npuSelected}
             <p class="settings-note">
               {settings.device_id.startsWith('directml:')
@@ -1827,6 +1842,28 @@
               checked={settings.hardware_video_decode ?? false}
               on:change={(event) =>
                 setPreference('hardware_video_decode', event.currentTarget.checked)}
+            />
+          </div>
+        {/if}
+        {#if expandShown}
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-expand">
+                {$t('settings.labs.expand.label')}
+              </label>
+              <p class="setting-desc" id="settings-expand-desc">
+                {$t('settings.labs.expand.desc')}
+              </p>
+            </div>
+            <input
+              id="settings-expand"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-label={$t('settings.labs.expand.label')}
+              aria-describedby="settings-expand-desc"
+              checked={settings.expand ?? false}
+              on:change={(event) => setPreference('expand', event.currentTarget.checked)}
             />
           </div>
         {/if}

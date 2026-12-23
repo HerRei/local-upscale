@@ -123,7 +123,7 @@ VENDOR_FILENAME_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 # Windows OS system DLLs shipped in System32 on every Windows 10/11 installation
 # (not redistributable; licence review finding L-6 in release-review-1220/opus-L-licences.md).
 # Kept in sync with packaging/tauri_worker.spec. Redistributable VC++ runtime DLLs
-# (vcruntime140*, msvcp140*, vcomp140.dll, concrt140.dll), dbghelp.dll, DirectML.dll,
+# (vcruntime140*, msvcp140*, vcomp140.dll, concrt140.dll), DirectML.dll,
 # and WebView2Loader.dll are intentionally excluded from this set.
 WINDOWS_SYSTEM_DLL_PREFIXES: tuple[str, ...] = (
     "api-ms-win-",
@@ -152,6 +152,7 @@ WINDOWS_SYSTEM_DLLS: frozenset[str] = frozenset(
         "d3d11.dll",
         "d3d12.dll",
         "d3d12core.dll",
+        "dbghelp.dll",
         "dnsapi.dll",
         "dwmapi.dll",
         "dxgi.dll",

@@ -10,6 +10,17 @@
   import MaskPaint from './MaskPaint.svelte';
   import FindMarks from './FindMarks.svelte';
   import PaintBar from './PaintBar.svelte';
+  import ExpandBar from './ExpandBar.svelte';
+  import ExpandOverlay from './ExpandOverlay.svelte';
+  import { NO_SIDES } from './lib/expand';
+  import { expandPhotoModelMissing, plannedRoom, viewMargin } from './lib/expandUi';
+  import {
+    closeExpand,
+    expandOpenFor,
+    expandShape,
+    expandSides,
+    setExpand,
+  } from './lib/expandStore';
   import RemoveFill from './RemoveFill.svelte';
   import RemoveFind from './RemoveFind.svelte';
   import TextFind from './TextFind.svelte';
@@ -1176,19 +1187,21 @@
   );
   $: sectionClipShown = Boolean(sectionHasClip && sectionView !== 'original');
   $: pillView = sectionHasClip ? sectionView : comparisonView;
-  $: viewSwitchDisabledReason = painting
-    ? $t('viewer.view.disabledPainting')
-    : patchPressed
-      ? $t('viewer.view.disabledSquare')
-      : sectionPressed && !sectionHasClip
-        ? $t('viewer.view.disabledSection')
-        : loading
-          ? $t('viewer.view.disabledLoading')
-          : singleFrame
-            ? comparisonNote || $t('viewer.view.disabledFraming')
-            : !sectionHasClip && !canCompare
-              ? $t('viewer.view.disabledNoResult')
-              : '';
+  $: viewSwitchDisabledReason = expandingHere
+    ? $t('viewer.view.disabledExpanding')
+    : painting
+      ? $t('viewer.view.disabledPainting')
+      : patchPressed
+        ? $t('viewer.view.disabledSquare')
+        : sectionPressed && !sectionHasClip
+          ? $t('viewer.view.disabledSection')
+          : loading
+            ? $t('viewer.view.disabledLoading')
+            : singleFrame
+              ? comparisonNote || $t('viewer.view.disabledFraming')
+              : !sectionHasClip && !canCompare
+                ? $t('viewer.view.disabledNoResult')
+                : '';
   $: showViewSwitchPill = Boolean(selectedMedia && (videoComparison || sourcePreview));
   // The preview ends by itself where the file it is for is not the one shown, or the job starts.
   $: if (
@@ -2713,6 +2726,37 @@
     if (!slowResult) comparisonView = 'split';
   }
 
+  // Expand mode keeps room round the photo: a quarter of its size on each side (half once a side
+  // passes 20 %), and always the whole new size. With an expansion set and the bar closed the
+  // view fits the planned result. The room changes when a drag ends or a value is typed, never
+  // during a drag.
+  let expandRoom = 1;
+  $: expandingHere = Boolean(selectedMedia && $expandOpenFor === selectedMedia.id);
+  function refreshExpandMargin(): void {
+    const media = selectedMedia;
+    const sides = media ? $expandSides[media.id] : undefined;
+    const planned = media && sides ? plannedRoom(media, sides) : 1;
+    const next =
+      media && media.kind === 'image'
+        ? expandingHere
+          ? Math.max(1 + 2 * viewMargin(media, sides ?? NO_SIDES), planned)
+          : planned
+        : 1;
+    if (next === expandRoom) return;
+    expandRoom = next;
+    updateViewport();
+  }
+  $: (expandingHere, selectedMedia?.id, refreshExpandMargin());
+  // Outside expand mode a change of the expansion (the chip's ×, Clear) refits the view at once.
+  $: if (!expandingHere && selectedMedia) {
+    void $expandSides[selectedMedia.id];
+    refreshExpandMargin();
+  }
+  const reducedMotion = (): boolean =>
+    typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  $: expandStageMotion =
+    expandingHere && !reducedMotion() ? ';transition:width 200ms ease,height 200ms ease' : '';
+
   /** Fit keeps the divider where it was put. */
   export function fitView(): void {
     videoPlayer?.fitView();
@@ -2766,10 +2810,12 @@
       1,
       singleFrame?.height || selectedMedia?.height || previewNaturalHeight,
     );
-    const fitted = fitSize(
+    const room = expandRoom;
+    const whole = fitSize(
       { width: canvasWidth, height: canvasHeight },
       { width: sourceWidth, height: sourceHeight },
     );
+    const fitted = { width: whole.width / room, height: whole.height / room };
     stageWidth = fitted.width;
     stageHeight = fitted.height;
     const limits = zoomLimits({ width: sourceWidth, height: sourceHeight }, fitted);
@@ -3210,7 +3256,7 @@
         {/key}
       {:else if sourcePreview}
         <SplitComparison
-          stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
+          stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})${expandStageMotion}`}
           split={splitActive}
           view={shownView}
           peeking={holdingOriginal && !painting}
@@ -3314,6 +3360,39 @@
             ></div>
           {/if}
         </SplitComparison>
+        {#if selectedMedia && selectedMedia.kind === 'image' && ($expandOpenFor === selectedMedia.id || $expandSides[selectedMedia.id])}
+          {@const expandId = selectedMedia.id}
+          {@const expandEditing = $expandOpenFor === expandId}
+          {@const expandCurrent = $expandSides[expandId] ?? NO_SIDES}
+          <ExpandOverlay
+            media={{ width: selectedMedia.width, height: selectedMedia.height }}
+            stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})${expandStageMotion}`}
+            scale={(stageWidth * zoom) / Math.max(1, selectedMedia.width)}
+            sides={expandCurrent}
+            shape={$expandShape}
+            editing={expandEditing}
+            onChange={(next) => setExpand(expandId, next)}
+            onCommit={refreshExpandMargin}
+          />
+          {#if expandEditing}
+            <ExpandBar
+              media={{ width: selectedMedia.width, height: selectedMedia.height }}
+              sides={expandCurrent}
+              shape={$expandShape}
+              onShape={(shape, next) => {
+                expandShape.set(shape);
+                setExpand(expandId, next);
+                refreshExpandMargin();
+              }}
+              onSides={(next) => {
+                setExpand(expandId, next);
+                refreshExpandMargin();
+              }}
+              onDone={closeExpand}
+              photoModelMissing={expandPhotoModelMissing(catalogModels)}
+            />
+          {/if}
+        {/if}
         {#if paintsHere && selectedMedia}
           <MaskPaint
             bind:this={maskPaint}

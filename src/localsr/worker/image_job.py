@@ -63,6 +63,7 @@ from localsr.core.pipeline import (
 )
 from localsr.core.sharpen_steps import photo_luma_weights
 from localsr.core.sharpen_steps import run_on_tensor as run_sharpening_step
+from localsr.core.speed_modes import BALANCED, speed_mode_of
 from localsr.core.steps import (
     FIX_SHORT_NAMES,
     PHASES,
@@ -637,6 +638,7 @@ def save_output(
     if preview is not None:
         preview.keep()
     notes = list(manager.notes)
+    notes.extend(tag_saved_output(manager, data))
     if data.get("target_pixels"):
         width, height = data["target_pixels"]
         size = f"{width} \N{MULTIPLICATION SIGN} {height} px"
@@ -648,6 +650,26 @@ def save_output(
                 f"{width} \N{MULTIPLICATION SIGN} {height}."
             )
     return notes
+
+
+def tag_saved_output(manager, data: Mapping[str, Any]) -> list[str]:
+    """Mark the published file as an AI composite when the job asks for it (``composite_tag``).
+
+    The photo of an Expand edit carries the IPTC DigitalSourceType; After: Upscale and every
+    other export writes a new file, so the marker is written again here. A format that cannot
+    hold it says so in the job's notes. Without the flag nothing is touched."""
+    if not data.get("composite_tag"):
+        return []
+    import hashlib
+
+    from localsr.core.image_expand import embed_composite_tag
+
+    path = Path(str(data["output_path"]))
+    note = embed_composite_tag(path, str(data["output_format"]))
+    if note is None:
+        manager.last_published_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        return []
+    return [note]
 
 
 def _save_picture(manager, writer, image, info, data, cancel_event, bit_depth, preview):
@@ -852,6 +874,15 @@ def _with_matte(
     else:
         alpha = Image.fromarray(np.rint(values * 255.0).astype(np.uint8))
     return {**image, "alpha_image": alpha}
+
+
+def _speed_request(data: Mapping[str, Any], engine: Any) -> str:
+    """What the speed table files this job's measured speed under: the precision and the
+    Neural Engine choice, and a Faster or Finest speed (Balanced adds nothing, so its key
+    stays the one earlier speeds were filed under)."""
+    request = f"{data.get('precision')}|{engine.neural_engine_enabled}"
+    mode = speed_mode_of(data)
+    return request if mode == BALANCED else f"{request}|{mode}"
 
 
 def _run_fix_model_stage(
@@ -1959,7 +1990,7 @@ class ImageJobRunner:
                     data["device"],
                     self.emit,
                     preview,
-                    request=f"{data.get('precision')}|{self.engine.neural_engine_enabled}",
+                    request=_speed_request(data, self.engine),
                     backend=lambda stage: self.engine.backend_of(stage.model_path),
                 )
                 self._check_cancelled()

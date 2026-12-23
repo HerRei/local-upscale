@@ -652,3 +652,36 @@ fn bench_v4_arch_row_estimates_uninstalled_model_yields_to_direct_and_checks_dig
     assert_eq!(part_rank(&part(EstimateSource::Shared, None)), 5);
     assert_eq!(part_rank(&part(EstimateSource::Catalog, None)), 6);
 }
+
+/// One rule with the engine (coreml_runtime.catalog_coreml_units, exported as the catalog's
+/// `core_ml_units`): the job estimate counts a model as running on the Neural Engine exactly
+/// when Core ML takes it there first and it does not share the photo's tile statistics.
+#[test]
+fn neural_engine_routes_follow_the_engines_core_ml_rule() {
+    let cat = catalog();
+    let model = |id: &str| cat.models.iter().find(|m| m.model_id == id).unwrap();
+    for id in [
+        "span_photo_x4",
+        "realplksr_nomoswebphoto_x4",
+        "realesrgan_x4plus",
+        "localsr_faces_x1",
+    ] {
+        assert!(supports_neural_engine(model(id)), "{id}");
+    }
+    for id in ["denoise_realplksr_1x", "hat_s_x4", "nafnet_sidd_width64"] {
+        assert!(!supports_neural_engine(model(id)), "{id}");
+    }
+    // Best's job on the Apple GPU with the Neural Engine on is a Neural Engine job, so its own
+    // Core ML speed rows count; the 1x denoiser's stays a GPU job.
+    for (id, neural) in [
+        ("realplksr_nomoswebphoto_x4", true),
+        ("denoise_realplksr_1x", false),
+    ] {
+        let mut request = photo_request();
+        request["data"]["device"] = json!("mps");
+        request["data"]["neural_engine"] = json!(true);
+        request["data"]["stages"] = json!([{"kind":"upscale","model_id":id}]);
+        let work = work_for(&cat, &request, &photo());
+        assert_eq!(work[0].neural_engine, neural, "{id}");
+    }
+}

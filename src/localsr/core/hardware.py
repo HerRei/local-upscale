@@ -985,9 +985,10 @@ def _read_verdicts() -> dict:
         return {}
 
 
-def _device_slower_than_cpu(device: dict, verdicts: dict) -> bool:
+def _device_timings(device: dict, verdicts: dict) -> list[tuple[float, float]]:
+    """The (GPU, CPU) tile times recorded for this device by accepted speed checks."""
     if device["type"] not in {"directml", "openvino", "npu"}:
-        return False
+        return []
     dev_id = device["id"]
     dev_label = display_name(device["name"])
     dev_raw = device["name"]
@@ -1006,6 +1007,11 @@ def _device_slower_than_cpu(device: dict, verdicts: dict) -> bool:
         cpu_ms = entry.get("cpu_ms")
         if isinstance(gpu_ms, (int, float)) and isinstance(cpu_ms, (int, float)) and cpu_ms > 0:
             timings.append((float(gpu_ms), float(cpu_ms)))
+    return timings
+
+
+def _device_slower_than_cpu(device: dict, verdicts: dict) -> bool:
+    timings = _device_timings(device, verdicts)
     return bool(timings) and all(gpu_ms > cpu_ms for gpu_ms, cpu_ms in timings)
 
 
@@ -1173,11 +1179,30 @@ def select_automatic_device(
         device for device in healthy if not _device_slower_than_cpu(device, resolved_verdicts)
     ]
 
+    # A GPU measured slower than the CPU leaves a timed CPU. A GPU nobody timed must not
+    # replace it (an unmeasured iGPU after a slower dGPU): measure first or use the CPU.
+    # Another route to the same chip (OpenVINO slower, DirectML not yet timed) stays eligible.
+    slower_names = {
+        clean_device_name(device["name"])
+        for device in non_cpu
+        if _device_slower_than_cpu(device, resolved_verdicts)
+    }
+    if slower_names:
+        usable = [
+            device
+            for device in usable
+            if _device_timings(device, resolved_verdicts)
+            or clean_device_name(device["name"]) in slower_names
+        ]
+
     if usable:
         best = max(usable, key=_device_rank)
         result: dict[str, Any] = {"device_id": best["id"], "code": "picked"}
     elif healthy:
-        slower = max(healthy, key=_device_rank)
+        slow_healthy = [
+            device for device in healthy if _device_slower_than_cpu(device, resolved_verdicts)
+        ]
+        slower = max(slow_healthy or healthy, key=_device_rank)
         result = {
             "device_id": "cpu",
             "code": "cpu_faster",
@@ -1314,9 +1339,10 @@ def _detect_directml(devices: list[dict], total_ram: int, available_ram: int) ->
         from .onnx_runtime import directml_available
 
         if directml_available():
-            from .windows_adapters import directml_adapters
+            from .windows_adapters import adapter_identities, directml_adapters
 
-            for adapter in directml_adapters():
+            adapters = directml_adapters()
+            for adapter, identity in zip(adapters, adapter_identities(adapters), strict=True):
                 dedicated = adapter["dedicated_memory"]
                 # D3D12 says whether the adapter shares memory with the CPU; the old
                 # guess (little dedicated memory) is the fallback when it cannot tell.
@@ -1343,6 +1369,7 @@ def _detect_directml(devices: list[dict], total_ram: int, available_ram: int) ->
                         "supports_fp16": False,
                         "recommended_tile_sizes": _recommended_tiles(budget),
                         "is_integrated": integrated,
+                        **({"identity": identity} if identity else {}),
                     }
                 )
             return

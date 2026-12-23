@@ -15,6 +15,7 @@ mod database;
 mod dereflect;
 #[cfg(feature = "devdiag")]
 mod devdiag;
+mod device_identity;
 #[cfg(not(feature = "devdiag"))]
 mod devdiag {
     macro_rules! record {
@@ -45,6 +46,7 @@ mod headless_smoke;
 mod host_contracts_a_tests;
 #[cfg(test)]
 mod host_contracts_b_tests;
+mod host_open;
 mod integrations;
 mod job_plan;
 mod launch;
@@ -83,6 +85,7 @@ mod sequence_proxy;
 mod settings;
 mod shared_files;
 mod snapshot_changes;
+mod speed_modes;
 mod speed_probe;
 mod speeds;
 mod stamps_find;

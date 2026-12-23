@@ -2418,6 +2418,8 @@ def test_a_picked_gpu_runs_a_mismatching_model_on_the_cpu_and_keeps_the_others(
     )
     assert statuses.count(reason) == 1
     assert not any("Select the CPU" in status for status in statuses)
+    # The finished result carries the same sentence as a note, once.
+    assert engine.take_notes().count(reason) == 1
     assert engine.backend_of("fbcnn") == ("cpu", "float32")
     # A hand-picked device reports no automatic devices: the job still names the GPU.
     assert engine.automatic_actual_devices == []

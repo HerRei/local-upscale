@@ -823,7 +823,7 @@ test.describe('contrast and targets', () => {
       row.locator('.time b'),
       row.locator('.time span').first(),
       row.locator('.pill.best'),
-      row.getByTitle('Runs well here · Apple GPU'),
+      row.getByTitle('Runs well here · Neural Engine'),
     ];
     for (const label of checks) expect(await contrastOnPage(label)).toBeGreaterThanOrEqual(4.5);
   });
@@ -1455,4 +1455,74 @@ test.describe('D-7 Media tab header alignment and single-dimension Enhance facts
       '4144 × 2822',
     );
   });
+});
+
+// The Speed row (lane 397) makes the Advanced settings sheet taller. Where the window is too
+// short for the whole sheet it scrolls, as it already did at the smallest window: nothing may
+// stick out sideways, the closed Speed menu shows its whole choice, and the last row of This run
+// can be scrolled fully into view.
+test.describe('Run settings Speed row fits the sheet', () => {
+  const sizes = [
+    { width: 1024, height: 700 },
+    { width: 880, height: 640 },
+  ];
+  const scenarios = { Mac: ready, Windows: { ...windows, worker: 'ready' as const } };
+  for (const lang of ['en', 'de'] as const)
+    for (const [name, scenario] of Object.entries(scenarios))
+      for (const size of sizes)
+        test(`${lang}, ${name}, ${size.width}×${size.height}`, async ({ page }, info) => {
+          test.skip(info.project.use.viewport!.width !== 1024, 'sets its own window sizes');
+          await page.setViewportSize(size);
+          await openApp(page, { ...scenario, settings: { ...scenario.settings, language: lang } });
+          if (lang === 'en') await showPane(page, 'enhance');
+          else {
+            const nav = page
+              .getByRole('navigation', { name: 'Arbeitsbereich' })
+              .getByRole('button', { name: 'Verbessern', exact: true });
+            if (await nav.isVisible()) await nav.click();
+          }
+          await page.locator('.foot-plan').click();
+          const sheet = page.locator('.enhance-pane .sheet');
+          const speed = sheet.locator('#speed-mode');
+          await expect(speed).toBeVisible();
+
+          const fit = await sheet.evaluate((node) => {
+            const sheetBox = node.getBoundingClientRect();
+            const settings = node.querySelector('.run-settings')!;
+            const outside = [...settings.querySelectorAll('select, label, button, .check-row')]
+              .filter((el) => {
+                const b = el.getBoundingClientRect();
+                return (
+                  b.width > 0 && (b.left < sheetBox.left - 0.5 || b.right > sheetBox.right + 0.5)
+                );
+              })
+              .map((el) => el.id || el.textContent?.trim());
+            const select = node.querySelector<HTMLSelectElement>('#speed-mode')!;
+            const style = getComputedStyle(select);
+            const context = document.createElement('canvas').getContext('2d')!;
+            context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+            const widest = Math.max(
+              ...[...select.options].map((option) => context.measureText(option.text.trim()).width),
+            );
+            const room =
+              select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            return {
+              sideways: node.scrollWidth - node.clientWidth,
+              outside,
+              widest,
+              room,
+            };
+          });
+          expect(fit.sideways).toBeLessThanOrEqual(0);
+          expect(fit.outside).toEqual([]);
+          expect(fit.widest).toBeLessThanOrEqual(fit.room);
+
+          // Scrolled to its end, the sheet shows the last row of This run whole.
+          await sheet.evaluate((node) => node.scrollTo({ top: node.scrollHeight }));
+          const last = sheet.locator('.run-settings > :last-child');
+          const lastBox = await box(last);
+          const sheetBox = await box(sheet);
+          expect(lastBox.y).toBeGreaterThanOrEqual(sheetBox.y);
+          expect(lastBox.y + lastBox.height).toBeLessThanOrEqual(sheetBox.y + sheetBox.height);
+        });
 });

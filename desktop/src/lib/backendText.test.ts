@@ -6,6 +6,7 @@ import {
   editProgressDetail,
   outputFallbackText,
 } from './backendText';
+import { setExpandRun } from './expandStore';
 import { resetLocaleForTests, setLocalePreference } from './i18n';
 import { plainError } from './plainError';
 import { downloadFailureText } from './downloadProgress';
@@ -56,6 +57,14 @@ describe('backend text in German', () => {
     [
       'Preparing for this Mac (once) · 65%',
       'Wird für diesen Mac vorbereitet (einmalig) · 65\u00a0%',
+    ],
+    [
+      'FBCNN runs on the CPU because NVIDIA GeForce GTX 850M (DirectML) gives different results.',
+      'FBCNN läuft auf der CPU, weil NVIDIA GeForce GTX 850M (DirectML) andere Ergebnisse liefert.',
+    ],
+    [
+      'Running on the standard path: the faster one is being prepared in the background for the next photos.',
+      'Der Standardpfad wird verwendet: Der schnellere Pfad wird im Hintergrund für die nächsten Fotos vorbereitet.',
     ],
     [
       'Unrecognized technical failure. details follow',
@@ -156,5 +165,53 @@ describe('backend text in German', () => {
     ],
   ])('formats CUDA unavailability in German (active=%s)', (raw, active, expected) => {
     expect(cudaUnavailableText(raw, active)).toBe(expected);
+  });
+});
+
+describe('progress wording of an Expand run', () => {
+  afterEach(() => {
+    setExpandRun(null);
+    resetLocaleForTests();
+  });
+  const editing = (done: number, detail = '') => ({
+    detail_phase: 'editing',
+    detail_completed: done,
+    detail_total: 4,
+    detail,
+  });
+
+  it('keeps an ordinary edit line, and names the pass of a two-pass edit', () => {
+    expect(editProgressDetail(editing(2, 'Editing · step 2 of 4'))).toBe('Editing · step 2 of 4');
+    expect(editProgressDetail(editing(3, 'Editing · pass 1 of 2 · step 3 of 4'))).toBe(
+      'Editing · pass 1 of 2 · step 3 of 4',
+    );
+  });
+  it('says Expand to W × H and the step while an expand runs', () => {
+    setExpandRun({ width: 5333, height: 3000 });
+    expect(editProgressDetail(editing(2, 'Editing · step 2 of 4'))).toBe(
+      'Expand to 5,333 × 3,000 · step 2 of 4',
+    );
+  });
+  it('adds the pass when two passes run', () => {
+    setExpandRun({ width: 5333, height: 3000 });
+    expect(editProgressDetail(editing(3, 'Editing · pass 1 of 2 · step 3 of 4'))).toBe(
+      'Expand to 5,333 × 3,000 · pass 1 of 2 · step 3 of 4',
+    );
+  });
+  it('reads the raw engine line too', () => {
+    expect(backendDetail('Editing · pass 2 of 2 · step 1 of 4')).toBe(
+      'Editing · pass 2 of 2 · step 1 of 4',
+    );
+  });
+  it('speaks German', () => {
+    setLocalePreference('de');
+    setExpandRun({ width: 5333, height: 3000 });
+    expect(editProgressDetail(editing(3, 'Editing · pass 1 of 2 · step 3 of 4'))).toBe(
+      'Erweitern auf 5.333 × 3.000 · Durchgang 1 von 2 · Schritt 3 von 4',
+    );
+    setExpandRun(null);
+    expect(editProgressDetail(editing(3, 'Editing · pass 1 of 2 · step 3 of 4'))).toBe(
+      'Bearbeitung · Durchgang 1 von 2 · Schritt 3 von 4',
+    );
   });
 });

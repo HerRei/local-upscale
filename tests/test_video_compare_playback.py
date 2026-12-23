@@ -372,3 +372,216 @@ def test_time_window_decode_works_when_hardware_decode_is_enabled(tmp_path, monk
     assert len(frames) == 10
     assert float(frames[0].timestamp) == pytest.approx(2.0, abs=0.002)
     assert float(frames[-1].timestamp) == pytest.approx(2.9, abs=0.002)
+
+
+def _stepped_tone_clip(path: Path, *, seconds: int) -> Path:
+    """A 1 fps clip whose mono tone gets louder every second (1 to 5 times 0.05, repeating)."""
+    container = av.open(str(path), mode="w")
+    video = container.add_stream("vp9", rate=1)
+    video.width = video.height = 16
+    video.pix_fmt = "yuv420p"
+    video.options = {"deadline": "realtime", "cpu-used": "8"}
+    audio = container.add_stream("libopus", rate=48000)
+    audio.layout = "mono"
+    for second in range(seconds):
+        rgb = np.full((16, 16, 3), ((second * 37) % 256, 80, 160), dtype=np.uint8)
+        for packet in video.encode(av.VideoFrame.from_ndarray(rgb, format="rgb24")):
+            container.mux(packet)
+        level = 0.05 * (1 + second % 5)
+        for chunk in range(50):
+            position = second * 48000 + chunk * 960
+            t = np.arange(position, position + 960, dtype=np.float32) / 48000
+            samples = (level * np.sin(2 * np.pi * 440.0 * t)).reshape(1, -1).astype(np.float32)
+            frame = av.AudioFrame.from_ndarray(samples, format="flt", layout="mono")
+            frame.sample_rate = 48000
+            frame.pts = position
+            for packet in audio.encode(frame):
+                container.mux(packet)
+    for stream in (video, audio):
+        for packet in stream.encode():
+            container.mux(packet)
+    container.close()
+    return path
+
+
+@pytest.mark.parametrize("audio_suffix", ["webm", "wav"])
+def test_late_preview_window_decodes_only_the_audio_it_plays(tmp_path, monkeypatch, audio_suffix):
+    """Issue #269: a 10 s window near the end of a long finished video must not decode the
+    soundtrack from the start of the file. Seeking keeps the window's sound in place."""
+    from localsr.core import video_playback
+
+    seconds = 600
+    original = _stepped_tone_clip(tmp_path / "original.webm", seconds=seconds)
+    result = _stepped_tone_clip(tmp_path / "result.webm", seconds=seconds)
+
+    decoded_audio = []
+    real_open = av.open
+
+    class CountingContainer:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+        def decode(self, *args, **kwargs):
+            for frame in self._inner.decode(*args, **kwargs):
+                if isinstance(frame, av.AudioFrame):
+                    decoded_audio.append(frame.samples / frame.sample_rate)
+                yield frame
+
+    def counting_open(*args, **kwargs):
+        container = real_open(*args, **kwargs)
+        return CountingContainer(container) if kwargs.get("mode", "r") == "r" else container
+
+    monkeypatch.setattr(video_playback.av, "open", counting_open)
+    audio_paths = [tmp_path / f"audio-{index}.{audio_suffix}" for index in range(2)]
+    manifest = prepare_compare_playback(
+        [
+            CompareSource(original, audio_path=audio_paths[0]),
+            CompareSource(result, audio_path=audio_paths[1]),
+        ],
+        tmp_path / "window.webm",
+        window_start=590,
+    )
+    monkeypatch.setattr(video_playback.av, "open", real_open)
+
+    assert manifest["window_start"] == 590
+    assert [slot["has_audio"] for slot in manifest["slots"]] == [True, True]
+    # Two 10 s windows plus a short pre-roll each, not 2 x 600 s of soundtrack.
+    assert sum(decoded_audio) < 60, sum(decoded_audio)
+    for path in audio_paths:
+        with real_open(str(path)) as container:
+            frames = list(container.decode(audio=0))
+        samples = np.concatenate([frame.to_ndarray().reshape(-1) for frame in frames])
+        rate = frames[0].sample_rate
+        assert len(samples) / rate == pytest.approx(10, abs=0.1)
+        # Second 590 of the clip is the quietest step (0.05), second 591 twice as loud.
+        level = [
+            float(
+                np.sqrt(
+                    np.mean(np.square(samples[int(a * rate) : int(b * rate)], dtype=np.float64))
+                )
+            )
+            * np.sqrt(2)
+            for a, b in ((0.2, 0.8), (1.2, 1.8))
+        ]
+        if np.issubdtype(samples.dtype, np.integer):
+            level = [value / 32768 for value in level]
+        assert level[0] == pytest.approx(0.05, rel=0.2), level
+        assert level[1] == pytest.approx(0.10, rel=0.2), level
+
+
+def _counting_video_open(monkeypatch, decoded: list[float]):
+    """Count the video pictures every container opened for reading decodes."""
+    from localsr.core import video_playback
+
+    real_open = av.open
+
+    class CountingContainer:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+        def decode(self, *args, **kwargs):
+            for frame in self._inner.decode(*args, **kwargs):
+                if isinstance(frame, av.VideoFrame):
+                    decoded.append(float(frame.pts * frame.time_base))
+                yield frame
+
+    def counting_open(*args, **kwargs):
+        container = real_open(*args, **kwargs)
+        return CountingContainer(container) if kwargs.get("mode", "r") == "r" else container
+
+    monkeypatch.setattr(video_playback.av, "open", counting_open)
+    return real_open
+
+
+def _keyframed_clip(path: Path, *, frames: int, gop: int = 24) -> Path:
+    """A 1 fps VP9 clip with a keyframe every ``gop`` frames, each frame its own colour."""
+    container = av.open(str(path), mode="w")
+    stream = container.add_stream("vp9", rate=1)
+    stream.width = stream.height = 16
+    stream.pix_fmt = "yuv420p"
+    stream.options = {"deadline": "realtime", "cpu-used": "8", "g": str(gop)}
+    for index in range(frames):
+        rgb = np.full((16, 16, 3), ((index * 37) % 256, 80, 160), dtype=np.uint8)
+        for packet in stream.encode(av.VideoFrame.from_ndarray(rgb, format="rgb24")):
+            container.mux(packet)
+    for packet in stream.encode():
+        container.mux(packet)
+    container.close()
+    return path
+
+
+def test_late_section_finds_its_start_without_decoding_the_whole_prefix(tmp_path, monkeypatch):
+    """A section late in a long VP9/AV1/FFV1 original: its exact start comes from a keyframe
+    seek, not from decoding every picture before it (lane 437, after issue #269)."""
+    from localsr.core.video_playback import _section_times, preview_stream_info
+
+    clip = _keyframed_clip(tmp_path / "original.webm", frames=1500)
+    info = preview_stream_info(clip)
+    decoded: list[float] = []
+    real_open = _counting_video_open(monkeypatch, decoded)
+    times = _section_times(CompareSource(clip, start_frame=1400, end_frame=1409), info)
+    monkeypatch.setattr(av, "open", real_open)
+
+    assert times == pytest.approx((1400.0, 10.0))
+    # One GOP before each boundary, never the 1,400 pictures before the section.
+    assert len(decoded) < 100, len(decoded)
+
+
+def test_section_start_falls_back_to_decoding_when_the_seek_fails(tmp_path, monkeypatch):
+    from localsr.core.video_playback import _section_times, preview_stream_info
+
+    clip = _keyframed_clip(tmp_path / "original.webm", frames=120)
+    info = preview_stream_info(clip)
+    monkeypatch.setattr(
+        av.container.InputContainer,
+        "seek",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(av.error.PermissionError(1, "seek")),
+    )
+    assert _section_times(
+        CompareSource(clip, start_frame=100, end_frame=109), info
+    ) == pytest.approx((100.0, 10.0))
+    # The last frame of the file: the section ends with the clip.
+    assert _section_times(CompareSource(clip, start_frame=110), info) == pytest.approx(
+        (110.0, 10.0)
+    )
+
+
+def test_compare_window_reports_each_sides_own_length(tmp_path):
+    """Compare workspace windows (lane 437): three sides, one unfinished. The timeline ends with
+    the unfinished side; each slot keeps its own length, so Compare can say which side ends it."""
+    sides = [
+        _make_solid_clip(
+            tmp_path / f"side-{frames}.webm", width=16, height=16, fps=1, frames=frames
+        )
+        for frames in (40, 30, 35)
+    ]
+    manifest = prepare_compare_playback(
+        [CompareSource(sides[0]), CompareSource(sides[1], kept_frames=25), CompareSource(sides[2])],
+        tmp_path / "window.webm",
+        window_start=20,
+    )
+    assert manifest["window_start"] == 20
+    assert manifest["full_duration"] == pytest.approx(25)
+    assert manifest["duration"] == pytest.approx(5, abs=0.01)
+    assert [slot["frames"] for slot in manifest["slots"]] == [5, 5, 5]
+    assert [slot["duration"] for slot in manifest["slots"]] == pytest.approx([40, 30, 35])

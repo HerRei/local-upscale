@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -466,11 +467,21 @@ class _Adapter:
 
 
 def _job(tmp_path, monkeypatch, picture8: np.ndarray, mask8: np.ndarray, stage: dict, **extra):
+    from localsr.core.live_preview import LatestPreviewEncoder
     from localsr.worker import server as worker_server
     from localsr.worker.server import WorkerServer
 
     sent: list = []
     monkeypatch.setattr(worker_server, "send_message", sent.append)
+    # The encoder runs on its own thread and the job closes it (dropping what is queued) as it
+    # ends, so on a loaded machine the last frame could be lost: wait for it before the close.
+    real_close = LatestPreviewEncoder.close
+
+    def close_after_the_frames(self):
+        self.flush(timeout=30.0)
+        real_close(self)
+
+    monkeypatch.setattr(LatestPreviewEncoder, "close", close_after_the_frames)
     source, mask = tmp_path / "in.png", tmp_path / "mask.png"
     Image.fromarray(picture8).save(source)
     Image.fromarray(mask8).save(mask)
@@ -551,6 +562,29 @@ def test_a_job_shows_each_object_as_a_square_and_the_picture_is_unchanged(tmp_pa
     # The object lies inside the box the fill covers.
     assert started["output_x"] <= 57 and started["output_x"] + started["output_width"] >= 98
     assert started["output_y"] <= 37 and started["output_y"] + started["output_height"] >= 73
+    frames = [
+        m["data"]
+        for m in messages
+        if m["type"] == "live_preview_frame" and m["data"].get("regions")
+    ]
+    assert len(frames) == 1 and frames[0]["jpeg_base64"]
+
+
+def test_the_last_object_frame_survives_a_slow_preview_encoder(tmp_path, monkeypatch):
+    # The encoder keeps one pending frame; the step's finished picture used to replace the
+    # object's frame when the encoder thread had not yet taken it (CI under load: 0 frames).
+    from localsr.core.live_preview import LatestPreviewEncoder
+
+    real_run = LatestPreviewEncoder._run
+
+    def late_run(self):
+        time.sleep(0.4)
+        real_run(self)
+
+    monkeypatch.setattr(LatestPreviewEncoder, "_run", late_run)
+    picture, mask = _scene()
+    stage = {"params": {"remove_method": "classic"}}
+    _out, messages = _job(tmp_path, monkeypatch, picture, mask, stage, preview_enabled=True)
     frames = [
         m["data"]
         for m in messages

@@ -298,6 +298,8 @@ export interface EditPreviewCandidate {
   edit_vram_limit_mb: number;
   edit_allow_any_size: boolean;
   edit_allow_over_minimum: boolean;
+  /** Expand (Labs): the host adds LocalSR Photo S's path, the engine counts its memory. */
+  expand?: true;
 }
 
 export interface EditMemoryPreview {
