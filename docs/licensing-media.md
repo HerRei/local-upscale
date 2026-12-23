@@ -310,7 +310,12 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
 5. **cuDNN 9 Windows DLLs.** The license text inside the pinned wheels named only
    `cudnn64_7.dll`, but NVIDIA's current cuDNN supplement (updated 2 September 2026)
    makes "the runtime files .so and .dll" distributable without naming files.
-   Settled: the cuDNN 9 DLLs ship in the Windows CUDA package.
+   Settled: the cuDNN 9 DLLs ship in the Windows CUDA package. From 0.8.0 the
+   torch 2.15.0+cu132 wheel brings cuDNN 9.26.0.51 with two more runtime DLLs,
+   `cudnn_engines_tensor_ir64_9.dll` (the Tensor IR sub-library, new in cuDNN
+   9.21) and `cudnn_ext64_9.dll` (the extensions library). Both are runtime .dll
+   files under the same supplement section 2 and were reviewed on 23 December
+   2026 (`reviewed_new_files` of `nvidia-cudnn-windows`).
 6. **Operating system codecs.** Apple and Microsoft license H.264, HEVC and AAC
    for use through their public APIs, which every video application on those
    systems relies on. The same holds for HEIC/HEIF photos decoded and written by

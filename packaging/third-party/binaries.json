@@ -499,11 +499,15 @@
       "component": "NVIDIA cuDNN 9 Runtime",
       "licence": "LicenseRef-NVIDIA-cuDNN-EULA",
       "vendor": "NVIDIA",
-      "basis": "cuDNN Software License Agreement supplement section 2 (updated 2026-09-02): \"the runtime files .so and .dll\" are distributable (https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html).",
+      "basis": "cuDNN 9.26.0.51 as bundled in the torch 2.15.0+cu132 Windows wheel (DLL version resources). cuDNN Software License Agreement supplement section 2 (v. February 22, 2022; page updated 2026-09-02, backend copy 2026-12-02 same text): \"the runtime files .so and .dll\" are distributable (https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html, https://docs.nvidia.com/deeplearning/cudnn/backend/latest/reference/eula.html). cudnn_engines_tensor_ir64_9.dll (Tensor IR sub-library, new in cuDNN 9.21) and cudnn_ext64_9.dll (extensions library) are runtime .dll files of the same SDK, reviewed 2026-12-23.",
       "notice": "THIRD_PARTY_NOTICES.md#NVIDIA CUDA packages",
       "source": "none",
-      "reviewed": "2026-12-20",
-      "review_on_new": true
+      "reviewed": "2026-12-23",
+      "review_on_new": true,
+      "reviewed_new_files": [
+        "engine/_internal/torch/lib/cudnn_engines_tensor_ir64_9.dll",
+        "engine/_internal/torch/lib/cudnn_ext64_9.dll"
+      ]
     },
     {
       "id": "nvidia-cuda-attachment-a-linux",

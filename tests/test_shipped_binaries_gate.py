@@ -1856,6 +1856,79 @@ def test_windows_cudnn_entry_covers_every_linux_cudnn_component():
     assert linux - windows == set()
 
 
+CUDNN_9_WINDOWS_DLLS = (
+    "cudnn64_9",
+    "cudnn_adv64_9",
+    "cudnn_cnn64_9",
+    "cudnn_engines_precompiled64_9",
+    "cudnn_engines_runtime_compiled64_9",
+    "cudnn_engines_tensor_ir64_9",
+    "cudnn_ext64_9",
+    "cudnn_graph64_9",
+    "cudnn_heuristic64_9",
+    "cudnn_ops64_9",
+)
+
+
+def test_windows_cudnn_9_26_runtime_passes_release_mode_gate(tmp_path: Path) -> None:
+    """Regression review 22 Dec H2: torch 2.15.0+cu132 for Windows ships cuDNN 9.26.0.51 with two
+    sub-libraries 0.7.x did not have (cudnn_engines_tensor_ir64_9.dll, new in cuDNN 9.21, and
+    cudnn_ext64_9.dll). Release mode drops --preview, so without a review record both landed in
+    new_review_required and the CUDA leg attached nothing."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_windows_tree(tmp_path / "tree")
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    for name in CUDNN_9_WINDOWS_DLLS:
+        # The real 9.26.0.51 DLLs carry CompanyName "Windows (R) Win 7 DDK provider", not NVIDIA.
+        _write(
+            tree / f"engine/_internal/torch/lib/{name}.dll",
+            build_minimal_pe(company_name="Windows (R) Win 7 DDK provider"),
+        )
+    prev_files = gate.load_previous_files(ROOT / "packaging/windows/previous-engine-files.txt")
+    manifest = gate.load_manifest(MANIFEST_PATH)
+
+    for preview_mode in (True, False):
+        report = gate.verify_trees(
+            [tree],
+            platform_name="windows",
+            manifest=manifest,
+            preview=preview_mode,
+            previous_files=prev_files,
+            check_notices=True,
+        )
+        assert report["passed"], (preview_mode, report)
+        assert report["new_review_required"] == []
+        assert report["warnings"] == []
+        assert report["vendor_mismatches"] == []
+        assert report["matched_entries"].get("nvidia-cudnn-windows") == len(CUDNN_9_WINDOWS_DLLS)
+        assert sorted(f for f in report["new_native_files"] if "cudnn" in f) == [
+            "engine/_internal/torch/lib/cudnn_engines_tensor_ir64_9.dll",
+            "engine/_internal/torch/lib/cudnn_ext64_9.dll",
+        ]
+
+    # The review covers exactly these two files; the entry stays review_on_new.
+    entry = next(e for e in manifest["entries"] if e["id"] == "nvidia-cudnn-windows")
+    assert entry["review_on_new"] is True
+    assert sorted(entry["reviewed_new_files"]) == [
+        "engine/_internal/torch/lib/cudnn_engines_tensor_ir64_9.dll",
+        "engine/_internal/torch/lib/cudnn_ext64_9.dll",
+    ]
+
+
+def test_windows_cudnn_review_names_the_shipped_cudnn_version() -> None:
+    """The Windows review record names the cuDNN build it covers. The Windows torch wheel bundles
+    the same cuDNN build the Linux lock pins (9.26.0.51, read from the DLLs' version resources), so
+    a cuDNN bump in the lock fails here until the record is reviewed again."""
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    entry = next(e for e in manifest["entries"] if e["id"] == "nvidia-cudnn-windows")
+    lock = (ROOT / "requirements/locks/linux-x86_64-cuda.txt").read_text(encoding="utf-8")
+    pinned = re.search(r"^nvidia-cudnn-cu13==([0-9.]+)", lock, re.MULTILINE)
+    assert pinned is not None
+    assert f"cuDNN {pinned.group(1)}" in entry["basis"]
+
+
 def test_gate_fails_on_a_tree_without_native_files(tmp_path: Path) -> None:
     """A wrong or empty path must not pass as a clean package (regression review L15)."""
     import verify_shipped_binaries as gate
