@@ -312,7 +312,7 @@ test('a failed download says so with Try again, and a second try starts it again
   await expect(card(page).getByText('Could not download the check model.')).toBeVisible();
   await shot(page, '10-download-failed', testInfo);
   await card(page).getByRole('button', { name: 'Try again' }).click();
-  await expect(card(page).getByText(/^Downloading the check… \d+ %$/)).toBeVisible();
+  await expect(card(page).getByText(/^Downloading the check model… \d+%$/)).toBeVisible();
   await finishDownload(page, DIAGNOSIS);
   await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
 });

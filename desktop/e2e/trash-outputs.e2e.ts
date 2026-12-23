@@ -114,7 +114,7 @@ test.describe('#248 Move to Trash', () => {
 
     const more = page.getByRole('button', { name: 'More output actions' });
     await more.click();
-    await page.getByRole('menuitem', { name: /^Move all 4 to (Trash|Recycle Bin)…$/ }).click();
+    await page.getByRole('menuitem', { name: /^Move 4 to (Trash|Recycle Bin)…$/ }).click();
 
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
@@ -132,7 +132,7 @@ test.describe('#248 Move to Trash', () => {
 
     // Opening again and clicking Move to Trash moves all 4.
     await more.click();
-    await page.getByRole('menuitem', { name: /^Move all 4 to (Trash|Recycle Bin)…$/ }).click();
+    await page.getByRole('menuitem', { name: /^Move 4 to (Trash|Recycle Bin)…$/ }).click();
     await dialog.getByRole('button', { name: /^Move to (Trash|Recycle Bin)$/ }).click();
     await expect.poll(async () => (await hostCalls(page, 'trash_all_results')).length).toBe(1);
     await expect(

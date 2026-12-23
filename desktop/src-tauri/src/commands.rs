@@ -642,9 +642,9 @@ fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::
     let database = lock(&state.database)?;
     let mut photos = Vec::with_capacity(ids.len());
     for id in ids {
-        let media = database
-            .get_media(id)?
-            .ok_or_else(|| AppError::Validation("A selected media item no longer exists.".into()))?;
+        let media = database.get_media(id)?.ok_or_else(|| {
+            AppError::Validation("A selected media item no longer exists.".into())
+        })?;
         state.grants.check_media_input(Path::new(&media.path))?;
         if media.probe_status == "failed" {
             return Err(AppError::Validation(format!(

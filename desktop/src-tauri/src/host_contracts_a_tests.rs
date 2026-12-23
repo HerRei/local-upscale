@@ -618,7 +618,7 @@ fn c12_remove_generative_share_threshold_and_disjoint_blobs() {
             .unwrap_err()
             .to_string();
     assert!(
-        gen_err.contains("15 %"),
+        gen_err.contains("15%"),
         "expected generative size-limit error, got: {gen_err}"
     );
 
