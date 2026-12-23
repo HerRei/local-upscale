@@ -467,11 +467,21 @@ class _Adapter:
 
 
 def _job(tmp_path, monkeypatch, picture8: np.ndarray, mask8: np.ndarray, stage: dict, **extra):
+    from localsr.core.live_preview import LatestPreviewEncoder
     from localsr.worker import server as worker_server
     from localsr.worker.server import WorkerServer
 
     sent: list = []
     monkeypatch.setattr(worker_server, "send_message", sent.append)
+    # The encoder runs on its own thread and the job closes it (dropping what is queued) as it
+    # ends, so on a loaded machine the last frame could be lost: wait for it before the close.
+    real_close = LatestPreviewEncoder.close
+
+    def close_after_the_frames(self):
+        self.flush(timeout=30.0)
+        real_close(self)
+
+    monkeypatch.setattr(LatestPreviewEncoder, "close", close_after_the_frames)
     source, mask = tmp_path / "in.png", tmp_path / "mask.png"
     Image.fromarray(picture8).save(source)
     Image.fromarray(mask8).save(mask)

@@ -153,6 +153,10 @@ def _setup_fake_win_arm64(monkeypatch, tmp_path, *, machine="ARM64", platform="w
     qnn_devices.clear_cache()
     monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
     monkeypatch.setattr(hardware.sys, "platform", platform)
+    # The CPU brand reads the registry on win32, which a Mac or Linux has none of; it is cached
+    # too, so an earlier test's answer would otherwise decide whether this one passes.
+    hardware.cpu_brand.cache_clear()
+    monkeypatch.setattr(hardware, "_raw_cpu_brand", lambda: "Test CPU")
     monkeypatch.setattr(qnn_devices.platform, "machine", lambda: machine)
     monkeypatch.setattr(qnn_devices.platform, "version", lambda: "10.0.26100")
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 8 * gib))
