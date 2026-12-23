@@ -11325,12 +11325,54 @@ fn open_terminal(command: &str) -> std::io::Result<()> {
         })
 }
 
+/// How the Windows install terminal is started. cmd.exe looks a bare program name
+/// up in its working folder before PATH, and LocalSR inherits the folder it was
+/// started from (a double-clicked video's folder), so a planted `cmd.bat` or
+/// `winget.bat` there would run. Both cmd.exe are named by their System32 path,
+/// both run in System32, and `NoDefaultCurrentDirectoryInExePath` makes cmd.exe
+/// skip the working folder when it looks up `winget`. winget itself stays a bare
+/// name: it is a per-user app alias whose folder Windows does not fix.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WindowsTerminalLaunch {
+    pub(crate) program: PathBuf,
+    pub(crate) arguments: Vec<String>,
+    pub(crate) current_dir: PathBuf,
+    pub(crate) environment: Vec<(&'static str, &'static str)>,
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_terminal_launch(system_dir: &Path, command: &str) -> WindowsTerminalLaunch {
+    let cmd = PathBuf::from(format!(r"{}\cmd.exe", system_dir.to_string_lossy()));
+    WindowsTerminalLaunch {
+        program: cmd.clone(),
+        arguments: vec![
+            "/c".into(),
+            "start".into(),
+            // `start` takes its first quoted argument as the window title.
+            String::new(),
+            "/D".into(),
+            system_dir.to_string_lossy().into_owned(),
+            cmd.to_string_lossy().into_owned(),
+            "/k".into(),
+            command.into(),
+        ],
+        current_dir: system_dir.to_path_buf(),
+        environment: vec![("NoDefaultCurrentDirectoryInExePath", "1")],
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn open_terminal(command: &str) -> std::io::Result<()> {
-    std::process::Command::new("cmd")
-        .args(["/c", "start", "cmd", "/k", command])
-        .spawn()
-        .map(|_| ())
+    let launch = windows_terminal_launch(&crate::system_dir::system_directory(), command);
+    let mut process = std::process::Command::new(&launch.program);
+    process
+        .args(&launch.arguments)
+        .current_dir(&launch.current_dir);
+    for (name, value) in &launch.environment {
+        process.env(name, value);
+    }
+    process.spawn().map(|_| ())
 }
 
 #[cfg(target_os = "linux")]

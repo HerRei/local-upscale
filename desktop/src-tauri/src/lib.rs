@@ -94,6 +94,7 @@ mod stay_awake;
 mod step_results;
 mod steps;
 mod system_accent;
+mod system_dir;
 mod target_size;
 mod text_detect;
 mod thumbnail;
