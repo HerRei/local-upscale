@@ -19405,7 +19405,10 @@ fn apxh_10_benchmark_lists_only_eligible_neural_engine_routes() {
         .map(|r| r["model_id"].as_str().unwrap())
         .collect();
     installed.sort();
-    assert_eq!(installed, vec!["realplksr_nomoswebphoto_x4", "span_photo_x4"]);
+    assert_eq!(
+        installed,
+        vec!["realplksr_nomoswebphoto_x4", "span_photo_x4"]
+    );
 }
 
 #[test]
