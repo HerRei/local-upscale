@@ -2573,6 +2573,7 @@
   "output.saveTo.tip": "Where results are saved. They always get new names: existing files are never replaced and originals stay untouched.",
   "output.videoCodec.autoAv1": "Automatic · AV1",
   "output.videoCodec.autoHardware": "Automatic · HEVC, hardware encoder",
+  "output.videoCodec.autoHardwareH264": "Automatic · H.264, hardware encoder",
   "output.videoCodec.externalFfmpegDesc": "LocalSR does not include patent-licensed H.264/HEVC encoders. This export is written by the FFmpeg installed on your computer; it may first write a temporary lossless copy, which needs extra disk space.",
   "output.videoCodec.externalSystemDesc": "LocalSR does not include patent-licensed H.264/HEVC encoders. This export is written by {{system}}'s own encoder into {{container}}; it may first write a temporary lossless copy, which needs extra disk space. MKV output needs an FFmpeg installed on your computer.",
   "output.videoCodec.ffv1": "FFV1 · lossless, MKV",

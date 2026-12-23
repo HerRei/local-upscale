@@ -2505,6 +2505,7 @@
   "output.saveTo.tip": "结果的保存位置。结果始终使用新文件名：绝不会覆盖现有文件，原文件也保持不变。",
   "output.videoCodec.autoAv1": "自动 · AV1",
   "output.videoCodec.autoHardware": "自动 · HEVC，硬件编码器",
+  "output.videoCodec.autoHardwareH264": "自动 · H.264，硬件编码器",
   "output.videoCodec.externalFfmpegDesc": "LocalSR 不包含需要专利授权的 H.264/HEVC 编码器。此导出由电脑上已安装的 FFmpeg 写入，可能会先生成临时无损副本，需要额外磁盘空间。",
   "output.videoCodec.externalSystemDesc": "LocalSR 不包含需要专利授权的 H.264/HEVC 编码器。此导出由 {{system}} 自带编码器写入 {{container}}，可能会先生成临时无损副本，需要额外磁盘空间。输出 MKV 需要电脑上已安装 FFmpeg。",
   "output.videoCodec.ffv1": "FFV1 · 无损，MKV",

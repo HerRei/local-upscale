@@ -188,13 +188,45 @@ def test_windows_reports_only_the_encoders_it_has(fake):
     assert report["encode"] == ["h264", "aac"]
     assert report["decode"] == ["h264", "aac"]
     assert report["containers"] == ["mp4"]
-    # Automatic keeps LocalSR's own AV1 encoder when Windows has no HEVC encoder.
-    assert automatic_video_codec(MediaBridge(system=win), "mp4", "") == "av1"
+    # Without an HEVC encoder Automatic takes Windows' H.264 encoder, which it can decode.
+    assert automatic_video_codec(MediaBridge(system=win), "mp4", "") == "h264"
 
     fake.configure(encoders={"h264": True, "hevc": True})
     system_codecs._encode_probe.clear()
     assert win.encoder_for("hevc", container="mp4") == "hevc_mf"
-    assert automatic_video_codec(MediaBridge(system=win), "mp4", "") == "hevc"
+    # An HEVC encoder without an HEVC decoder (no HEVC Video Extensions): Automatic writes
+    # H.264, which this PC, LocalSR's preview and WebView2 can all play (lane 464, P5c-1).
+    assert automatic_video_codec(MediaBridge(system=win), "mp4", "") == "h264"
+
+
+@pytest.mark.parametrize(
+    "encoders,decoders,expected",
+    [
+        # The laptop of lane 464: Intel's HEVC encoder MFT, no HEVC Video Extensions.
+        ({"h264": True, "hevc": True}, {"h264": True, "hevc": False, "aac": True}, "h264"),
+        ({"h264": True, "hevc": True}, {"h264": True, "hevc": True, "aac": True}, "hevc"),
+        ({"h264": False, "hevc": True}, {"h264": True, "hevc": False, "aac": True}, "av1"),
+        ({"h264": True, "hevc": True}, {"h264": False, "hevc": False, "aac": True}, "av1"),
+    ],
+)
+def test_windows_automatic_picks_only_a_codec_windows_can_also_decode(
+    fake, encoders, decoders, expected
+):
+    fake.configure(encoders=encoders, selftest={"ok": True, "decoders": decoders})
+    system_codecs._encode_probe.clear()
+    win = detect()
+    assert win is not None
+    assert automatic_video_codec(MediaBridge(system=win), "mp4", "") == expected
+    # MOV is not a Windows system container; Automatic keeps its HEVC-for-MOV rule.
+    assert automatic_video_codec(MediaBridge(system=win), "mov", "") == "hevc"
+
+
+def test_macos_automatic_still_picks_the_hardware_hevc_encoder(monkeypatch):
+    mac = SystemCodecs("/fake/localsr-media", 2, "macOS", decoders=("h264", "aac"))
+    monkeypatch.setattr(SystemCodecs, "can_encode", lambda *_args, **_kwargs: True)
+    assert automatic_video_codec(MediaBridge(system=mac), "mp4", "") == "hevc"
+    assert automatic_video_codec(MediaBridge(system=mac), "mov", "") == "hevc"
+    assert automatic_video_codec(MediaBridge(system=mac), "mp4", "preserve") == "av1"
 
 
 def test_windows_without_hevc_hands_the_export_to_the_users_ffmpeg(fake):
