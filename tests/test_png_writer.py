@@ -437,9 +437,9 @@ def _fast_png_defaults(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def test_the_zlib_ng_binding_deflates_the_strips_at_the_level_given(monkeypatch):
+def test_the_zlib_ng_binding_deflates_the_strips_at_level_5(monkeypatch):
     # Linux and Windows: no zlib-ng library beside Pillow, so the zlib-ng binding writes the
-    # strips at level 6 (lane 451: 0.46 s for 12 MP on two cores, smaller than classic 6).
+    # strips at level 5 (lane 453: faster than classic level 4 and 3.5-4.6 % smaller).
     _fast_png_defaults(monkeypatch)
     monkeypatch.setattr(png_writer, "_NATIVE", None)
     recording = _RecordingZlib(zlib)
@@ -451,7 +451,7 @@ def test_the_zlib_ng_binding_deflates_the_strips_at_the_level_given(monkeypatch)
     png_writer.write_png(written, picture.size, picture.rows, level=6, strip_rows=32, threads=2)
     assert classic == [], "Python's zlib deflated a strip"
     strips = -(-257 // 32)
-    assert [level for level, _, _ in recording.calls] == [6] * strips
+    assert [level for level, _, _ in recording.calls] == [5] * strips
     assert {wbits for _, wbits, _ in recording.calls} == {-15}
     # Every strip after the first is primed with up to 32 KB of the filtered rows before it,
     # and every strip but the last ends on a sync flush so the strips join into one stream.
@@ -459,6 +459,22 @@ def test_the_zlib_ng_binding_deflates_the_strips_at_the_level_given(monkeypatch)
     assert primes[0] == 0 and 0 < primes[1] and primes[-1] == png_writer.WINDOW
     assert sorted(recording.flushes) == sorted([zlib.Z_SYNC_FLUSH] * (strips - 1) + [zlib.Z_FINISH])
     assert np.array_equal(_decoded(written.getvalue()), planes)
+
+
+@pytest.mark.parametrize(("png_fast", "asked", "used"), [(None, 2, 2), ("0", 6, 6)])
+def test_the_zlib_ng_binding_keeps_levels_below_its_cap_and_with_fast_png_off(
+    monkeypatch, png_fast, asked, used
+):
+    _fast_png_defaults(monkeypatch)
+    if png_fast is not None:
+        monkeypatch.setenv("LOCALSR_PNG_FAST", png_fast)
+    monkeypatch.setattr(png_writer, "_NATIVE", None)
+    recording = _RecordingZlib(zlib)
+    monkeypatch.setattr(png_writer, "_ZLIB_NG", recording)
+    lines, prime = _strip_bytes(), _strip_bytes(png_writer.WINDOW)
+    deflated = png_writer._raw_deflate(lines, prime, True, asked)
+    assert [level for level, _, _ in recording.calls] == [used]
+    assert zlib.decompressobj(-15, zdict=prime).decompress(deflated) == lines
 
 
 def test_without_the_zlib_ng_binding_the_strips_go_to_pythons_zlib_at_level_4(monkeypatch):
@@ -523,14 +539,14 @@ def test_the_zlib_ng_binding_joins_primed_sync_flushed_strips_into_one_stream(mo
     inflater = zlib.decompressobj(-15)
     assert inflater.decompress(joined) == data
     assert inflater.eof
-    # And the whole PNG: the pixels are the planes, in a file no larger than classic level 6's.
+    # And the whole PNG: the pixels are the planes, in a file smaller than the classic level-4
+    # fallback writes.
     planes = _photo_like(1500, 1100, seed=4)
     picture = png_writer.PlanesPicture(planes)
     ours = io.BytesIO()
     png_writer.write_png(ours, picture.size, picture.rows, level=6, threads=3)
     assert np.array_equal(_decoded(ours.getvalue()), planes)
     monkeypatch.setattr(png_writer, "_ZLIB_NG", None)
-    monkeypatch.setenv("LOCALSR_PNG_FAST", "0")
     classic = io.BytesIO()
     png_writer.write_png(classic, picture.size, picture.rows, level=6, threads=3)
-    assert len(ours.getvalue()) <= len(classic.getvalue()) * 1.01
+    assert len(ours.getvalue()) < len(classic.getvalue())
