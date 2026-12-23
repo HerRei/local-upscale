@@ -3897,6 +3897,52 @@ describe('LocalSR desktop interface', () => {
     },
   );
 
+  it('a target below the source says so in the note style of the panel, without the SDR tag (GUI campaign B18)', async () => {
+    const snapshot = readySnapshot([{ ...video('clip', true), width: 1920, height: 1080 }]);
+    snapshot.catalog.video_models.forEach((model) => (model.installed = true));
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      selected_video_model_id: 'seedvr2_3b_q4',
+      video_target_resolution: 720,
+    });
+    await mountWith(snapshot);
+    const note = await waitFor(() => {
+      const found = document.querySelector('.target-reduces-note');
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(note.classList.contains('video-target-note')).toBe(true);
+    expect(note.textContent?.trim()).toBe(
+      'This setting reduces 1920 × 1080 to 1280 × 720. Fine detail will be lost. Choose a larger output for a quality comparison.',
+    );
+  });
+
+  it.each([
+    ['h264', 3, true],
+    ['hevc', 3, true],
+    ['h264', 2, false],
+    ['av1', 3, false],
+  ] as const)(
+    'an odd output size with %s at %i× is refused before the start (GUI campaign B13)',
+    async (codec, scale, blocked) => {
+      const snapshot = readySnapshot([{ ...video('clip', true), width: 641, height: 479 }]);
+      Object.assign(snapshot.settings, {
+        task: 'video',
+        video_codec: codec,
+        video_container: 'mp4',
+      });
+      const user = await mountWith(snapshot);
+      await user.click(screen.getByRole('radio', { name: `${scale}×` }));
+      const start = await screen.findByRole('button', { name: /^(Download .*, then )?upscale$/i });
+      if (blocked) {
+        await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(true));
+        expect(start.getAttribute('title') ?? '').toMatch(/needs an even width and height/);
+      } else {
+        expect(start.getAttribute('title') ?? '').not.toMatch(/even width/);
+      }
+    },
+  );
+
   it.each([false, true])(
     'preserves video options across engine switches with de-flicker %s',
     async (deflicker) => {
@@ -16051,6 +16097,8 @@ describe('Slow motion', () => {
     const trigger = document.querySelector('.foot-output') as HTMLButtonElement;
     expect(trigger.textContent).toContain('no sound');
     expect(trigger.textContent).not.toContain('sound cleaned');
+    // The line can be cut at its end; the whole of it is always the button's title (GUI campaign B16).
+    expect(trigger.getAttribute('title')).toContain('no sound');
     const audioRow = document.querySelector('[data-step="audio_denoise"]') as HTMLElement;
     const tick = within(audioRow).getByRole('checkbox', {
       name: 'Audio noise',

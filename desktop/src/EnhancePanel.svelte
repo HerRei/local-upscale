@@ -2741,12 +2741,13 @@
                   on:change={(event) => updateSettings({ video_low_memory: event.detail })}
                 />{/if}
               {#if selectedMedia && settings.video_target_resolution && settings.video_target_resolution < Math.min(selectedMedia.width, selectedMedia.height)}<p
-                  class="notice"
+                  class="video-target-note target-reduces-note"
                 >
                   {$t('enhance.panel.size.targetReducesNotice', {
                     width: formatNumber(selectedMedia.width, { useGrouping: false }),
                     height: formatNumber(selectedMedia.height, { useGrouping: false }),
-                    output: outputDimensions,
+                    // The size alone: the summary's `· SDR` tag does not belong in the sentence.
+                    output: outputDimensions.split(' · ')[0],
                   })}
                 </p>{/if}
             {/if}
@@ -3785,7 +3786,7 @@
           placement="sheet"
           label={$t('recipes.field.output')}
           triggerClass="foot-line foot-output foot-trigger"
-          triggerTitle={outputLineTitle !== outputLineText ? outputLineTitle : undefined}
+          triggerTitle={outputLineTitle}
           let:close
         >
           <svelte:fragment slot="trigger">
