@@ -99,9 +99,12 @@
   ];
   $: containers = containerChoices(capabilities, settings.video_container, features, $t);
   $: codecs = codecsForContainer(settings.video_container ?? 'mp4', capabilities);
-  // ProRes and the image sequences have no quality setting.
+  // Lossless FFV1, ProRes and the image sequences have no quality setting.
   $: hasCrf =
-    settings.video_container !== 'sequence' && codec !== 'prores' && codec !== 'prores_hq';
+    settings.video_container !== 'sequence' &&
+    codec !== 'ffv1' &&
+    codec !== 'prores' &&
+    codec !== 'prores_hq';
   $: sourceHdr = Boolean(selectedMedia?.hdr_format);
   $: bitDepth = bitDepthState(
     settings,
