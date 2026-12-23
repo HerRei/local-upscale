@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 import torch
 
-from localsr.core import live_video
+from localsr.core import live_video, video_engines
 from localsr.core.live_video import (
     LANDSCAPE_SHAPE,
     PORTRAIT_SHAPE,
@@ -52,10 +52,10 @@ def test_too_large_message_names_the_limit_and_the_video():
 
 def test_runtime_issue_refuses_off_apple_silicon(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
-    assert live_video.runtime_issue() == live_video.NOT_APPLE_SILICON
+    assert live_video.runtime_issue() == video_engines.LIVE_NOT_APPLE_SILICON
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(platform, "machine", lambda: "x86_64")
-    assert live_video.runtime_issue() == live_video.NOT_APPLE_SILICON
+    assert live_video.runtime_issue() == video_engines.LIVE_NOT_APPLE_SILICON
 
 
 def test_runtime_issue_honours_the_core_ml_switch(monkeypatch):
@@ -64,7 +64,7 @@ def test_runtime_issue_honours_the_core_ml_switch(monkeypatch):
     from localsr.core import video_engines
 
     monkeypatch.setattr(video_engines, "find_spec", lambda name: None)
-    assert live_video.runtime_issue() == live_video.NO_CORE_ML
+    assert live_video.runtime_issue() == video_engines.LIVE_NO_CORE_ML
 
 
 def test_to_uint8_rounds_and_clamps_fp16_output():
@@ -251,7 +251,7 @@ def test_live_engine_is_the_preview_patch_face_of_the_model(monkeypatch, tmp_pat
 def test_resolve_video_engine_says_why_off_apple_silicon(monkeypatch):
     from localsr.core.video_engines import TemporalEngineUnavailable, resolve_video_engine
 
-    monkeypatch.setattr(live_video, "runtime_issue", lambda: live_video.NOT_APPLE_SILICON)
+    monkeypatch.setattr(live_video, "runtime_issue", lambda: video_engines.LIVE_NOT_APPLE_SILICON)
     with pytest.raises(TemporalEngineUnavailable, match="Apple silicon"):
         resolve_video_engine("live_ane")
 

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     import numpy as np
 
 from .model_catalog import LIVE_ENGINE_KIND, LIVE_MODEL_ID, VIDEO_CATALOG_BY_ID
-from .video_engines import LIVE_NO_CORE_ML, LIVE_NOT_APPLE_SILICON, live_runtime_issue
+from .video_engines import live_runtime_issue
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +34,6 @@ PORTRAIT_SHAPE = (1280, 720)
 # Frames in flight between two stages. Four 1440p frames are 44 MB.
 QUEUE_DEPTH = 4
 
-NOT_APPLE_SILICON = LIVE_NOT_APPLE_SILICON
-NO_CORE_ML = LIVE_NO_CORE_ML
 NO_NEURAL_ENGINE = (
     "Live ×2 could not start on the Neural Engine of this Mac. Choose another video model."
 )

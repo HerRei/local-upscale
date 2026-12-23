@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 import localsr.worker.server as server_module
-from localsr.core import live_video
+from localsr.core import live_video, video_engines
 from localsr.worker import live_job
 from localsr.worker.server import WorkerServer
 
@@ -209,7 +209,7 @@ def test_live_job_refuses_what_the_live_mode_cannot_write(tmp_path, messages, ex
 
 
 def test_live_job_refuses_off_apple_silicon(tmp_path, monkeypatch):
-    monkeypatch.setattr(live_job, "runtime_issue", lambda: live_video.NOT_APPLE_SILICON)
+    monkeypatch.setattr(live_job, "runtime_issue", lambda: video_engines.LIVE_NOT_APPLE_SILICON)
     with pytest.raises(ValueError, match="Apple silicon"):
         live_job.run_live_video_job(
             _worker(tmp_path), "live-6", _request(tmp_path / "x.mp4", tmp_path / "o.mp4")
@@ -221,7 +221,9 @@ def test_engine_lists_live_mode_only_where_it_runs(monkeypatch):
 
     monkeypatch.setattr(video_engines, "live_runtime_issue", lambda: None)
     assert "live_ane" in server_module._video_engines()
-    monkeypatch.setattr(video_engines, "live_runtime_issue", lambda: live_video.NOT_APPLE_SILICON)
+    monkeypatch.setattr(
+        video_engines, "live_runtime_issue", lambda: video_engines.LIVE_NOT_APPLE_SILICON
+    )
     assert "live_ane" not in server_module._video_engines()
 
 

@@ -1419,7 +1419,12 @@ function hostScript(scenario: Scenario): void {
     };
     const s = demo.demoSnapshot();
     liveVideoModel = demo.demoLiveVideoModel();
-    if (scenario.settings?.live_video && liveVideoModel) {
+    // The demo snapshot shares its catalog between builds: add the entry once.
+    if (
+      scenario.settings?.live_video &&
+      liveVideoModel &&
+      !s.catalog.video_models.some((model: Json) => model.model_id === liveVideoModel?.model_id)
+    ) {
       s.catalog.video_models.push(structuredClone(liveVideoModel));
     }
     const cpu = { ...s.capabilities.devices[0], name: 'CPU' };

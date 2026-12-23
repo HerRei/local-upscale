@@ -85,7 +85,7 @@ test('the library lists Live ×2 only while its switch is on', async ({ page }) 
   const row = library.getByRole('button', { name: /^LocalSR Live ×2/ });
   await row.click();
   const detail = library.getByLabel(DETAILS);
-  await expect(detail.getByText('PolyForm-Shield-1.0.0')).toBeVisible();
+  await expect(detail.getByRole('button', { name: 'PolyForm-Shield-1.0.0 ↗' })).toBeVisible();
   await expect(detail.getByText(COMMERCIAL)).toBeVisible();
   await expect(detail.getByText(/REDS \(Nah et al\., CC BY 4\.0\)/)).toBeVisible();
   await expect(detail.getByRole('button', { name: /^Download/ })).toBeEnabled();
