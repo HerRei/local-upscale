@@ -9,6 +9,7 @@
     CHAINED_EDIT_FAILED,
     EMPTY_QUEUE_ROW,
     followAllowed,
+    interruptedLabel,
     interruptedReason,
     isRetryableQueueFailure,
     keepSameRows,
@@ -990,7 +991,7 @@
                   class="queue-state"
                   title={interruptedReason(state.interrupted.error, $t)}
                 >
-                  {$t('queue.row.interrupted')}
+                  {interruptedLabel(state.interrupted.error, $t)}
                 </small>{:else if !inflight.has(media.id) && state.cancelled}<small
                   class="queue-state"
                   title={backendDetail(state.cancelled.error, $t)}

@@ -674,7 +674,7 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
     if let Some(plan_id) = ask.alternative.as_deref() {
         if ask.replace.is_some() {
             return Err(AppError::Validation(
-                "The suggested plan is previewed in slot b, on its own.".into(),
+                "The suggested plan is previewed in slot B, on its own.".into(),
             ));
         }
         crate::autopilot::apply_alternative_with_offers(

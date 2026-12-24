@@ -243,7 +243,7 @@ export function formatEngineStatus(
     );
     return match
       ? modelDisplayName(snapshot, match.model_id, false, tr)
-      : tr('worker.detail.thisModel');
+      : tr('worker.detail.thisModelInline');
   });
   return backendDetail(
     replaced.replace(/ runs on the GPU \(PyTorch\)\.$/, tr('worker.detail.runsOnGpuNotNeural')),

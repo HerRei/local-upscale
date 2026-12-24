@@ -4,6 +4,7 @@ import {
   cpuHint,
   deviceLabel,
   groupedHardware,
+  hardwareHelpText,
   optionLabel,
   routeOf,
 } from './hardwareRoutes';
@@ -126,10 +127,22 @@ describe('hardware routes', () => {
       'This computer has Intel UHD Graphics 620, which the DirectML download',
     );
 
+    // R1-01: the download already running is never offered; the hint names what is missing.
+    capabilities.gpu_suggestion = { name: 'an AMD GPU', download: 'ROCm', unusable: 'kfd' };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: 'Runs on the CPU. LocalSR cannot reach an AMD GPU: it needs access to /dev/kfd. Add your user to the render and video groups, then log in again.',
+      downloads: false,
+    });
+    capabilities.gpu_suggestion = { name: 'an NVIDIA GPU', download: 'CUDA', unusable: 'driver' };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: 'Runs on the CPU. This computer has an NVIDIA GPU, but LocalSR could not start it: its driver may be too old, or CUDA may not support this card.',
+      downloads: false,
+    });
+
     // Intel's compute driver is a system package: named, not linked.
     capabilities.gpu_suggestion = { name: 'Intel graphics', download: 'intel-driver' };
     expect(cpuHint(capabilities, 'linux')).toEqual({
-      text: "Runs on the CPU. Intel graphics can run models once Intel's compute driver, the intel-opencl-icd package, is installed.",
+      text: "Runs on the CPU. Intel graphics can run models once Intel's compute runtime is installed (intel-opencl-icd on Debian and Ubuntu, intel-compute-runtime on Fedora).",
       downloads: false,
     });
 
@@ -153,6 +166,29 @@ describe('hardware routes', () => {
     expect(cpuHint(capabilities, 'windows')?.text).toBe(
       'Runs on the CPU. The NPU (Intel AI Boost) can run models once the current Intel NPU driver is installed.',
     );
+  });
+
+  it('names no Neural Engine in the Intel Mac edition, and the Snapdragon NPU on Windows on ARM', () => {
+    const cpuOnly = { devices: [cpu] };
+    const intel = {
+      arch: 'x64' as const,
+      labs: true,
+      emulated: false,
+      edition: 'macos-intel' as const,
+    };
+    const appleSilicon = { arch: 'arm64' as const, labs: false, emulated: false };
+    const arm = {
+      arch: 'arm64' as const,
+      labs: true,
+      emulated: false,
+      edition: 'windows-arm' as const,
+    };
+    expect(hardwareHelpText(cpuOnly, 'macos', intel)).toBe(
+      'The processor that runs the model. The Intel Mac edition runs every model on the CPU.',
+    );
+    expect(hardwareHelpText(cpuOnly, 'macos', intel)).not.toContain('Neural Engine');
+    expect(hardwareHelpText(cpuOnly, 'macos', appleSilicon)).toContain('Neural Engine');
+    expect(hardwareHelpText(cpuOnly, 'windows', arm)).toContain('Snapdragon');
   });
 
   it('a QNN device is labelled without its route', () => {

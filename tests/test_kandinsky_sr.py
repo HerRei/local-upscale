@@ -509,6 +509,14 @@ def test_tiny_bundle_runs_end_to_end_on_the_cpu():
 # ----- admission, creativity, bundle checks ---------------------------------------------------
 
 
+def test_a_gpu_only_model_on_another_device_is_not_pointed_at_the_cpu():
+    assert Q8.gpu_only
+    with pytest.raises(kandinsky_sr.KandinskyRefused) as refused:
+        kandinsky_sr.admit(Q8, "directml:0", "auto", total_ram=32 * GIB)
+    assert "runs on Apple, NVIDIA and AMD graphics." in str(refused.value)
+    assert "CPU" not in str(refused.value)
+
+
 def test_q8_runs_on_a_sixteen_gigabyte_mac_and_bf16_needs_more():
     admitted = kandinsky_sr.admit(Q8, "mps", "auto", total_ram=16 * GIB, mps_free=10 * GIB)
     assert admitted.device == torch.device("mps")

@@ -136,6 +136,18 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     expect(openSource).toHaveBeenCalledWith('dpdfnet8_48khz_hr');
   });
 
+  it('shows the short summary, not the whole description, on an audio row (M44)', async () => {
+    const user = userEvent.setup();
+    const snapshot = demoSnapshot();
+    renderLibrary();
+    await user.click(screen.getByRole('button', { name: /^Audio/ }));
+    const model = snapshot.catalog.audio_models?.find((m) => m.model_id === 'dpdfnet8_48khz_hr');
+    expect(model?.summary).toBeTruthy();
+    const row = screen.getByRole('button', { name: /^DPDFNet\b/ });
+    expect(row.querySelector('.role')?.textContent).toBe(model?.summary);
+    expect(row.querySelector('.role')?.textContent).not.toBe(model?.description);
+  });
+
   it('shows source link, license link, and commercial-use note for interpolation models', async () => {
     const user = userEvent.setup();
     const { openLicense, openSource } = renderLibrary();
@@ -182,7 +194,11 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
 
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByRole('heading', { name: 'FLUX.2 klein 4B' })).toBeTruthy();
-    expect(within(detail).getByText(/8 GB Mac: 512 px when about 5\.5 GB is free\./)).toBeTruthy();
+    expect(
+      within(detail).getByText(
+        /On an 8 GB Mac it edits at 512 px when about 5\.5 GB of memory is free\./,
+      ),
+    ).toBeTruthy();
     expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
 
     await user.click(within(detail).getByRole('button', { name: 'Apache-2.0 ↗' }));
@@ -476,6 +492,16 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     expect(facts).toContain('10 GB memory');
     expect(facts).toContain('stable-diffusion.cpp · CPU');
     expect(text(detail)).toContain('Fits this computer · this computer has 16 GB of memory');
+  });
+
+  it('has one size, so its description says nothing about smaller sizes', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => pc(snapshot, 16));
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }));
+    const description = text(screen.getByLabelText('Model details'));
+    expect(description).toContain('4-step editor (CPU only).');
+    expect(description).not.toContain('smaller sizes download faster');
   });
 
   it('calls it too heavy when the system memory is short, whatever the card holds', async () => {
@@ -2054,10 +2080,16 @@ describe('Library details', () => {
   });
 
   it('shows Labs on the name line of a Labs model', () => {
-    renderLibrary(timedMac, { select: 'realplksr_hfa2k_anime_x4' });
+    renderLibrary(
+      (snapshot) => {
+        const model = snapshot.catalog.models.find((m) => m.model_id === 'hat_s_x4');
+        if (model) model.support_tier = 'labs';
+      },
+      { select: 'hat_s_x4' },
+    );
     const line = detail().querySelector('.title-block .title-line');
-    expect(line?.querySelector('h3')?.textContent).toBe('RealPLKSR ×4 HFA2k');
     expect(line?.querySelector('.pill.labs')?.textContent).toBe('Labs');
+    expect(line?.querySelector('.pill.legacy')).toBeNull();
   });
 
   it('gives a step model Time here only when it has one', async () => {
@@ -2433,6 +2465,24 @@ describe('Coming soon', () => {
     await user.click(screen.getByRole('button', { name }));
   };
 
+  it('stand-ins show no licence in the row or in the details (M30)', async () => {
+    const user = userEvent.setup();
+    renderLibrary(undefined, {
+      slot: 'primary',
+      task: 'upscale',
+      content: 'photo',
+      quality: 'quick',
+    });
+    const list = screen.getByLabelText('Models');
+    await openGroup(user, /^Upscale photos/);
+    const row = within(list).getByRole('button', { name: 'LocalSR Scans M, coming soon' });
+    expect(row.querySelector('.pill')).toBeNull();
+    await user.click(row);
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('Status')).toBeTruthy();
+    expect(within(detail).queryByText('Licence')).toBeNull();
+  });
+
   it('stand-ins sit under Coming soon at the end of their group', async () => {
     const user = userEvent.setup();
     renderLibrary(undefined, {
@@ -2482,7 +2532,7 @@ describe('Coming soon', () => {
         expect(row.querySelector('.right b')).toBeNull();
         expect(row.querySelector('.right')?.textContent?.trim()).toBe('Coming soon');
         expect(row.querySelector('.pill.soon')).toBeNull();
-        expect(row.querySelector('.pills .pill')?.textContent?.trim()).toBeTruthy();
+        expect(row.querySelector('.pills .pill')).toBeNull();
         const name = row.querySelector('.name')?.textContent?.trim() ?? '';
         expect(row.getAttribute('aria-label')).toBe(`${name}, coming soon`);
       }
@@ -2575,11 +2625,13 @@ describe('Coming soon', () => {
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByRole('heading', { name: 'LocalSR Colour v2' })).toBeTruthy();
     expect(detail.querySelector('.title-line .pill.soon')?.textContent).toBe('Soon');
-    expect(within(detail).getByText('Colour for black-and-white photos')).toBeTruthy();
+    expect(
+      within(detail).getByText('Planned colour model for black-and-white photos'),
+    ).toBeTruthy();
     expect(within(detail).getByText('Status')).toBeTruthy();
     expect(within(detail).getByText('Coming soon')).toBeTruthy();
     expect(within(detail).getByText('about 240 MB')).toBeTruthy();
-    expect(within(detail).getByText('PolyForm-Shield-1.0.0')).toBeTruthy();
+    expect(within(detail).queryByText('PolyForm-Shield-1.0.0')).toBeNull();
     expect(within(detail).getByText('By')).toBeTruthy();
 
     await user.click(within(detail).getByRole('button', { name: 'About Status' }));
@@ -3763,5 +3815,45 @@ describe('GUI campaign (lane 452)', () => {
     expect(other).toBeTruthy();
     await user.click(other!);
     expect(detail.scrollTop).toBe(0);
+  });
+});
+
+describe('ModelLibrary in the Intel Mac edition', () => {
+  function intelMac(snapshot: AppSnapshot) {
+    snapshot.build = { arch: 'x64', labs: true, emulated: false, edition: 'macos-intel' };
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'macos-x86_64-cpu',
+      engine_version: '0.8.0',
+      features: ['image'],
+      model_formats: ['pth', 'safetensors'],
+      video_engines: ['spandrel_image'],
+    };
+  }
+
+  it('lists no Edit group: the edition ships no editing runtime', () => {
+    renderLibrary(intelMac);
+    expect(screen.queryByRole('button', { name: /^Edit with a prompt/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Video \(Labs\)/ })).toBeTruthy();
+  });
+
+  it('opens on another group when asked for the edit slot', () => {
+    renderLibrary(intelMac, { slot: 'edit' });
+    expect(screen.queryByRole('button', { name: /^Edit with a prompt/ })).toBeNull();
+    expect(screen.queryByText('Choose runtime…')).toBeNull();
+  });
+
+  it('gives temporal video models the edition reason', async () => {
+    const user = userEvent.setup();
+    renderLibrary(intelMac);
+    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
+    await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
+    expect(screen.getAllByText(/Not in the Intel Mac edition/).length).toBeGreaterThan(0);
+  });
+
+  it('keeps the Edit group on Apple silicon', () => {
+    renderLibrary();
+    expect(screen.getByRole('button', { name: /^Edit with a prompt/ })).toBeTruthy();
   });
 });

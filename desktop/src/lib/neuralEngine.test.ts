@@ -54,6 +54,15 @@ describe('Neural Engine hardware entry', () => {
     expect(selectedHardware({ device_id: 'cpu' }, capabilities(true))).toBe('cpu');
   });
 
+  it('is never the route in Finest, which keeps FP32 and skips the Neural Engine', () => {
+    expect(selectedHardware({ device_id: 'mps', speed_mode: 'finest' }, capabilities(true))).toBe(
+      'mps',
+    );
+    expect(selectedHardware({ device_id: 'mps', speed_mode: 'faster' }, capabilities(true))).toBe(
+      NEURAL_ENGINE_ID,
+    );
+  });
+
   it('maps both Apple entries onto the mps device', () => {
     expect(hardwarePatch(NEURAL_ENGINE_ID)).toEqual({ device_id: 'mps', neural_engine: true });
     expect(hardwarePatch('mps')).toEqual({ device_id: 'mps', neural_engine: false });
@@ -375,7 +384,7 @@ describe('library fit line', () => {
     const huge = { architecture: 'SPAN', vram_estimate_mb: 20 * 1024 };
     expect(fitLine(tight, onMps, mac, find(mac, 'mps'))).toEqual({
       fit: 'heavy',
-      text: 'Heavy here · safe-memory mode · Neural Engine',
+      text: 'Heavy here · Safe memory mode helps · Neural Engine',
       unit: 'Neural Engine',
       total_memory: 16 * GIB,
     });

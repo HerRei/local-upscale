@@ -293,7 +293,9 @@ By hand, on release day, with the published files:
 | Windows 10/11, x86-64 | CPU, CUDA, DirectML | Torch 2.15 with TorchVision 0.29.2. CUDA 13.2 ships through verified engine payloads. DirectML uses ONNX Runtime with CPU Torch. |
 | Linux, x86-64 | CPU, CUDA, AMD ROCm | CPU and CUDA use Torch 2.15 with TorchVision 0.29.2. ROCm 7.2 uses Torch 2.13 and TorchVision 0.28. CPU also ships as a .deb for Ubuntu 22.04+ and Debian 12+. |
 
-Intel XPU and Windows ARM64 QNN are listed under `withheld_targets`; see
+Two Tier B (Labs) targets ship as well (see below): Linux Intel XPU (`linux-x86_64-xpu`, Torch
+2.15+xpu) and Intel Mac (`macos-x86_64-cpu`, CPU, Torch 2.2.2, built by `release_macos_intel.sh`).
+Windows ARM64 QNN is the only target under `withheld_targets`; see
 [media formats and licensing](licensing-media.md).
 
 ### Release tiers (A and B)

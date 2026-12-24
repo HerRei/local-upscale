@@ -133,6 +133,34 @@ describe('StepModelSelect', () => {
     });
   });
 
+  it('shows the catalog role line under available and stand-in models, not under Standard (M15)', () => {
+    const models = [
+      makeStepModel('avail_a', { display_name: 'Fast Temporal', role: 'Clean up flicker' }),
+      makeStepModel('soon_a', {
+        display_name: 'Alpha Denoise',
+        availability: 'coming_soon',
+        size_bytes: 0,
+        role: 'Planned denoiser',
+      }),
+    ];
+    render(StepModelSelect, {
+      step: 'temporal_denoise',
+      models,
+      settings: makeSettings(),
+      updateSettings: vi.fn(),
+      label: 'Method',
+      tip: STEP_MODEL_TIPS.temporal_denoise,
+      disabled: false,
+    });
+    const items = within(screen.getByRole('menu', { name: 'Method' })).getAllByRole(
+      'menuitemradio',
+    );
+    const sub = (i: number) => items[i].querySelector('.picker-sub')?.textContent?.trim() ?? '';
+    expect(sub(0)).toBe('');
+    expect(sub(1)).toBe('Clean up flicker');
+    expect(sub(2)).toBe('Planned denoiser');
+  });
+
   it('is absent when no model serves the step', () => {
     const models = [makeStepModel('other_task', { purposes: ['flicker'] })];
     const { container } = render(StepModelSelect, {

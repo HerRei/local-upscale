@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   beingWorkedOn,
   followAllowed,
+  ENGINE_MEMORY_REASON,
   formatTook,
+  interruptedLabel,
+  interruptedReason,
   keepSameRows,
   liveQueueRow,
   mediaRuns,
@@ -13,6 +16,7 @@ import {
   waitingOrder,
 } from './rowRun';
 import { demoSnapshot } from './demo';
+import { translate } from './i18n';
 import { STEPS, type StepDefinition } from './steps';
 import type { EnhanceSettings, JobRecord, JobStep, MediaItem, UiSettings } from './types';
 
@@ -682,5 +686,21 @@ describe('waitingOrder', () => {
     const order = waitingOrder(jobs);
     expect(order.get('j3')).toEqual({ i: 1, n: 2 });
     expect(order.get('j2')).toEqual({ i: 2, n: 2 });
+  });
+});
+
+describe('an interrupted job the engine ran out of memory on (lane 457, R2-02)', () => {
+  const de = (key: Parameters<typeof translate>[0], params?: Parameters<typeof translate>[1]) =>
+    translate(key, params, 'de');
+
+  it('names the memory on the badge and translates the advice', () => {
+    expect(interruptedLabel(ENGINE_MEMORY_REASON)).toBe('Out of memory');
+    expect(interruptedLabel('The desktop host stopped before the job finished.')).toBe(
+      'Interrupted',
+    );
+    expect(interruptedLabel(ENGINE_MEMORY_REASON, de)).toBe('Zu wenig Speicher');
+    expect(interruptedReason(ENGINE_MEMORY_REASON, de)).toBe(
+      'Speicher erschöpft, versuche den Modus „Speicherschonend“ oder eine kleinere Kachel',
+    );
   });
 });

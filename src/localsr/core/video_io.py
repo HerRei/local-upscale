@@ -608,6 +608,51 @@ def _omitted_audio_warning(audio, copy_container: str | None, *, converter: str 
     return ""
 
 
+class DamagedVideoError(ValueError):
+    """The file is no video container at all: a user's FFmpeg would not open it either."""
+
+    reason = "damaged_video"
+
+
+# The first bytes of the containers a video can come in (ISO BMFF boxes at byte 4; EBML for
+# Matroska and WebM; RIFF for AVI; ASF; FLV; Ogg; RealMedia; MXF; MPEG program and transport
+# streams; Annex B and IVF elementary streams; Y4M and NUT).
+_CONTAINER_BOXES = (b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"pnot", b"uuid")
+_CONTAINER_MAGIC = (
+    b"\x1a\x45\xdf\xa3",
+    b"RIFF",
+    bytes.fromhex("3026b275"),
+    b"FLV",
+    b"OggS",
+    b".RMF",
+    bytes.fromhex("060e2b34"),
+    b"\x00\x00\x01\xba",
+    b"\x00\x00\x01\xb3",
+    b"\x00\x00\x00\x01",
+    b"\x00\x00\x01",
+    b"DKIF",
+    b"YUV4MPEG2",
+    b"nut/multimedia",
+)
+
+
+def _looks_like_container(path: str) -> bool:
+    try:
+        with open(path, "rb") as file:
+            head = file.read(400)
+    except OSError:
+        return True
+    if len(head) >= 8 and head[4:8] in _CONTAINER_BOXES:
+        return True
+    if any(head.startswith(magic) for magic in _CONTAINER_MAGIC):
+        return True
+    # MPEG transport streams: a sync byte every 188 bytes (192 in a Blu-ray M2TS).
+    return any(
+        len(head) > first + 2 * size and all(head[first + n * size] == 0x47 for n in range(3))
+        for size, first in ((188, 0), (192, 4))
+    )
+
+
 def _source_decodable(path: str) -> bool:
     try:
         container = av.open(
@@ -615,6 +660,11 @@ def _source_decodable(path: str) -> bool:
         )
     except av.FFmpegError:
         if Path(path).is_file():
+            if not _looks_like_container(path):
+                # R2-03: random bytes named .mp4 are not a format FFmpeg would open.
+                raise DamagedVideoError(
+                    f"{Path(path).name} is damaged or is not a video format LocalSR can read."
+                ) from None
             return False
         raise
     with container:
@@ -1846,7 +1896,9 @@ def _user_stream_export(
     final = _owned_output_temporary(destination, "external", temporary_directory)
     muxed = None
     auxiliary_path = None
-    high_depth = bool(hdr_format) or video_bit_depth == 10
+    # ProRes HQ is always 10-bit 4:2:2 (the window keeps 8 as the stored value); the
+    # encoder reads NUT for it, which cannot carry the source tracks.
+    high_depth = bool(hdr_format) or video_bit_depth == 10 or video_codec == "prores_hq"
     pixel_format = (
         "yuv422p10le" if video_codec == "prores_hq" else "yuv420p10le" if high_depth else "yuv420p"
     )
@@ -1926,6 +1978,7 @@ def _user_stream_export(
             )
             final, muxed = muxed, final
             muxed.unlink(missing_ok=True)
+            muxed = None  # the name is free now; a later step reserves its own
         if video_codec == "prores_hq" and abs(written_seconds(str(final)) - last_end) > 0.0005:
             muxed = _owned_output_temporary(destination, "mux", temporary_directory)
             _restore_prores_last_duration(
@@ -2172,6 +2225,7 @@ def _external_export(
                     reencode_audio=master_options.get("reencode_audio", False),
                     source_start_seconds=master_options.get("source_start_seconds", 0.0),
                     warning_callback=master_options.get("warning_callback"),
+                    note_callback=master_options.get("note_callback"),
                 )
             )
         if user is not None:
@@ -2434,6 +2488,7 @@ class _MasterSoundtrack:
     reencode_audio: bool
     source_start_seconds: float
     warning_callback: Callable[[str], None] | None
+    note_callback: Callable[[str], None] | None = None
 
     def add_to(
         self,
@@ -2452,8 +2507,15 @@ class _MasterSoundtrack:
         source = Path(self.audio_source) if self.audio_source else None
         subtitles = Path(self.subtitle_source) if self.subtitle_source else None
         source_ok = source is not None and source.is_file()
-        if not source_ok and not (subtitles is not None and subtitles.is_file()):
+        subtitles_ok = subtitles is not None and subtitles.is_file()
+        if not source_ok and not subtitles_ok:
             return False
+        # The helper takes only the decoded sound: say so when the source has subtitles.
+        if _has_subtitle_streams(subtitles if subtitles_ok else source):
+            message = subtitle_omitted_note(container_format)
+            for callback in (self.note_callback, self.warning_callback):
+                if callback is not None:
+                    callback(message)
         with tempfile.TemporaryDirectory(
             prefix="localsr-media-", dir=temporary_directory or destination.parent
         ) as scratch:
@@ -2759,7 +2821,7 @@ def encode_video(
         if video_codec in {"h264", "hevc"} and system_export_failure(error):
             from .system_codecs import SystemCodecsError
 
-            message = f"{error}. Choose Automatic or AV1 under Advanced > Video format."
+            message = f"{error}. Choose Automatic or AV1 under Output › Video format."
             if isinstance(error, SystemCodecsError):
                 raise SystemCodecsError(message) from error
             raise VideoStageError("encode", message) from error

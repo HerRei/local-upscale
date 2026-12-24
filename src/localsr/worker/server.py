@@ -24,6 +24,7 @@ os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.52")
 
 from localsr import __version__
 from localsr.core.disk_space import failure_fields, require_video_room
+from localsr.core.edition import INTEL_MAC_MISSING_FEATURES, is_intel_mac_edition
 from localsr.core.eta import RemainingTime
 from localsr.core.image_formats import FITS_FEATURE, is_video_input
 from localsr.core.model_catalog import (
@@ -515,6 +516,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         features.append("video_kandinsky_vsr")
     if _reads_tflite():
         features.extend(["face_detection", "face_aware"])
+    if is_intel_mac_edition():
+        features = [feature for feature in features if feature not in INTEL_MAC_MISSING_FEATURES]
     return features
 
 
@@ -2128,6 +2131,7 @@ class WorkerServer:
                 cancel_event=self.cancel_event,
                 emit=send_message,
                 cache=self.patch_cache,
+                verify_temporal_bundle=self._verify_preview_bundle,
             ).run(patch_id, data)
         except InterruptedError:
             send_message(PatchCancelled(patch_id=patch_id))
@@ -4803,6 +4807,16 @@ class WorkerServer:
             )
         return expected
 
+    def _verify_preview_bundle(self, model_id: str, engine_kind: str, bundle_dir: str) -> Path:
+        """The preview square loads the bundle a video job loads: the same path and SHA-256
+        checks first, with the same stamp cache, so a second look does not read it again."""
+        return self._verify_temporal_bundle(
+            {"model_id": model_id, "model_path": bundle_dir},
+            expected_engine_kind=engine_kind,
+            status=lambda _message: None,
+            log_check=False,
+        )
+
     def _verify_interpolation_bundle(
         self,
         *,
@@ -5052,7 +5066,7 @@ class WorkerServer:
         if interpolating and model_kind != "spandrel_image":
             raise ValueError(
                 "Frame interpolation works with the frame-by-frame engine in this version. "
-                "Choose Frame-by-frame or turn interpolation off."
+                "Choose Per frame or turn interpolation off."
             )
         if model_kind == LIVE_ENGINE_KIND:
             # Live ×2 (Labs) streams decode, the Neural Engine and the encoder side by side.
@@ -5075,12 +5089,12 @@ class WorkerServer:
             if backend == "cpu":
                 raise ValueError(
                     "SeedVR2 cannot run on the CPU. Choose an Apple, NVIDIA CUDA or AMD ROCm GPU; "
-                    "Frame by frame works on this computer."
+                    "Per frame works on this computer."
                 )
             if backend not in {"mps", "cuda", "auto"}:
                 raise ValueError(
                     "SeedVR2 runs on Apple, NVIDIA CUDA and AMD ROCm graphics only. "
-                    "Frame by frame works on this computer."
+                    "Per frame works on this computer."
                 )
             catalog_video = VIDEO_CATALOG_BY_ID.get(video_model_id)
             if backend == "mps" and (
@@ -5089,7 +5103,7 @@ class WorkerServer:
             ):
                 raise ValueError(
                     "SeedVR2 FP8 needs an NVIDIA CUDA or AMD ROCm GPU and cannot run on an Apple GPU. "
-                    "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Frame by frame instead."
+                    "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Per frame instead."
                 )
         if model_kind == "flashvsr":
             raw_device = str(data.get("device", ""))

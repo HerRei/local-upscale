@@ -44,6 +44,19 @@ def roomy_disk(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_cgroup_memory_cap(monkeypatch, tmp_path):
+    """Tests set the computer's memory through psutil; a memory cap on the container or unit
+    that runs the suite must not shrink it. Tests of the cap point these paths at their own."""
+    try:
+        from localsr.core import system_memory
+    except ImportError:
+        return
+
+    monkeypatch.setattr(system_memory, "CGROUP_ROOT", tmp_path / "no-cgroup")
+    monkeypatch.setattr(system_memory, "PROC_SELF_CGROUP", tmp_path / "no-proc-self-cgroup")
+
+
+@pytest.fixture(autouse=True)
 def private_speed_table(monkeypatch, tmp_path):
     """Jobs learn model speeds into a file; a test must never touch the real cache."""
     monkeypatch.setenv("LOCALSR_SPEED_TABLE", str(tmp_path / "speeds.json"))

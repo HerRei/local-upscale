@@ -397,7 +397,7 @@
       "attribution_required": true,
       "terms_acceptance_required": false,
       "automated_download_allowed": true,
-      "description": "8 GB Mac: 512 px when about 5.5 GB is free.",
+      "description": "On an 8 GB Mac it edits at 512 px when about 5.5 GB of memory is free.",
       "min_unified_memory_gb": 8,
       "min_vram_gb": 4,
       "peak_unified_bytes": 4847922846,

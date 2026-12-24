@@ -621,6 +621,10 @@ fn bench_v4_arch_row_estimates_uninstalled_model_yields_to_direct_and_checks_dig
     ne_req["data"]["neural_engine"] = json!(true);
     let ne_work = &work_for(&cat, &ne_req, &photo())[0];
     assert!(ne_work.neural_engine);
+    // Finest never takes the Core ML route (core/speed_modes.py uses_neural_engine).
+    let mut finest_req = ne_req.clone();
+    finest_req["data"]["speed_mode"] = json!("finest");
+    assert!(!work_for(&cat, &finest_req, &photo())[0].neural_engine);
     let est = Estimator::new(&db, &cat, &capabilities, None, false)
         .unwrap()
         .model(ne_work, &ne_req["data"])

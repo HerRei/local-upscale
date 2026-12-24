@@ -1907,7 +1907,9 @@
           ].includes(entry.reason),
       )
     )
-      return $t('modelSizes.emptyWithAlternative', { alternative: $t('recipes.plan.fix') });
+      return $t('modelSizes.emptyWithAlternative', {
+        alternative: $t('enhance.panel.task.upscaleAndRestore'),
+      });
     if (first?.reason === 'runtime') return backendDetail(first.message, $t);
     if (first?.reason === 'mac_minimum') {
       const minimum = previews
@@ -2500,6 +2502,16 @@
               ? Boolean(settings.custom_model_path) &&
                 (!customModelNeedsOptIn || (!intelMacEdition && settings.allow_unsafe_pickle_model))
               : Boolean(selectedModel?.installed);
+  // Why the chosen model, downloaded or not, cannot run here (device, memory, Labs off): the
+  // reason to show instead of asking for a download that would change nothing.
+  $: modelBlockReason =
+    settings.task === 'edit' || noRestoreModel
+      ? ''
+      : usingTemporalVideo
+        ? temporalUnavailableReason
+        : chosenPhotoModel
+          ? photoModelReason
+          : '';
   $: interpolationStage = plan.find((stage) => stage.kind === 'interpolate');
   $: interpolationReady = !interpolationStage || interpolationStage.installed;
   $: audioStage = plan.find((stage) => stage.kind === 'audio_denoise');
@@ -3030,9 +3042,11 @@
       : editBlockReason ||
         editReferenceReason ||
         videoFormatBlockReason ||
-        (!modelReady || !fixesReady || !interpolationReady || !stepsReady
-          ? $t('app.queue.needsDownload')
-          : '');
+        (!modelReady && modelBlockReason
+          ? modelBlockReason
+          : !modelReady || !fixesReady || !interpolationReady || !stepsReady
+            ? $t('app.queue.needsDownload')
+            : '');
   $: addSizeProblem = targetSizeProblemFor(
     sizeTarget,
     $targetSizeDraftProblem,
@@ -4931,6 +4945,12 @@
       fixesReady,
       interpolationReady,
       stepsReady,
+      modelReason: modelBlockReason,
+      hdrReason:
+        settings.task === 'video' && preservingHdr && !hdrModelCompatible
+          ? $t('enhance.panel.hdr.chooseHat', { model: 'HAT' })
+          : '',
+      audioReady,
     },
     $t,
   );
@@ -6034,6 +6054,31 @@
           }
         }
       }
+    }
+  }
+
+  /** "Next to each original" and "Ask when I start" have no fixed folder: open the one that
+   * holds the newest result, or say there is none yet. Folder mode opens the fixed folder. */
+  async function openOutputFolder(): Promise<void> {
+    const location = settings.output_location ?? 'folder';
+    if (location === 'folder') {
+      await api.openOutputDirectory();
+      return;
+    }
+    const newest = snapshot.jobs
+      .filter((job) => job.status === 'completed' && Boolean(job.output_path))
+      .reduce<JobRecord | undefined>(
+        (best, job) => (!best || job.created_at >= best.created_at ? job : best),
+        undefined,
+      );
+    if (!newest) {
+      showModal($t('native.menu.openOutput'), $t('app.openOutput.noResultYet'));
+      return;
+    }
+    try {
+      await api.revealResult(newest.output_path);
+    } catch {
+      showModal($t('native.menu.openOutput'), $t('app.openOutput.noResultYet'));
     }
   }
 
@@ -7307,6 +7352,7 @@
     }
     const duringRun = runBusy;
     const filePaths: string[] = [];
+    let skipped: api.AddMediaReply | undefined;
     const questions: AddFolderQuestion[] = [];
     let addedFromFolders = false;
     try {
@@ -7337,7 +7383,7 @@
         }
       }
       if (filePaths.length) {
-        await api.addMedia(filePaths, false);
+        skipped = await api.addMedia(filePaths, false);
       }
     } catch (error) {
       reportError($t('app.error.addDroppedFiles'), error);
@@ -7353,6 +7399,18 @@
       await refresh();
       if (!duringRun && !runBusy) ensureTaskMatchesSelection();
     }
+    noteSkippedMedia(skipped);
+  }
+
+  /** The readable files were added; the ones LocalSR cannot read are named (R1-02). The
+   *  status line names three, Details every one. */
+  function noteSkippedMedia(reply: api.AddMediaReply | undefined): void {
+    const count = reply?.skipped?.length ?? 0;
+    if (!reply || !count) return;
+    reportError($t('app.error.filesNotAdded', { count }), {
+      message: reply.skipped_message || reply.skipped.join(', '),
+      detail: reply.skipped_detail || reply.skipped.join('\n'),
+    });
   }
 
   async function addFiles(replace = false): Promise<void> {
@@ -7364,10 +7422,11 @@
       return;
     }
     const duringRun = runBusy;
+    let skipped: api.AddMediaReply | undefined;
     try {
       const paths = await api.chooseMediaFiles();
       if (!paths.length) return;
-      await api.addMedia(paths, replace);
+      skipped = await api.addMedia(paths, replace);
     } catch (error) {
       reportError($t('app.error.addFiles'), error);
       return;
@@ -7377,6 +7436,7 @@
     }
     await refresh();
     if (!duringRun && !runBusy) ensureTaskMatchesSelection();
+    noteSkippedMedia(skipped);
   }
 
   let folderScanNote = '';
@@ -7482,7 +7542,7 @@
       } else {
         if (!folder.paths?.length) return;
         duringRun ||= Boolean(folder.queueRunning) || runBusy;
-        await api.addMedia(folder.paths, false);
+        noteSkippedMedia(await api.addMedia(folder.paths, false));
         duringRun ||= runBusy;
         if (!duringRun) {
           await api.saveSettings(
@@ -10335,7 +10395,7 @@
           await openImageSequence(true);
           break;
         case 'file.open-output':
-          await api.openOutputDirectory();
+          await openOutputFolder();
           break;
         case 'file.save-result-as':
           if (canSaveResultAs && !savingResultCopy) await saveResultAs();
@@ -11072,7 +11132,7 @@
       };
       showModal(
         trashMoveOneDialogTitle(name, trashWord, $t),
-        trashMoveAllDialogBody(trashWord, $t),
+        trashMoveAllDialogBody(trashWord, $t, 1),
       );
       modalConfirm = {
         label: $t('statusBar.action.moveToTrash', { trash: trashWord }),
@@ -11165,7 +11225,7 @@
     const count = movableOutputTotal();
     if (count === 0 || snapshot.runtime.active_job_id || trashingAllOutputs) return;
     const titleFor = (n: number) => trashMoveAllDialogTitle(n, trashWord);
-    showModal(titleFor(count), trashMoveAllDialogBody(trashWord));
+    showModal(titleFor(count), trashMoveAllDialogBody(trashWord, $t, count));
     modalConfirm = {
       label: $t('statusBar.action.moveToTrash', { trash: trashWord }),
       cancelLast: true,

@@ -126,6 +126,7 @@ jobs:
             --junitxml=build/intel-smoke/engine-tests.xml
 
       - name: Smoke test localsr process on CPU (Quick and Best)
+        if: ${{ !cancelled() }}
         env:
           LOCALSR_MODEL_DIR: ${{ runner.temp }}/localsr-models
           LOCALSR_WORK_DIR: ${{ runner.temp }}/localsr-work
@@ -204,10 +205,43 @@ jobs:
           print(json.dumps(timings, indent=2))
           PY
 
+      # Every catalog architecture (the benchmark's shape profiles, generated weights, nothing
+      # downloaded) on a real x86_64 CPU with AVX2: Rosetta reports no AVX2 and cannot show it.
+      - name: Run every catalog architecture on the CPU (generated weights)
+        if: ${{ !cancelled() }}
+        run: |
+          python scripts/intel_mac_arch_sweep.py --output build/intel-smoke/arch-sweep.json
+
+      # Steps the Intel Mac edition offers beyond the subset above; these passed under Rosetta
+      # with PyTorch 2.2.2. Informational: a failure here never hides the results above.
+      - name: Run Intel Mac feature tests (informational)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          python -m pytest \
+            tests/test_background_removal.py \
+            tests/test_ddcolor.py \
+            tests/test_text_recovery.py \
+            tests/test_repair_step.py \
+            tests/test_remove_objects.py \
+            tests/test_raw_denoise.py \
+            tests/test_video_deinterlace.py \
+            tests/test_temporal_denoise.py \
+            tests/test_audio_denoise.py \
+            tests/test_grain_step.py \
+            tests/test_sharpen_steps.py \
+            tests/test_video_stabilise.py \
+            tests/test_frame_interpolation.py \
+            tests/test_faces_detection.py \
+            tests/test_diagnosis.py \
+            tests/test_steps_registry.py \
+            -q -ra --tb=short \
+            --junitxml=build/intel-smoke/feature-tests.xml
+
       - name: Summarize Intel smoke results
         if: always()
         run: |
-          for file in build/intel-smoke/host.json build/intel-smoke/smoke-timings.json; do
+          for file in build/intel-smoke/host.json build/intel-smoke/smoke-timings.json build/intel-smoke/arch-sweep.json; do
             if [ -f "$file" ]; then
               {
                 echo "### $(basename "$file")"

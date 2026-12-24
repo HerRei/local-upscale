@@ -255,8 +255,18 @@ export async function chooseCustomModel(): Promise<string | null> {
   return invoke<string | null>('choose_custom_model');
 }
 
-/** Adds media; resolves with the ids of the items for `paths` (added or already listed). */
-export const addMedia = (paths: string[], replace: boolean): Promise<string[]> =>
+/** What `add_media` answers: the ids of the items for `paths` (added or already listed), and
+ *  the files it left out because LocalSR cannot read them (every name; a sentence with three
+ *  names for the screen and one with all of them for Details). */
+export interface AddMediaReply {
+  ids: string[];
+  skipped: string[];
+  skipped_message: string;
+  skipped_detail: string;
+}
+
+/** Adds media: the readable files of `paths` are added even when some are left out. */
+export const addMedia = (paths: string[], replace: boolean): Promise<AddMediaReply> =>
   invoke('add_media', { paths, replace });
 /** Adds a granted folder, or returns a sequence question when numbered frames are found (C17). */
 export const addFolder = (folder: string, replace?: boolean): Promise<AddFolderResponse> =>

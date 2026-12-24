@@ -476,7 +476,10 @@ def detect_tracked_vendor_from_company(company_name: str) -> str | None:
 
 def normalize_relpath(rel_posix: str) -> str:
     """Normalize bundle-specific engine prefixes to canonical ``engine/...`` paths."""
-    norm = rel_posix.replace("\\", "/").lstrip("./")
+    norm = rel_posix.replace("\\", "/")
+    # Only a leading "./" goes: lstrip would also eat the dot of `.dylibs/` or `.DirIcon`.
+    while norm.startswith("./"):
+        norm = norm[2:]
     for prefix in ("Contents/Resources/engine/", "usr/lib/LocalSR/engine/"):
         if norm.startswith(prefix):
             return "engine/" + norm[len(prefix) :]

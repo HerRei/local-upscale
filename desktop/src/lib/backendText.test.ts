@@ -28,7 +28,7 @@ describe('backend text in German', () => {
       'Frame 1 of 24 · ETA: measuring first tile…',
       'Frame 1 von 24 · Restzeit: erste Kachel wird gemessen …',
     ],
-    ['Writing a 6,400 × 4,800 PNG (31 MP).', 'PNG mit 6.400 × 4.800 (31 MP) wird geschrieben.'],
+    ['Writing a 6,400 × 4,800 PNG (31 MP).', 'PNG mit 6400 × 4800 (31 MP) wird geschrieben.'],
     ['The LZW TIFF was read at 8 bits.', 'Die LZW-TIFF-Datei wurde mit 8 Bit eingelesen.'],
     [
       'Trying another video encoder because the hardware encoder is unavailable.',
@@ -52,7 +52,7 @@ describe('backend text in German', () => {
     ],
     [
       'Your AMD Radeon RX 7900 XT can run LocalSR much faster with the DirectML edition.',
-      'Deine AMD Radeon RX 7900 XT kann LocalSR mit der DirectML-Ausgabe deutlich schneller ausführen.',
+      'Deine AMD Radeon RX 7900 XT kann LocalSR mit der DirectML-Edition deutlich schneller ausführen.',
     ],
     [
       'Preparing for this Mac (once) · 65%',
@@ -67,6 +67,22 @@ describe('backend text in German', () => {
       'Der Standardpfad wird verwendet: Der schnellere Pfad wird im Hintergrund für die nächsten Fotos vorbereitet.',
     ],
     [
+      'Install FFmpeg on this computer and select it under Settings › Storage › External FFmpeg, or convert the video to AV1, VP9 or FFV1 first.',
+      'Installiere FFmpeg auf diesem Computer und wähle es unter Einstellungen › Speicher › Externes FFmpeg aus, oder wandle das Video zuerst in AV1, VP9 oder FFV1 um.',
+    ],
+    [
+      'Lightning editing isn’t available with this runtime. Turn Lightning off.',
+      'Bearbeiten mit Lightning ist mit dieser Laufzeitumgebung nicht verfügbar. Schalte Lightning aus.',
+    ],
+    [
+      "Windows cannot encode the video's 44100 Hz audio as AAC. Choose AV1 under Output › Video format.",
+      'Windows kann den Ton dieses Videos mit 44.100 Hz nicht als AAC kodieren. Wähle AV1 unter Ausgabe › Videoformat.',
+    ],
+    [
+      '40 s so far; LocalSR continues on the CPU in 260 s if the test is not finished.',
+      'Bisher 40 s. LocalSR macht in 260 s auf der CPU weiter, falls der Test noch läuft.',
+    ],
+    [
       'Unrecognized technical failure. details follow',
       'Unrecognized technical failure. details follow',
     ],
@@ -78,9 +94,9 @@ describe('backend text in German', () => {
         'Edit needs 32 GB of memory on this Mac. Qwen Image Edit 2511 · Q2_K would fit at 512 px. Pick it under Change…, then retry.',
       ),
     ).toBe(
-      'Bearbeiten benötigt auf diesem Mac 32 GB Speicher. Qwen Image Edit 2511 · Q2_K würde mit 512 px passen. Wähle das Modell unter „Ändern…“ und versuche es erneut.',
+      'Bearbeiten benötigt auf diesem Mac 32 GB Speicher. Qwen Image Edit 2511 · Q2_K würde mit 512 px passen. Wähle das Modell in der Liste „Bearbeitungsmodell“ und versuche es erneut.',
     );
-    expect(backendDetail('Use Fix.')).toBe('Verwende „Korrektur“.');
+    expect(backendDetail('Use Fix.')).toBe('Verwende „Hochskalieren“.');
   });
 
   it('uses the host phase code even if the engine supplies no English detail', () => {
@@ -156,7 +172,7 @@ describe('backend text in German', () => {
     [
       "Your NVIDIA driver (550.54) is older than 580, which LocalSR's CUDA engine needs for your NVIDIA GeForce RTX 3060. Update your NVIDIA driver, or use the DirectML engine on this computer.",
       true,
-      'Dein NVIDIA-Treiber (550.54) ist älter als 580, den LocalSRs CUDA-Engine für deine NVIDIA GeForce RTX 3060 benötigt. LocalSR verwendet auf diesem Computer die DirectML-Engine; aktualisiere deinen NVIDIA-Treiber, um CUDA zu verwenden.',
+      'Dein NVIDIA-Treiber (550.54) ist älter als Version 580, die LocalSRs CUDA-Engine für deine NVIDIA GeForce RTX 3060 benötigt. LocalSR verwendet auf diesem Computer die DirectML-Engine; aktualisiere deinen NVIDIA-Treiber, um CUDA zu verwenden.',
     ],
     [
       'Your NVIDIA GeForce 8800 GT cannot run DirectML (it needs Direct3D 12). Use the CPU engine (slower than a graphics card) on this computer.',
@@ -211,7 +227,60 @@ describe('progress wording of an Expand run', () => {
     );
     setExpandRun(null);
     expect(editProgressDetail(editing(3, 'Editing · pass 1 of 2 · step 3 of 4'))).toBe(
-      'Bearbeitung · Durchgang 1 von 2 · Schritt 3 von 4',
+      'Bearbeiten · Durchgang 1 von 2 · Schritt 3 von 4',
+    );
+  });
+});
+
+describe('a source video that ended early (lane 457, R2-01)', () => {
+  afterEach(resetLocaleForTests);
+
+  it('says how many frames were read of how many, in the window language', () => {
+    const note =
+      'Source video ended early after 0.8 s of 2 s (9 of 24 frames); the file may be damaged.';
+    expect(backendDetail(note)).toBe(
+      'The video ended early: 9 of 24 frames could be read (0.8 s of 2 s). The file may be damaged.',
+    );
+    setLocalePreference('de');
+    expect(backendDetail(note)).toBe(
+      'Das Video endet zu früh: 9 von 24 Frames konnten gelesen werden (0.8 s von 2 s). Die Datei ist vielleicht beschädigt.',
+    );
+    expect(
+      backendDetail('Source video ended early after 9 of 24 frames; the file may be damaged.'),
+    ).toBe(
+      'Das Video endet zu früh: 9 von 24 Frames konnten gelesen werden. Die Datei ist vielleicht beschädigt.',
+    );
+  });
+});
+
+describe('a file that is no video at all (lane 457, R2-03)', () => {
+  afterEach(resetLocaleForTests);
+
+  it('is called damaged in the window language, with no FFmpeg advice', () => {
+    const raw = 'garbage.mp4 is damaged or is not a video format LocalSR can read.';
+    expect(plainError(raw).message).toBe(
+      'garbage.mp4 is damaged or is not a video file LocalSR can read.',
+    );
+    setLocalePreference('de');
+    expect(plainError(raw).message).toBe(
+      'garbage.mp4 ist beschädigt oder keine Videodatei, die LocalSR lesen kann.',
+    );
+  });
+});
+
+describe('status titles of a run with one stage (lane 457, R1-05)', () => {
+  it('leaves out "stage 1/1" and keeps the count when there are more stages', () => {
+    expect(backendTitle('Upscaling · stage 1/1')).toBe('Upscaling');
+    expect(backendTitle('Removing JPEG artifacts · stage 1/2')).toBe(
+      'Removing JPEG artifacts · stage 1/2',
+    );
+  });
+});
+
+describe('the size in the writing line (lane 457, R1-06)', () => {
+  it('is written as the panel, the rows and the compare label write it', () => {
+    expect(backendDetail('Writing a 3,200 × 2,400 PNG (7.7 MP).')).toBe(
+      'Writing a 3200 × 2400 PNG (7.7 MP).',
     );
   });
 });

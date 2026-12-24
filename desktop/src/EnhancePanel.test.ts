@@ -1216,6 +1216,23 @@ describe('Model row without a dot (GUI check 18 Dec, item 10)', () => {
     note = document.querySelector('.upscale-model-row .plan-note')?.textContent?.trim() ?? '';
     expect(note).toMatch(/^Invents fine texture/);
   });
+
+  it('the Size tip says Same redraws only for a photo model that runs at 1×', () => {
+    const { snapshot, view } = makeView({}, { task: 'upscale', content: 'photo' });
+    const bundle = (id: string) =>
+      (snapshot.catalog.photo_models ?? []).find((model) => model.model_id === id)!;
+    render(EnhancePanel, panelProps({ ...view, chosenPhotoModel: bundle('vosr_2') }));
+    let text = document.body.textContent ?? '';
+    expect(text).not.toContain('Same redraws the photo');
+    expect(text).toContain('Same keeps the pixel size and runs only your ticked tools.');
+    cleanup();
+    render(
+      EnhancePanel,
+      panelProps({ ...view, chosenPhotoModel: bundle('kandinsky_imagesr_2_q8') }),
+    );
+    text = document.body.textContent ?? '';
+    expect(text).toContain('Same redraws the photo');
+  });
 });
 
 describe('Method segments (GUI check 18 Dec, item 2)', () => {
@@ -1900,5 +1917,31 @@ describe('Edit › Mode: Change | Expand (Labs)', () => {
     } finally {
       resetLocaleForTests();
     }
+  });
+});
+
+describe('Edit task in the Intel Mac edition', () => {
+  const panelProps = (view: EnhancePanelView) => ({
+    props: {
+      view,
+      actions: makeActions(),
+      editPrompt: '',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    },
+  });
+
+  it('is disabled with the edition reason, and enabled elsewhere', () => {
+    const { view } = makeView();
+    render(EnhancePanel, panelProps({ ...view, intelMacEdition: true }));
+    const intel = screen.getByRole('radio', { name: 'Edit' }) as HTMLButtonElement;
+    expect(intel.disabled).toBe(true);
+    expect(intel.title).toBe('Not in the Intel Mac edition');
+
+    cleanup();
+    render(EnhancePanel, panelProps(view));
+    const appleSilicon = screen.getByRole('radio', { name: 'Edit' }) as HTMLButtonElement;
+    expect(appleSilicon.disabled).toBe(false);
   });
 });

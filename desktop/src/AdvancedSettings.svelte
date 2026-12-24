@@ -83,6 +83,10 @@
   $: hasPlacement = Boolean(device) && features.includes('edit_placement');
   $: hasExpert = Boolean(device) && features.includes('edit_expert');
   $: isMac = device?.id === 'mps';
+  // FLUX.2 klein 4B and FLUX.3 klein: Automatic puts the text encoder and the VAE on a Mac's GPU
+  // when they fit (core/edit_memory.py UNIFIED_STAGED_GPU_FAMILIES); Qwen keeps them on the CPU.
+  $: macStaged =
+    isMac && ['flux2-klein-4b', 'flux-3-image-klein'].includes(editModel?.family ?? '');
   // A CPU-only bundle (Mage-Flow) runs on the CPU on every computer: its parts stay there.
   $: cpuOnly = editRunsOnCpu(editModel);
   $: vramOptions = editVramOptions(device, $t);
@@ -176,7 +180,9 @@
         <span class="label-with-tip">
           <label for="edit-size">{$t('modelLibrary.fact.editSize')}</label><HelpTip
             label={$t('modelLibrary.fact.editSize')}
-            text={$t('edit.advanced.sizeTip')}
+            text={hasExpert && !isMac
+              ? $t('edit.advanced.sizeTip')
+              : $t('edit.advanced.sizeTipNoExpert')}
           />
         </span><select
           id="edit-size"
@@ -348,9 +354,11 @@
                         label={$t('customEditModel.role.textEncoder')}
                         text={cpuOnly
                           ? $t('edit.expert.textEncoderCpuTip')
-                          : isMac
-                            ? $t('edit.expert.textEncoderMacTip')
-                            : $t('edit.expert.textEncoderGpuTip')}
+                          : macStaged
+                            ? $t('edit.expert.textEncoderMacStagedTip')
+                            : isMac
+                              ? $t('edit.expert.textEncoderMacTip')
+                              : $t('edit.expert.textEncoderGpuTip')}
                       />
                     </span>
                     <div
@@ -385,9 +393,11 @@
                         label="VAE"
                         text={cpuOnly
                           ? $t('edit.expert.vaeCpuTip')
-                          : isMac
-                            ? $t('edit.expert.vaeMacTip')
-                            : $t('edit.expert.vaeGpuTip')}
+                          : macStaged
+                            ? $t('edit.expert.vaeMacStagedTip')
+                            : isMac
+                              ? $t('edit.expert.vaeMacTip')
+                              : $t('edit.expert.vaeGpuTip')}
                       />
                     </span>
                     <div

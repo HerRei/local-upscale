@@ -106,8 +106,29 @@ export function videoModelSummary(
       ? modelDescription({ model_id: model.model_id, description: model.description }, tr)
       : model.description
   ).trim();
-  const sentence = description.match(/^.+?[.!?](?=\s|$)/);
+  // A Chinese or Japanese full stop ends a sentence without a space after it.
+  const sentence = description.match(/^.+?(?:[.!?](?=\s|$)|[。！？])/);
   return sentence ? sentence[0] : description;
+}
+
+/**
+ * Summary of a family row in the model library (one row for several sizes): a member's summary,
+ * or the first sentence of the first member, without the size's quantisation ("…, Q8").
+ */
+export function videoFamilySummary(
+  members: readonly (Pick<CatalogVideoModel, 'summary' | 'description'> &
+    Partial<Pick<CatalogVideoModel, 'model_id'>>)[],
+  tr: Translator = translate,
+): string {
+  const first = members[0];
+  if (!first) return '';
+  const summaryMember = members.find((m) => m.summary?.trim());
+  const raw = summaryMember
+    ? summaryMember.model_id
+      ? modelSummary({ model_id: summaryMember.model_id, summary: summaryMember.summary }, tr)
+      : (summaryMember.summary?.trim() ?? '')
+    : videoModelSummary(first, tr).replace(/\b(?:Sharp\s+)?Q\d+\s+/i, '');
+  return raw.replace(/\s*[,，]\s*(?:Q\d+\S*|BF16|FP16|FP8)(?=\s*(?:\]|$))/i, '');
 }
 
 export const VSR_TUNING_PARAM = 'vsr_tuning';
@@ -401,8 +422,9 @@ export function videoModelUnavailable(
     const appleGpu = capabilities.devices.some((device) => device.id === 'mps');
     const isCuda = /^cuda(?::\d+)?$/.test(deviceId);
     if (appleGpu && model.unsupported_backends?.includes('mps')) {
+      // FlashVSR+ Turbo and Base are one-size families: point to another model, not a size.
       return unavailable(
-        tr('modelLibrary.video.unavail.notForAppleGpu'),
+        tr('modelLibrary.video.unavail.notForAppleGpuModel'),
         tr('modelLibrary.video.unavail.notForAppleGpuTag'),
       );
     }

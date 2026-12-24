@@ -46,7 +46,7 @@ def test_seedvr2_refuses_cpu_before_loading_weights(monkeypatch):
     monkeypatch.setattr(video_engines, "seedvr2_runtime_issue", lambda: None)
     monkeypatch.setattr(video_engines, "resolve_video_engine", unexpected)
     worker = SimpleNamespace(_verify_temporal_bundle=unexpected)
-    with pytest.raises(ValueError, match="Frame by frame") as exc:
+    with pytest.raises(ValueError, match="Per frame") as exc:
         WorkerServer._run_video_job(
             worker,
             "seedvr2-cpu",
@@ -64,7 +64,7 @@ def test_seedvr2_refuses_fp8_on_mps_before_loading_weights(monkeypatch):
     monkeypatch.setattr(video_engines, "seedvr2_runtime_issue", lambda: None)
     monkeypatch.setattr(video_engines, "resolve_video_engine", unexpected)
     worker = SimpleNamespace(_verify_temporal_bundle=unexpected)
-    with pytest.raises(ValueError, match="Frame by frame|SeedVR2 3B Q4") as exc:
+    with pytest.raises(ValueError, match="Per frame|SeedVR2 3B Q4") as exc:
         WorkerServer._run_video_job(
             worker,
             "seedvr2-fp8-mps",

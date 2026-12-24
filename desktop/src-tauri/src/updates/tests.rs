@@ -1031,12 +1031,17 @@ fn a_planted_partial_link_never_redirects_a_download_or_a_join() {
 #[test]
 fn a_second_appimage_install_waits_for_the_first() {
     use fs2::FileExt;
-    let _immediate = update_storage::fault::immediate_lock_check();
     let swap = SwapFixture::new();
     let held = fs::File::open(&swap.applications).unwrap();
     held.lock_exclusive().unwrap();
-    let result = swap.replace(|_| panic!("the swap must not start while another runs"));
-    assert!(result.unwrap_err().to_string().contains("Another"));
+    {
+        // Only while this test holds the rival lock: the refused swap took the journal
+        // folder's lock for a moment, and a child another test thread forked then keeps it
+        // until its exec, so the swap below must keep the usual wait for that.
+        let _immediate = update_storage::fault::immediate_lock_check();
+        let result = swap.replace(|_| panic!("the swap must not start while another runs"));
+        assert!(result.unwrap_err().to_string().contains("Another"));
+    }
     assert_eq!(fs::read(&swap.appimage).unwrap(), OLD_IMAGE);
     assert!(swap.leftovers().is_empty(), "{:?}", swap.leftovers());
     assert!(!swap.journal.exists());
@@ -5757,6 +5762,41 @@ fn macos_fallback_install_refuses_when_bundle_parent_is_not_writable() {
                 )
             );
         }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn macos_fallback_install_sees_through_a_linked_install_folder() {
+    // The running app's path is resolved first, so an install folder reached through a
+    // symlink is judged by the real folder: a read-only one is still refused, never handed
+    // to the plugin's administrator prompt as "not replaceable".
+    use crate::macos_bundle_installer::{check_delta_swap_bundle, BundleSwapEligibility};
+    use crate::native_strings::NativeStrings;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real-apps");
+    let exe = real.join("LocalSR.app/Contents/MacOS/localsr-next");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"#!/bin/sh\n").unwrap();
+    let linked = dir.path().join("linked-apps");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let through_link = linked.join("LocalSR.app/Contents/MacOS/localsr-next");
+
+    assert!(matches!(
+        check_delta_swap_bundle(&through_link),
+        BundleSwapEligibility::Eligible(_)
+    ));
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o555)).unwrap();
+    let eligibility = check_delta_swap_bundle(&through_link);
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+    if unsafe { libc::geteuid() } != 0 {
+        assert_eq!(eligibility, BundleSwapEligibility::ParentNotWritable);
+        assert!(matches!(
+            macos_fallback_install_decision(&eligibility, &NativeStrings::default()),
+            MacosFallbackInstallDecision::RefuseAdminRequired(_)
+        ));
     }
 }
 

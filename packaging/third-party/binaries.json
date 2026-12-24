@@ -937,6 +937,18 @@
       "reviewed": "2026-12-21"
     },
     {
+      "id": "zlib-ng-python",
+      "glob": "engine/_internal/zlib_ng/zlib_ng.{cpython-*.so,cp*-*.pyd}",
+      "platforms": ["windows", "linux", "macos"],
+      "component": "python-zlib-ng (zlib-ng 2.3.3 linked into the extension)",
+      "licence": "PSF-2.0 AND Zlib",
+      "vendor": "python-zlib-ng",
+      "basis": "The zlib-ng 1.1.0 wheel's extension module is under the Python Software Foundation License Version 2 (zlib_ng-1.1.0.dist-info/licenses/LICENSE, https://github.com/pycompression/python-zlib-ng/blob/v1.1.0/LICENSE) and statically links zlib-ng 2.3.3 under the zlib License (zlib_ng/zlib-ng/LICENSE.md, https://github.com/zlib-ng/zlib-ng/blob/2.3.3/LICENSE.md); both permit binary redistribution. Used unmodified for PNG export (src/localsr/core/png_writer.py). Reviewed 2026-12-23 from the cp311 macOS arm64/x86_64, manylinux x86_64, win_amd64 and win_arm64 wheels: each holds this one extension module and no other native file.",
+      "notice": "THIRD_PARTY_NOTICES.md#zlib-ng zlib License notice",
+      "source": "none",
+      "reviewed": "2026-12-23"
+    },
+    {
       "id": "image-codec-libwebp",
       "glob": "engine/_internal/{edit/{libwebp,libwebpdemux,libwebpmux,libsharpyuv}.dll,{libwebp,libwebpdemux,libwebpmux,libsharpyuv}.dll,torchvision/{libwebp,libsharpyuv}.dll,pillow.libs/lib{webp,webpdemux,webpmux,sharpyuv}-*.so.*,lib{webp,webpdemux,webpmux,sharpyuv}-*.so.*,torchvision.libs/lib{webp,sharpyuv}.*.so.*,lib{webp,sharpyuv}.*.so.*,libwebp.7.2.*.dylib,libwebp.7.dylib,libwebpdemux.2.dylib,libwebpmux.3.dylib,libsharpyuv.0.1.2.dylib,libsharpyuv.0.dylib}",
       "platforms": ["windows", "linux", "macos"],

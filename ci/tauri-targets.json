@@ -25,7 +25,7 @@
       "backend": "CUDA",
       "index": "cu132",
       "suffix": "Windows-CUDA-x86_64.exe",
-      "signing": "authenticode-valid",
+      "signing": "unsigned-direct-installer",
       "external_engine": true,
       "scratch_peak_gib": 32,
       "update": {
@@ -42,7 +42,7 @@
       "backend": "CPU",
       "index": "cpu",
       "suffix": "Windows-CPU-x86_64.exe",
-      "signing": "authenticode-valid",
+      "signing": "unsigned-direct-installer",
       "scratch_peak_gib": 15,
       "update": {
         "backend": "cpu",
@@ -58,7 +58,7 @@
       "backend": "DirectML",
       "index": "",
       "suffix": "Windows-DirectML-x86_64.exe",
-      "signing": "authenticode-valid",
+      "signing": "unsigned-direct-installer",
       "scratch_peak_gib": 20,
       "update": {
         "backend": "directml",

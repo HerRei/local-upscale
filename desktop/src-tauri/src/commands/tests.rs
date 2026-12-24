@@ -2435,6 +2435,71 @@ fn unsupported_media_errors_name_files_explain_linux_heic_and_summarize_extras()
 }
 
 #[test]
+fn a_drop_with_unreadable_files_adds_the_readable_ones_and_names_every_skipped_file() {
+    // R1-02: one unreadable file in a drop used to reject the whole batch.
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(&directory.path().join("app"))).unwrap();
+    let good = directory.path().join("good.jpg");
+    let other = directory.path().join("other.png");
+    let heic = directory.path().join("heic_8bit.heic");
+    let names = [
+        "notes.txt",
+        "report.pdf",
+        "layers.xyz",
+        "letter.docx",
+        "archive.zip",
+    ];
+    let bad: Vec<PathBuf> = names
+        .iter()
+        .map(|name| directory.path().join(name))
+        .collect();
+    for file in [&good, &other, &heic].into_iter().chain(bad.iter()) {
+        fs::write(file, b"bytes").unwrap();
+        state.grants.grant_media_file(file);
+    }
+    let text = |path: &PathBuf| path.to_string_lossy().into_owned();
+
+    let selection = normalize_media_selection_for_os(
+        vec![text(&good), text(&heic), text(&other)],
+        &state.grants,
+        "linux",
+    )
+    .unwrap();
+    assert_eq!(selection.media.len(), 2);
+    assert_eq!(selection.skipped, vec![PathBuf::from("heic_8bit.heic")]);
+
+    let mut requested = vec![text(&good)];
+    requested.extend(bad.iter().map(text));
+    let (reply, to_probe) = add_media_reply_checked(&state, requested, false).unwrap();
+    assert_eq!(reply.ids.len(), 1);
+    assert_eq!(to_probe.len(), 1);
+    assert_eq!(reply.skipped, names.map(String::from).to_vec());
+    assert_eq!(
+        reply.skipped_message,
+        "notes.txt, report.pdf, layers.xyz, and 2 more are not photo or video formats LocalSR can read."
+    );
+    assert_eq!(
+        reply.skipped_detail,
+        "notes.txt, report.pdf, layers.xyz, letter.docx, and archive.zip are not photo or video formats LocalSR can read."
+    );
+    assert_eq!(
+        lock(&state.database).unwrap().list_media().unwrap().len(),
+        1
+    );
+
+    // Nothing readable: still refused, with the short sentence on screen and every name in
+    // the details.
+    let refused =
+        add_media_reply_checked(&state, bad.iter().map(text).collect(), false).unwrap_err();
+    let payload = serde_json::to_value(&refused).unwrap();
+    assert_eq!(
+        payload["message"],
+        "notes.txt, report.pdf, layers.xyz, and 2 more are not photo or video formats LocalSR can read."
+    );
+    assert_eq!(payload["detail"], reply.skipped_detail.as_str());
+}
+
+#[test]
 fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
     let media = crate::types::MediaItem {
         id: "media".into(),
@@ -2726,6 +2791,39 @@ fn install_hints_follow_the_distribution() {
     assert_eq!(
         install_hint_for("windows", "").command,
         "winget install Gyan.FFmpeg"
+    );
+}
+
+#[test]
+fn windows_install_terminal_names_cmd_by_its_system_path_and_runs_in_system32() {
+    let system =
+        crate::system_dir::system_directory_from(Some(r"C:\Windows\System32".into()), None);
+    let command = install_hint_for("windows", "").command;
+    let launch = windows_terminal_launch(&system, &command);
+    let cmd = PathBuf::from(r"C:\Windows\System32\cmd.exe");
+    let cmd_text = cmd.to_string_lossy().into_owned();
+    // The outer cmd.exe by full path, never a bare name cmd.exe would look up.
+    assert_eq!(launch.program, cmd);
+    assert_eq!(launch.current_dir, system);
+    // `start "" /D <System32> <System32>\cmd.exe /k <command>`: the inner cmd.exe
+    // by full path too, after an empty title so `start` cannot take it as one.
+    assert_eq!(
+        launch.arguments,
+        vec![
+            "/c".to_owned(),
+            "start".to_owned(),
+            String::new(),
+            "/D".to_owned(),
+            r"C:\Windows\System32".to_owned(),
+            cmd_text.clone(),
+            "/k".to_owned(),
+            command.clone(),
+        ]
+    );
+    assert!(!launch.arguments.iter().any(|argument| argument == "cmd"));
+    assert_eq!(
+        launch.environment,
+        vec![("NoDefaultCurrentDirectoryInExePath", "1")]
     );
 }
 
@@ -5731,7 +5829,10 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
 
     // An engine without the feature would ignore the speed and run 40 steps.
     let error = start_edit_checked(&state, input("lightning")).unwrap_err();
-    assert!(error.to_string().contains("cannot run Quick"), "{error}");
+    assert!(
+        error.to_string().contains("cannot run Lightning"),
+        "{error}"
+    );
     assert!(queued().is_none());
     lock(&state.engine)
         .unwrap()
@@ -5886,7 +5987,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("Quick is not available for Your edit model. Choose Best."),
+        error.contains("Lightning is not available for Your edit model. Turn Lightning off."),
         "{error}"
     );
     assert!(queued().is_none());
@@ -11228,13 +11329,13 @@ pub(crate) mod edit_batches {
         for (other, refusal) in [
             (
                 "clip",
-                "the chosen task does not match one or more media items",
+                "The chosen task does not match one or more media items.",
             ),
             (
                 "waiting",
                 "the preview for waiting.png is still being prepared",
             ),
-            ("gone", "a selected media item no longer exists"),
+            ("gone", "A selected media item no longer exists."),
         ] {
             let error = start_edit_checked(&state, edit_input(&["a", other, "b"]))
                 .unwrap_err()
@@ -12785,6 +12886,65 @@ fn exercise_sequence_proxy_rate_changes(seed_legacy: bool) {
         "ready"
     );
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn removing_an_image_sequence_cancels_its_playback_copy_build() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _) = trial_state(directory.path(), 0, |_| false);
+    let sequence = directory.path().join("sequence");
+    fs::create_dir(&sequence).unwrap();
+    let first = sequence.join("shot.0001.png");
+    fs::write(&first, b"first frame").unwrap();
+    let encoded = insert_image_sequence(&state, &first).unwrap();
+    let id = lock(&state.database)
+        .unwrap()
+        .get_media_by_path(&encoded)
+        .unwrap()
+        .unwrap()
+        .id;
+    lock(&state.database)
+        .unwrap()
+        .update_media_probe(
+            &encoded, "video", 64, 64, 3, 24.0, 0.125, "", "", "", false, "",
+        )
+        .unwrap();
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "0.8.0".into(),
+        features: vec!["sequence_proxy".into()],
+        model_formats: vec!["pth".into()],
+        video_engines: vec![],
+    });
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    *lock(&state.worker.sender).unwrap() = Some(tx);
+    assert_eq!(
+        crate::sequence_proxy::make_sequence_proxy_checked(&state, &id)
+            .unwrap()
+            .state,
+        "making"
+    );
+    let request: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+    assert_eq!(request["type"], "sequence_proxy_request");
+
+    // The encode of a removed item would otherwise run to its end for nothing.
+    remove_media_checked(&state, &id).unwrap();
+    let sent: Vec<serde_json::Value> = rx
+        .try_iter()
+        .map(|message| serde_json::from_str(&message).unwrap())
+        .collect();
+    let job_id = format!("sequence_proxy:{}", request["data"]["request_id"]);
+    let cancelled = |message: &serde_json::Value| {
+        message["type"] == "cancel_request" && message["data"]["job_id"] == job_id.as_str()
+    };
+    assert!(
+        sent.iter().any(cancelled),
+        "no cancel for {job_id} in {sent:?}"
+    );
+    let status = lock(&state.sequence_proxies).unwrap().status_for(&id);
+    assert!(status.is_none_or(|proxy| proxy.state == "none"));
 }
 
 #[test]

@@ -115,13 +115,9 @@ describe('outputSummary and slow motion', () => {
       'MP4 · AV1 · CRF 18 · no sound · Desktop',
     );
     expect(outputSummary(settings, {})).toBe('MP4 · AV1 · CRF 18 · Desktop');
-    expect(outputTitle(settings, {})).toContain('Audio is cleaned and saved as AAC.');
-    expect(outputTitle(settings, { audioDisabled: true })).not.toContain(
-      'Audio is cleaned and saved as AAC.',
-    );
-    expect(outputTitle(settings, { slowMotion: true })).not.toContain(
-      'Audio is cleaned and saved as AAC.',
-    );
+    expect(outputTitle(settings, {})).toContain('Audio is cleaned.');
+    expect(outputTitle(settings, { audioDisabled: true })).not.toContain('Audio is cleaned.');
+    expect(outputTitle(settings, { slowMotion: true })).not.toContain('Audio is cleaned.');
   });
 
   it('says nothing about sound for a file without any', () => {

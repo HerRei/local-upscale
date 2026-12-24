@@ -132,11 +132,11 @@ describe('catalog coverage gating (80% threshold)', () => {
     expect(catalogCoverage('en')).toBe(1);
     expect(catalogCoverage('de')).toBe(1);
     expect(catalogCoverage('zh-CN')).toBeGreaterThanOrEqual(MIN_LOCALE_COVERAGE);
-    expect(selectableLocales().map((o) => o.id)).toEqual(['en', 'zh-CN', 'de']);
+    expect(selectableLocales().map((o) => o.id)).toEqual(['en', 'de', 'zh-CN']);
     expect(selectableLocales({ includeIncomplete: true }).map((o) => o.id)).toEqual([
       'en',
-      'zh-CN',
       'de',
+      'zh-CN',
     ]);
   });
 

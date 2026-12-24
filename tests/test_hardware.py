@@ -504,6 +504,11 @@ def test_macos_memory_readings_mean_what_the_system_tools_say():
 
 def test_mps_snapshot_exposes_allocator_and_pressure(monkeypatch):
     gib = 1024**3
+    # An Apple silicon Mac: the Intel Mac edition never reports MPS, so the CI smoke on
+    # macos-15-intel must not take this path.
+    monkeypatch.setattr(hardware.sys, "platform", "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 5 * gib))
     monkeypatch.setattr(hardware.torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: True)
@@ -746,6 +751,7 @@ def test_a_cpu_only_edition_names_the_download_for_its_gpu(monkeypatch, tmp_path
     from localsr.core import windows_adapters
 
     cpu = [{"type": "cpu"}]
+    monkeypatch.setattr(hardware, "_edition_gpu_download", lambda: None)
     monkeypatch.setattr(hardware.sys, "platform", "win32")
     adapters = [{"name": "Intel(R) UHD Graphics 620", "vendor_id": 0x8086}]
     monkeypatch.setattr(windows_adapters, "directml_adapters", lambda **_: adapters)
@@ -778,6 +784,39 @@ def test_a_cpu_only_edition_names_the_download_for_its_gpu(monkeypatch, tmp_path
     (tmp_path / "card1" / "device").mkdir(parents=True)
     (tmp_path / "card1" / "device" / "vendor").write_text("0x1002\n")
     assert hardware._gpu_suggestion(cpu) == {"name": "an AMD GPU", "download": "ROCm"}
+
+
+def test_the_rocm_edition_never_offers_the_rocm_download_for_a_gpu_it_cannot_reach(
+    monkeypatch, tmp_path
+):
+    """R1-01: the ROCm AppImage without /dev/kfd said "the ROCm download of LocalSR can use"
+    the AMD GPU, which is the download already running. It says what keeps the GPU away."""
+    cpu = [{"type": "cpu"}]
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
+    monkeypatch.setattr(hardware, "_DRM_ROOT", tmp_path)
+    (tmp_path / "card1" / "device").mkdir(parents=True)
+    (tmp_path / "card1" / "device" / "vendor").write_text("0x1002\n")
+    monkeypatch.setattr(hardware, "_edition_gpu_download", lambda: "ROCm")
+    monkeypatch.setattr(hardware, "_KFD", tmp_path / "kfd")
+    assert hardware._gpu_suggestion(cpu) == {
+        "name": "an AMD GPU",
+        "download": "ROCm",
+        "unusable": "kfd",
+    }
+    # /dev/kfd is there and open to this user: ROCm itself does not take the card.
+    (tmp_path / "kfd").write_text("")
+    assert hardware._gpu_suggestion(cpu)["unusable"] == "driver"
+    # A CPU-only edition still names the ROCm download.
+    monkeypatch.setattr(hardware, "_edition_gpu_download", lambda: None)
+    assert hardware._gpu_suggestion(cpu) == {"name": "an AMD GPU", "download": "ROCm"}
+    # The CUDA edition on an NVIDIA card it cannot use does not offer CUDA either.
+    (tmp_path / "card1" / "device" / "vendor").write_text("0x10de\n")
+    monkeypatch.setattr(hardware, "_edition_gpu_download", lambda: "CUDA")
+    assert hardware._gpu_suggestion(cpu) == {
+        "name": "an NVIDIA GPU",
+        "download": "CUDA",
+        "unusable": "driver",
+    }
 
 
 def _npu(compiler="458781"):
@@ -1252,6 +1291,29 @@ def test_intel_mac_edition_disables_mps_even_when_torch_reports_mps_available(mo
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
     assert hardware.is_intel_mac_edition() is False
     assert hardware.mps_usable() is True
+
+
+def test_intel_mac_edition_lists_no_edit_features(monkeypatch):
+    """The Intel Mac build ships no editing runtime: Edit, its options and Expand are absent
+    (not offered and failing), and every other step the engine has stays listed."""
+    from localsr.core.edition import INTEL_MAC_MISSING_FEATURES
+    from localsr.worker.server import _engine_features
+
+    monkeypatch.setattr(hardware.sys, "platform", "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
+    apple_silicon = set(_engine_features(["spandrel_image"]))
+    assert set(INTEL_MAC_MISSING_FEATURES) <= apple_silicon
+
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "x86_64")
+    intel = set(_engine_features(["spandrel_image"]))
+    assert not intel & set(INTEL_MAC_MISSING_FEATURES)
+    assert intel == apple_silicon - set(INTEL_MAC_MISSING_FEATURES)
+
+    # The edition variable names it too (a Rosetta run of an arm64 dev tree, the host's env).
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.setenv("LOCALSR_EDITION", "macos-intel")
+    assert not set(_engine_features(["spandrel_image"])) & set(INTEL_MAC_MISSING_FEATURES)
 
 
 def test_automatic_never_picks_an_unmeasured_gpu_over_a_measured_cpu(monkeypatch, tmp_path):

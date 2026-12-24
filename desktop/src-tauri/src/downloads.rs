@@ -747,7 +747,7 @@ pub fn cancel_download(state: &AppState, model_id: &str) -> AppResult<()> {
     let entry = downloads.get(model_id).ok_or_else(|| {
         AppError::coded(
             "errors.host.modelNotDownloading",
-            "that model is not being downloaded",
+            "That model is not being downloaded.",
         )
     })?;
     entry.cancellation.store(true, Ordering::SeqCst);

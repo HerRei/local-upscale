@@ -393,7 +393,7 @@ def preview_edits(
             result.update(
                 reason="runtime",
                 message=(
-                    "Quick editing isn’t available with this runtime. Choose Best."
+                    "Lightning editing isn’t available with this runtime. Turn Lightning off."
                     if runtime is not None and lightning
                     else "Editing isn’t available in this build. Use Fix."
                 ),
@@ -633,7 +633,7 @@ def validate_request(data: dict) -> dict:
         raise ValueError("Unknown editing model.")
     if not edit_device_supports(str(data.get("device", "mps")), model):
         raise ValueError(
-            "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or use Fix."
+            "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or Upscale & restore."
         )
     expanding = data.get("expand") is not None
     prompt = data.get("prompt", "")
@@ -653,10 +653,10 @@ def validate_request(data: dict) -> dict:
     if speed == "lightning":
         # The family's Lightning file is made for the catalog's bundles, not for own files.
         if model["model_id"] == CUSTOM_EDIT_MODEL_ID or speed_addon(model["family"], speed) is None:
-            raise ValueError(f"Quick is not available for {model['name']}. Choose Best.")
+            raise ValueError(f"Lightning is not available for {model['name']}. Turn Lightning off.")
         lora_path = data.get("lightning_lora_path")
         if not isinstance(lora_path, str) or not lora_path.strip() or "\0" in lora_path:
-            raise ValueError("Quick needs the Lightning file, which is not downloaded.")
+            raise ValueError("Lightning needs its add-on file, which is not downloaded.")
     if data.get("max_dimension", 512) not in (512, 768, 1024):
         raise ValueError("Edit size must be 512, 768 or 1024 pixels.")
     steps = data.get("steps") or model.get("default_steps", 40)
@@ -876,8 +876,8 @@ def require_lora_support(runtime: Path, what: str = "Quick") -> None:
                 "its own runtime back."
             )
         raise ValueError(
-            "This editing runtime cannot run Quick. Choose Best, or reinstall LocalSR to get "
-            "its own runtime back."
+            "This editing runtime cannot run Lightning. Turn Lightning off, or reinstall LocalSR "
+            "to get its own runtime back."
         )
 
 

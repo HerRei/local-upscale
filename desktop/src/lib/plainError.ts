@@ -101,6 +101,12 @@ function rawText(raw: unknown): string {
   return String(raw);
 }
 
+function longerDetail(raw: unknown): string {
+  if (!raw || typeof raw !== 'object' || raw instanceof Error) return '';
+  const obj = raw as { message?: unknown; detail?: unknown };
+  return typeof obj.message === 'string' && typeof obj.detail === 'string' ? obj.detail.trim() : '';
+}
+
 function stripPrefixes(text: string): string {
   let out = text.trim();
   for (let i = 0; i < 8; i += 1) {
@@ -125,14 +131,19 @@ export function plainError(
   if (coded) return coded;
 
   const resolvedFallback = fallback ?? tr('errors.plain.unknownFailure');
-  const details = rawText(raw).trim();
-  const text = stripPrefixes(details);
+  const shown = rawText(raw).trim();
+  // A host message with its own longer `detail` (every file of a refused drop) keeps that for
+  // Details; the screen shows `message`.
+  const details = longerDetail(raw) || shown;
+  const text = stripPrefixes(shown);
   if (!text) return { message: resolvedFallback, details };
   // A persisted job can contain only the English detail of a coded error. Recognize
   // those exact older messages, including the parameterized file/model names.
+  // Older builds wrote some of them in lower case without the full stop.
+  const loose = (value: string) => value.replace(/\.$/, '').toLowerCase();
   for (const key of CODED_BACKEND_ERROR_KEYS) {
     const english = translate(key, undefined, 'en');
-    if (english === text) return { message: tr(key), details };
+    if (english === text || loose(english) === loose(text)) return { message: tr(key), details };
     const token = '{{name}}';
     if (english.startsWith(token) && text.endsWith(english.slice(token.length))) {
       const name = text.slice(0, -english.slice(token.length).length);

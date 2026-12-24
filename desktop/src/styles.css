@@ -1900,15 +1900,16 @@ select:focus-visible {
 }
 /* The ✕ is drawn over the row's end, as in Outputs (R9): at rest it is hidden, so the size and
    megapixel line keeps that room at 1024 px; while it shows, the text ends before it
-   (GUI campaign E4). */
+   (GUI campaign E4). Only rows with that ✕ (Inputs) give way: an Outputs row makes its own room
+   for its trash button, and both together cut its duration off. */
 .media-row > .remove {
   position: absolute;
   right: 10px;
   top: 50%;
   transform: translateY(-50%);
 }
-.media-row:hover > .media-select,
-.media-row:focus-within > .media-select,
+.media-row:has(> .remove):hover > .media-select,
+.media-row:has(> .remove):focus-within > .media-select,
 .media-row:has(> .remove.queued-remove) > .media-select,
 .media-row:has(> .row-retry) > .media-select {
   padding-right: calc(24px + var(--space-2));
@@ -5844,6 +5845,22 @@ select {
    Original / Split / Result switch instead of on it. */
 .canvas-well:has(.comparison-view-pill):not(:has(.video-hud)) .viewer-banner {
   bottom: calc(max(16px, var(--notice-room, 0px)) + 42px);
+}
+/* With a video bar the switch sits just above the bar, so the notes and banners go above the
+   switch, as the Hold M hint does (R2-08). */
+.canvas-well:has(.video-hud):has(.comparison-view-pill)
+  :is(
+    .viewer-note:not(.hold-m-hint),
+    .comparison-note,
+    .playback-note,
+    .viewer-banner,
+    .viewer-inline-message,
+    .playback-preparation,
+    .comparison-error,
+    .video-comparison-load-error,
+    .video-error
+  ) {
+  bottom: calc(var(--video-hud-room, calc(max(14px, var(--notice-room, 0px)) + 44px)) + 42px);
 }
 
 @media (max-width: 700px) {

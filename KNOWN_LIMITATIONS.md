@@ -16,6 +16,8 @@ Each group links to the details.
 LocalSR runs on:
 
 - Macs with Apple Silicon (M1 or newer) and macOS 14 or later, on the Neural Engine and the GPU.
+- Intel Macs with macOS 14 or later, from v0.8.0-beta, in the Intel Mac edition (Labs): on the
+  processor only, without editing, and without unverified `.pth`, `.pt` and `.ckpt` checkpoints.
 - NVIDIA RTX 20 series cards and newer with CUDA on Windows and Linux, with driver 580 or newer.
   Older NVIDIA cards use DirectML on Windows.
 - AMD graphics cards with ROCm on Linux and DirectML on Windows; Intel graphics with DirectML or

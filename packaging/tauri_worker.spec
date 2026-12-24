@@ -137,8 +137,12 @@ for distribution in (
     "spandrel", "einops", "rotary-embedding-torch", "omegaconf", "gguf",
     "pillow",
     "numpy",
+    "zlib-ng",
 ):
     datas += copy_metadata(distribution, recursive=True)
+# zlib-ng's own licence sits in the package, beside its extension (the wheel's dist-info
+# holds the binding's PSF-2.0 licence only).
+datas += collect_data_files("zlib_ng", includes=["zlib-ng/LICENSE.md"])
 datas += collect_data_files(
     "cv2",
     includes=["data/haarcascade_frontalface_default.xml", "data/haarcascade_frontalface_alt2.xml"],
@@ -333,6 +337,8 @@ hiddenimports = sorted(
             "diffusers.models.transformers.transformer_kandinsky",
             "diffusers.schedulers.scheduling_flow_match_euler_discrete",
             "gguf",
+            # PNG export imports the zlib-ng binding inside a function (core/png_writer.py).
+            "zlib_ng.zlib_ng",
             "localsr.core.diagnosis",
             "localsr.core.diagnosis_measures",
             "localsr.image_models.kandinsky_i2i",

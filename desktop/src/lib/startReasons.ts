@@ -575,6 +575,9 @@ export function tailBlockReason(
     fixesReady,
     interpolationReady,
     stepsReady,
+    modelReason = '',
+    hdrReason = '',
+    audioReady = true,
   }: {
     editBlockReason: string;
     editReferenceReason: string;
@@ -587,6 +590,12 @@ export function tailBlockReason(
     fixesReady: boolean;
     interpolationReady: boolean;
     stepsReady: boolean;
+    /** Why the chosen, installed model cannot run here (device, memory, Labs off), if it can't. */
+    modelReason?: string;
+    /** Why the chosen model cannot keep HDR, while Keep HDR is on for an HDR video. */
+    hdrReason?: string;
+    /** Whether the Clean up audio model is installed (or not needed). */
+    audioReady?: boolean;
   },
   tr: Translator = translate,
 ) {
@@ -598,9 +607,12 @@ export function tailBlockReason(
       ? expanding
         ? tr('startReasons.expandSetSizeFirst')
         : tr('startReasons.writePromptFirst')
-      : !modelReady || !fixesReady || !interpolationReady || !stepsReady
-        ? tr('startReasons.chooseModels')
-        : tr('startReasons.notReady'))
+      : !modelReady && modelReason
+        ? modelReason
+        : !modelReady || !fixesReady || !interpolationReady || !stepsReady
+          ? tr('startReasons.chooseModels')
+          : hdrReason ||
+            (audioReady ? tr('startReasons.notReady') : tr('startReasons.downloadAudioModel')))
   );
 }
 

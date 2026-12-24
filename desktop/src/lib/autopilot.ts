@@ -56,7 +56,7 @@ export const MODEL_MISSING_SENTENCE = "Download the photo check's model first.";
 
 /** The `?` of every `Not offered` line. */
 const NOT_OFFERED_TIP =
-  'Suggestions are calibrated on single photos with Content on Photo, Preset on Quick or Best, and Size on Same, 2×, or 4×.';
+  'Suggestions are calibrated with Content on Photo, Illustration, Film or Old video, Preset on Quick or Best, and Size on Same, 2×, or 4×.';
 
 function levelWord(level: string, tr: Translator): string {
   switch (level) {

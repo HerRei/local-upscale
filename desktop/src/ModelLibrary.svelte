@@ -1,5 +1,6 @@
 <script lang="ts">
   import { backendDetail } from './lib/backendText';
+  import { isIntelMacEdition } from './lib/buildEdition';
   import Progress from './Progress.svelte';
   import { onMount, tick } from 'svelte';
   import { available, comingSoon, comingSoonTip, isComingSoon } from './lib/comingSoon';
@@ -23,7 +24,14 @@
   import { keptTrialSettings, trialIncompatibility, trialTime } from './lib/modelTrials';
   import { modelDisplayName } from './lib/modelNames';
   import { expandAddonOf } from './lib/expandUi';
-  import { fixLabel, modelDescription, modelRole, modelSummary, stepLabel } from './lib/modelCopy';
+  import {
+    fixLabel,
+    modelDescription,
+    modelRole,
+    modelRuntimeLabel,
+    modelSummary,
+    stepLabel,
+  } from './lib/modelCopy';
   import {
     choosePresetModel,
     displayName,
@@ -106,6 +114,7 @@
     severalFramesTip,
     videoAvailability,
     videoEngineName,
+    videoFamilySummary,
     videoModelShortName,
     videoModelSummary,
     videoModelsForJob,
@@ -400,12 +409,16 @@
     (model) => isStepModel(model) && model.installed,
   );
   $: videoModels = available(snapshot.catalog.video_models);
+  // The Intel Mac edition has no editing runtime and runs no temporal video engine.
+  $: intelMac = isIntelMacEdition(snapshot.build);
+  $: if (intelMac && group === 'edit') group = context.slot === 'browse' ? 'photos' : 'job';
   $: videoUnavailable = videoAvailability(
     videoModels,
     snapshot.engine,
     snapshot.capabilities,
     settings.device_id,
     $t,
+    intelMac,
   );
   $: jobVideoModels =
     context.slot === 'primary'
@@ -437,6 +450,7 @@
         {
           plan: photoPlans[model.model_id],
           liveAvailableRam: busy ? 0 : snapshot.runtime.live_system_ram_available,
+          intelMac,
         },
         $t,
       ),
@@ -488,9 +502,9 @@
   function soonAuthor(model: ComingSoonModel): string {
     return model.author?.trim() || 'LocalSR';
   }
-  function soonLicense(model: ComingSoonModel): string {
-    if ('licenses' in model && model.licenses?.length) return photoModelLicences(model);
-    return model.license_name;
+  /** Unreleased weights have no decided licence yet, so a stand-in shows none. */
+  function soonLicense(_model: ComingSoonModel): string {
+    return '';
   }
   function soonSort<T extends ComingSoonModel>(list: readonly T[]): T[] {
     return [...list].sort((left, right) => soonName(left).localeCompare(soonName(right)));
@@ -716,12 +730,7 @@
         };
       }
       const baseLabel = videoFamilyTitle(members[0]);
-      const summaryMember = members.find((m) => m.summary?.trim());
-      const rawSummary = (
-        summaryMember
-          ? modelSummary(summaryMember, $t)
-          : videoModelSummary(members[0], $t).replace(/\b(?:Sharp\s+)?Q\d+\s+/i, '')
-      ).replace(/,\s*(?:Q\d+\S*|BF16|FP16|FP8)(?=\s*(?:\]|$))/i, '');
+      const rawSummary = videoFamilySummary(members, $t);
       return {
         id,
         label: baseLabel,
@@ -934,11 +943,15 @@
           },
         ]
       : []),
-    {
-      id: 'edit' as GroupId,
-      label: $t('modelLibrary.group.edit'),
-      count: editFamilies.filter((family) => family.members.length > 0).length,
-    },
+    ...(intelMac
+      ? []
+      : [
+          {
+            id: 'edit' as GroupId,
+            label: $t('modelLibrary.group.edit'),
+            count: editFamilies.filter((family) => family.members.length > 0).length,
+          },
+        ]),
     {
       id: 'installed' as GroupId,
       label: $t('engine.meta.installed'),
@@ -2674,7 +2687,7 @@
           >
             <div>
               <div class="name">{model.name}</div>
-              <div class="role">{modelDescription(model, $t)}</div>
+              <div class="role">{modelSummary(model, $t)}</div>
               <div class="pills">
                 <span class="pill">{model.license_name}</span>
               </div>
@@ -4090,6 +4103,10 @@
             {$t('modelLibrary.edit.customDescription', {
               summary: editFamilySummary(selectedEdit.family, $t),
             })}
+          {:else if sizeLines.length < 2}
+            {$t('modelLibrary.edit.singleSizeDescription', {
+              summary: editFamilySummary(selectedEdit.family, $t),
+            })}{#if selectedEdit.description}{' '}{modelDescription(selectedEdit, $t)}{/if}
           {:else}
             {$t('modelLibrary.edit.sizeDescription', {
               summary: editFamilySummary(selectedEdit.family, $t),
@@ -4653,7 +4670,7 @@
           {#if !selectedStep}
             <div>
               <dt>{$t('modelLibrary.kv.architecture')}</dt>
-              <dd>{selected.architecture} · Spandrel</dd>
+              <dd>{selected.architecture} · {modelRuntimeLabel(selected)}</dd>
             </div>
           {/if}
           <div>

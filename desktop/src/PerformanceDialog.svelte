@@ -396,11 +396,7 @@
               <span>{$t('performance.v3.secondsPerInputMp')}</span>
             </div>
             <p>
-              {recommendedDeviceName} · {benchmarkOneMpExample(
-                recommendedDeviceSeconds,
-                snapshot.latest_benchmark.scale || 4,
-                $t,
-              )}
+              {recommendedDeviceName} · {$t('performance.v3.heroMean')}
             </p>
           {:else}
             <div class="benchmark-score-value text-score">

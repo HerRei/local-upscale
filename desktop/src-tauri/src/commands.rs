@@ -236,9 +236,9 @@ fn ensure_edit_can_start(state: &AppState) -> AppResult<()> {
         .as_ref()
         .is_some_and(|engine| engine.features.iter().any(|f| f == edit_feature))
     {
-        return Err(AppError::Validation(
-            "This worker does not support editing. Update LocalSR.".into(),
-        ));
+        return Err(AppError::Validation(edit_unsupported_message(
+            &crate::types::BuildInfo::current(),
+        )));
     }
     Ok(())
 }
@@ -332,7 +332,7 @@ pub(crate) fn start_edit_checked(
         })?;
     if device.is_integrated && device.id != "mps" && !model.cpu_only {
         return Err(AppError::Validation(
-            "Editing on this device needs a CPU model. Use Mage-Flow or use Fix.".into(),
+            "Editing on this device needs a CPU model. Use Mage-Flow or Upscale & restore.".into(),
         ));
     }
     validate_edit_expert(
@@ -642,9 +642,9 @@ fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::
     let database = lock(&state.database)?;
     let mut photos = Vec::with_capacity(ids.len());
     for id in ids {
-        let media = database
-            .get_media(id)?
-            .ok_or_else(|| AppError::Validation("a selected media item no longer exists".into()))?;
+        let media = database.get_media(id)?.ok_or_else(|| {
+            AppError::Validation("A selected media item no longer exists.".into())
+        })?;
         state.grants.check_media_input(Path::new(&media.path))?;
         if media.probe_status == "failed" {
             return Err(AppError::Validation(format!(
@@ -666,14 +666,14 @@ fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::
         }
         if media.kind != "image" {
             return Err(AppError::Validation(
-                "the chosen task does not match one or more media items".into(),
+                "The chosen task does not match one or more media items.".into(),
             ));
         }
         photos.push(media);
     }
     if photos.is_empty() {
         return Err(AppError::Validation(
-            "choose at least one media item".into(),
+            "Choose at least one media item.".into(),
         ));
     }
     Ok(photos)
@@ -936,19 +936,21 @@ pub(crate) fn lightning_lora_path(state: &AppState, family: &str) -> AppResult<P
             .any(|feature| feature == EDIT_LIGHTNING_FEATURE)
     }) {
         return Err(AppError::Validation(
-            "This engine cannot run Quick. Update LocalSR, or choose Best.".into(),
+            "This engine cannot run Lightning. Update LocalSR, or turn Lightning off.".into(),
         ));
     }
     let model_root = state.model_root();
     let addons = crate::editing::addons_in(&model_root)?;
     let addon = crate::editing::speed_addon(&addons, family, crate::editing::LIGHTNING_SPEED)
         .ok_or_else(|| {
-            AppError::Validation("Quick is not available for this edit model. Choose Best.".into())
+            AppError::Validation(
+                "Lightning is not available for this edit model. Turn Lightning off.".into(),
+            )
         })?;
     crate::editing::addon_file(&model_root, addon).ok_or_else(|| {
         AppError::coded(
             "errors.host.editQuickNeedsLightning",
-            "Quick needs the Lightning file, which is not downloaded. Download it in the model library, or choose Best.",
+            "Lightning needs its add-on file, which is not downloaded. Download it in the model library, or turn Lightning off.",
         )
     })
 }
@@ -1721,15 +1723,15 @@ pub fn add_media(
     app: AppHandle,
     paths: Vec<String>,
     replace: bool,
-) -> AppResult<Vec<String>> {
+) -> AppResult<AddMediaReply> {
     crate::updates::ensure_not_installing(&state)?;
     let _scheduler = lock(&state.scheduler)?;
-    let (to_probe, ids) = add_media_with_ids(&state, paths, replace, false)?;
+    let (reply, to_probe) = add_media_reply_checked(&state, paths, replace)?;
     for encoded in to_probe {
         let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
     }
     emit_state_changed(&app);
-    Ok(ids)
+    Ok(reply)
 }
 
 /// Adds the files of a trusted request file: photos that are regular files, nothing else (no
@@ -2003,7 +2005,57 @@ pub(crate) fn add_media_checked(
     paths: Vec<String>,
     replace: bool,
 ) -> AppResult<Vec<String>> {
-    Ok(add_media_with_ids(state, paths, replace, false)?.0)
+    Ok(add_media_reply_checked(state, paths, replace)?.1)
+}
+
+/// What `add_media` answers: the ids as `add_media_with_ids` returns them, and the files it
+/// left out because LocalSR cannot read them (R1-02: the readable files of a drop are added).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct AddMediaReply {
+    pub ids: Vec<String>,
+    /// The left-out files by name, every one of them.
+    pub skipped: Vec<String>,
+    /// One sentence for the screen: three names and "and N more".
+    pub skipped_message: String,
+    /// The same sentence with every name, for Details.
+    pub skipped_detail: String,
+}
+
+pub(crate) fn add_media_reply_checked(
+    state: &AppState,
+    paths: Vec<String>,
+    replace: bool,
+) -> AppResult<(AddMediaReply, Vec<String>)> {
+    let os = std::env::consts::OS;
+    if paths.len() > MAX_MEDIA_ITEMS {
+        return Err(AppError::Validation(
+            "too many media files were selected".into(),
+        ));
+    }
+    let selection = normalize_media_selection_for_os(paths, &state.grants, os)?;
+    if selection.media.is_empty() && !selection.skipped.is_empty() {
+        return Err(unsupported_media_error(&selection.skipped, os));
+    }
+    let (to_probe, ids) = add_normalized_media(state, selection.media, replace)?;
+    let reply = AddMediaReply {
+        ids,
+        skipped: selection
+            .skipped
+            .iter()
+            .map(|path| file_display_name(path))
+            .collect(),
+        skipped_message: if selection.skipped.is_empty() {
+            String::new()
+        } else {
+            unsupported_media_message(&selection.skipped, os)
+        },
+        skipped_detail: if selection.skipped.is_empty() {
+            String::new()
+        } else {
+            unsupported_media_detail(&selection.skipped, os)
+        },
+    };
+    Ok((reply, to_probe))
 }
 
 /// Adds the media and returns the paths to probe and the ids of every added or already listed
@@ -2026,6 +2078,15 @@ fn add_media_with_ids(
     } else {
         normalize_media_paths_checked(paths, &state.grants)?
     };
+    add_normalized_media(state, normalized, replace)
+}
+
+fn add_normalized_media(
+    state: &AppState,
+    normalized: Vec<(PathBuf, &'static str)>,
+    replace: bool,
+) -> AppResult<(Vec<String>, Vec<String>)> {
+    crate::updates::ensure_not_installing(state)?;
     if replace {
         if lock(&state.database)?.has_inflight_jobs()? {
             return Err(AppError::Validation(
@@ -2258,6 +2319,8 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
             &media.id,
         );
     }
+    // A playback copy still being built for this item is no longer wanted.
+    crate::sequence_proxy::cancel_sequence_proxy_checked(state, id)?;
     worker::tidy_before_dispatch(state);
     Ok(())
 }
@@ -3799,7 +3862,7 @@ fn store_recipe(state: &AppState, recipe: Recipe) -> AppResult<()> {
             if recipes.len() >= crate::types::MAX_RECIPES {
                 return Err(AppError::coded(
                     "errors.host.recipeLimitReached",
-                    "recipe limit reached",
+                    "Recipe limit reached.",
                 ));
             }
             recipes.push(recipe);
@@ -4153,7 +4216,7 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
             selected.push(database.get_media(id)?.ok_or_else(|| {
                 AppError::coded(
                     "errors.host.mediaMissing",
-                    "a selected media item no longer exists",
+                    "A selected media item no longer exists.",
                 )
             })?);
         }
@@ -4162,13 +4225,13 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
     if media.is_empty() {
         return Err(AppError::coded(
             "errors.host.chooseAtLeastOneMedia",
-            "choose at least one media item",
+            "Choose at least one media item.",
         ));
     }
     if !input.batch_mode && media.len() != 1 {
         return Err(AppError::coded(
             "errors.host.singleModeOneMedia",
-            "single mode accepts exactly one media item",
+            "Single mode accepts exactly one media item.",
         ));
     }
 
@@ -4199,7 +4262,7 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         if wants_video != (item.kind == "video") {
             return Err(AppError::coded(
                 "errors.host.taskMediaMismatch",
-                "the chosen task does not match one or more media items",
+                "The chosen task does not match one or more media items.",
             ));
         }
     }
@@ -5037,12 +5100,12 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
         Some("edit_job_request") => {
             if data["edit_exact_size"] == true && !has(crate::editing::EDIT_PREVIEW_FEATURE) {
                 return Some(
-                    "This engine cannot check the saved edit. Use the current engine or use Fix.",
+                    "This engine cannot check the saved edit. Use the current engine or Upscale & restore.",
                 );
             }
             if data["device"] == "cpu" && !crate::editing::request_runs_on_cpu(data) {
                 return Some(
-                    "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or use Fix.",
+                    "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or Upscale & restore.",
                 );
             }
             if data["mask_path"]
@@ -7459,7 +7522,7 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
     if lock(&state.runtime)?.worker != "ready" {
         return Err(AppError::coded(
             "errors.host.waitWorkerReady",
-            "wait for the inference worker to become ready",
+            "Wait for the inference worker to become ready.",
         ));
     }
     let engine = lock(&state.engine)?.clone();
@@ -7843,7 +7906,7 @@ pub fn export_benchmark(state: State<'_, Arc<AppState>>, destination: String) ->
     let result = lock(&state.latest_benchmark)?.clone().ok_or_else(|| {
         AppError::coded(
             "errors.host.runBenchmarkBeforeExport",
-            "run a benchmark before exporting it",
+            "Run a benchmark before exporting it.",
         )
     })?;
     write_benchmark_export(&resolved, &serde_json::to_vec_pretty(&result)?)?;
@@ -8101,7 +8164,7 @@ fn request_latest_comparison(state: &AppState, media_id: String) -> AppResult<()
             .ok_or_else(|| {
                 AppError::coded(
                     "errors.host.imageNoCompletedOutput",
-                    "this image has no completed output",
+                    "This image has no completed output.",
                 )
             })?
     };
@@ -9245,7 +9308,7 @@ pub fn open_result(state: State<'_, Arc<AppState>>, path: String) -> AppResult<(
     if !is_openable_output(&authorized) && !crate::results::is_sequence_result(&authorized) {
         return Err(AppError::coded(
             "errors.host.fileTypeNotOpened",
-            "this file type is not opened from LocalSR; use Reveal instead",
+            "This file type is not opened from LocalSR; use Show in Finder or Show in folder instead.",
         ));
     }
     let display = authorized.to_string_lossy().into_owned();
@@ -9652,7 +9715,7 @@ pub fn uninstall_integrations() -> AppResult<integrations::IntegrationStatus> {
 }
 
 /// Suggest FFmpeg executables the user installed. LocalSR never runs one
-/// until the user selects it, and never downloads or bundles FFmpeg.
+/// until the user selects it, and never downloads or bundles an FFmpeg program with H.264/HEVC.
 #[tauri::command]
 pub fn detect_external_ffmpeg(state: State<'_, Arc<AppState>>) -> Vec<String> {
     let found = crate::programs::find_ffmpeg();
@@ -11131,6 +11194,16 @@ pub fn open_custom_model_tutorial() -> AppResult<()> {
     )
 }
 
+/// Why editing cannot start when the engine lists no edit step. The Intel Mac edition never
+/// has one (no editing runtime in its build), so an update would not help there.
+pub(crate) fn edit_unsupported_message(build: &crate::types::BuildInfo) -> String {
+    if build.is_intel_mac() {
+        "Editing is not in the Intel Mac edition. Use Fix.".into()
+    } else {
+        "This worker does not support editing. Update LocalSR.".into()
+    }
+}
+
 pub(crate) const INTEL_MAC_HELP_URL: &str = "https://localsr.com/help/#intel-mac";
 
 #[tauri::command]
@@ -11325,12 +11398,54 @@ fn open_terminal(command: &str) -> std::io::Result<()> {
         })
 }
 
+/// How the Windows install terminal is started. cmd.exe looks a bare program name
+/// up in its working folder before PATH, and LocalSR inherits the folder it was
+/// started from (a double-clicked video's folder), so a planted `cmd.bat` or
+/// `winget.bat` there would run. Both cmd.exe are named by their System32 path,
+/// both run in System32, and `NoDefaultCurrentDirectoryInExePath` makes cmd.exe
+/// skip the working folder when it looks up `winget`. winget itself stays a bare
+/// name: it is a per-user app alias whose folder Windows does not fix.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WindowsTerminalLaunch {
+    pub(crate) program: PathBuf,
+    pub(crate) arguments: Vec<String>,
+    pub(crate) current_dir: PathBuf,
+    pub(crate) environment: Vec<(&'static str, &'static str)>,
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_terminal_launch(system_dir: &Path, command: &str) -> WindowsTerminalLaunch {
+    let cmd = PathBuf::from(format!(r"{}\cmd.exe", system_dir.to_string_lossy()));
+    WindowsTerminalLaunch {
+        program: cmd.clone(),
+        arguments: vec![
+            "/c".into(),
+            "start".into(),
+            // `start` takes its first quoted argument as the window title.
+            String::new(),
+            "/D".into(),
+            system_dir.to_string_lossy().into_owned(),
+            cmd.to_string_lossy().into_owned(),
+            "/k".into(),
+            command.into(),
+        ],
+        current_dir: system_dir.to_path_buf(),
+        environment: vec![("NoDefaultCurrentDirectoryInExePath", "1")],
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn open_terminal(command: &str) -> std::io::Result<()> {
-    std::process::Command::new("cmd")
-        .args(["/c", "start", "cmd", "/k", command])
-        .spawn()
-        .map(|_| ())
+    let launch = windows_terminal_launch(&crate::system_dir::system_directory(), command);
+    let mut process = std::process::Command::new(&launch.program);
+    process
+        .args(&launch.arguments)
+        .current_dir(&launch.current_dir);
+    for (name, value) in &launch.environment {
+        process.env(name, value);
+    }
+    process.spawn().map(|_| ())
 }
 
 #[cfg(target_os = "linux")]
@@ -12521,7 +12636,7 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
         && input.video_model_id != "frame_by_frame"
     {
         return Err(AppError::Validation(
-            "Frame interpolation works with the Frame-by-frame video engine in this version. Choose Frame-by-frame or turn interpolation off.".into(),
+            "Frame interpolation works with the Frame-by-frame video engine in this version. Choose Per frame or turn interpolation off.".into(),
         ));
     }
     if input.video_slow_motion
@@ -12545,7 +12660,7 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
     }
     if no_restore_model(input) && !has_work_at_1x(input) {
         return Err(AppError::Validation(if input.task == "video" {
-            "Nothing to run. Pick what to fix, or turn on De-flicker, Frame rate or Clean up audio."
+            "Nothing to run. Pick what to fix, or turn on De-flicker, Frames or Clean up audio."
                 .into()
         } else {
             "Nothing to run. Pick what to fix, or choose a larger size.".into()
@@ -12867,7 +12982,7 @@ pub(crate) fn removal_model(
             let share = (over.share * 100.0).ceil() as u32;
             let limit = (over.limit * 100.0).floor() as u32;
             return Err(AppError::Validation(format!(
-                "One painted object covers {share} % of the photo. Generative fills up to {limit} %; above that it tends to invent something new. Paint less, or use MI-GAN."
+                "One painted object covers {share}% of the photo. Generative fills up to {limit}%; above that it tends to invent something new. Paint less, or use MI-GAN."
             )));
         }
         // Automatic never picks the generative bundle above the limit (C12 / W-15).
@@ -12890,7 +13005,7 @@ pub(crate) fn removal_model(
     }
     if !can_run {
         return Err(AppError::Validation(
-            "This engine cannot run the generative fill. Choose Classic or GAN.".into(),
+            "This engine cannot run the generative fill. Choose Classic or MI-GAN.".into(),
         ));
     }
     match (missing, bundles.first()) {
@@ -15665,13 +15780,17 @@ fn file_display_name(path: &Path) -> String {
 }
 
 fn format_file_name_list(paths: &[PathBuf]) -> String {
-    const MAX_LISTED: usize = 3;
+    format_file_names(paths, 3)
+}
+
+/// The names of `paths`, the first `max_listed` of them and "and N more" for the rest.
+fn format_file_names(paths: &[PathBuf], max_listed: usize) -> String {
     let names: Vec<String> = paths
         .iter()
-        .take(MAX_LISTED)
+        .take(max_listed)
         .map(|path| file_display_name(path))
         .collect();
-    let remaining = paths.len().saturating_sub(MAX_LISTED);
+    let remaining = paths.len().saturating_sub(max_listed);
     if remaining > 0 {
         return format!("{}, and {remaining} more", names.join(", "));
     }
@@ -15687,7 +15806,15 @@ fn format_file_name_list(paths: &[PathBuf]) -> String {
 }
 
 fn unsupported_media_message(paths: &[PathBuf], os: &str) -> String {
-    let names = format_file_name_list(paths);
+    unsupported_media_sentence(paths, os, format_file_name_list(paths))
+}
+
+/// The same sentence with every file named, for the Details of the message.
+fn unsupported_media_detail(paths: &[PathBuf], os: &str) -> String {
+    unsupported_media_sentence(paths, os, format_file_names(paths, usize::MAX))
+}
+
+fn unsupported_media_sentence(paths: &[PathBuf], os: &str, names: String) -> String {
     let os_label = os_display_name(os);
     if let [only] = paths {
         return match unsupported_media_reason(only, os) {
@@ -15738,6 +15865,37 @@ fn normalize_media_paths_for_os(
     grants: &crate::grants::GrantRegistry,
     os: &str,
 ) -> AppResult<Vec<(PathBuf, &'static str)>> {
+    let selection = normalize_media_selection_for_os(paths, grants, os)?;
+    if !selection.skipped.is_empty() {
+        return Err(AppError::Validation(unsupported_media_message(
+            &selection.skipped,
+            os,
+        )));
+    }
+    Ok(selection.media)
+}
+
+/// The media of a selection and the files in it LocalSR cannot read (by the names they were
+/// chosen under), in order.
+pub(crate) struct MediaSelection {
+    pub media: Vec<(PathBuf, &'static str)>,
+    pub skipped: Vec<PathBuf>,
+}
+
+/// The refusal of a selection with nothing LocalSR can read: the short sentence for the
+/// screen and every file named in its details.
+fn unsupported_media_error(skipped: &[PathBuf], os: &str) -> AppError {
+    AppError::Coded(serde_json::json!({
+        "message": unsupported_media_message(skipped, os),
+        "detail": unsupported_media_detail(skipped, os),
+    }))
+}
+
+fn normalize_media_selection_for_os(
+    paths: Vec<String>,
+    grants: &crate::grants::GrantRegistry,
+    os: &str,
+) -> AppResult<MediaSelection> {
     let mut normalized = Vec::new();
     let mut seen = HashSet::new();
     let mut unsupported: Vec<PathBuf> = Vec::new();
@@ -15786,13 +15944,10 @@ fn normalize_media_paths_for_os(
             }
         }
     }
-    if !unsupported.is_empty() {
-        return Err(AppError::Validation(unsupported_media_message(
-            &unsupported,
-            os,
-        )));
-    }
-    Ok(normalized)
+    Ok(MediaSelection {
+        media: normalized,
+        skipped: unsupported,
+    })
 }
 
 /// The files of a request file, as `normalize_media_paths_checked` but for photos that are

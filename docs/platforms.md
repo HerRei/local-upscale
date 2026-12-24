@@ -7,6 +7,7 @@ fetched on demand.
 | Package | Engine | Status | Runs on (our machines and user reports) |
 | --- | --- | --- | --- |
 | macOS · Apple Silicon | MPS and Neural Engine | Published | MacBook Pro M1 Pro, 16 GB |
+| macOS · Intel x86-64 | CPU (Intel Mac edition, Labs) | Labs (Tier B), from v0.8.0-beta | — |
 | Windows · x86-64 | CPU | Published · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); Core i7-8550U |
 | Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published · not code-signed | Intel UHD 620, driver 24.20.100.6286; GeForce RTX 5070 (user report, #149, #150) |
 | Windows · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Windows download (CPU, CUDA and DirectML from v0.7.0-beta; DirectML only before) | From v0.3.2-beta · not code-signed | Core i7-12700H graphics listed as an OpenVINO device (#230); same engine as the Linux row below |
@@ -72,6 +73,18 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   edition does not ship OpenVINO, so without them LocalSR falls back to the CPU. It has not
   been tested on physical Intel GPU hardware yet. LocalSR is not certified, guaranteed or
   endorsed by Intel.
+- **Intel Mac** ships as a Tier B (Labs) DMG edition for Intel x86-64 Macs with macOS 14
+  or later (`macos-x86_64-cpu`, `LocalSR-v*-macOS-x86_64-Labs.dmg`), built by
+  `scripts/release_macos_intel.sh` after the Apple Silicon build and attached on its own, so
+  a failure never blocks a Tier A release (`LOCALSR_SKIP_LABS=1` leaves it out of a hotfix).
+  It runs on the processor only, with PyTorch 2.2.2, the last upstream release with Intel
+  Mac wheels, and ONNX Runtime 1.23.2: it has no MPS, Core ML (Neural Engine) or MLX, and no
+  editing runtime, so features that need them do not show ("Not in the Intel Mac
+  edition"). It refuses unverified `.pth`, `.pt` and `.ckpt` checkpoints; catalog models and
+  `.safetensors` files work. It is signed, notarized
+  and updates itself through its own feed entry (`darwin-x86_64-cpu-native`). On an Apple
+  Silicon Mac it runs only under Rosetta and says so once; the Apple Silicon edition is much
+  faster there.
 - **Windows ARM64 (Qualcomm QNN, Labs)** is withheld because Qualcomm's QTI AI Stack
   License (in `onnxruntime-qnn`) can be terminated at will, asks the distributor to
   indemnify Qualcomm and forbids reverse engineering, and PyTorch's `win_arm64` CPU
@@ -94,16 +107,20 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   `localsr_faces_x1` checkpoint exception. On Apple M1 Pro with at least 16 GiB of memory,
   `RealESRGAN Compact` at 4× also auto-routes to the Neural Engine for sustained video
   (frames at least 1920×1080, clips of at least 60 frames, 256 px tiles with a 32 px halo).
-  The RealPLKSR upscalers run on the GPU through Core ML, whose program is faster than MPS
-  for them. The RealPLKSR denoiser keeps MPS, because its tiles share the whole photo's
-  group-norm statistics, which a compiled program cannot take. Every other model keeps MPS:
+  The RealPLKSR upscalers (Best) also run on the Neural Engine: their 17×17 kernels do not
+  run there, so the program is converted from an exact rewrite that splits each kernel into
+  9×9 blocks over shifted inputs (`core/plksr_neural_engine.py`), and the GPU program is
+  only the fallback unit. The RealPLKSR denoiser keeps MPS, because its tiles share the
+  whole photo's group-norm statistics, which a compiled program cannot take. Every other
+  model keeps MPS:
   HAT, SwinIR and general NAFNet checkpoints produce broken FP16 output and SCUNet does not
   convert.
-  The first job with a model and tile size converts the checkpoint into an FP16 Core
+  The first job with a model and tile size does not wait for Core ML: the photo runs on
+  PyTorch while a child process of the engine converts the checkpoint into an FP16 Core
   ML program (1 to 40 seconds and up to about 4 GB of memory for RealPLKSR on an M1
   Pro), compiles it and caches it in
-  `~/Library/Caches/LocalSR/coreml`; the program never leaves the Mac. Its first tile
-  then runs both ways. Core ML is kept only if it matches the PyTorch result (at
+  `~/Library/Caches/LocalSR/coreml`; the program never leaves the Mac. The next photos
+  use it, and its first tile then runs both ways. Core ML is kept only if it matches the PyTorch result (at
   least 45 dB PSNR) and is not more than 1.3× slower than MPS, or not slower at all
   for the GPU program; the verdict is stored per Mac, macOS version and toolchain,
   and anything that fails, times out or errors keeps MPS. Each model runs at one
@@ -125,11 +142,13 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   The cleanup keeps Core ML verdicts and GPU crash records. The next model run may
   take longer while its compiled program is rebuilt.
   Measured on the M1 Pro (2026-10-24, 256 px tiles): per tile, SPAN ran 2.0× as
-  fast as MPS FP32, Real-ESRGAN anime 6B 3.4×, FBCNN 2.4× and RealPLKSR 1.3×.
-  Whole images match the MPS output at 52 to 62 dB for SPAN, Real-ESRGAN and FBCNN
-  (FP16 rounding) and 46 dB for RealPLKSR, where the edge windows differ most. Against
+  fast as MPS FP32, Real-ESRGAN anime 6B 3.4× and FBCNN 2.4×. RealPLKSR moved to the
+  Neural Engine in December 2026. Whole images match the MPS output at 52 to 62 dB for
+  SPAN, Real-ESRGAN and FBCNN (FP16 rounding). Against
   an untiled reference the Core ML path is the closer one for RealPLKSR and
   Real-ESRGAN, because their receptive field exceeds the halo.
+  The **Speed** setting changes this route: *Finest* keeps every model on the GPU in
+  PyTorch instead of the Neural Engine, which computes in FP16.
 - **Video on the Neural Engine.** Frames of a video share one size, so SPAN runs
   each frame in one Core ML call (a rectangular program converted once per frame
   size) instead of overlapping tiles. Programs run through Core ML's Objective-C
@@ -209,6 +228,7 @@ downloading a separate edition:
 - **Windows (x86-64):** `cpu`, `directml` and `cuda`.
 - **Linux (x86-64):** `cpu`, `cuda`, `rocm` and `xpu` (Labs).
 - **macOS (Apple Silicon):** `mps` only (unchanged).
+- **macOS (Intel, Labs):** `cpu` only.
 
 The bundled CPU engine stays installed as a fallback if a downloaded or imported
 engine fails to start. After fixing the cause, select Use or reimport the engine

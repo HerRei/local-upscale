@@ -1559,7 +1559,8 @@ def _truncated_source_note(
     if actual_seconds > 0 and expected_seconds > 0:
         return (
             f"Source video ended early after {_format_note_seconds(actual_seconds)} of "
-            f"{_format_note_seconds(expected_seconds)}; the file may be damaged."
+            f"{_format_note_seconds(expected_seconds)} ({actual_frames} of {expected_frames} "
+            "frames); the file may be damaged."
         )
     return (
         f"Source video ended early after {actual_frames} of {expected_frames} frames; "
