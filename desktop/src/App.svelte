@@ -344,11 +344,13 @@
   import { choosePhotoBundleForPreset, chooseVideoBundleForPreset } from './lib/hardwarePreset';
   import {
     contentFromAutopilot,
+    contentIsManual,
     guessContentFromMetadata,
     guessContentFromPreviewUrl,
     hasAvailableAstroModel,
     loadManualContent,
     saveManualContent,
+    SHARED_MANUAL_CONTENT_KEY,
   } from './lib/contentGuess';
   import {
     hidesVideoSteps,
@@ -5931,8 +5933,8 @@
   let lastPixelContentKey = '';
 
   function applyAutoContent(mediaId: string, guessed: UiSettings['content'], reason: string): void {
-    if (manualContentByMediaId.has(mediaId)) return;
     if (selectedMedia?.id !== mediaId) return;
+    if (contentIsManual(manualContentByMediaId, selectedMedia)) return;
     if (workLocked || !settings.task || settings.task === 'edit') return;
     if (guessed === 'astro' && settings.task === 'upscale' && selectedMedia.own_settings) return;
     const nextMap = new Map(contentAutoByMediaId);
@@ -5958,7 +5960,7 @@
   $: contentAuto = Boolean(
     (settings.auto_detect_content ?? true) &&
     selectedMedia &&
-    !manualContentByMediaId.has(selectedMedia.id) &&
+    !contentIsManual(manualContentByMediaId, selectedMedia) &&
     contentAutoEntry &&
     contentAutoEntry.content === settings.content,
   );
@@ -5973,7 +5975,7 @@
     !workLocked &&
     settings.task &&
     settings.task !== 'edit' &&
-    !manualContentByMediaId.has(selectedMedia.id)
+    !contentIsManual(manualContentByMediaId, selectedMedia)
   ) {
     const apContent = contentFromAutopilot(snapshot.runtime.autopilot, selectedMedia.id);
     const key = [
@@ -6006,8 +6008,8 @@
             const targetKind = selectedMedia.kind;
             void guessContentFromPreviewUrl(selectedMedia.preview_data_url, targetKind).then(
               (pixelGuess) => {
-                if (!pixelGuess || manualContentByMediaId.has(targetId)) return;
-                if (selectedMedia?.id !== targetId) return;
+                if (!pixelGuess || selectedMedia?.id !== targetId) return;
+                if (contentIsManual(manualContentByMediaId, selectedMedia)) return;
                 applyAutoContent(targetId, pixelGuess.content, pixelGuess.reason);
               },
             );
@@ -6098,6 +6100,11 @@
     if (selectedMedia) {
       const nextManual = new Map(manualContentByMediaId);
       nextManual.set(selectedMedia.id, content);
+      // A pick for the shared settings holds for every file that uses them.
+      if (!selectedMedia.own_settings && settings.task !== 'edit') {
+        nextManual.delete(SHARED_MANUAL_CONTENT_KEY);
+        nextManual.set(SHARED_MANUAL_CONTENT_KEY, content);
+      }
       manualContentByMediaId = nextManual;
       saveManualContent(nextManual);
     }
@@ -10981,6 +10988,13 @@
         try {
           await api.clearMedia();
           mediaSettingsWrites.clear();
+          // The files a shared Content pick was for are gone; new ones are guessed again.
+          if (manualContentByMediaId.has(SHARED_MANUAL_CONTENT_KEY)) {
+            const nextManual = new Map(manualContentByMediaId);
+            nextManual.delete(SHARED_MANUAL_CONTENT_KEY);
+            manualContentByMediaId = nextManual;
+            saveManualContent(nextManual);
+          }
           await refresh();
         } catch (error) {
           reportError($t('app.clearList.failed'), error);

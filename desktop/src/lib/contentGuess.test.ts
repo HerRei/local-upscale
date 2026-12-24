@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  contentIsManual,
+  SHARED_MANUAL_CONTENT_KEY,
   contentFromAutopilot,
   guessContentFromMetadata,
   guessContentFromPixels,
@@ -255,5 +257,21 @@ describe('manual content persistence', () => {
     } finally {
       Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow });
     }
+  });
+});
+
+describe('contentIsManual', () => {
+  it('counts a pick for all files for every file that shares the settings (B2-01)', () => {
+    const manual = new Map([[SHARED_MANUAL_CONTENT_KEY, 'photo' as const]]);
+    expect(contentIsManual(manual, { id: 'a', own_settings: null })).toBe(true);
+    expect(contentIsManual(manual, { id: 'b' })).toBe(true);
+    expect(contentIsManual(manual, { id: 'c', own_settings: { content: 'film' } as never })).toBe(
+      false,
+    );
+    expect(
+      contentIsManual(new Map([['c', 'film' as const]]), { id: 'c', own_settings: null }),
+    ).toBe(true);
+    expect(contentIsManual(new Map(), { id: 'a' })).toBe(false);
+    expect(contentIsManual(manual, undefined)).toBe(false);
   });
 });

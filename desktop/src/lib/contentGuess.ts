@@ -307,6 +307,22 @@ const VALID_MANUAL_CONTENTS = new Set<UiSettings['content']>([
 
 export const MANUAL_CONTENT_STORAGE_KEY = 'localsr.manualContentByMedia.v1';
 const MAX_SAVED_MANUAL_CONTENT = 200;
+/** The entry for a Content pick made while the settings applied to all files. */
+export const SHARED_MANUAL_CONTENT_KEY = '*shared';
+
+/**
+ * Whether Content for ``media`` was picked by hand. A file without its own settings uses
+ * the shared ones, so a pick made for all files counts for it too: selecting another
+ * file must not run auto-detect over that choice (GUI test R2 B2-01).
+ */
+export function contentIsManual(
+  manual: ReadonlyMap<string, UiSettings['content']>,
+  media: Pick<MediaItem, 'id' | 'own_settings'> | null | undefined,
+): boolean {
+  if (!media) return false;
+  if (manual.has(media.id)) return true;
+  return !media.own_settings && manual.has(SHARED_MANUAL_CONTENT_KEY);
+}
 
 /** Load per-media manual Content choices remembered across restarts. */
 export function loadManualContent(): Map<string, UiSettings['content']> {
