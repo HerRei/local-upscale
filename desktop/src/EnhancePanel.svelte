@@ -4221,6 +4221,8 @@
   }
   .upscale-model-row .try-others {
     margin-top: var(--space-1);
+    /* One link, nothing to clamp: hidden overflow cut its focus ring to two bars (D2-21). */
+    overflow: visible;
   }
   .upscale-model-row .try-others .link-button {
     padding-block: 0;
