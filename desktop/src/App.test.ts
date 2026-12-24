@@ -1323,11 +1323,56 @@ describe('Edit task', () => {
     expect(api.startEdit).not.toHaveBeenCalled();
   });
 
-  it('sends Mage-Flow to CPU while the selected accelerator remains DirectML', async () => {
+  it('says plainly that no default edit model runs on a PC without a GPU, offering no Labs model', async () => {
     const snapshot = editSnapshot(16);
     snapshot.engine!.features.push('edit_memory_preview');
     snapshot.settings.device_id = 'dml:0';
     snapshot.settings.edit_max_dimension = 0;
+    snapshot.settings.edit_model_id = '';
+    const example = snapshot.capabilities.devices[0];
+    snapshot.capabilities.devices = [
+      { ...example, id: 'dml:0', type: 'directml', name: 'DirectML', is_integrated: false },
+      { ...example, id: 'cpu', type: 'cpu', name: 'CPU', is_integrated: false },
+    ];
+    const mage = editMemoryCases.live
+      .find((entry) => entry.name === 'dml:0')!
+      .results.find((entry) => entry.model_id === 'mage_flow_edit_turbo_q6_k')!;
+    // Mage would run here, but as a Labs model the engine never picks it by itself.
+    expect(mage.plan).toBeTruthy();
+    expect(mage.automatic).toBe(false);
+    const unsupported = editMemoryCases.live.find((entry) => entry.name === 'CPU Qwen refusal')!
+      .results[0];
+    api.previewEditMemory.mockImplementation(async (device, candidates) => ({
+      device,
+      busy: false,
+      results: candidates.map((candidate) =>
+        candidate.model_id === mage.model_id
+          ? mage
+          : { ...unsupported, device, model_id: candidate.model_id },
+      ) as import('./lib/editing').EditMemoryPreview[],
+    }));
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await waitFor(() =>
+      expect(document.querySelector('.panel-foot .inline-warning')?.textContent).toContain(
+        'No default editing model runs on this computer. Use Upscale & restore.',
+      ),
+    );
+    expect(document.querySelector('.panel-foot')?.textContent).not.toContain('Mage-Flow');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Edit' }).disabled).toBe(true);
+    expect(api.saveSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ edit_model_id: mage.model_id }),
+    );
+    expect(api.startEdit).not.toHaveBeenCalled();
+  });
+
+  it('sends a chosen Mage-Flow (Labs) to CPU while the selected accelerator remains DirectML', async () => {
+    const snapshot = editSnapshot(16);
+    snapshot.engine!.features.push('edit_memory_preview');
+    snapshot.settings.device_id = 'dml:0';
+    snapshot.settings.edit_max_dimension = 0;
+    snapshot.settings.edit_model_id = 'mage_flow_edit_turbo_q6_k';
     const example = snapshot.capabilities.devices[0];
     snapshot.capabilities.devices = [
       { ...example, id: 'dml:0', type: 'directml', name: 'DirectML', is_integrated: false },

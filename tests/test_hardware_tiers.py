@@ -125,7 +125,8 @@ def test_audit_drives_real_admission_and_rejects_undersized_machines() -> None:
         "npu-ram16g",
     ):
         mage = by_key[(machine, "mage_flow_edit_turbo_q6_k")]
-        assert mage.offered and mage.admitted and mage.recommended
+        # Labs since 24 Dec 2026: runs when chosen, never the default edit model.
+        assert mage.offered and mage.admitted and not mage.recommended
 
     jpeg = by_key[("cuda-2g-ram16g", "fbcnn_color")]
     assert jpeg.offered and jpeg.admitted and jpeg.recommended
