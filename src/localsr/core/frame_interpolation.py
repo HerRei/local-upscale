@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 import threading
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Protocol
@@ -282,11 +282,14 @@ def _interpolate_frames(
     cancel_event: threading.Event | None,
     *,
     max_duplicate_run: int = MAX_DUPLICATE_RUN,
+    keeping: Callable[[], bool] = lambda: False,
 ) -> Iterator[TimedVideoFrame]:
     """Stream ``frames`` at the target rate, reading at most a few frames ahead.
 
     Memory stays bounded by ``max_duplicate_run`` + 2 frames. Every source frame
     keeps its pixels at its own timestamp unless it repeats the previous picture.
+    ``keeping``: a stop that keeps the finished part; the frames read so far are still
+    written, then the stop is raised.
     """
     iterator = iter(frames)
     first = next(iterator, None)
@@ -296,8 +299,20 @@ def _interpolate_frames(
     run = [first]
     anchor = frame_signature(first.rgb)
     holding = False
-    for frame in iterator:
-        _check(cancel_event)
+    stopped = False
+    while True:
+        try:
+            frame = next(iterator)
+        except StopIteration:
+            break
+        except InterruptedError:
+            if not keeping():
+                raise
+            stopped = True
+            break
+        keep = keeping()
+        if not keep:
+            _check(cancel_event)
         signature = frame_signature(frame.rgb)
         if is_duplicate(anchor, signature):
             run.append(frame)
@@ -309,11 +324,14 @@ def _interpolate_frames(
                 holding = True
             continue
         bridge = None if is_scene_cut(anchor, signature) else synthesizer
-        yield from schedule.bridge(run, frame, bridge, cancel_event)
+        # On a keeping stop the frames that arrived are finished, not cut short.
+        yield from schedule.bridge(run, frame, bridge, None if keep else cancel_event)
         run, anchor, holding = [frame], signature, False
     while run:
         held = run.pop(0)
         yield from schedule.hold(held, run[0].timestamp if run else None)
+    if stopped:
+        raise InterruptedError("video job cancelled")
 
 
 def interpolate_frames(
@@ -323,9 +341,14 @@ def interpolate_frames(
     cancel_event: threading.Event | None,
     *,
     max_duplicate_run: int = MAX_DUPLICATE_RUN,
+    keep: Callable[[], bool] | None = None,
 ) -> Iterator[TimedVideoFrame]:
+    """``keep``: whether a stop keeps the finished part (as for de-flicker)."""
     # Delay one output until the true source end is known, including short VFR tails.
     source_end = None
+
+    def keeping() -> bool:
+        return keep is not None and cancel_event is not None and cancel_event.is_set() and keep()
 
     def track_source():
         nonlocal source_end
@@ -334,15 +357,28 @@ def interpolate_frames(
             yield frame
 
     previous = None
-    for frame in _interpolate_frames(
-        track_source(), target, synthesizer, cancel_event, max_duplicate_run=max_duplicate_run
-    ):
-        if previous is not None:
-            yield previous
-        previous = frame
+    stopped: InterruptedError | None = None
+    try:
+        for frame in _interpolate_frames(
+            track_source(),
+            target,
+            synthesizer,
+            cancel_event,
+            max_duplicate_run=max_duplicate_run,
+            keeping=keeping,
+        ):
+            if previous is not None:
+                yield previous
+            previous = frame
+    except InterruptedError as error:
+        if not keeping():
+            raise
+        stopped = error
     if previous is not None:
         assert source_end is not None
         yield replace(previous, duration=source_end - previous.timestamp)
+    if stopped is not None:
+        raise stopped
 
 
 __all__ = [
