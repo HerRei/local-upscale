@@ -119,10 +119,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build the devdiag-instrumented window and host
         run: |
-          npm --prefix desktop ci
+          # npm on Windows runs `exec` in the caller's folder, not the --prefix one, so vite
+          # would look for index.html at the repository root.
+          Push-Location desktop
+          npm ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm --prefix desktop exec -- vite build --mode devdiag
+          npm exec -- vite build --mode devdiag
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Pop-Location
           python scripts/check_release_has_no_devdiag.py window desktop/dist --expect-present
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --manifest-path desktop/src-tauri/Cargo.toml --locked --features "tauri/custom-protocol,devdiag"
