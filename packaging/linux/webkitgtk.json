@@ -5,7 +5,8 @@
   "url": "https://webkitgtk.org/releases/webkitgtk-2.54.5.tar.xz",
   "sha256": "006a84c92c71a7f168d4dce7db8b3cbe7bd92fe6cb5c87565cdbfd56aedbd7b1",
   "patches": [
-    "packaging/linux/webkitgtk-gcc12-angle.patch"
+    "packaging/linux/webkitgtk-gcc12-angle.patch",
+    "packaging/linux/webkitgtk-skia-colrv1-freetype-abi.patch"
   ],
   "compiler": "gcc-12",
   "recipe": 1,
