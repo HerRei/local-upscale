@@ -55,12 +55,16 @@ describe('captureFrontendErrors', () => {
           error: null,
         }),
       );
-      window.dispatchEvent(new ErrorEvent('error', { message: 'ResizeObserver loop limit exceeded' }));
+      window.dispatchEvent(
+        new ErrorEvent('error', { message: 'ResizeObserver loop limit exceeded' }),
+      );
       window.dispatchEvent(new ErrorEvent('error', { message: '' }));
       expect(recordFrontendError).not.toHaveBeenCalled();
 
       // The notice must not use up the one report per launch.
-      window.dispatchEvent(new ErrorEvent('error', { error: new Error('real crash'), message: 'real crash' }));
+      window.dispatchEvent(
+        new ErrorEvent('error', { error: new Error('real crash'), message: 'real crash' }),
+      );
       expect(recordFrontendError).toHaveBeenCalledTimes(1);
       expect(vi.mocked(recordFrontendError).mock.calls[0][0]).toBe('real crash');
     } finally {
