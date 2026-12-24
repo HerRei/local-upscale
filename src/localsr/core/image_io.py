@@ -589,7 +589,12 @@ def _read_avif_wide(source: str | Path | bytes, width: int, height: int) -> np.n
             return None
         try:
             frame = next(container.decode(stream))
-            rgb = _frame_rgb(stream, frame, "tone_map", high_depth=True)
+            # FFmpeg turns the AVIF's irot/imir boxes into a display matrix and would rotate
+            # the frame; Pillow reports the same boxes as the EXIF orientation the caller
+            # applies, so the frame is taken as stored.
+            rgb = _frame_rgb(
+                stream, frame, "tone_map", high_depth=True, display_transform=(0, False)
+            )
         except (StopIteration, av.FFmpegError, ValueError):
             return None
     if rgb.ndim != 3 or rgb.shape[:2] != (height, width) or rgb.shape[2] != 3:

@@ -1550,3 +1550,58 @@ def test_a_10bit_avif_keeps_its_high_bits(tmp_path):
     assert np.abs(wide - narrow).max() <= 5 / 255
     preview = ImageManager()._load(str(path), preview_dimension=64)
     assert (preview["source_format"], preview["bits"]) == ("avif", 10)
+
+
+# avifenc's (irot, imir) for each EXIF orientation: irot turns anti-clockwise, imir 0 flips
+# top to bottom and 1 left to right, and the mirror is applied after the turn.
+_AVIF_ORIENTATION_BOXES = {
+    1: (None, None),
+    2: (None, 1),
+    3: (2, None),
+    4: (None, 0),
+    5: (1, 0),
+    6: (3, None),
+    7: (3, 0),
+    8: (1, None),
+}
+
+
+@pytest.mark.parametrize("orientation", sorted(_AVIF_ORIENTATION_BOXES))
+def test_a_turned_or_mirrored_10bit_avif_keeps_its_high_bits(tmp_path, orientation):
+    """A 10-bit AVIF shot in portrait (an irot box) fell back to the 8-bit decode at 16 bits:
+    FFmpeg turned the frame by the box, so it no longer matched Pillow's stored size. Every
+    irot/imir pair loads upright, in the 8-bit decode's orientation, with its low bits."""
+    import shutil
+    import subprocess
+
+    from localsr.core.image_io_16bit import write_png_16
+
+    if shutil.which("avifenc") is None:
+        pytest.skip("needs avifenc")
+    height, width = 40, 60
+    y, x = np.mgrid[0:height, 0:width]
+    pixels = np.zeros((height, width, 3), np.uint16)
+    pixels[..., 0] = x * 1000
+    pixels[..., 1] = y * 1500
+    pixels[..., 2] = (x + y) * 600
+    source = tmp_path / "source16.png"
+    with open(source, "wb") as handle:
+        write_png_16(handle, pixels)
+    path = tmp_path / f"orientation{orientation}.avif"
+    command = ["avifenc", "-d", "10", "-l"]
+    irot, imir = _AVIF_ORIENTATION_BOXES[orientation]
+    if irot is not None:
+        command += ["--irot", str(irot)]
+    if imir is not None:
+        command += ["--imir", str(imir)]
+    subprocess.run([*command, str(source), str(path)], check=True, capture_output=True)
+    with Image.open(path) as image:
+        assert image.getexif().get(274, 1) == orientation
+
+    wide = ImageManager().load(str(path), bit_depth=16)["tensor"].permute(1, 2, 0).numpy()
+    narrow = ImageManager().load(str(path), bit_depth=8)["tensor"].permute(1, 2, 0).numpy()
+    upright = (width, height) if orientation >= 5 else (height, width)
+    assert wide.shape[:2] == narrow.shape[:2] == upright
+    levels = np.unique(np.rint(wide * 65535).astype(np.int64))
+    assert not np.all(levels % 257 == 0), "the 10-bit AVIF was read through the 8-bit decoder"
+    assert np.abs(wide - narrow).max() <= 5 / 255
