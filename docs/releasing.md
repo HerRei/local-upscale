@@ -42,6 +42,9 @@ Before building a candidate on the Mac:
    The release venv is its own clean venv (`uv venv .venv` in the release worktree), never
    the shared development venv: that one has PyPI's `opencv-python-headless`, which bundles
    FFmpeg. See [Release venv](#release-venv) for the macOS minimum.
+   `release_macos_beta.sh` checks the venv against `uv.lock` for these extras before it
+   builds anything (`scripts/check_locked_environment.py`): every locked package at its
+   version, nothing missing and nothing extra. The media runtime counts at its wheels' versions.
 3. `release_macos_beta.sh` writes `mac-environment.txt` (the venv's `uv pip freeze`)
    next to the build. Diff it against the previous release's copy and put the diff
    in the release PR.
