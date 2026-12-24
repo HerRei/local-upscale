@@ -293,6 +293,13 @@
   checks, and fixes Windows sequence proxy playback URLs and PyAV sequence fallback.
 - **Video job recovery after system sleep.** Recovers video jobs once after system sleep and
   notes lid sleep in Settings.
+- **System-codec video exports keep subtitles and surround sound.** Trimmed, 10-bit, HDR,
+  H.264/HEVC and ProRes exports through the Mac's or Windows' own codecs used to leave subtitles
+  out and mix 5.1/7.1 down to stereo. Text subtitles now become MP4 timed text in MP4 and MOV
+  (MKV keeps every subtitle, bitmap ones included) with their language and title; only bitmap
+  subtitles in MP4/MOV are still left out, with a note. AAC and AC-3 surround is copied, other
+  surround is written as 5.1 AAC (7.1 becomes 5.1, with a note), mono no longer fails where the
+  encoder only takes stereo, and AAC tracks the helpers write keep their language.
 - **Video audio cleanup, subtitles and Opus surround layouts.** Fixed cleaned-audio and subtitle
   remuxing across external and system-stream routes, preserved audio timestamps across gaps and
   overlaps during cleanup, normalized surround layouts and downmixed unsupported ones for Opus,
