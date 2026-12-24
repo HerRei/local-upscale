@@ -207,6 +207,7 @@ The platform key in a feed is `<os>-<architecture>-<backend>-<kind>`:
 | Windows CUDA, CPU, DirectML | `windows-x86_64-cuda-native`, `windows-x86_64-cpu-native`, `windows-x86_64-directml-native` |
 | Linux CPU, CUDA, ROCm AppImage | `linux-x86_64-cpu-native`, `linux-x86_64-cuda-native`, `linux-x86_64-rocm-native` |
 | Linux Intel XPU AppImage (Labs) | `linux-x86_64-xpu-native` |
+| Windows Intel XPU installer (Labs) | `windows-x86_64-xpu-native` |
 | Unpacked Linux host | `linux-x86_64-<backend>-portable` |
 | Linux CPU .deb | `linux-x86_64-cpu-deb` (no feed entry; reads `linux-x86_64-cpu-native`) |
 

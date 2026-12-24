@@ -329,6 +329,7 @@ def download_table(release_version: str) -> str:
     listed = version_tuple >= (0, 7, 0)
     has_win_arm64 = version_tuple >= (0, 8, 0) and "windows-arm64-qnn" in entries
     has_linux_xpu = version_tuple >= (0, 8, 0) and "linux-x86_64-xpu" in entries
+    has_windows_xpu = version_tuple >= (0, 8, 0) and "windows-x86_64-xpu" in entries
     has_macos_intel = version_tuple >= (0, 8, 0) and "macos-x86_64-cpu" in entries
     main_rows = [
         ("Mac (M1 or newer)", f"`{package('macos-arm64-mps')}`"),
@@ -353,6 +354,16 @@ def download_table(release_version: str) -> str:
             "Windows, NVIDIA",
             f"`{package('windows-x86_64-cuda')}` and all "
             f"`{update_files(entries['windows-x86_64-cuda'], release_version)['engine_prefix']}.part-*` files in the same folder",
+        ),
+        *(
+            [
+                (
+                    "Windows, Intel Arc or Core Ultra (Labs)",
+                    f"`{package('windows-x86_64-xpu')}`",
+                )
+            ]
+            if has_windows_xpu
+            else []
         ),
         ("Linux, AMD", f"all `{package('linux-x86_64-rocm')}.part-*` files, joined"),
         ("Linux, NVIDIA", f"all `{package('linux-x86_64-cuda')}.part-*` files, joined"),

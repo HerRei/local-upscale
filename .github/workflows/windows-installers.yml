@@ -31,6 +31,10 @@ on:
         type: boolean
         required: false
         default: true
+      labs_target:
+        description: Build only this Labs target id (skips the Tier A installers); empty builds all
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -42,6 +46,7 @@ concurrency:
 jobs:
   installer:
     name: Build Windows x86_64 ${{ matrix.backend }} installer
+    if: ${{ inputs.labs_target == '' }}
     # windows-2025 ships only Visual Studio 2026, which scikit-build 0.18 (OpenCV's
     # build) does not recognise; windows-2022 has Visual Studio 2022.
     runs-on: windows-2022
@@ -755,8 +760,13 @@ jobs:
           persist-credentials: false
       - name: Read Windows B-tier targets from registry
         id: plan
+        env:
+          LABS_TARGET: ${{ inputs.labs_target }}
         run: |
           MATRIX=$(python3 scripts/release_targets.py --platform windows --tier B)
+          if [ -n "$LABS_TARGET" ]; then
+            MATRIX=$(python3 -c 'import json, sys; m = json.loads(sys.argv[1]); m["include"] = [t for t in m.get("include", []) if t["id"] == sys.argv[2]]; print(json.dumps(m))' "$MATRIX" "$LABS_TARGET")
+          fi
           HAS=$(python3 -c 'import json, sys; print("true" if json.loads(sys.argv[1]).get("include") else "false")' "$MATRIX")
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
           echo "has_targets=$HAS" >> "$GITHUB_OUTPUT"
@@ -948,6 +958,22 @@ jobs:
           python scripts/verify_shipped_binaries.py @binariesArgs --source-report "$env:LSR\source\manifest.json" --output "$artifact.shipped-binaries.json"
           tar -C $env:LSR -czf "$env:LSR\out\$sourceName" source
           Get-ChildItem "$env:LSR\out"
+
+      # The Intel XPU edition: the installed engine's probe (smoke report) must show the
+      # bundled oneAPI runtime checked against its wheel hashes, DirectML loaded beside XPU,
+      # and, on this runner without an Intel GPU, a device list that ends in DirectML or the
+      # CPU (core/gpu_fallback.py). The frozen engine is probed a second time here.
+      - name: Check the Intel XPU engine and its DirectML fallback
+        if: matrix.backend == 'Intel-XPU'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+          $artifact = Join-Path "$env:LSR\out" "LocalSR-v$version-${{ matrix.suffix }}"
+          $engine = "build/tauri-preview/worker-dist/engine"
+          & "$engine/localsr-worker.exe" --backend-probe Intel-XPU --output "$artifact.engine-probe.json"
+          python scripts/check_xpu_edition.py --smoke-report "$artifact.smoke.json" `
+            --engine-probe "$artifact.engine-probe.json" --engine $engine --installer $artifact `
+            --portable-glob "$env:LSR\out\*-portable.zip" --report "$artifact.xpu-edition.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

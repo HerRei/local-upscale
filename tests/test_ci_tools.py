@@ -332,6 +332,7 @@ def test_beta_contract_requires_the_update_target_of_every_edition(tmp_path):
         "linux-x86_64-cuda": "linux-x86_64-cuda-native",
         "linux-x86_64-rocm": "linux-x86_64-rocm-native",
         "linux-x86_64-xpu": "linux-x86_64-xpu-native",
+        "windows-x86_64-xpu": "windows-x86_64-xpu-native",
         "macos-x86_64-cpu": "darwin-x86_64-cpu-native",
     }
     del manifest["artifacts"][3]["update_target"]

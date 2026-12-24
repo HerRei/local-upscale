@@ -80,6 +80,7 @@ def test_registry_covers_all_backends():
         ("linux", "CUDA"),
         ("linux", "AMD-ROCm"),
         ("linux", "Intel-XPU"),
+        ("windows", "Intel-XPU"),
         ("macos", "MPS"),
         ("macos", "CPU"),
     }
@@ -87,6 +88,9 @@ def test_registry_covers_all_backends():
     assert xpu["tier"] == "B"
     assert xpu["labs"] is True
     assert xpu["update"] == {"backend": "xpu", "kind": "native"}
+    windows_xpu = next(t for t in entries if t["id"] == "windows-x86_64-xpu")
+    assert (windows_xpu["tier"], windows_xpu["labs"], windows_xpu["index"]) == ("B", True, "xpu")
+    assert windows_xpu["update"] == {"backend": "xpu", "kind": "native"}
     intel_mac = next(t for t in entries if t["id"] == "macos-x86_64-cpu")
     assert intel_mac["tier"] == "B"
     assert intel_mac["labs"] is True

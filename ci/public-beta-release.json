@@ -92,6 +92,15 @@
       "signing": "sha256-and-update-signature"
     },
     {
+      "id": "windows-x86_64-xpu",
+      "platform": "windows",
+      "architecture": "x86_64",
+      "backend": "Intel-XPU",
+      "coverage": "labs",
+      "package": "candidate",
+      "signing": "unsigned-direct-installer"
+    },
+    {
       "id": "macos-x86_64-cpu",
       "platform": "macos",
       "architecture": "x86_64",
