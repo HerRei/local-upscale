@@ -236,12 +236,12 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     expect(downloadBtn.disabled).toBe(true);
 
     const checkbox = within(detail).getByRole('checkbox', {
-      name: /I reviewed the FLUX Kommunity v1\.0, including its content-filtering, output-review and AI-disclosure duties \(Section 2\.e\) and its restrictions \(Section 4\), and accept it\./,
+      name: /I reviewed the FLUX Kommunity License v1\.0, including its content-filtering, output-review and AI-disclosure duties \(Section 2\.e\) and its restrictions \(Section 4\), and accept it\./,
     });
     await user.click(checkbox);
     expect(downloadBtn.disabled).toBe(false);
 
-    await user.click(within(detail).getByRole('button', { name: 'FLUX Kommunity v1.0 ↗' }));
+    await user.click(within(detail).getByRole('button', { name: 'FLUX Kommunity License v1.0 ↗' }));
     expect(openLicense).toHaveBeenCalledWith('flux3_image_klein_q4_k_m');
 
     await user.click(downloadBtn);
@@ -249,6 +249,82 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
       expect.objectContaining({ model_id: 'flux3_image_klein_q4_k_m' }),
       true,
     );
+  });
+
+  it('lets a too-heavy edit model download once its licence is ticked, as its title says (D2-03)', async () => {
+    const user = userEvent.setup();
+    const download = vi.fn(async () => {});
+    const tooHeavy = {
+      model_id: 'flux3_image_klein_q4_k_m',
+      device: 'cpu',
+      plan: null,
+      automatic: false,
+      reason: 'too_heavy',
+      message: 'Needs more memory than this computer has.',
+      required_bytes: 20 * 1024 ** 3,
+      available_ram: 4 * 1024 ** 3,
+      available_gpu: 0,
+      missing_bytes: 16 * 1024 ** 3,
+      ceiling: 0,
+      smaller_size: null,
+      sizes: [],
+    };
+    renderLibrary(undefined, {}, { download, editPreviews: [tooHeavy] });
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    const more = screen.queryByRole('button', { name: /^Show \d+ more/ });
+    if (more) await user.click(more);
+    await user.click(screen.getByRole('button', { name: /^FLUX\.3 Image Klein/ }));
+    const detail = screen.getByLabelText('Model details');
+    const downloadBtn = within(detail).getByRole('button', {
+      name: /^Download /,
+    }) as HTMLButtonElement;
+    expect(downloadBtn.title).toBe(
+      'Too heavy for this computer. You can still download it, for example to move it to another one.',
+    );
+    expect(downloadBtn.disabled).toBe(true);
+    // Fix is a plan-line button: the library does not send the user to it (D2-10).
+    expect(detail.textContent).not.toContain('Use Fix');
+    await user.click(within(detail).getByRole('checkbox', { name: /^I reviewed the FLUX/ }));
+    expect(downloadBtn.disabled).toBe(false);
+    await user.click(downloadBtn);
+    expect(download).toHaveBeenCalledWith(
+      expect.objectContaining({ model_id: 'flux3_image_klein_q4_k_m' }),
+      true,
+    );
+  });
+
+  it('keeps focus in the details after Remove, on the Download that replaces it (D2-17)', async () => {
+    const user = userEvent.setup();
+    let update: (snapshot: AppSnapshot) => void = () => {};
+    const remove = vi.fn(async () => {
+      const next = structuredClone(view.snapshot);
+      for (const model of next.catalog.models) {
+        if (model.model_id === 'span_photo_x4') model.installed = false;
+      }
+      update(next);
+    });
+    const view = renderLibrary(
+      (snapshot) => {
+        for (const model of snapshot.catalog.models) {
+          if (model.model_id === 'span_photo_x4') model.installed = true;
+        }
+      },
+      {},
+      { remove },
+    );
+    update = (snapshot) => void view.rerender({ snapshot, settings: snapshot.settings });
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    await user.click(screen.getByRole('button', { name: /^SPAN ×4 NomosUni/ }));
+    const detail = screen.getByLabelText('Model details');
+    await user.click(within(detail).getByRole('button', { name: 'Remove from this computer' }));
+    await user.click(within(detail).getByRole('button', { name: 'Remove' }));
+    expect(remove).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect((document.activeElement as HTMLElement | null)?.textContent ?? '').toMatch(
+        /^\s*Download/,
+      ),
+    );
+    expect(detail.contains(document.activeElement)).toBe(true);
   });
 
   it('shows filename and "Your own file" without invented license for user custom files', async () => {

@@ -1,5 +1,5 @@
 import { formatRoughDuration } from './format';
-import { translate, type Translator } from './i18n';
+import { translate, type MessageKey, type Translator } from './i18n';
 import { formatDayMonth } from './i18n/format';
 import type { Estimate } from './types';
 
@@ -12,6 +12,24 @@ export interface TimeText {
   spoken: string;
   plainSpoken?: string;
   improve: Estimate['improve'];
+}
+
+// The host's hardware class ids (estimate.rs `hardware`), and the English names older hosts sent.
+const HARDWARE_CLASS_KEYS = new Map<string, MessageKey>([
+  ['cpu', 'estimate.class.cpu'],
+  ['apple_m1_pro', 'estimate.class.appleM1Pro'],
+  ['integrated_gpu', 'estimate.class.integratedGpu'],
+  ['discrete_gpu', 'estimate.class.discreteGpu'],
+  ['CPU class', 'estimate.class.cpu'],
+  ['Apple M1 Pro class', 'estimate.class.appleM1Pro'],
+  ['integrated GPU class', 'estimate.class.integratedGpu'],
+  ['discrete GPU class', 'estimate.class.discreteGpu'],
+]);
+
+/** A rough estimate's hardware class in the UI language; an unknown name is shown as sent. */
+export function hardwareClassLabel(name: string, tr: Translator = translate): string {
+  const key = HARDWARE_CLASS_KEYS.get(name);
+  return key ? tr(key) : name;
 }
 
 /** Read older hosts' scalar answers as a whole-job measurement. */
@@ -239,7 +257,9 @@ export function timeText(
   const weakest = (estimate.parts ?? []).find((part) => part.source === estimate.source);
   const stale = weakest?.stale;
   const device = estimate.device_name || tr('estimate.time.thisDevice');
-  const computer = estimate.class_name || tr('estimate.time.thisComputer');
+  const computer = estimate.class_name
+    ? hardwareClassLabel(estimate.class_name, tr)
+    : tr('estimate.time.thisComputer');
   const modelName = options.modelName ?? ((id: string) => id);
   let label = '';
   let title = '';

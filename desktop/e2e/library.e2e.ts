@@ -830,7 +830,7 @@ test.describe('Model library times and sizes', () => {
 
 test.describe('Coming soon models', () => {
   const COMING_SOON_TIP =
-    'Not released yet. A model ships in a later update only if it beats what LocalSR uses today in a blind test. The licence shown is the planned one.';
+    'Not released yet. A model ships in a later update only if it beats what LocalSR uses today in a blind test.';
 
   test('a coming-soon model can be read but not downloaded', async ({ page }) => {
     await openApp(page, {

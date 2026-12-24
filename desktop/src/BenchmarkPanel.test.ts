@@ -310,6 +310,24 @@ describe('benchmark v4 in the window', () => {
     expect(screen.getByText(/1 measured · 1 estimated · shorter is faster/)).toBeTruthy();
   });
 
+  it('names rows as the library does, without the catalog role suffix (D2-06)', async () => {
+    const snap = v4Snapshot(true);
+    render(BenchmarkPanel, {
+      snapshot: snap,
+      onRows: async () => [
+        { ...rows[0], model_id: 'span_photo_x4', name: 'SPAN 4x NomosUni — Quick' },
+        { ...rows[1], model_id: 'not_in_catalog', name: 'Real-ESRGAN ×2 — Compact' },
+      ],
+    });
+    const table = await screen.findByRole('table', {
+      name: 'How long models take on this computer',
+    });
+    expect(within(table).getByRole('rowheader', { name: 'SPAN ×4 NomosUni' })).toBeTruthy();
+    expect(
+      within(table).getByRole('rowheader', { name: /^Real-ESRGAN ×2/ }).textContent,
+    ).not.toContain('—');
+  });
+
   it('keeps estimated ranges in the non-wrapping time column', async () => {
     render(BenchmarkPanel, {
       snapshot: v4Snapshot(),

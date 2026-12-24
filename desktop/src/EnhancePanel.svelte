@@ -672,7 +672,7 @@
           $t,
         )
       : null;
-  $: facts = mediaFacts(selectedMedia);
+  $: facts = mediaFacts(selectedMedia, $t);
   $: hasEditMask = engineFeatures.includes('edit_mask');
   $: hasEditRefs = engineFeatures.includes('edit_references');
   $: editRefModelLimit =
@@ -2555,7 +2555,7 @@
                       bind:open={customOpen}
                     >
                       <svelte:fragment slot="trigger">
-                        {$t('modelLibrary.context.custom')}
+                        {$t('enhance.panel.size.custom')}
                       </svelte:fragment>
                       {#if settings.target_size}
                         <TargetSize
@@ -4221,6 +4221,8 @@
   }
   .upscale-model-row .try-others {
     margin-top: var(--space-1);
+    /* One link, nothing to clamp: hidden overflow cut its focus ring to two bars (D2-21). */
+    overflow: visible;
   }
   .upscale-model-row .try-others .link-button {
     padding-block: 0;

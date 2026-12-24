@@ -154,6 +154,24 @@ describe('coded backend errors and localization', () => {
     });
   });
 
+  it('says a refused checkpoint wholly in the UI language, keeping the file name (D2-12)', () => {
+    setLocalePreference('de');
+    const coded = plainError({
+      code: 'errors.host.unreadableCheckpoint',
+      params: { name: 'zufall.safetensors' },
+      detail: 'zufall.safetensors is not a model file LocalSR can read.',
+    });
+    expect(coded.message).toBe('zufall.safetensors ist keine Modelldatei, die LocalSR lesen kann.');
+    expect(coded.details).toBe('zufall.safetensors is not a model file LocalSR can read.');
+    // The engine sends the same sentence uncoded; the known English sentence maps to the key.
+    expect(plainError('Modelle ü/kaputt.pth is not a model file LocalSR can read.').message).toBe(
+      'Modelle ü/kaputt.pth ist keine Modelldatei, die LocalSR lesen kann.',
+    );
+    expect(
+      plainError('bild.pth is no longer where it was. Choose the model file again.').message,
+    ).toBe('bild.pth ist nicht mehr am bisherigen Ort. Wähle die Modelldatei erneut.');
+  });
+
   it('translates coded errors, pattern matchers, job failures, and probe errors in pseudo-locale', () => {
     const storage = new Map<string, string>([['localsr.i18n.pseudo', '1']]);
     const prevStorage = globalThis.localStorage;

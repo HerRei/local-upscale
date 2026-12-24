@@ -26,7 +26,14 @@
   import { isIntelMacEdition } from './lib/buildEdition';
   import { createAccentController } from './lib/accent';
   import { layoutFor } from './lib/layoutMode';
-  import { activeLocale, formatNumber, getLocale, setLocalePreference, t } from './lib/i18n';
+  import {
+    activeLocale,
+    formatNumber,
+    getLocale,
+    setLocalePreference,
+    t,
+    type MessageKey,
+  } from './lib/i18n';
   import { benchmarkRuntimeDetail } from './lib/benchmarkStatus';
   import { buildNativeStrings } from './lib/i18n/nativeStrings';
   import { createThemeController } from './lib/theme';
@@ -1141,6 +1148,20 @@
     });
   }
 
+  // The setup screen closes with focus on its Done button, which is gone: move focus to the main
+  // window's first control instead of the page (GUI round 2, D2-17).
+  function focusMainAfterSetup(): void {
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const candidates = document.querySelectorAll<HTMLElement>(
+      '.app-shell :is(a[href], button, input, select, textarea, [tabindex]):not(:disabled):not([tabindex="-1"])',
+    );
+    for (const candidate of candidates) {
+      candidate.focus();
+      if (document.activeElement === candidate) return;
+    }
+  }
+
   async function finishSetup(choices: {
     appearance: UiSettings['appearance'];
     colourBlind: boolean;
@@ -1182,6 +1203,7 @@
       };
       setupFinishedInSession = true;
       themeForRefresh(snapshot.settings);
+      void tick().then(focusMainAfterSetup);
       if (choices.checkAtLaunch) {
         void (async () => {
           try {
@@ -3822,7 +3844,7 @@
         : entry.job_id === snapshot.runtime.active_job_id && activeJobMediaId === selectedMedia?.id;
     }),
   );
-  $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()));
+  $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()), $t);
   $: resultActionsVisible = Boolean(
     selectedOutputPath &&
     !selectedCancelled &&
@@ -5926,17 +5948,25 @@
   }
 
   let manualContentByMediaId = loadManualContent();
-  let contentAutoByMediaId = new Map<string, { content: UiSettings['content']; reason: string }>();
+  // The reason is kept as a key and translated when shown, so a language switch re-translates it.
+  let contentAutoByMediaId = new Map<
+    string,
+    { content: UiSettings['content']; reasonKey: MessageKey | '' }
+  >();
   let lastAutoContentKey = '';
   let lastPixelContentKey = '';
 
-  function applyAutoContent(mediaId: string, guessed: UiSettings['content'], reason: string): void {
+  function applyAutoContent(
+    mediaId: string,
+    guessed: UiSettings['content'],
+    reasonKey: MessageKey | '',
+  ): void {
     if (manualContentByMediaId.has(mediaId)) return;
     if (selectedMedia?.id !== mediaId) return;
     if (workLocked || !settings.task || settings.task === 'edit') return;
     if (guessed === 'astro' && settings.task === 'upscale' && selectedMedia.own_settings) return;
     const nextMap = new Map(contentAutoByMediaId);
-    nextMap.set(mediaId, { content: guessed, reason });
+    nextMap.set(mediaId, { content: guessed, reasonKey });
     contentAutoByMediaId = nextMap;
     if (settings.content !== guessed) {
       sessionPicks = clearedOn(sessionPicks, { type: 'content' });
@@ -5962,7 +5992,8 @@
     contentAutoEntry &&
     contentAutoEntry.content === settings.content,
   );
-  $: contentAutoReason = contentAuto ? (contentAutoEntry?.reason ?? '') : '';
+  $: contentAutoReason =
+    contentAuto && contentAutoEntry?.reasonKey ? $t(contentAutoEntry.reasonKey) : '';
 
   // Automatically guess Content whenever a new media item opens, its metadata
   // arrives, or Autopilot reports a detected domain (never overriding manual picks).
@@ -5990,14 +6021,10 @@
     if (key !== lastAutoContentKey) {
       lastAutoContentKey = key;
       if (apContent) {
-        applyAutoContent(selectedMedia.id, apContent, $t('app.content.detectedBySuggest'));
+        applyAutoContent(selectedMedia.id, apContent, 'app.content.detectedBySuggest');
       } else {
-        const meta = guessContentFromMetadata(
-          selectedMedia,
-          { models: snapshot.catalog.models },
-          $t,
-        );
-        applyAutoContent(selectedMedia.id, meta.content, meta.reason);
+        const meta = guessContentFromMetadata(selectedMedia, { models: snapshot.catalog.models });
+        applyAutoContent(selectedMedia.id, meta.content, meta.reasonKey);
         if (meta.confidence === 'default' && selectedMedia.preview_data_url) {
           const pxKey = `${selectedMedia.id}|${selectedMedia.preview_data_url.slice(0, 96)}`;
           if (pxKey !== lastPixelContentKey) {
@@ -6008,7 +6035,7 @@
               (pixelGuess) => {
                 if (!pixelGuess || manualContentByMediaId.has(targetId)) return;
                 if (selectedMedia?.id !== targetId) return;
-                applyAutoContent(targetId, pixelGuess.content, pixelGuess.reason);
+                applyAutoContent(targetId, pixelGuess.content, pixelGuess.reasonKey);
               },
             );
           }
