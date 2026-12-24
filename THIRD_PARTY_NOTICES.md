@@ -123,6 +123,33 @@ notice, not a replacement for their license texts.
   ships its own third-party notices. The DirectML build uses ONNX 1.22.0, ONNX Runtime DirectML
   1.24.4 and Torch 2.15.0 CPU for loading and conversion. The provider DLLs
   keep their shipped terms, and the license and notice files are included in the frozen worker.
+- **Windows AMD ROCm engine** (Windows ROCm Labs edition, `windows-x86_64-rocm`) — AMD's
+  PyTorch 2.15.0 and torchvision 0.29.2 builds for ROCm 10.2.0 (PyTorch BSD-3-Clause) and AMD's
+  ROCm 10.2.0 runtime from the `rocm-sdk-core`, `rocm-sdk-libraries` and `rocm-sdk-device-gfx*`
+  wheels of <https://stable.repo.amd.com/rocm/whl-next/>, built by TheRock
+  `9a27442c51d1857d642a0990bdd5de19a55226aa`: the HIP runtime and HIPRTC (CLR, MIT), rocm-kpack
+  (MIT, with Zstandard linked in, see "Zstandard BSD notice"), Comgr (Apache-2.0 WITH
+  LLVM-exception and the legacy University of Illinois/NCSA licence), the ROCm Device Libraries
+  bitcode (NCSA), rocBLAS, hipBLAS, hipBLASLt, MIOpen with Composable Kernel, hipDNN, rocFFT,
+  hipFFT, rocRAND, hipRAND, rocSPARSE, hipSPARSE, hipSOLVER and origami (MIT; MIOpen's licence adds
+  Apache-2.0 and BSD-2-Clause files, rocFFT's and hipFFT's add CLI11's BSD-3-Clause, hipBLAS's adds
+  LAPACK's BSD-3-Clause), rocSOLVER (BSD-2-Clause, with LAPACK and MAGMA BSD-3-Clause terms),
+  OpenBLAS with its reference LAPACK (BSD-3-Clause), the compiled GPU kernels of these libraries
+  for `gfx1030`, `gfx1100`, `gfx1101`, `gfx1102`, `gfx1200` and `gfx1201`, and AOTriton 0.14.2b
+  (MIT). The wheels carry no licence files apart from Comgr's and hipcc's, so the engine ships
+  each project's licence file at the commit AMD built from in `_internal/licenses/windows-rocm/`
+  (sources and commits in its `README.md`). The engine leaves out what nothing in it loads: the
+  LLVM compiler toolchain, rocDecode with its VA-API layer and Mesa's VA-on-D3D12 driver, the
+  OpenCL runtime, the 64-bit-integer OpenBLAS, AMD's test plugins, headers and import libraries.
+  AMD's `torch_cpu.dll` imports Microsoft's LLVM OpenMP runtime `libomp140.x86_64.dll`, which
+  Microsoft does not allow to be redistributed (Visual Studio lists it under `debug_nonredist`),
+  so the engine ships LLVM's own OpenMP runtime 23.1.7 under that file name instead
+  (conda-forge `llvm-openmp-23.1.7-ha52be66_0`, SHA-256
+  `1061b2e62b871b6b4849ec434ebd0f51381a399bf74ee83af57cefd4acd947a5`, Apache-2.0 WITH
+  LLVM-exception, licence in `_internal/llvm-openmp/LICENSE.TXT`). PyTorch's own `liblzma.dll`
+  (XZ Utils 5.8.1, 0BSD) and `uv.dll` (libuv, MIT) ship as in the wheel. The edition also
+  carries the Windows DirectML engine's ONNX Runtime DirectML 1.24.4 and DirectML for the AMD GPUs
+  ROCm does not serve; their terms are under "Windows DirectML engine". No AMD driver is included.
 - **Windows ARM64 Snapdragon (QNN) Labs engine (not shipped in 0.8.0; withheld)** — Kept in
   source and `requirements/locks/windows-arm64-qnn.txt` only; no Windows ARM64 package is
   distributed in 0.8.0 (see `ci/tauri-targets.json` `withheld_targets` and
@@ -532,7 +559,9 @@ commercial workflow.
   also bundle **libwebp** (`webmproject/libwebp` `0c9546f7efc61eac7f79ae115c3f99c91c21c443`,
   `libwebp*`) and **libwebm** (`webmproject/libwebm` `5bf12267eea773a32fcf4949de52b0add158a8d5`,
   `webm.dll`) under Google's BSD-3-Clause license and Additional IP Rights Grant (Patents),
-  reproduced below and copied into `engine/_internal/edit/`.
+  reproduced below and copied into `engine/_internal/edit/`. The Windows ROCm edition uses
+  upstream's Vulkan archive (`sd-master-f036d77-bin-win-vulkan-x64.zip`), which adds
+  `ggml-vulkan.dll` and loads the Vulkan loader of the user's graphics driver.
 - **WindowSeat reflection removal** (Reflections, Labs) — by Daniyar Zakarin, Thiemo Wandel,
   Anton Obukhov and Dengxin Dai (HUAWEI Bayer Lab), Apache-2.0, merged by LocalSR into
   Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised; optional downloads from LocalSR's
