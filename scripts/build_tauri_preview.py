@@ -195,6 +195,11 @@ HOST_PROVIDED_LIBRARIES = (
 )
 
 
+def external_payload_backend() -> str:
+    """The backend an external engine payload declares: CI's edition, else CUDA."""
+    return (os.environ.get("LOCALSR_UPDATE_BACKEND") or "cuda").upper()
+
+
 def windows_host() -> bool:
     """True when this build runs on Windows. Tests patch this, never the global ``os.name``:
     with ``os.name`` changed, every ``Path()`` in the process (pytest's own included) raises."""
@@ -2257,6 +2262,7 @@ def main() -> int:
             version=release_version(),
             os_name="windows",
             arch="x86_64",
+            backend=external_payload_backend(),
             protocol_version=protocol_version(),
             engine_id=eid,
         )

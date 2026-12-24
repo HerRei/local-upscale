@@ -484,3 +484,15 @@ def test_the_windows_rocm_editing_runtime_is_upstreams_vulkan_build():
         "2f5baa151464545569d28b6c930aae47af92354aa0089e988151b1659279cfd2",
     )
     assert build_edit_runtime.prebuilt_asset("win32", "ROCM", arch="x86_64") is None
+
+
+def test_the_rocm_engine_payload_names_its_own_backend(monkeypatch) -> None:
+    import build_tauri_preview
+
+    monkeypatch.setenv("LOCALSR_UPDATE_BACKEND", "rocm")
+    assert build_tauri_preview.external_payload_backend() == "ROCM"
+    monkeypatch.setenv("LOCALSR_UPDATE_BACKEND", "cuda")
+    assert build_tauri_preview.external_payload_backend() == "CUDA"
+    # A local build without CI's edition variables is the CUDA edition.
+    monkeypatch.delenv("LOCALSR_UPDATE_BACKEND")
+    assert build_tauri_preview.external_payload_backend() == "CUDA"
