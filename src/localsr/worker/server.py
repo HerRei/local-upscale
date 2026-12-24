@@ -730,10 +730,10 @@ def _note_device_lost(error: BaseException, device: object) -> bool:
     edition a HIP failure also marks the job's GPU as crashed, so Automatic moves the work to
     DirectML on the same GPU (core/windows_rocm.py)."""
     if isinstance(device, str) and device.startswith("cuda:"):
-        from localsr.core import windows_rocm
+        from localsr.core.windows_rocm import hip_failure, record_hip_crash
 
-        if windows_rocm.hip_failure(error, _sticky_gpu_error):
-            windows_rocm.record_hip_crash(device, error)
+        if hip_failure(error, _sticky_gpu_error):
+            record_hip_crash(device, error)
     return _device_lost(error)
 
 
@@ -5679,6 +5679,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.video_io",
     "localsr.core.video_memory",
     "localsr.core.vosr_sr",
+    "localsr.core.windows_rocm",
     "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
     "localsr.image_models.kandinsky_sr.transformer",

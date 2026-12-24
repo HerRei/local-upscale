@@ -366,6 +366,8 @@ def test_device_choice_reports_cpu_faster_when_speed_check_favours_cpu(monkeypat
 
 def test_discovers_rocm_and_intel_integrated_xpu(monkeypatch):
     gib = 1024**3
+    # The Linux ROCm engine; Windows HIP adds an arch gate (test_windows_rocm_edition.py).
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 8 * gib))
     monkeypatch.setattr(
         hardware,
@@ -639,6 +641,8 @@ def test_integrated_rocm_gpu_is_budgeted_from_shared_memory(monkeypatch):
     from contextlib import nullcontext
 
     gib = 1024**3
+    # The Linux ROCm engine; Windows HIP adds an arch gate (test_windows_rocm_edition.py).
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
     monkeypatch.setattr(hardware, "_system_memory", lambda: (32 * gib, 20 * gib))
     monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: False)
     monkeypatch.setattr(hardware.torch.version, "hip", "7.2")
