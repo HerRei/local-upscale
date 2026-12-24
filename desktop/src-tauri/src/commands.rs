@@ -11199,6 +11199,8 @@ pub fn open_custom_model_tutorial() -> AppResult<()> {
 pub(crate) fn edit_unsupported_message(build: &crate::types::BuildInfo) -> String {
     if build.is_intel_mac() {
         "Editing is not in the Intel Mac edition. Use Fix.".into()
+    } else if build.edition.as_deref() == Some("windows-arm") {
+        "Editing is not in the Windows on ARM edition. Use Fix.".into()
     } else {
         "This worker does not support editing. Update LocalSR.".into()
     }

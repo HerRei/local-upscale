@@ -719,6 +719,7 @@
   "common.labs": "Short badge label marking an experimental build or feature.",
   "common.labsBuildTitle": "Tooltip shown when hovering over the Labs pill on a trial build.",
   "common.notInIntelMacEdition": "Short reason shown when a recipe or preset refers to a feature not included in the Intel Mac Labs edition.",
+  "common.notInWindowsArmEdition": "Short reason on the Edit task in the Windows on ARM Labs edition, whose build has no editing runtime.",
   "common.notNow": "Button label that dismisses a notice or optional prompt without taking action.",
   "common.off": "Short switch/radio state label meaning disabled or off (used in Preview square switch and Compare audio controls).",
   "common.ok": "Generic confirmation button label in notices and simple modals.",

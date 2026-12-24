@@ -699,6 +699,7 @@
   "common.labs": "实验功能",
   "common.labsBuildTitle": "实验版，目前仅在少数设备上测试过。",
   "common.notInIntelMacEdition": "Intel Mac 版本不包含此功能",
+  "common.notInWindowsArmEdition": "Windows on ARM 版本不包含此功能",
   "common.notNow": "暂不",
   "common.off": "关",
   "common.ok": "确定",

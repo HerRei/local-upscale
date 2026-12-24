@@ -719,6 +719,7 @@
   "common.labs": "Labs",
   "common.labsBuildTitle": "Eine Testversion. Bisher erst auf wenigen Geräten getestet.",
   "common.notInIntelMacEdition": "Nicht in der Intel-Mac-Version",
+  "common.notInWindowsArmEdition": "Nicht in der Windows-on-ARM-Version",
   "common.notNow": "Nicht jetzt",
   "common.off": "Aus",
   "common.ok": "OK",

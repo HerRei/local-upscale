@@ -23,7 +23,7 @@
   import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { backendDetail } from './lib/backendText';
-  import { isIntelMacEdition } from './lib/buildEdition';
+  import { isIntelMacEdition, isWindowsArmLabsEdition } from './lib/buildEdition';
   import { createAccentController } from './lib/accent';
   import { layoutFor } from './lib/layoutMode';
   import { activeLocale, formatNumber, getLocale, setLocalePreference, t } from './lib/i18n';
@@ -2122,6 +2122,7 @@
   $: chosenPhotoModel =
     settings.task === 'upscale' ? photoModel(snapshot, settings.selected_model_id) : undefined;
   $: intelMacEdition = isIntelMacEdition(snapshot.build);
+  $: windowsArmEdition = isWindowsArmLabsEdition(snapshot.build);
   $: photoModelReason = chosenPhotoModel
     ? (photoModelUnavailable(
         chosenPhotoModel,
@@ -11707,6 +11708,7 @@
     canTryOthers,
     customModelNeedsOptIn,
     intelMacEdition,
+    windowsArmEdition,
     licenseReviewModel,
     preparing,
     hasNothingToRun,

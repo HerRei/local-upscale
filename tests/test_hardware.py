@@ -1316,6 +1316,32 @@ def test_intel_mac_edition_lists_no_edit_features(monkeypatch):
     assert not set(_engine_features(["spandrel_image"])) & set(INTEL_MAC_MISSING_FEATURES)
 
 
+def test_windows_arm_edition_lists_no_edit_features(monkeypatch):
+    """The Windows on ARM build ships no editing runtime either (supports_edit_runtime is False
+    on win32 arm64, lane 468): Edit, its options and Expand are absent there too. The Intel
+    Mac rules for Metal and pickled checkpoints stay Intel Mac only."""
+    from localsr.core.edition import INTEL_MAC_MISSING_FEATURES, is_intel_mac_edition
+    from localsr.worker.server import _engine_features
+
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
+    monkeypatch.setattr(hardware.sys, "platform", "win32")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "AMD64")
+    x64 = set(_engine_features(["spandrel_image"]))
+    assert set(INTEL_MAC_MISSING_FEATURES) <= x64
+
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "ARM64")
+    arm = set(_engine_features(["spandrel_image"]))
+    assert not arm & set(INTEL_MAC_MISSING_FEATURES)
+    assert arm == x64 - set(INTEL_MAC_MISSING_FEATURES)
+    assert not is_intel_mac_edition()
+
+    # The host names the edition (types.rs BuildInfo: windows + aarch64 + Labs).
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "AMD64")
+    monkeypatch.setenv("LOCALSR_EDITION", "windows-arm")
+    assert not set(_engine_features(["spandrel_image"])) & set(INTEL_MAC_MISSING_FEATURES)
+    assert not is_intel_mac_edition()
+
+
 def test_automatic_never_picks_an_unmeasured_gpu_over_a_measured_cpu(monkeypatch, tmp_path):
     """Issue 268: the GTX 850M measured slower than the CPU and was dropped; the unmeasured
     HD 4600 then won by rank. A GPU nobody timed must not replace a CPU that was timed."""

@@ -24,7 +24,7 @@ os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.52")
 
 from localsr import __version__
 from localsr.core.disk_space import failure_fields, require_video_room
-from localsr.core.edition import INTEL_MAC_MISSING_FEATURES, is_intel_mac_edition
+from localsr.core.edition import missing_features
 from localsr.core.eta import RemainingTime
 from localsr.core.image_formats import FITS_FEATURE, is_video_input
 from localsr.core.model_catalog import (
@@ -516,8 +516,9 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         features.append("video_kandinsky_vsr")
     if _reads_tflite():
         features.extend(["face_detection", "face_aware"])
-    if is_intel_mac_edition():
-        features = [feature for feature in features if feature not in INTEL_MAC_MISSING_FEATURES]
+    missing = missing_features()
+    if missing:
+        features = [feature for feature in features if feature not in missing]
     return features
 
 

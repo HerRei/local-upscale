@@ -392,6 +392,8 @@ export interface EnhancePanelView {
   customModelNeedsOptIn: boolean;
   /** True on the Intel Mac edition where unverified pickle checkpoint approval is disabled. */
   intelMacEdition?: boolean;
+  /** True on the Windows on ARM edition, whose build has no editing runtime. */
+  windowsArmEdition?: boolean;
   licenseReviewModel: CatalogModel | undefined;
   preparing: boolean;
   hasNothingToRun: boolean;
