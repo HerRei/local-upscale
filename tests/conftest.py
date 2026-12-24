@@ -85,7 +85,14 @@ def mac_save_speed(monkeypatch):
 
 @pytest.fixture(params=["development", "release"])
 def proxy_codec_inventory(request, monkeypatch):
-    """Exercise real encodes with the distributed runtime's codec inventory too."""
+    """Exercise real encodes with the distributed runtime's codec inventory too.
+
+    "development" takes the H.264/MP4 route a Mac or Windows build takes with these codecs; Linux
+    builds always write VP9 WebM (PA-13), which "release" and its own test cover."""
+    from localsr.core import sequence_proxy
+
+    if request.param == "development":
+        monkeypatch.setattr(sequence_proxy, "_webkitgtk_playback", lambda: False)
     if request.param == "release":
         import av
 

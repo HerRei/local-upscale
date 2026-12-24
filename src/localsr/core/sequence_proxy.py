@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -75,6 +76,12 @@ def _has_non_default_orientation(frame: Path) -> bool:
         require_pixel_budget(*image.size)
         orientation = int(image.getexif().get(274, 1) or 1)
     return orientation in range(2, 9)
+
+
+def _webkitgtk_playback() -> bool:
+    """Linux plays the copy in WebKitGTK: its GStreamer has no H.264 decoder in the AppImage
+    (and none in a .deb without gst-libav), so the copy there is always LocalSR's VP9 WebM."""
+    return sys.platform.startswith("linux")
 
 
 def _resolve_h264_ffmpeg(external_ffmpeg: str | None) -> tuple[ExternalFFmpeg, str] | None:
@@ -286,7 +293,11 @@ def _encode_via_pyav(
     codec_name = next(
         (
             name
-            for name in ("libx264", "h264", "mpeg4", "libvpx-vp9")
+            for name in (
+                ("libvpx-vp9",)
+                if _webkitgtk_playback()
+                else ("libx264", "h264", "mpeg4", "libvpx-vp9")
+            )
             if name in av.codecs_available and encoder_available(name)
         ),
         None,
@@ -405,8 +416,13 @@ def make_sequence_proxy(
         # External FFmpeg's image2 demuxer is constant-rate and ignores EXIF orientation on
         # older versions (e.g. FFmpeg 6 on TIFFs, and PNG eXIf generally). Route recorded
         # variable intervals and oriented sequences through PyAV so timing and pixels match.
+        # Linux never takes the user's FFmpeg here: it writes H.264, which WebKitGTK cannot play.
         resolved_ffmpeg = None
-        if not sequence.intervals and not _has_non_default_orientation(sequence.files[0]):
+        if (
+            not _webkitgtk_playback()
+            and not sequence.intervals
+            and not _has_non_default_orientation(sequence.files[0])
+        ):
             resolved_ffmpeg = _resolve_h264_ffmpeg(external_ffmpeg)
             if resolved_ffmpeg is not None:
                 for frame_path in sequence.files[1:]:
