@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import struct
@@ -462,6 +463,26 @@ def test_spec_swaps_the_library_and_drops_the_wheels_eula_metadata() -> None:
     assert "build_nvshmem.is_replaced_metadata" in text
     # The swap comes after Analysis, where dependency analysis has added the top-level copy.
     assert text.index("build_nvshmem.rewrite_binaries") > text.index("analysis = Analysis(")
+
+
+def test_spec_nvshmem_helpers_are_allowlisted_for_vulture() -> None:
+    # packaging/tauri_worker.spec is not parsed by vulture, so every build_nvshmem symbol
+    # it references must appear in ci/vulture_whitelist.py.
+    spec_tree = ast.parse(SPEC.read_text("utf-8"))
+    referenced = {
+        node.attr
+        for node in ast.walk(spec_tree)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "build_nvshmem"
+    }
+    whitelist_tree = ast.parse((ROOT / "ci/vulture_whitelist.py").read_text("utf-8"))
+    allowlisted = {
+        node.value.id
+        for node in whitelist_tree.body
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Name)
+    }
+    assert referenced and referenced <= allowlisted
 
 
 def test_replaced_metadata_is_only_the_nvshmem_wheels_dist_info() -> None:

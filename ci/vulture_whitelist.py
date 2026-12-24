@@ -388,3 +388,9 @@ seam_metric
 composite_tag
 expand_lora_path
 expand_upscale_model_path
+
+# Called by packaging/tauri_worker.spec (not parsed by vulture) and tested in test_build_nvshmem.py.
+REPLACED_DISTRIBUTION
+is_replaced_metadata
+licence_datas
+rewrite_binaries
