@@ -1063,8 +1063,11 @@ def _read_verdicts() -> dict:
 
 
 def _device_timings(device: dict, verdicts: dict) -> list[tuple[float, float]]:
-    """The (GPU, CPU) tile times recorded for this device by accepted speed checks."""
-    if device["type"] not in {"directml", "openvino", "npu"}:
+    """The (GPU, CPU) tile times recorded for this device by accepted speed checks: the
+    ONNX routes' first tiles, and an integrated XPU device's test tile (xpu_speed)."""
+    if device["type"] not in {"directml", "openvino", "npu"} and not (
+        device["type"] == "xpu" and device.get("is_integrated")
+    ):
         return []
     dev_id = device["id"]
     dev_label = display_name(device["name"])
@@ -1270,6 +1273,8 @@ def select_automatic_device(
             for device in usable
             if _device_timings(device, resolved_verdicts)
             or clean_device_name(device["name"]) in slower_names
+            # A discrete Arc card is never timed (xpu_speed): a slower iGPU leaves it eligible.
+            or (device["type"] == "xpu" and not device.get("is_integrated"))
         ]
 
     if usable:

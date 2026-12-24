@@ -215,7 +215,9 @@
   including upgrades whose saved choice matches the engine's default. Windows DirectML and other
   supported ONNX routes use the CPU if the accelerator is measured slower than the CPU, fails
   the initial accuracy check, or crashed or stopped responding in an earlier test run, and show
-  the device actually used.
+  the device actually used. The Linux Intel XPU edition (Labs) times an integrated Intel GPU
+  against the CPU on a test tile the first time it runs a model, and uses the CPU for that model
+  when the GPU is slower.
 - **Faster FlashVSR on NVIDIA without Triton.** Packaged NVIDIA engines use a faster
   compilation-free FlashVSR attention path and skip model compilation when Triton is unavailable.
 - **Video export through your own FFmpeg streams to the encoder.** Whole SDR clips, and now
