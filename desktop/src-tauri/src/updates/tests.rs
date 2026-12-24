@@ -5857,8 +5857,7 @@ fn a_chosen_channel_is_saved_without_a_check() {
     set_update_channel_checked(&state, "stable").unwrap();
     assert_eq!(channel(&state), "stable");
     // A second state over the same folder is the next launch.
-    let next_launch =
-        AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+    let next_launch = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
     assert_eq!(channel(&next_launch), "stable");
     set_update_channel_checked(&state, "beta").unwrap();
     assert_eq!(channel(&state), "beta");

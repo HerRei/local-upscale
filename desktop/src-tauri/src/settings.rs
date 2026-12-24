@@ -1780,8 +1780,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(legacy.photo_bit_depth, "auto");
-        let before =
-            crate::job_plan::resolve_photo_bit_depth("png", Some("auto"), 16, Some(8));
+        let before = crate::job_plan::resolve_photo_bit_depth("png", Some("auto"), 16, Some(8));
         adopt_legacy_photo_bit_depth(&mut legacy);
         assert_eq!(legacy.photo_bit_depth, "16");
         assert_eq!(

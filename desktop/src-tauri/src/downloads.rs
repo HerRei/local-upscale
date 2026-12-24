@@ -3589,10 +3589,13 @@ mod tests {
             env(500)
         )
         .is_err());
-        assert!(
-            check_summed_disk_space_locked(&downloads, &[fallback], directory.path(), env(1200))
-                .is_ok()
-        );
+        assert!(check_summed_disk_space_locked(
+            &downloads,
+            &[fallback],
+            directory.path(),
+            env(1200)
+        )
+        .is_ok());
         // A plan that still links needs no room.
         assert!(
             check_summed_disk_space_locked(&downloads, &[linked], directory.path(), env(0)).is_ok()
