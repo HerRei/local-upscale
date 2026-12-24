@@ -132,9 +132,13 @@
               ? `${view.downloadStatus.title} · ${view.downloadStatus.resuming ? $t('common.resumingEllipsis') : `${Math.round(view.downloadStatus.percent)}%`}`
               : !view.preparing && view.downloadFailureLine
                 ? view.downloadFailureLine.title
-                : showingQueueSummary
-                  ? (view.queueEndSummary ?? '')
-                  : view.effectiveStatusTitle;
+                : // While nothing runs, a failed action names itself (Could not start), not
+                  // an earlier job's outcome (Complete); line 2 keeps its sentence (A2-12).
+                  view.actionError?.title
+                  ? view.actionError.title
+                  : showingQueueSummary
+                    ? (view.queueEndSummary ?? '')
+                    : view.effectiveStatusTitle;
 
   $: runningRouteTitle = view.runtime.active_job_id
     ? [

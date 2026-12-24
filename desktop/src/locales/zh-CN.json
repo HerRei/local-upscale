@@ -141,6 +141,7 @@
   "app.nothingToRun.video": "没有可执行的操作。请选择要修正的内容，或开启去闪烁、补帧或清理音频。",
   "app.openOutput.noResultYet": "尚无结果。此处会打开最新结果所在的文件夹。",
   "app.output.edited": "{{dims}} · 已编辑",
+  "app.output.lowRoom": "此文件夹仅剩 {{size}} 可用于保存结果，更大的结果将无法保存。",
   "app.output.originalSize": "{{dims}} · 原尺寸",
   "app.output.sdrDisplayPreview": "SDR 显示预览",
   "app.patch.compareEnded": "对比已结束：设置已更改。",

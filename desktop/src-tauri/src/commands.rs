@@ -10065,6 +10065,21 @@ pub async fn choose_output_directory(
     Ok(accept_output_pick(&state, picked))
 }
 
+/// The free bytes a job may use in a just-picked output folder, when they are under 1 GB:
+/// the window then says that larger results will not fit there (A2-12). None when there is
+/// room, or when the folder's volume cannot be read (the start check says that).
+#[tauri::command]
+pub fn output_folder_room(path: String) -> Option<u64> {
+    output_folder_room_on(&crate::disk_room::volume_of(Path::new(&path)).ok()?)
+}
+
+pub(crate) fn output_folder_room_on(volume: &crate::disk_room::Volume) -> Option<u64> {
+    let room = volume
+        .free
+        .saturating_sub(crate::disk_room::reserve_for_need(volume, 0));
+    (room < 1_000_000_000).then_some(room)
+}
+
 fn accept_output_pick(state: &AppState, picked: Option<PathBuf>) -> Option<String> {
     picked.map(|folder| {
         state.grants.grant_output_folder(&folder);

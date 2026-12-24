@@ -10691,6 +10691,21 @@ describe('Dialogs and refused host calls', () => {
     expect(document.activeElement).toBe(detailsBtn);
   });
 
+  it('a start the host refuses names itself on line 1, not the last job (A2-12)', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.runtime.status_title = 'Complete';
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Upscale & restore$/);
+    api.startJobs.mockRejectedValueOnce(
+      'Not enough free disk space in "/stick": about 152 MB is needed, but only 34 MB is free, and 38 MB must stay free so the computer keeps working.',
+    );
+    await user.click(screen.getByRole('button', { name: 'Upscale' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Not enough free disk space');
+    const bar = document.querySelector('.status-bar')!;
+    expect(bar.querySelector('strong')?.textContent).toBe('Could not start');
+  });
+
   it('answers the Clear question with Cancel on Escape, and puts Cancel first', async () => {
     const user = await mountWith(readySnapshot([image('first', true), image('second')]));
     await user.click(screen.getByRole('button', { name: 'More media actions' }));

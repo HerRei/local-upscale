@@ -145,6 +145,7 @@
   "app.nothingToRun.video": "Start block reason at Same size on a video when no fix or video option is enabled.",
   "app.openOutput.noResultYet": "Message when Open Output Folder is chosen but no job has produced a result yet and results are saved next to each original or asked for per run.",
   "app.output.edited": "Output dimensions line in the idle status bar for an Edit job.",
+  "app.output.lowRoom": "Status note right after an output folder is picked on a nearly full or small drive (such as a USB stick). {{size}} is a size like '18 MB'.",
   "app.output.originalSize": "Output dimensions line in the idle status bar for a Same-size restore job.",
   "app.output.sdrDisplayPreview": "Status detail tag when showing an HDR video's live tone-mapped SDR preview.",
   "app.patch.compareEnded": "Notice when a suggestion patch comparison closes because settings were edited.",

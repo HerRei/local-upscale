@@ -145,6 +145,7 @@
   "app.nothingToRun.video": "Nichts auszuführen. Eine Korrektur auswählen oder Entflimmern, Frames oder Audio bereinigen aktivieren.",
   "app.openOutput.noResultYet": "Noch kein Ergebnis. Hier öffnet sich der Ordner des neuesten Ergebnisses.",
   "app.output.edited": "{{dims}} · bearbeitet",
+  "app.output.lowRoom": "In diesem Ordner ist nur {{size}} für Ergebnisse frei. Größere Ergebnisse passen nicht.",
   "app.output.originalSize": "{{dims}} · Originalgröße",
   "app.output.sdrDisplayPreview": "SDR-Anzeigevorschau",
   "app.patch.compareEnded": "Vergleich beendet: Einstellungen wurden geändert.",

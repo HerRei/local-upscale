@@ -145,6 +145,7 @@
   "app.nothingToRun.video": "Nothing to run. Pick what to fix, or turn on De-flicker, Frames or Clean up audio.",
   "app.openOutput.noResultYet": "No result yet. This opens the folder of the newest result.",
   "app.output.edited": "{{dims}} · edited",
+  "app.output.lowRoom": "Only {{size}} free for results in this folder. Larger results will not fit.",
   "app.output.originalSize": "{{dims}} · original size",
   "app.output.sdrDisplayPreview": "SDR display preview",
   "app.patch.compareEnded": "Comparison ended: the settings changed.",

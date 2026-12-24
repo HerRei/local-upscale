@@ -20489,3 +20489,27 @@ mod live_video {
         assert!(apply_preference(&state, "live_video", &serde_json::json!("yes")).is_err());
     }
 }
+
+#[test]
+fn a_picked_output_folder_with_little_room_says_how_much_a_job_may_use() {
+    // A2-12: the window warns at the pick, not first at the start.
+    let stick = crate::disk_room::Volume {
+        free: 34_000_000,
+        total: 33_554_432,
+        system: false,
+    };
+    assert_eq!(output_folder_room_on(&stick), Some(18_000_000));
+    let roomy = crate::disk_room::Volume {
+        free: 200_000_000_000,
+        total: 4_000_000_000_000,
+        system: false,
+    };
+    assert_eq!(output_folder_room_on(&roomy), None);
+    let mut system = crate::disk_room::Volume {
+        free: 0,
+        total: 500_000_000_000,
+        system: true,
+    };
+    system.free = crate::disk_room::reserve(&system) + 300_000_000;
+    assert_eq!(output_folder_room_on(&system), Some(300_000_000));
+}

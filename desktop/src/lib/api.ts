@@ -148,6 +148,12 @@ export async function chooseOutputDirectory(
   );
 }
 
+/** The bytes a job may use in a picked output folder when they are under 1 GB, else null. */
+export async function outputFolderRoom(path: string): Promise<number | null> {
+  if (!isTauri()) return null;
+  return invoke<number | null>('output_folder_room', { path });
+}
+
 export async function chooseModelDirectory(current: string): Promise<string | null> {
   if (!isTauri()) return null;
   return invoke<string | null>('choose_model_directory', { current });

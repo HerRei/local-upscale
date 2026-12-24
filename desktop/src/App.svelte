@@ -3117,11 +3117,11 @@
   let panelNote = '';
   let panelNoteDuringRun = false;
   let panelNoteTimer: ReturnType<typeof setTimeout> | undefined;
-  function notePanelStatus(text: string, duringRun = false): void {
+  function notePanelStatus(text: string, duringRun = false, milliseconds = 3000): void {
     panelNote = text;
     panelNoteDuringRun = duringRun;
     clearTimeout(panelNoteTimer);
-    panelNoteTimer = setTimeout(() => (panelNote = ''), 3000);
+    panelNoteTimer = setTimeout(() => (panelNote = ''), milliseconds);
   }
   let settingsHistory: SettingsHistory = createHistory();
   $: if (
@@ -7627,6 +7627,10 @@
     try {
       const path = await api.chooseOutputDirectory(settings.output_directory);
       if (path) updateSettings({ output_directory: path });
+      // A small or nearly full drive is named at the pick, not first at the start (A2-12).
+      const room = path ? await api.outputFolderRoom(path) : null;
+      if (room !== null)
+        notePanelStatus($t('app.output.lowRoom', { size: formatBytes(room) }), false, 10000);
     } catch (error) {
       reportError($t('app.error.chooseFolder'), error);
     }
