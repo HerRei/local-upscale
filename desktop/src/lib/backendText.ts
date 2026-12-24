@@ -167,6 +167,7 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
     'backend.detail.extraAudio',
   "This video's audio uses a format LocalSR does not include, so the enhanced video will have no sound.":
     'backend.detail.noAudio',
+  'No space was left on the disk to finish writing.': 'backend.detail.diskFullWriting',
   'Editing cancelled.': 'backend.detail.editCancelled',
   'Text encoder and VAE ran on the CPU.': 'backend.detail.editBothCpu',
   'VAE ran on the GPU; text encoder ran on the CPU.': 'backend.detail.editVaeGpu',
@@ -505,6 +506,38 @@ const patterns: readonly DetailPattern[] = [
     pattern: /^Audio in a format LocalSR does not include is converted by (.+)\.$/,
     key: 'backend.format.audioConvertExternal',
     params: (m) => ({ program: m[1] }),
+  },
+  {
+    pattern: /^Subtitles incompatible with (.+) were omitted\.$/,
+    key: 'backend.format.subtitlesOmitted',
+    params: (m) => ({ format: m[1] }),
+  },
+  {
+    pattern: /^Bitmap subtitles cannot be stored in (.+) and were omitted\.$/,
+    key: 'backend.format.bitmapSubtitlesOmitted',
+    params: (m) => ({ format: m[1] }),
+  },
+  {
+    pattern:
+      /^The disk ran out of room while the sound and captions were added, so the video was saved without them\. Adding them needs about (.+) more free space\.$/,
+    key: 'backend.format.muxDiskFull',
+    params: (m) => ({ size: m[1] }),
+  },
+  {
+    pattern: /^No space was left on the disk to write in "(.+)" \((.+) free\)\.$/,
+    key: 'backend.format.diskFullIn',
+    params: (m) => ({ folder: m[1], free: m[2] }),
+  },
+  {
+    pattern: /^No space was left on the disk to write in "(.+)"\.$/,
+    key: 'backend.format.diskFullInFolder',
+    params: (m) => ({ folder: m[1] }),
+  },
+  {
+    pattern:
+      /^Not enough free disk space in "(.+)": about (.+) is needed, but only (.+) is free, and (.+) must stay free so the computer keeps working\.$/,
+    key: 'backend.format.diskRefusal',
+    params: (m) => ({ folder: m[1], needed: m[2], free: m[3], reserve: m[4] }),
   },
   {
     pattern: /^(.+) does not run on the Neural Engine, so it runs on the Apple GPU\.$/,
