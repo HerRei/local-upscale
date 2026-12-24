@@ -2879,6 +2879,27 @@ class InferenceEngine:
             app_version=gpu_guard.current_app_version(),
         )
 
+    def _route_failure(self, device: torch.device, error: BaseException) -> Exception | None:
+        """On a Windows XPU engine, a native runtime error on the XPU route is recorded for
+        the GPU, so Automatic takes its DirectML device from the next run, and the job's
+        error says so (core/gpu_fallback.py). None for every other error and route."""
+        from . import gpu_fallback, hardware
+
+        if not self._torch_route or device.type == "cpu" or not gpu_fallback.applies():
+            return None
+        device_id = (self.active_backend_id or str(device)).split("+", 1)[0]
+        matched = next(
+            (entry for entry in self.available_devices if entry.get("id") == device_id), None
+        )
+        route = str(matched.get("type") or device.type) if matched else device.type
+        if route not in gpu_fallback.FALLBACK_ROUTES:
+            return None
+        name = str(matched.get("name") or device_id) if matched else device_id
+        driver = hardware.device_driver_fingerprint(matched or {"id": device_id, "type": route})
+        if not gpu_fallback.record_runtime_failure(route, device_id, name, error, driver=driver):
+            return None
+        return gpu_fallback.RouteFailure(gpu_fallback.runtime_failure_message(route, name, error))
+
     def _clear_crash_on_success(self, model, model_info, device_str: str | None = None) -> None:
         """Clear a recorded crash for the device and model family after a successful run."""
         if getattr(model, "using_cpu_fallback", False) is True:
@@ -3294,6 +3315,11 @@ class InferenceEngine:
                     raise
 
             raise RuntimeError("Failed to process frame.")
+        except Exception as error:
+            failure = self._route_failure(device, error)
+            if failure is not None:
+                raise failure from error
+            raise
         finally:
             gpu_watch.__exit__(None, None, None)
             if ahead is not None:
@@ -3697,11 +3723,14 @@ class InferenceEngine:
             if strip_precompressor is not None and writer.strip_precompressor is None:
                 strip_precompressor.close(cancel=True)
             raise  # the caller saves the finished tiles, then cleans the writer up
-        except Exception:
+        except Exception as error:
             # A Stop (InterruptedError) or any other error: the full-size output goes too.
             if strip_precompressor is not None and writer.strip_precompressor is None:
                 strip_precompressor.close(cancel=True)
             writer.cleanup()
+            failure = self._route_failure(device, error)
+            if failure is not None:
+                raise failure from error
             raise
         except BaseException:
             if strip_precompressor is not None and writer.strip_precompressor is None:
