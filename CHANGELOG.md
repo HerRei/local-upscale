@@ -99,8 +99,9 @@
   first and fall back to the CPU codec. They take effect after a restart.
 - **Kandinsky 5.0 I2I Lite INT8 prompt editing (Labs).** Adds Kandinsky 5.0 I2I Lite (INT8) for
   prompt-based photo editing, with live GPU memory planning and 32-row VAE decode bands.
-- **Look control with Strict and More detail modes.** Choose **Strict** or **More detail** in the
-  Enhance panel, paired with evidence-gated More detail suggestions from Photo Check.
+- **Look control with Strict and More detail modes.** A **Look** switch on Photo Check
+  suggestions in the Enhance panel chooses **Strict**, which adds no texture, or **Natural**. The
+  **More detail** choice is built in, but its suggestions are not shown yet.
 - **FITS image support and auto-stretch.** Open and save FITS astronomy images with automatic
   stretch, bit-depth probing, FITS/Astro panel controls, FITS metadata privacy filtering, and
   removal of stale WCS headers when resizing.
@@ -419,8 +420,9 @@
   processor with PyTorch 2.2.2, without the Neural Engine, the Apple GPU, MLX or the editing
   runtime, refuses unverified `.pth`, `.pt` and `.ckpt` checkpoints and updates itself; and the
   Linux Intel XPU AppImage for Intel Arc and Core Ultra GPUs, withheld in 0.7.x.
-- **On-demand macOS MLX runtime component.** Packages the macOS MLX runtime as an on-demand
-  component with graceful fallback to MPS when not installed.
+- **Groundwork for a separate macOS MLX runtime.** The macOS app still bundles MLX. The build can
+  also package MLX as a separate signed component, and the app and engine can install and load it
+  and fall back to MPS without it; releases do not use this yet.
 - **Linux AppImage metadata and zsync delta updates (#223).** Adds AppImage desktop metadata,
   enables CPU-only `gh-releases-zsync` delta updates (#223), fixes AppImage squashfs offset
   detection for release verification, and hardens `.deb` packaging.
