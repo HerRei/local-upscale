@@ -360,11 +360,11 @@ def test_the_tile_command_runs_one_step_on_the_conditioning_file(tmp_path):
 # --- the runtime ------------------------------------------------------------------------------
 
 
-def _runtime(tmp_path: Path, patched: bool) -> Path:
+def _runtime(tmp_path: Path, patched: bool, backend: str = "MPS") -> Path:
     runtime = tmp_path / "edit" / dereflect.runtime_name()
     runtime.parent.mkdir(parents=True, exist_ok=True)
     runtime.write_bytes(b"runtime")
-    metadata = {"revision": "3f8527a", "backend": "MPS"}
+    metadata = {"revision": "3f8527a", "backend": backend}
     if patched:
         metadata["patch_sha256"] = "8bf0bb7a"
     (runtime.parent / "runtime.json").write_text(json.dumps(metadata), encoding="utf-8")
@@ -387,6 +387,7 @@ def test_feature_follows_the_runtime(
     runtime = _runtime(tmp_path, patched)
     monkeypatch.setenv("LOCALSR_EDIT_RUNTIME", str(runtime))
     monkeypatch.setattr(dereflect.sys, "platform", platform)
+    monkeypatch.setattr(dereflect, "has_edit_gpu", lambda: True, raising=False)
     monkeypatch.setattr(image_edit, "_CHECKED_RUNTIMES", set())
     monkeypatch.setattr(image_edit, "_ONE_STEP_RUNTIMES", set())
     monkeypatch.setattr(dereflect, "UNIFIED_PEAKS", {"windowseat_q2": 8 * GIB} if measured else {})
@@ -406,6 +407,73 @@ def test_feature_follows_the_runtime(
     from localsr.worker.server import _engine_features
 
     assert ("image_dereflect" in _engine_features([])) is listed
+
+
+@pytest.mark.parametrize(
+    ("backend", "gpu", "listed"),
+    [
+        # The Linux CPU and XPU editions bundle a patched CPU runtime (PA-09).
+        ("CPU", True, False),
+        ("", True, False),
+        # A GPU runtime on a machine without a GPU the runtime uses (an XPU or an APU only).
+        ("VULKAN", False, False),
+        ("VULKAN", True, True),
+        ("CUDA", True, True),
+        ("ROCM", True, True),
+    ],
+)
+def test_reflections_needs_a_gpu_runtime_and_a_gpu_it_runs_on(
+    monkeypatch, tmp_path, backend, gpu, listed
+):
+    runtime = _runtime(tmp_path, True, backend)
+    monkeypatch.setenv("LOCALSR_EDIT_RUNTIME", str(runtime))
+    monkeypatch.setattr(dereflect.sys, "platform", "linux")
+    monkeypatch.setattr(image_edit, "_CHECKED_RUNTIMES", set())
+    monkeypatch.setattr(image_edit, "_ONE_STEP_RUNTIMES", set())
+    monkeypatch.setattr(dereflect, "has_edit_gpu", lambda: gpu, raising=False)
+    flags = " ".join([*image_edit.REQUIRED_FLAGS, "--cond-file", "--one-step"])
+    monkeypatch.setattr(
+        image_edit,
+        "probe_runtime",
+        lambda path, option: subprocess.CompletedProcess([str(path), option], 0, flags, ""),
+    )
+    assert dereflect.feature_available() is listed
+    from localsr.worker.server import _engine_features
+
+    assert ("image_dereflect" in _engine_features([])) is listed
+
+
+@pytest.mark.parametrize(
+    ("devices", "expected"),
+    [
+        ([], False),
+        ([{"integrated": True}], False),
+        ([{"integrated": True}, {"integrated": False}], True),
+    ],
+)
+def test_an_edit_gpu_is_a_card_that_is_not_integrated(monkeypatch, devices, expected):
+    import types
+
+    import torch
+
+    from localsr.core import hardware
+
+    monkeypatch.setattr(hardware, "mps_usable", lambda: False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: bool(devices))
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: len(devices))
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda index: types.SimpleNamespace(is_integrated=devices[index]["integrated"]),
+    )
+    assert dereflect.has_edit_gpu() is expected
+
+
+def test_metal_is_an_edit_gpu(monkeypatch):
+    from localsr.core import hardware
+
+    monkeypatch.setattr(hardware, "mps_usable", lambda: True)
+    assert dereflect.has_edit_gpu() is True
 
 
 def test_a_runtime_without_the_options_is_refused(monkeypatch, tmp_path):
