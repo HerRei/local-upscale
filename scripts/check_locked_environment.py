@@ -14,7 +14,8 @@ import argparse
 import re
 import sys
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 ROOT = Path(__file__).resolve().parents[1]
 _REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)")
@@ -43,7 +44,8 @@ def _editable_path(spec: str) -> Path | None:
     parsed = urlparse(spec)
     if parsed.scheme != "file":
         return None
-    return Path(unquote(parsed.path))
+    # url2pathname unquotes and turns Windows' /C:/... into C:\...
+    return Path(url2pathname(parsed.path))
 
 
 def frozen_versions(text: str, project_root: Path = ROOT) -> tuple[dict[str, str], list[str]]:
