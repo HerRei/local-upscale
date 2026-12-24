@@ -1935,6 +1935,18 @@
       return $t('modelSizes.emptyWithAlternative', {
         alternative: $t('enhance.panel.task.upscaleAndRestore'),
       });
+    // Nothing chosen, and no model the engine picks by itself can run on this hardware (a PC
+    // without a supported GPU, or a card below every minimum). Labs and licence-gated models
+    // run only when chosen in the library, so none is named here. Once a default model runs on
+    // the CPU, the engine admits it (`automatic` with a plan) and this line no longer shows.
+    if (
+      !model &&
+      previews?.length &&
+      !previews.some(
+        (entry) => entry.automatic && !['unsupported_device', 'gpu_minimum'].includes(entry.reason),
+      )
+    )
+      return $t('app.edit.blockNoDefaultModel');
     if (first?.reason === 'runtime') return backendDetail(first.message, $t);
     if (first?.reason === 'mac_minimum') {
       const minimum = previews

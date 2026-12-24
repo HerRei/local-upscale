@@ -778,13 +778,22 @@ def main():
         models.append(entry)
     # Mage-Flow-Edit-Turbo: 4B, 4-step editor (MIT via Comfy-Org repack and community
     # Q6_K GGUF; Q5_K and lower produce lattice artifacts). Uses Qwen3-VL-4B-Instruct
-    # (Apache-2.0) for text and reference image conditioning.
+    # (Apache-2.0) for text and reference image conditioning. Labs since 24 Dec 2026 (the
+    # owner's decision): Microsoft calls it research-only and LocalSR runs it without
+    # Microsoft's content screen, so it is never a default and its description says so.
     models.append(
         {
             "model_id": "mage_flow_edit_turbo_q6_k",
             "name": "Mage-Flow-Edit-Turbo · Q6_K",
             "family": "mage-flow-edit-turbo",
             "quantization": "Q6_K",
+            "support_tier": "labs",
+            # Microsoft's README, line 163 (https://github.com/microsoft/Mage).
+            "description": (
+                "Microsoft says its Mage models are “released for research purposes only and"
+                " are not intended for product or service deployment”. LocalSR runs this model"
+                " without Microsoft’s own content filter. LocalSR is not endorsed by Microsoft."
+            ),
             "files": [
                 file(
                     "diffusion",
@@ -817,7 +826,8 @@ def main():
             "license_url": "https://github.com/microsoft/Mage/blob/main/LICENSE",
             "source_url": "https://github.com/microsoft/Mage",
             "commercial_use_allowed": True,
-            "attribution_required": False,
+            # MIT: the Model Library keeps the copyright and permission notice with it.
+            "attribution_required": True,
             "terms_acceptance_required": False,
             "automated_download_allowed": True,
         }

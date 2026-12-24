@@ -855,7 +855,7 @@ describes the bundles and what they need.
   SHA-256 `b8a5142b40f2e24aa1f5cfd0710323188836f49ea70b15b5f85b1e364316bc5b`. Downloaded on demand,
   not included in installers. Attribution is required, commercial use is allowed. *Credit line:
   FLUX.2 klein 4B outpaint LoRA by fal (Apache-2.0).*
-- **Mage-Flow-Edit-Turbo** - [Microsoft Mage](https://github.com/microsoft/Mage)
+- **Mage-Flow-Edit-Turbo** (`mage_flow_edit_turbo_q6_k`, Labs) - [Microsoft Mage](https://github.com/microsoft/Mage)
   ([LICENSE](https://github.com/microsoft/Mage/blob/main/LICENSE), MIT). The
   original `microsoft/Mage-Flow` and `microsoft/Mage-Flow-Edit-Turbo` Hugging Face repositories are
   no longer publicly accessible (an [archived copy of the `microsoft/Mage-Flow-Edit-Turbo` model card](https://web.archive.org/web/20260728070321/https://huggingface.co/microsoft/Mage-Flow-Edit-Turbo)
@@ -868,7 +868,18 @@ describes the bundles and what they need.
   Apache-2.0). The MIT licence sets no use limits, but Microsoft's
   [README](https://github.com/microsoft/Mage/blob/main/README.md) says: "These models are released
   for research purposes only and are not intended for product or service deployment", and asks
-  downstream users to add safeguards such as content moderation before broader use.
+  downstream users to add safeguards such as content moderation before broader use. Microsoft's
+  own pipeline screens every edit with a content filter; LocalSR runs the model through
+  stable-diffusion.cpp without that filter. So, by the owner's decision of 24 December 2026, the
+  bundle is a Labs model (`support_tier: "labs"`): LocalSR never auto-selects it as a default,
+  also not on a PC without a dedicated GPU, and it runs only when chosen in the Model Library. Its
+  description there states the three facts: Microsoft calls the Mage models "released for research
+  purposes only and are not intended for product or service deployment", LocalSR runs this model
+  without Microsoft's own content filter, and LocalSR is not endorsed by Microsoft. Attribution is
+  required (`attribution_required: true`), commercial use is allowed: the Model Library lists it as
+  "Allowed · attribution kept" with the MIT licence link, and the MIT notice, "MIT License ·
+  Copyright (c) 2026 Microsoft", stays with the model. *Credit line: Mage-Flow-Edit-Turbo by
+  Microsoft (MIT).*
 - **FLUX.3 Image Klein** (`flux3_image_klein_q4_k_m`, `flux3_image_klein_q8_0`) —
   [Black Forest Labs](https://huggingface.co/black-forest-labs/flux-3-image-klein),
   [FLUX Kommunity License v1.0](https://huggingface.co/unsloth/flux-3-image-klein-GGUF/blob/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md).

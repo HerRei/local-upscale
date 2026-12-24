@@ -1881,7 +1881,8 @@ mod tests {
                     "Apache-2.0" | "MIT" | "MIT AND Apache-2.0"
                 ));
                 assert_eq!(model.commercial_use_allowed, Some(true));
-                assert_eq!(model.attribution_required, model.license_name != "MIT");
+                // MIT included: the Model Library keeps the copyright and permission notice.
+                assert!(model.attribution_required);
                 assert!(!model.terms_acceptance_required);
             }
         }

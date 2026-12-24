@@ -575,9 +575,9 @@ describe('Mage-Flow runs on the CPU on every computer', () => {
     expect(editModelFits(fluxQ8, pc(16), nvidia(4))).toBe(false);
     expect(editModelFits(fluxQ8, pc(16), nvidia(6))).toBe(true);
     expect(recommendAnyEditModel(models, pc(16), nvidia(4))?.model_id).toBe(fluxQ4.model_id);
-    // When no GPU edit model fits the card, system memory decides for Mage.
-    expect(recommendAnyEditModel(models, pc(16), nvidia(2))?.model_id).toBe(mage.model_id);
-    expect(recommendAnyEditModel(models, pc(8), nvidia(2))?.model_id).not.toBe(mage.model_id);
+    // When no GPU edit model fits the card there is no default: Mage is Labs, chosen on purpose.
+    expect(recommendAnyEditModel(models, pc(16), nvidia(2))).toBeUndefined();
+    expect(recommendAnyEditModel(models, pc(8), nvidia(2))).toBeUndefined();
   });
 
   it('marks discrete GPU models above the card minimum as over-minimum only when allowed', () => {
@@ -1086,7 +1086,7 @@ describe('System memory sizing for CPU edit parts and custom edit models (#219)'
 });
 
 describe('Edit on the selected CPU', () => {
-  it('only lists the CPU for Mage-Flow and leaves 8 GB machines without a pick', () => {
+  it('only lists the CPU for Mage-Flow and picks no default on a PC without a GPU', () => {
     const capabilities = demoSnapshot().capabilities;
     const cpu = { ...gpu('cpu', 0), type: 'cpu', name: 'CPU' };
     const mage = models.find((model) => model.cpu_only)!;
@@ -1095,8 +1095,27 @@ describe('Edit on the selected CPU', () => {
     capabilities.system_ram_total = 16 * EDIT_GIB;
     expect(editingDevices(capabilities, mage)).toEqual([cpu]);
     expect(editingDevices(capabilities, qwen)).toEqual([]);
-    expect(recommendAnyEditModel(models, capabilities, cpu)?.model_id).toBe(mage.model_id);
+    // Mage fits 16 GB, but it is a Labs model: it runs when chosen and is never the default.
+    expect(editModelFits(mage, capabilities, cpu)).toBe(true);
+    expect(recommendAnyEditModel(models, capabilities, cpu)).toBeUndefined();
     capabilities.system_ram_total = 8 * EDIT_GIB;
     expect(recommendAnyEditModel(models, capabilities, cpu)).toBeUndefined();
+  });
+
+  it('keeps Mage-Flow-Edit-Turbo in Labs with its MIT attribution and disclosure', () => {
+    const mage = models.find((model) => model.model_id === 'mage_flow_edit_turbo_q6_k')!;
+    expect(mage.support_tier).toBe('labs');
+    expect(mage.license_name).toBe('MIT');
+    expect(mage.attribution_required).toBe(true);
+    expect(mage.description).toContain(
+      '“released for research purposes only and are not intended for product or service deployment”',
+    );
+    // A bundle that runs on the CPU and is not Labs would still be the default there.
+    const capabilities = demoSnapshot().capabilities;
+    const cpu = { ...gpu('cpu', 0), type: 'cpu', name: 'CPU' };
+    capabilities.devices = [cpu];
+    capabilities.system_ram_total = 16 * EDIT_GIB;
+    const supported = { ...mage, support_tier: 'supported' as const };
+    expect(recommendAnyEditModel([supported], capabilities, cpu)?.model_id).toBe(mage.model_id);
   });
 });
