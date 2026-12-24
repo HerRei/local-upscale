@@ -267,13 +267,13 @@
         on:change={(event) =>
           updateSettings({ speed_mode: event.currentTarget.value as SpeedMode })}
       >
-        <option value="faster" disabled={!speedEffects.faster}
-          >{$t('runSettings.speed.faster')}</option
-        ><option value="balanced">
+        <option value="faster" disabled={!speedEffects.faster}>
+          {$t('runSettings.speed.faster')}
+        </option><option value="balanced">
           {$t('runSettings.speed.balanced')}
-        </option><option value="finest" disabled={!speedEffects.finest}
-          >{$t('runSettings.speed.finest')}</option
-        >
+        </option><option value="finest" disabled={!speedEffects.finest}>
+          {$t('runSettings.speed.finest')}
+        </option>
       </select>
     </div>
   {/if}
