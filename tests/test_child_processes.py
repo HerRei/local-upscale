@@ -351,6 +351,8 @@ def test_linux_low_priority_switched_off_restores_the_nice_it_lowered(monkeypatc
 
     monkeypatch.setattr(child_processes.sys, "platform", "linux")
     monkeypatch.setattr(child_processes.os, "name", "posix")
+    # Windows has no PRIO_PROCESS; it is 0 on Linux and macOS.
+    monkeypatch.setattr(child_processes.os, "PRIO_PROCESS", 0, raising=False)
     monkeypatch.setattr(child_processes.os, "getpriority", getpriority, raising=False)
     monkeypatch.setattr(child_processes.os, "setpriority", setpriority, raising=False)
     monkeypatch.setattr(child_processes, "_normal_nice", {}, raising=False)
