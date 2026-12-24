@@ -1353,3 +1353,32 @@ def test_a_verified_beside_publish_never_replaces_a_result_a_case_twin_or_the_or
     assert fresh.read_bytes() == b"the new result"
     assert _names(scratch) == []
     assert _names(folder) == sorted([original.name, older.name, fresh.name, scratch.name])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a backslash is a path separator on Windows")
+def test_a_source_photo_with_a_backslash_in_its_name_opens_on_posix(tmp_path):
+    # A2-03: `back\slash_like.png` is a legal Linux/macOS name and must not fail the job.
+    source = tmp_path / "back\\slash_like.png"
+    source.write_bytes(b"photo bytes")
+    st = os.stat(source)
+    identity = {"dev": int(st.st_dev), "ino": int(st.st_ino)}
+    assert output_publish.open_verified_source_bytes(source, identity) == b"photo bytes"
+
+
+@pytest.mark.parametrize(
+    ("name", "posix_ok", "windows_ok"),
+    [
+        ("photo.png", True, True),
+        ("back\\slash.png", True, False),
+        ('dq"quoted".png', True, False),
+        ("a:b.png", True, False),
+        ("what?.png", True, False),
+        ("a/b.png", False, False),
+        ("", False, False),
+        (".", False, False),
+        ("..", False, False),
+    ],
+)
+def test_child_name_rules_follow_the_os(name, posix_ok, windows_ok):
+    assert output_publish.is_valid_child_name(name, windows=False) is posix_ok
+    assert output_publish.is_valid_child_name(name, windows=True) is windows_ok

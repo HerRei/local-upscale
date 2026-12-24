@@ -391,6 +391,22 @@ def _open_verified_windows_dir(
         raise
 
 
+def is_valid_child_name(name: str, *, windows: bool | None = None) -> bool:
+    """True when `name` is one plain entry name inside its folder on this OS.
+
+    A path separator, an empty name, "." and ".." are refused everywhere. A backslash is a
+    separator only on Windows; on Linux and macOS it is an ordinary character a file name may
+    contain (A2-03), so it is refused only there. The Windows-reserved characters stay a
+    Windows-only rule: the OS refuses them itself, and elsewhere they are legal."""
+    if windows is None:
+        windows = sys.platform == "win32"
+    if not name or name in (".", "..") or "/" in name or "\x00" in name:
+        return False
+    if windows and ("\\" in name or any(ch in name for ch in ':*?"<>|')):
+        return False
+    return True
+
+
 @contextmanager
 def open_verified_source_file(path: str | os.PathLike, expected_identity: dict[str, int]):
     """Context manager yielding a live read-only binary stream over `path` without following
@@ -398,7 +414,7 @@ def open_verified_source_file(path: str | os.PathLike, expected_identity: dict[s
     `expected_identity` and is a plain single-link regular file."""
     source = Path(path)
     name = source.name
-    if not name or "/" in name or "\\" in name or name in (".", ".."):
+    if not is_valid_child_name(name):
         raise PermissionError("Invalid source photo filename.")
     if os.name == "posix":
         parent_fd = _open_verified_posix_dir(source.parent)
@@ -546,7 +562,7 @@ def unlink_verified_child(
     `expected_dir_identity` and `name` is still a plain single-link regular file matching
     `expected_file_identity`."""
     folder = Path(directory)
-    if not name or "/" in name or "\\" in name or name in (".", ".."):
+    if not is_valid_child_name(name):
         return
     if expected_dir_identity is None:
         try:
