@@ -167,6 +167,9 @@ Release builds run the following checks:
    matching `nvidia_name_pattern` (including `nvfatbin`, `cudla`, `nvptxcompiler`,
    `libdevice`, `cuobjclient`, `cusolverMg`, and `*.alt.dll`), or a Windows PE
    binary whose `VERSIONINFO` `CompanyName` identifies NVIDIA outside the allowlist.
+   NVSHMEM passes only as LocalSR's own build of NVIDIA's Apache-2.0 source
+   (`scripts/build_nvshmem.py`, pin in `packaging/linux/nvshmem.json`): the wheel's
+   binary, under the CUDA Toolkit EULA, carries NVIDIA's build path and fails.
    Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
    not listed as distributable and are left out;
 4. a per-platform fail-closed allowlist for every shipped native binary
@@ -238,7 +241,8 @@ packages are labelled untested wherever they are offered
   against `packaging/nvidia/redistributables.json`, rejecting explicit `forbidden`
   entries and any file matching `nvidia_name_pattern` that is not in the `allowed`
   list (libraries that NVIDIA's CUDA Toolkit EULA Attachment A or cuDNN supplement
-  identify as distributable, including cuFile and nvJPEG, plus Apache-2.0 NVSHMEM).
+  identify as distributable, including cuFile and nvJPEG, plus NVSHMEM built by CI from
+  NVIDIA's Apache-2.0 source in place of the wheel's EULA binary).
   Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
   removed, and no driver library is bundled. The optional user-installed
   [NVIDIA TensorRT pack](licensing-nvidia.md) is obtained directly from NVIDIA

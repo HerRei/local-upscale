@@ -27,6 +27,10 @@ name: Linux AppImages
 # 22.04 (cached by pin and patches, about two hours cold) and every AppImage job installs it
 # over 22.04's copy before bundling. The .deb keeps depending on the system's WebKitGTK and is
 # built after 22.04's packages are put back.
+# The CUDA AppImage ships NVSHMEM's host library (torch's CUDA build cannot load without it)
+# built from NVIDIA's Apache-2.0 source (packaging/linux/nvshmem.json): the nvshmem job builds it
+# with CUDA 13.2 on 22.04 (cached by pin), and the CUDA job's worker uses it in place of the
+# nvidia-nvshmem-cu13 wheel's binary, which is under the CUDA Toolkit EULA and not distributable.
 
 on:
   workflow_dispatch:
@@ -89,9 +93,51 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  nvshmem:
+    name: Build NVSHMEM from its Apache-2.0 source on Ubuntu 22.04
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the build on the large disk
+        run: |
+          sudo mkdir -p /mnt/lsr
+          sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          df -h / /mnt
+      # Keyed on the pin (tag, SHA-256, CUDA toolkit packages, CMake options, recipe), not on the
+      # script: its checks change without changing the build. The cached directory also holds the
+      # corresponding source (the tarball, the recipe and NVSHMEM's licence texts).
+      - name: Restore the built NVSHMEM
+        id: cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/nvshmem
+          key: nvshmem-ubuntu-22.04-${{ hashFiles('packaging/linux/nvshmem.json') }}
+      - name: Build it (nvcc only, no GPU)
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LOCALSR_NVSHMEM_WORK: /mnt/lsr/nvshmem-work
+        run: python3 scripts/build_nvshmem.py build /mnt/lsr/nvshmem
+      - name: Check it (pinned source, soname, marker, glibc 2.35 at most)
+        run: |
+          python3 scripts/build_nvshmem.py check-stage /mnt/lsr/nvshmem
+          python3 scripts/verify_appimage_libc.py /mnt/lsr/nvshmem/lib
+          cat /mnt/lsr/nvshmem/source/BUILD-INFO.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nvshmem-jammy
+          path: /mnt/lsr/nvshmem
+          if-no-files-found: error
+          retention-days: 14
+
   appimage:
     name: Build Linux x86_64 ${{ matrix.backend }} AppImage
-    needs: webkitgtk
+    needs: [webkitgtk, nvshmem]
+    # The CPU and ROCm AppImages do not use NVSHMEM, so a failed nvshmem job stops only the CUDA
+    # one (its download of nvshmem-jammy fails).
+    if: ${{ !cancelled() && needs.webkitgtk.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     strategy:
@@ -246,7 +292,16 @@ jobs:
       - name: Install the pinned WebKitGTK over Ubuntu 22.04's
         run: scripts/build_webkitgtk.sh install /mnt/lsr/webkitgtk
 
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: matrix.backend == 'CUDA'
+        with:
+          name: nvshmem-jammy
+          path: /mnt/lsr/nvshmem
+
       - name: Build, verify and smoke-test the AppImage
+        env:
+          # The CUDA worker ships NVSHMEM built from source in place of the wheel's (tauri_worker.spec).
+          LOCALSR_NVSHMEM_BUILD: ${{ matrix.backend == 'CUDA' && '/mnt/lsr/nvshmem' || '' }}
         run: |
           set -o pipefail
           python scripts/build_tauri_preview.py --skip-checks --bundles appimage
@@ -308,6 +363,11 @@ jobs:
           python scripts/verify_appimage_host_libraries.py /mnt/lsr/extract/squashfs-root
           # Every bundled WebKitGTK file is the pinned build's (GNU build-id), and the core four are there.
           scripts/build_webkitgtk.sh check-appdir /mnt/lsr/extract/squashfs-root /mnt/lsr/webkitgtk
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            # Every libnvshmem_host is the source build (GNU build-id), NVSHMEM's notices sit beside
+            # it, the wheel's EULA metadata is gone and libtorch_nvshmem.so finds all its symbols.
+            python scripts/build_nvshmem.py check-tree /mnt/lsr/extract/squashfs-root /mnt/lsr/nvshmem
+          fi
           python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
             --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
             --report "/mnt/lsr/out/$NAME.offline-window.json"
@@ -354,6 +414,9 @@ jobs:
           python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           mapfile -t EXTRA < <(python scripts/fetch_extra_sources.py --platform linux-x86_64 \
             --destination /mnt/lsr/extra-sources)
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            EXTRA+=(--extra-source nvshmem=/mnt/lsr/nvshmem/source)
+          fi
           SOURCE_NAME="LocalSR-v${VERSION}-${{ matrix.source }}"
           python scripts/build_source_bundle.py --inventory /mnt/lsr/extract/squashfs-root \
             --output /mnt/lsr/source --commit "$GITHUB_SHA" \

@@ -91,9 +91,17 @@ notice, not a replacement for their license texts.
   `nvidia-nccl-cu13` 2.30.7 wheel that LocalSR ships it from states that BSD-3-Clause licence
   (Copyright (c) 2015-2020, NVIDIA CORPORATION) in its `License.txt`; that text is the NVIDIA
   part of the RCCL notice in "AMD ROCm package: NCSA, BSD and ncurses notices" below. NVSHMEM's host
-  library comes from NVIDIA's `nvidia-nvshmem-cu13` 3.7.2 wheel, whose own licence file is NVIDIA's
-  CUDA Toolkit EULA; NVIDIA publishes the source of the same release under
-  Apache-2.0 ([NVIDIA/nvshmem](https://github.com/NVIDIA/nvshmem/blob/v3.7.2-0/LICENSE)). No
+  library (`libnvshmem_host.so.3`, Linux CUDA package only) is not NVIDIA's binary from the
+  `nvidia-nvshmem-cu13` wheel, which is under the CUDA Toolkit EULA: LocalSR's CI builds it,
+  unmodified, from NVIDIA's NVSHMEM 3.7.2 source, which NVIDIA publishes under the Apache License
+  2.0 ([NVIDIA/nvshmem](https://github.com/NVIDIA/nvshmem/blob/v3.7.2-0/LICENSE), tag v3.7.2-0,
+  Copyright 2016-2026 NVIDIA Corporation & Affiliates), with NVIDIA's CUDA 13.2 compiler on
+  Ubuntu 22.04 and every multi-node transport off (`scripts/build_nvshmem.py`,
+  `packaging/linux/nvshmem.json`). It statically links the CUDA Runtime (`libcudart_static.a`,
+  `libcudadevrt.a`), which Attachment A lists. NVSHMEM's `LICENSE`, `NOTICE` and `License.txt`
+  (with the notices of the third-party code in NVSHMEM's source tree) ship beside it in
+  `nvidia/nvshmem/`, and the source tarball with the build
+  recipe is in the package's source bundle (`extra-sources/nvshmem/`). No
   NVIDIA driver is included.
   `packaging/nvidia/redistributables.json` records the basis for each library.
   The Linux CUDA dependency resolver also installs NVIDIA CUDA CCCL 13.3.5.0.6
