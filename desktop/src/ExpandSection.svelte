@@ -64,6 +64,9 @@
   onDestroy(() => clearTimeout(announceTimer));
   $: widthRange = fieldRange(photo, 'width');
   $: heightRange = fieldRange(photo, 'height');
+  // A photo of a pixel or two has no room on any side: nothing to offer (GUI R2 C2-09).
+  $: tooSmall = Boolean(media) && widthRange.max <= photo.width && heightRange.max <= photo.height;
+  $: sizeOff = off || tooSmall;
   $: shapeLabel = (id: Shape): string =>
     id === 'free'
       ? $t('expand.bar.shape.free')
@@ -73,11 +76,13 @@
   // One note at a time: the photo is being processed, then a painted mask, then references.
   $: note = closed
     ? { text: $t('edit.composer.expand.closedTitle'), action: '' }
-    : masked
-      ? { text: $t('expand.panel.maskBlocks'), action: $t('edit.composer.clearMaskAria') }
-      : referenceCount > 0
-        ? { text: $t('edit.composer.expand.noReferences'), action: '' }
-        : null;
+    : tooSmall
+      ? { text: $t('expand.panel.tooSmall'), action: '' }
+      : masked
+        ? { text: $t('expand.panel.maskBlocks'), action: $t('edit.composer.clearMaskAria') }
+        : referenceCount > 0
+          ? { text: $t('edit.composer.expand.noReferences'), action: '' }
+          : null;
 
   function commitField(axis: 'width' | 'height', event: Event): void {
     const input = event.currentTarget as HTMLInputElement;
@@ -127,7 +132,7 @@
       id="expand-shape"
       class="expand-shape"
       value={shape}
-      disabled={off}
+      disabled={sizeOff}
       on:change={(event) => {
         if (!media) return;
         const next = event.currentTarget.value as Shape;
@@ -161,7 +166,7 @@
       min={widthRange.min}
       max={widthRange.max}
       value={size.width}
-      disabled={off}
+      disabled={sizeOff}
       on:change={(event) => commitField('width', event)}
       on:keydown={(event) => fieldKey('width', event)}
     />
@@ -175,7 +180,7 @@
       min={heightRange.min}
       max={heightRange.max}
       value={size.height}
-      disabled={off}
+      disabled={sizeOff}
       on:change={(event) => commitField('height', event)}
       on:keydown={(event) => fieldKey('height', event)}
     />
@@ -186,7 +191,7 @@
       disabled={off || isEmpty(sides)}
       on:click={() => onShape('free', NO_SIDES)}
     >
-      {$t('shell.media.clear')}
+      {$t('expand.bar.clear')}
     </button>
   </div>
 </div>
@@ -225,7 +230,8 @@
     min-width: 0;
   }
   .expand-field {
-    width: 5.5em;
+    /* Five digits and the spin buttons (a 20,000 px panorama read "2000", GUI R2 C2-08). */
+    width: 6.5em;
     min-width: 0;
     font-variant-numeric: tabular-nums;
   }

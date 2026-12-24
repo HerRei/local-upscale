@@ -456,6 +456,10 @@
       ),
     ]),
   );
+  // The device rules the model out (not its memory): a time for it would be for nowhere.
+  $: notOnThisDevice = (unavailable: { tag?: string } | undefined): boolean =>
+    unavailable?.tag === $t('modelLibrary.photoBundle.req.notOnCpu') ||
+    unavailable?.tag === $t('modelLibrary.photoBundle.req.notOnDevice');
   $: chosenPhotoId =
     settings.task === 'upscale' &&
     photoBundles.some((model) => model.model_id === settings.selected_model_id)
@@ -2302,7 +2306,10 @@
                 </span>{/if}{#if unavailable}<span class="pill bad">{unavailable.tag}</span>{/if}
             </div>
           </div>
-          {@render timeCellView(bundleOrVideoEstimate(model)?.cell)}
+          <!-- No time beside "Not on the CPU": it will not run here (GUI R2 C2-11). -->
+          {@render timeCellView(
+            notOnThisDevice(unavailable) ? undefined : bundleOrVideoEstimate(model)?.cell,
+          )}
           <div class="right">
             <b>{fmtBytes(model.total_size_bytes)}</b>{#if dl}<span
                 class:downloading={dl.status === 'downloading'}
@@ -2370,7 +2377,11 @@
                   </span>{/if}
               </div>
             </div>
-            {@render timeCellView(bundleOrVideoEstimate(activeMember)?.cell)}
+            {@render timeCellView(
+              notOnThisDevice(unavailMap[activeMember.model_id])
+                ? undefined
+                : bundleOrVideoEstimate(activeMember)?.cell,
+            )}
             <div class="right">
               <b>{fmtBytes(activeMember.total_size_bytes)}</b>{#if activeDl}<span
                   class:downloading={activeDl.status === 'downloading'}

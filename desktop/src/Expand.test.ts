@@ -188,6 +188,15 @@ describe('the Expand section', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Clear the mask' }));
     expect(calls.clearMask).toBe(1);
   });
+  it('says a 1 × 1 photo is too small and turns Shape and the size off (GUI R2 C2-09)', () => {
+    section(NO_SIDES, { media: { width: 1, height: 1 } });
+    expect(screen.getByText('This photo is too small to expand.')).toBeTruthy();
+    expect((screen.getByRole('combobox', { name: 'Shape' }) as HTMLSelectElement).disabled).toBe(
+      true,
+    );
+    expect((screen.getByLabelText('Width in pixels') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Height in pixels') as HTMLInputElement).disabled).toBe(true);
+  });
   it('says references are not used, and needs nothing removed', () => {
     section(NO_SIDES, { referenceCount: 1 });
     expect(screen.getByText('Expand uses no references.')).toBeTruthy();
@@ -203,6 +212,8 @@ describe('the Expand section', () => {
     expect(screen.getByRole('option', { name: '9:16 · zu groß' })).toBeTruthy();
     expect(screen.getByText('„Erweitern“ kann die gemalte Maske nicht nutzen.')).toBeTruthy();
     expect(screen.getByLabelText('Was der neue Bereich zeigen soll (optional)')).toBeTruthy();
+    // Clear goes back to the photo's own size: Zurücksetzen, not Leeren (GUI R2 C2-13).
+    expect(screen.getByRole('button', { name: 'Zurücksetzen' })).toBeTruthy();
     cleanup();
     setLocalePreference('zh-CN');
     section(NO_SIDES);

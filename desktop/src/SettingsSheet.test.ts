@@ -1036,6 +1036,36 @@ describe('SettingsSheet', () => {
       expect(props.setPreference).toHaveBeenCalledWith('photo_recover', true);
     });
 
+    it('says on Recover and Expand that a computer without a usable GPU cannot run them, in Linux words (GUI R2 C2-12)', () => {
+      const restore = withPlatform('Linux x86_64');
+      try {
+        const snapshot = demoSnapshot();
+        snapshot.engine = {
+          protocol_version: 1,
+          minimum_protocol_version: 1,
+          engine_id: 'test',
+          engine_version: '0.8.0',
+          features: ['image_seedvr2_recover_labs', 'edit_expand'],
+          model_formats: [],
+          video_engines: ['seedvr2'],
+        };
+        const cpuOnly: CapabilityInfo = {
+          ...macCapabilities,
+          devices: macCapabilities.devices.filter((device) => device.id === 'cpu'),
+        };
+        renderSheet({ section: 'labs', snapshot, capabilities: cpuOnly });
+        const recover = document.getElementById('settings-photo-recover-desc')!.textContent ?? '';
+        const expand = document.getElementById('settings-expand-desc')!.textContent ?? '';
+        const none = 'This computer has no GPU it can run on, so it won’t run here.';
+        expect(recover).toContain(none);
+        expect(expand).toContain(none);
+        expect(recover).not.toContain('Mac');
+        expect(recover).toContain('It needs an NVIDIA or AMD graphics card with 6 GB of memory.');
+      } finally {
+        restore();
+      }
+    });
+
     it('does not offer Recover on an engine without SeedVR2, unless it is still on', () => {
       renderSheet({ section: 'labs', suggestionsAvailable: true });
       expect(screen.queryByRole('switch', { name: 'Recover damaged photos' })).toBeNull();

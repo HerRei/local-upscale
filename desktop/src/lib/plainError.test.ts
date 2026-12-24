@@ -276,3 +276,19 @@ describe('download and update errors from the host (bug hunt F3, F4)', () => {
     });
   }
 });
+
+describe('a Remove objects mask over the whole photo (GUI R2 C2-05)', () => {
+  const en =
+    'Leave part of the photo unpainted: Remove objects fills the painted area from the rest of the photo.';
+  it.each([
+    en,
+    'remove stage (migan) failed: Classic fill needs some unmasked pixels in the window.',
+    'Classic fill needs some unmasked pixels in the window.',
+  ])('reads %s as one translated sentence', (raw) => {
+    expect(plainError(raw).message).toBe(en);
+    setLocalePreference('de');
+    expect(plainError(raw).message).toBe(
+      'Lass einen Teil des Fotos unbemalt: „Objekte entfernen“ füllt die bemalte Fläche aus dem Rest des Fotos.',
+    );
+  });
+});

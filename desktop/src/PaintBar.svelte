@@ -132,7 +132,7 @@
     disabled={!canClear}
     on:click={onClear}
   >
-    {$t('shell.media.clear')}
+    {$t('paint.bar.clear')}
   </button>
   {#if onInvert}
     <button
