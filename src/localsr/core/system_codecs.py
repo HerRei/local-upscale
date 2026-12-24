@@ -1428,25 +1428,53 @@ class SystemCodecs:
                 output.setnchannels(channels)
                 output.setsampwidth(2)
                 output.setframerate(rate)
+                held = None
                 first = True
+
+                def frame_start(frame) -> Fraction:
+                    return (
+                        frame.pts * frame.time_base
+                        if frame.pts is not None and frame.time_base is not None
+                        else Fraction(str(frame.time or 0))
+                    )
+
+                def start_at(audio_start: Fraction) -> None:
+                    nonlocal skip, written
+                    gap = audio_start - video_start
+                    if gap > Fraction(1, 1000):
+                        pad = bytes(round(gap * rate) * sample_bytes)
+                        output.writeframes(pad)
+                        written += len(pad)
+                    elif gap < 0:
+                        skip = round(-gap * rate)
+
                 for frame in master.decode(audio):
                     if cancel_event is not None and cancel_event.is_set():
                         raise InterruptedError("video job cancelled")
                     if first:
+                        # Hold the first frame until the second shows where it really ends.
                         first = False
-                        audio_start = (
-                            frame.pts * frame.time_base
-                            if frame.pts is not None and frame.time_base is not None
-                            else Fraction(str(frame.time or 0))
-                        )
-                        gap = audio_start - video_start
-                        if gap > Fraction(1, 1000):
-                            pad = bytes(round(gap * rate) * sample_bytes)
-                            output.writeframes(pad)
-                            written += len(pad)
-                        elif gap < 0:
-                            skip = round(-gap * rate)
+                        held = frame
+                        continue
+                    if held is not None:
+                        # A trim keeps the whole block that straddles its start but clamps
+                        # that block's time to the start: where it overlaps the next
+                        # block, it began earlier by that much, and that head is dropped.
+                        audio_start = frame_start(held)
+                        if held.sample_rate and frame.pts is not None:
+                            ends_at = frame_start(frame)
+                            began = ends_at - Fraction(held.samples, held.sample_rate)
+                            if began < audio_start - Fraction(1, 1000):
+                                audio_start = began
+                        start_at(audio_start)
+                        for converted in resampler.resample(held):
+                            write_converted(converted, output)
+                        held = None
                     for converted in resampler.resample(frame):
+                        write_converted(converted, output)
+                if held is not None:
+                    start_at(frame_start(held))
+                    for converted in resampler.resample(held):
                         write_converted(converted, output)
                 for converted in resampler.resample(None):
                     write_converted(converted, output)
