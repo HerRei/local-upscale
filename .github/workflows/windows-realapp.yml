@@ -99,7 +99,13 @@ jobs:
         run: |
           cargo install tauri-driver --version 2.2.0 --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # This worker is built from PyPI's PyAV, whose FFmpeg carries x264 and x265, so the spec's
+      # codec-policy gate would refuse it. The build never leaves the runner (no artifact holds
+      # it, only the JSON reports are kept), which is the private-build case the gate's opt-out
+      # is for; the shipped media stack is checked by windows-installers.yml.
       - name: Install the CPU Python environment and freeze the worker
+        env:
+          LOCALSR_PRIVATE_PREVIEW_MEDIA: "1"
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

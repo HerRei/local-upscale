@@ -158,6 +158,14 @@ def test_the_windows_real_webview_run_is_nightly_and_on_release_tags_not_per_pr(
     # A nightly run checks out the release branch, not the default branch.
     plan = "\n".join(str(step.get("run", "")) for step in workflow["jobs"]["plan"]["steps"])
     assert "release/v" in plan and "LOCALSR_NIGHTLY_REF" in plan
+    # The worker is frozen from PyPI's PyAV (x264/x265) under the private-build opt-out, so
+    # nothing built here may leave the runner.
+    freeze = _step(job["steps"], "Install the CPU Python environment and freeze the worker")
+    assert freeze["env"]["LOCALSR_PRIVATE_PREVIEW_MEDIA"] == "1"
+    uses = [
+        str(step.get("uses", "")) for steps in workflow["jobs"].values() for step in steps["steps"]
+    ]
+    assert not any("upload-artifact" in use for use in uses)
 
 
 def test_platform_acceptance_can_start_the_windows_real_webview_run_on_a_branch():
