@@ -1663,6 +1663,7 @@
   "hardware.cpuHint.linuxNpu": "Runs on the CPU. The NPU ({{device}}) can run models once the intel-driver-compiler-npu package from Intel's NPU driver is installed.",
   "hardware.cpuHint.nvidiaGpu": "an NVIDIA GPU",
   "hardware.cpuHint.rocmNoAccess": "Runs on the CPU. LocalSR cannot reach {{device}}: it needs access to /dev/kfd. Add your user to the render and video groups, then log in again.",
+  "hardware.cpuHint.rocmUnsupported": "Runs on the CPU. LocalSR's ROCm engine has no code for {{device}} ({{arch}}), so it cannot use this card.",
   "hardware.cpuHint.windowsNpu": "Runs on the CPU. The NPU ({{device}}) can run models once the current Intel NPU driver is installed.",
   "hardware.integratedGpu": "Integrated GPU",
   "hardware.neuralEngineOrGpu": "Neural Engine or GPU",

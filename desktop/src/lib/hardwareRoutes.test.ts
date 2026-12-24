@@ -138,6 +138,17 @@ describe('hardware routes', () => {
       text: 'Runs on the CPU. This computer has an NVIDIA GPU, but LocalSR could not start it: its driver may be too old, or CUDA may not support this card.',
       downloads: false,
     });
+    // PA-02: ROCm has no code for the card (an RX 5700 XT), so no download is offered.
+    capabilities.gpu_suggestion = {
+      name: 'an AMD GPU',
+      download: 'ROCm',
+      unusable: 'arch',
+      arch: 'gfx1010',
+    };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: "Runs on the CPU. LocalSR's ROCm engine has no code for an AMD GPU (gfx1010), so it cannot use this card.",
+      downloads: false,
+    });
 
     // Intel's compute driver is a system package: named, not linked.
     capabilities.gpu_suggestion = { name: 'Intel graphics', download: 'intel-driver' };

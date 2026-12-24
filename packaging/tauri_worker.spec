@@ -126,6 +126,26 @@ if os.environ.get("LOCALSR_OMIT_EDIT_RUNTIME") != "1":
     if not edit_runtime.is_dir():
         raise RuntimeError("Build the native editing runtime with scripts/build_edit_runtime.py first")
     datas += [(str(edit_runtime), "edit")]
+# The ROCm torch wheel's rocBLAS has no Tensile GEMM library for gfx906 (Radeon VII, MI50/60),
+# so the first matrix product there aborts the engine. The Linux ROCm job fetches Fedora 44's
+# gfx906 files of rocBLAS 7.1.1 (MIT AND BSD-3-Clause; scripts/fetch_rocblas_gfx906.py checks
+# them against packaging/linux/rocblas-gfx906.json) and names them in LOCALSR_ROCBLAS_GFX906.
+# They go to rocblas-gfx906/library with the licence beside them; core/rocm_env.py points
+# ROCBLAS_TENSILE_LIBPATH there when every visible GPU is gfx906.
+rocblas_gfx906 = os.environ.get("LOCALSR_ROCBLAS_GFX906") or None
+if rocblas_gfx906:
+    if "+rocm" not in metadata.version("torch"):
+        raise RuntimeError("LOCALSR_ROCBLAS_GFX906 is for the ROCm worker only")
+    if str(ROOT / "scripts") not in sys.path:
+        sys.path.insert(0, str(ROOT / "scripts"))
+    import fetch_rocblas_gfx906  # noqa: E402
+
+    _rocblas_root = Path(rocblas_gfx906)
+    fetch_rocblas_gfx906.check(_rocblas_root, fetch_rocblas_gfx906.load_pin())
+    datas += [
+        (str(_rocblas_root / "library"), "rocblas-gfx906/library"),
+        (str(_rocblas_root / "LICENSE.md"), "rocblas-gfx906"),
+    ]
 # Diffusers checks installed distribution versions when SeedVR2 is imported.
 # Bundling importable modules alone leaves the packaged temporal engine broken.
 datas += copy_metadata("diffusers", recursive=True)
