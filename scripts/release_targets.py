@@ -204,6 +204,7 @@ def engine_id(entry: dict, commit: str, *, root: Path = ROOT) -> str:
         root / "scripts/thin_macho_binaries.py",
         root / "scripts/collapse_engine_links.py",
         root / "scripts/collect_xpu_runtime.py",
+        root / "scripts/collect_win_rocm_runtime.py",
         root / "scripts/filter_macho_architecture.py",
     ]
     lock = root / "requirements/locks" / f"{entry['id']}.txt"
@@ -315,6 +316,11 @@ def update_files(entry: dict, release_version: str) -> dict[str, str]:
     }
 
 
+# The Radeon cards of the Windows ROCm edition's GPU targets (src/localsr/core/windows_rocm.py):
+# RDNA2 gfx1030 (RX 6800, 6800 XT, 6900 XT, 6950 XT), RDNA3 gfx1100-gfx1102, RDNA4 gfx1200-gfx1201.
+WINDOWS_ROCM_CARDS = "AMD Radeon RX 6800 / 6900, RX 7000 or RX 9000 with ROCm"
+
+
 def download_table(release_version: str) -> str:
     """The release download choices, using the registered package suffixes."""
     entries = {entry["id"]: entry for entry in targets()}
@@ -330,6 +336,7 @@ def download_table(release_version: str) -> str:
     has_win_arm64 = version_tuple >= (0, 8, 0) and "windows-arm64-qnn" in entries
     has_linux_xpu = version_tuple >= (0, 8, 0) and "linux-x86_64-xpu" in entries
     has_macos_intel = version_tuple >= (0, 8, 0) and "macos-x86_64-cpu" in entries
+    has_win_rocm = version_tuple >= (0, 8, 0) and "windows-x86_64-rocm" in entries
     main_rows = [
         ("Mac (M1 or newer)", f"`{package('macos-arm64-mps')}`"),
         ("Windows", f"`{package('windows-x86_64-cpu')}`"),
@@ -353,6 +360,17 @@ def download_table(release_version: str) -> str:
             "Windows, NVIDIA",
             f"`{package('windows-x86_64-cuda')}` and all "
             f"`{update_files(entries['windows-x86_64-cuda'], release_version)['engine_prefix']}.part-*` files in the same folder",
+        ),
+        *(
+            [
+                (
+                    f"Windows, {WINDOWS_ROCM_CARDS} (Labs)",
+                    f"`{package('windows-x86_64-rocm')}` and all "
+                    f"`{update_files(entries['windows-x86_64-rocm'], release_version)['engine_prefix']}.part-*` files in the same folder",
+                )
+            ]
+            if has_win_rocm
+            else []
         ),
         ("Linux, AMD", f"all `{package('linux-x86_64-rocm')}.part-*` files, joined"),
         ("Linux, NVIDIA", f"all `{package('linux-x86_64-cuda')}.part-*` files, joined"),
@@ -435,7 +453,14 @@ def portable_section(entries: dict[str, dict], release_version: str) -> str:
             "downloads the CUDA engine, or imports the `.engine.tar.gz.part-*` files above",
         ),
         *(
-            [("Windows on ARM (Snapdragon, Labs)", "windows-arm64-qnn", "the engine is inside")]
+            [
+                (
+                    f"Windows, {WINDOWS_ROCM_CARDS} (Labs)",
+                    "windows-x86_64-rocm",
+                    "downloads the ROCm engine, or imports the `.engine.tar.gz.part-*` files above",
+                ),
+                ("Windows on ARM (Snapdragon, Labs)", "windows-arm64-qnn", "the engine is inside"),
+            ]
             if version_tuple >= (0, 8, 0)
             else []
         ),

@@ -76,6 +76,7 @@ def test_registry_covers_all_backends():
         ("windows", "CPU"),
         ("windows", "CUDA"),
         ("windows", "DirectML"),
+        ("windows", "AMD-ROCm"),
         ("linux", "CPU"),
         ("linux", "CUDA"),
         ("linux", "AMD-ROCm"),
@@ -87,6 +88,11 @@ def test_registry_covers_all_backends():
     assert xpu["tier"] == "B"
     assert xpu["labs"] is True
     assert xpu["update"] == {"backend": "xpu", "kind": "native"}
+    windows_rocm = next(t for t in entries if t["id"] == "windows-x86_64-rocm")
+    assert windows_rocm["tier"] == "B"
+    assert windows_rocm["labs"] is True
+    assert windows_rocm["external_engine"] is True
+    assert windows_rocm["update"] == {"backend": "rocm", "kind": "native"}
     intel_mac = next(t for t in entries if t["id"] == "macos-x86_64-cpu")
     assert intel_mac["tier"] == "B"
     assert intel_mac["labs"] is True
@@ -223,7 +229,13 @@ def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
             continue  # The .deb ships its engine target's worker, checked under that id.
         lock = (ROOT / "requirements/locks" / f"{target['id']}.txt").read_text()
         flavor = "cpu" if target["backend"] in {"DirectML", "QNN"} else target["index"]
-        if target["backend"] == "AMD-ROCm":
+        if target["id"] == "windows-x86_64-rocm":
+            # AMD's ROCm 10.2.0 build for Windows, with the DirectML edition's ONNX Runtime.
+            assert "\ntorch==2.15.0+rocm10.2.0 " in lock
+            assert "\ntorchvision==0.29.2+rocm10.2.0 " in lock
+            assert "\nonnxruntime-directml==1.24.4 " in lock
+            assert "--extra-index-url https://stable.repo.amd.com/rocm/whl-next/" in lock
+        elif target["backend"] == "AMD-ROCm":
             assert f"\ntorch==2.13.0+{flavor} " in lock
             assert f"\ntorchvision==0.28.0+{flavor} " in lock
         elif target["backend"] == "QNN":

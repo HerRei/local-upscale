@@ -178,6 +178,7 @@ UPDATE_TARGETS = {
     "windows-x86_64-cuda": "windows-x86_64-cuda-native",
     "windows-x86_64-cpu": "windows-x86_64-cpu-native",
     "windows-x86_64-directml": "windows-x86_64-directml-native",
+    "windows-x86_64-rocm": "windows-x86_64-rocm-native",
     "linux-x86_64-cpu": "linux-x86_64-cpu-native",
     "linux-x86_64-cpu-deb": "linux-x86_64-cpu-deb",
     "linux-x86_64-cuda": "linux-x86_64-cuda-native",
@@ -3298,8 +3299,10 @@ def _registry_with_btier_target(tmp_path: Path, monkeypatch) -> Path:
 def test_btier_registry_tier_validation_required_targets_and_artifact_entries(
     tmp_path: Path, monkeypatch
 ) -> None:
-    # Default registry has Tier A targets plus linux-x86_64-xpu and macos-x86_64-cpu as Tier B (Labs).
+    # Default registry has Tier A targets plus windows-x86_64-rocm, linux-x86_64-xpu and
+    # macos-x86_64-cpu as Tier B (Labs).
     assert [t["id"] for t in release_targets.optional_targets()] == [
+        "windows-x86_64-rocm",
         "linux-x86_64-xpu",
         "macos-x86_64-cpu",
     ]

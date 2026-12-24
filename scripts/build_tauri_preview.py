@@ -2175,7 +2175,8 @@ def main() -> int:
     )
     parser.add_argument("--target", help="Native Rust target triple")
     parser.add_argument(
-        "--external-engine-prefix", help="Create adjacent CUDA engine payloads for NSIS"
+        "--external-engine-prefix",
+        help="Create adjacent engine payloads for NSIS (the CUDA and ROCm editions)",
     )
     parser.add_argument(
         "--separate-mlx",
@@ -2242,6 +2243,8 @@ def main() -> int:
         output = BUILD_ROOT / "engine-payload"
         if output.exists():
             shutil.rmtree(output)
+        # CI names the edition's engine (release_targets.py --update-env, for CUDA and ROCm);
+        # a local build without it is the CUDA edition.
         eid = os.environ.get("LOCALSR_ENGINE_ID") or compute_engine_id(
             release_target("windows-x86_64-cuda"),
             os.environ.get("GITHUB_SHA")

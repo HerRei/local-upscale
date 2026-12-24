@@ -66,6 +66,24 @@
       }
     },
     {
+      "id": "windows-x86_64-rocm",
+      "tier": "B",
+      "labs": true,
+      "portable_zip": true,
+      "platform": "windows",
+      "architecture": "x86_64",
+      "backend": "AMD-ROCm",
+      "index": "rocm10.2",
+      "suffix": "Windows-ROCm-x86_64.exe",
+      "signing": "unsigned-direct-installer",
+      "external_engine": true,
+      "scratch_peak_gib": 40,
+      "update": {
+        "backend": "rocm",
+        "kind": "native"
+      }
+    },
+    {
       "id": "linux-x86_64-cpu",
       "tier": "A",
       "portable_zip": true,

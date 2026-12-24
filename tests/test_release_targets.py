@@ -865,6 +865,7 @@ def test_macos_x86_64_cpu_registry_entry_labs_env_and_engine_id_lock(tmp_path: P
         "scripts/thin_macho_binaries.py",
         "scripts/collapse_engine_links.py",
         "scripts/collect_xpu_runtime.py",
+        "scripts/collect_win_rocm_runtime.py",
         "scripts/filter_macho_architecture.py",
         "uv.lock",
         str(lock_rel),
