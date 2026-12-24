@@ -512,6 +512,7 @@ fn build_application(
                 updates::install_update,
                 updates::cancel_update,
                 updates::discard_update,
+                updates::set_update_channel,
                 updates::recover_update_settings,
                 engine_manager::refresh_engine_catalog,
                 engine_manager::install_engine,

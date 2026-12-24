@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   DownloadDetail,
   SingleDownloadLine,
@@ -8,6 +8,7 @@ import {
   timeLeftText,
   type DownloadFailure,
 } from './downloadProgress';
+import { resetLocaleForTests, setLocalePreference } from './i18n';
 
 describe('progressBytes', () => {
   it('formats done and total with decimal units and drops repeated units', () => {
@@ -281,5 +282,79 @@ describe('downloadFailureText', () => {
       title: 'Download failed',
       detail: 'Model server returned HTTP 404 Not Found.',
     });
+  });
+});
+
+describe('host download errors keep their translation behind the model name (bug hunt F3)', () => {
+  // downloads.rs with_model_name() puts "<display name>: " in front of every download error.
+  const failure = (
+    name: string,
+    message: string,
+    reason: DownloadFailure['reason'],
+  ): DownloadFailure => ({ modelId: 'm', name, reason, done: 0, total: 1, message });
+
+  afterEach(() => resetLocaleForTests());
+
+  it('translates the status line (with the name) in German', () => {
+    setLocalePreference('de');
+    const disk = failure(
+      'HAT-S ×4',
+      'HAT-S ×4: not enough disk space: the download needs about 1150 MB free, but only 300 MB is available',
+      'disk_full',
+    );
+    const { detail } = downloadFailureText(disk, true);
+    expect(detail).not.toMatch(/not enough disk space/i);
+    expect(detail.startsWith('HAT-S ×4: ')).toBe(true);
+    const folder = failure(
+      'HAT-S ×4',
+      'HAT-S ×4: the model folder cannot be written to; check its permissions or choose another folder',
+      'folder',
+    );
+    expect(downloadFailureText(folder, true).detail).toBe(
+      'HAT-S ×4: In den Modellordner kann nicht geschrieben werden. Prüfe seine Berechtigungen oder wähle einen anderen Ordner.',
+    );
+  });
+
+  it('shows an edit model row once and translated, though the host name carries the variant', () => {
+    setLocalePreference('de');
+    const edit = failure(
+      'Qwen Image Edit 2511',
+      'Qwen Image Edit 2511 · Q4_K_M: not enough disk space to finish downloading',
+      'disk_full',
+    );
+    expect(downloadFailureText(edit, false).detail).toBe(
+      'Nicht genug Speicherplatz, um den Download abzuschließen.',
+    );
+    resetLocaleForTests();
+    expect(downloadFailureText(edit, false).detail).toBe(
+      'Not enough disk space to finish downloading.',
+    );
+  });
+
+  it('translates it in zh-CN', () => {
+    setLocalePreference('zh-CN');
+    const edit = failure(
+      'HAT-S ×4',
+      'HAT-S ×4: not enough disk space to finish downloading',
+      'disk_full',
+    );
+    expect(downloadFailureText(edit, false).detail).toBe('磁盘空间不足，无法完成下载。');
+  });
+
+  it('leaves an unknown message with a colon as it was', () => {
+    const odd = failure('HAT-S ×4', 'HAT-S ×4: something new: went wrong', 'other');
+    expect(downloadFailureText(odd, true).detail).toBe('HAT-S ×4: something new: went wrong.');
+  });
+
+  it('names an edit model once in its row for an unknown message too', () => {
+    const odd = failure(
+      'Qwen Image Edit 2511',
+      'Qwen Image Edit 2511 · Q4_K_M: something new went wrong',
+      'other',
+    );
+    expect(downloadFailureText(odd, false).detail).toBe('Something new went wrong.');
+    expect(downloadFailureText(odd, true).detail).toBe(
+      'Qwen Image Edit 2511 · Q4_K_M: something new went wrong.',
+    );
   });
 });

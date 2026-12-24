@@ -21,6 +21,8 @@
     containerPatch,
     imageFormatChoices,
     imageQualityName,
+    outputFormatPatch,
+    photoBitDepthPatch,
     photoDepthRow,
     type PhotoBitDepth,
   } from './lib/outputFormats';
@@ -216,9 +218,12 @@
         {disabled}
         value={savedFormat}
         on:change={(event) =>
-          updateSettings({
-            output_format: event.currentTarget.value as UiSettings['output_format'],
-          })}
+          updateSettings(
+            outputFormatPatch(
+              event.currentTarget.value as UiSettings['output_format'],
+              settings.output_bit_depth,
+            ),
+          )}
       >
         {#each imageFormats as choice}{@const noAlpha =
             transparent && (choice.value === 'jpg' || choice.value === 'heic')}{@const tooSmall =
@@ -259,7 +264,8 @@
               class:active={photoDepth.value === option.value}
               {disabled}
               on:keydown={radioGroupKeydown}
-              on:click={() => updateSettings({ photo_bit_depth: option.value })}
+              on:click={() =>
+                updateSettings(photoBitDepthPatch(option.value, settings.output_format))}
             >
               {option.label}
             </button>

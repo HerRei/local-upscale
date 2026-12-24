@@ -738,6 +738,38 @@ pub(crate) fn channel(state: &AppState) -> String {
         .filter(|s| matches!(s.as_str(), "stable" | "beta"))
         .unwrap_or("beta".into())
 }
+/// Saves the release channel when it is chosen, not only after a check succeeds: a choice made
+/// offline or without a check used to fall back to Beta at the next launch (bug hunt F7). An
+/// update checked or staged for the other channel no longer applies, so a staged one is
+/// refused (the panel discards it first) and a checked one is forgotten.
+#[tauri::command]
+pub fn set_update_channel(state: State<'_, Arc<AppState>>, channel: String) -> AppResult<()> {
+    set_update_channel_checked(&state, &channel)
+}
+
+pub(crate) fn set_update_channel_checked(state: &AppState, chosen: &str) -> AppResult<()> {
+    crate::distribution::require_direct_updates()?;
+    if !matches!(chosen, "stable" | "beta") {
+        return Err(invalid("Unknown update channel"));
+    }
+    let _busy = acquire(&state.updates.busy)?;
+    require_no_swap_recovery_pending(&state.paths)?;
+    if lock(&state.updates.staged)?.is_some() {
+        return Err(invalid(
+            "Discard the downloaded update before changing channels",
+        ));
+    }
+    if channel(state) == chosen {
+        return Ok(());
+    }
+    fs::create_dir_all(&state.paths.next_root)?;
+    update_storage::write_atomic(
+        &state.paths.next_root.join("update-channel.json"),
+        chosen.as_bytes(),
+    )?;
+    *lock(&state.updates.checked)? = None;
+    Ok(())
+}
 fn swap_recovery_pending(paths: &crate::paths::AppPaths) -> bool {
     !crate::macos_bundle_installer::is_macos_swap_journal_absent(
         &paths

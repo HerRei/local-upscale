@@ -1,4 +1,4 @@
-import { backendDetail } from './backendText';
+import { backendDetail, splitModelNamePrefix } from './backendText';
 import { translate, type MessageKey, type TranslationParams, type Translator } from './i18n';
 
 /**
@@ -152,6 +152,9 @@ export function plainError(
   }
   const localized = backendDetail(text, tr);
   if (localized !== text) return { message: localized, details };
+  // A download error carries the model's name in front (downloads.rs with_model_name).
+  const named = splitModelNamePrefix(text, tr);
+  if (named) return { message: tr('backend.format.namedDetail', named), details };
 
   const externalFfmpeg = /^External FFmpeg failed during ([^:]+):/i.exec(text);
   if (externalFfmpeg) {

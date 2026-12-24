@@ -115,6 +115,13 @@
     }
   }
 
+  // The channel is saved when it is chosen: an update of the other channel is discarded first,
+  // and the next launch checks the chosen channel even when no check ran (bug hunt F7).
+  async function changeChannel(chosen: string): Promise<void> {
+    await api.discardUpdate();
+    await api.setUpdateChannel(chosen);
+  }
+
   function cancelDownload(): void {
     invalidateUpdateAttempt();
     void api.cancelUpdate().catch((e) => updateError.set(normalizeUpdateError(e)));
@@ -164,7 +171,7 @@
       <select
         id="update-channel"
         bind:value={channel}
-        on:change={() => run(api.discardUpdate)}
+        on:change={() => run(() => changeChannel(channel))}
         disabled={inProgress || status.stage === 'downloaded' || recoveryPending}
       >
         <option value="stable">{$t('update.channel.stable')}</option><option value="beta">

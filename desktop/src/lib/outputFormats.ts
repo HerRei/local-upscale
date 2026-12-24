@@ -189,6 +189,39 @@ export function settingsPhotoBitDepth(
   return settings.output_bit_depth === 16 ? '16' : 'auto';
 }
 
+function storesSixteenBits(format: UiSettings['output_format']): boolean {
+  return format === 'png' || format === 'tif' || format === 'dng' || format === 'fits';
+}
+
+/**
+ * The settings a Bit depth choice writes. The legacy `output_bit_depth` goes with it: the host
+ * reads `output_bit_depth: 16` as 16-bit when `photo_bit_depth` is Automatic, so a 16-bit preset
+ * would otherwise keep 8-bit photos at 16 bits after Automatic is chosen (bug hunt F2). It is set
+ * the way a saved recipe records it (`recipeFromSettings`).
+ */
+export function photoBitDepthPatch(
+  value: PhotoBitDepth,
+  outputFormat: UiSettings['output_format'],
+): Pick<UiSettings, 'photo_bit_depth' | 'output_bit_depth'> {
+  return {
+    photo_bit_depth: value,
+    output_bit_depth: value === '16' && storesSixteenBits(outputFormat) ? 16 : 8,
+  };
+}
+
+/**
+ * The settings a Format choice writes. A format that cannot store 16 bits also drops a 16-bit
+ * `output_bit_depth`, which the host refuses to save with it.
+ */
+export function outputFormatPatch(
+  format: UiSettings['output_format'],
+  outputBitDepth: UiSettings['output_bit_depth'] | undefined,
+): Pick<UiSettings, 'output_format'> & Partial<Pick<UiSettings, 'output_bit_depth'>> {
+  return outputBitDepth === 16 && !storesSixteenBits(format)
+    ? { output_format: format, output_bit_depth: 8 }
+    : { output_format: format };
+}
+
 /**
  * The Bit depth row for PNG and TIFF photos (W-07): offered only when the saved photo format is
  * PNG or TIFF (including with Remove background), and resolves `Automatic` from `media.bits`

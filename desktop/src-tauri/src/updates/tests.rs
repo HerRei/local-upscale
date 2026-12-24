@@ -5883,3 +5883,33 @@ fn l3_intel_mac_feed_key_isolation_edition_not_ready_and_app_archive_engine_sour
         }
     }
 }
+
+#[test]
+fn a_chosen_channel_is_saved_without_a_check() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+    assert_eq!(channel(&state), "beta");
+    set_update_channel_checked(&state, "stable").unwrap();
+    assert_eq!(channel(&state), "stable");
+    // A second state over the same folder is the next launch.
+    let next_launch = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+    assert_eq!(channel(&next_launch), "stable");
+    set_update_channel_checked(&state, "beta").unwrap();
+    assert_eq!(channel(&state), "beta");
+
+    assert!(set_update_channel_checked(&state, "nightly").is_err());
+    assert_eq!(channel(&state), "beta");
+
+    *lock(&state.updates.staged).unwrap() = Some(StagedUpdate {
+        directory: root.path().join("downloads"),
+        version: "0.9.0".into(),
+        target: "test".into(),
+        artifact: StagedArtifact::FullArchive,
+    });
+    let refused = set_update_channel_checked(&state, "stable").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "Discard the downloaded update before changing channels"
+    );
+    assert_eq!(channel(&state), "beta");
+}

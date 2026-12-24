@@ -134,6 +134,19 @@ Public installers, source bundles and updater files use
 4. Copy `build/release-<version>/beta.json` to the website's `updates/beta.json`,
    update `release.json` and run `localsr/tools/sync_release.py` and
    `validate_site.py`, then publish. GitHub Pages caches the feed for ten minutes.
+5. Attach the same feeds to the GitHub release. When localsr.com cannot be reached, the
+   app reads its updates and the engine catalog from
+   `https://github.com/HerRei/local-upscale/releases/latest/download/<channel>.json`,
+   which is a 404 unless the release carries both files:
+   `python scripts/attach_release_feeds.py --tag v<version> --beta
+   build/release-<version>/beta.json --stable <website>/updates/stable.json`.
+   It checks that the beta feed is this release's and signed and that the stable feed
+   holds no prerelease, then uploads them as `beta.json` and `stable.json`
+   (`--dry-run` prints the upload). `releases/latest` skips prereleases and drafts, so
+   publish the release as the latest one (`gh release edit v<version> --latest`), not as
+   a prerelease. Then `python scripts/attach_release_feeds.py --check --beta
+   build/release-<version>/beta.json --stable <website>/updates/stable.json` must report
+   both URLs OK: it downloads them from the fallback host and compares them byte for byte.
 
 The release requires a Developer ID signing identity and notarization credentials.
 The updater signing key is managed by `scripts/beta_update_signing.py`; see

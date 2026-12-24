@@ -1094,6 +1094,8 @@ export const downloadUpdate = (): Promise<void> => invoke('download_update');
 export const installUpdate = (): Promise<void> => invoke('install_update');
 export const cancelUpdate = (): Promise<void> => invoke('cancel_update');
 export const discardUpdate = (): Promise<void> => invoke('discard_update');
+export const setUpdateChannel = (channel: string): Promise<void> =>
+  invoke('set_update_channel', { channel });
 export const recoverUpdateSettings = (): Promise<void> => invoke('recover_update_settings');
 export const listenForUpdates = (callback: (status: UpdateStatus) => void): Promise<UnlistenFn> =>
   listen<UpdateStatus>('update-status', (event) => callback(event.payload));

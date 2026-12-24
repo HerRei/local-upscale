@@ -193,3 +193,68 @@ describe('coded backend errors and localization', () => {
     }
   });
 });
+
+describe('download and update errors from the host (bug hunt F3, F4)', () => {
+  it('translates the name-prefixed download error the model page shows (F3)', () => {
+    setLocalePreference('de');
+    // The rejected download_model invoke carries with_model_name()'s text (downloads.rs).
+    expect(plainError('HAT-S ×4: not enough disk space to finish downloading').message).toBe(
+      'HAT-S ×4: Nicht genug Speicherplatz, um den Download abzuschließen.',
+    );
+    expect(
+      plainError(
+        'HAT-S ×4: the model folder cannot be written to; check its permissions or choose another folder',
+      ).message,
+    ).toBe(
+      'HAT-S ×4: In den Modellordner kann nicht geschrieben werden. Prüfe seine Berechtigungen oder wähle einen anderen Ordner.',
+    );
+    // An unknown message after a name stays as it was.
+    expect(plainError('HAT-S ×4: something new went wrong').message).toBe(
+      'HAT-S ×4: something new went wrong',
+    );
+  });
+
+  it('shows a disk that filled up during a download as the disk-space sentence (F4)', () => {
+    const raw = 'I/O error: No space left on device (os error 28)';
+    expect(plainError(raw).message).toBe('Not enough disk space to finish downloading.');
+    expect(plainError(raw).details).toBe(raw);
+    expect(
+      plainError('I/O error: There is not enough space on the disk. (os error 112)').message,
+    ).toBe('Not enough disk space to finish downloading.');
+    setLocalePreference('de');
+    expect(plainError(raw).message).toBe(
+      'Nicht genug Speicherplatz, um den Download abzuschließen.',
+    );
+    setLocalePreference('zh-CN');
+    expect(plainError(raw).message).toBe('磁盘空间不足，无法完成下载。');
+  });
+
+  // Messages the Rust updater (updates.rs) returns as errors or puts in UpdateStatus.message,
+  // which UpdatePanel and UpdateNotice show through InlineMessage.
+  const updater = [
+    'Not enough free disk space to download and install this update',
+    'Update size or checksum verification failed',
+    'Update download cancelled',
+    'Finish processing, cancellation and model downloads before installing',
+    'Discard the downloaded update before changing channels',
+    'This release does not match the installed backend, channel or worker protocol',
+    'This release is not newer than the installed version',
+    'An update operation is already running',
+    'An engine installation is already running',
+    'Update exceeded its declared download size',
+    'The signed release statement does not match this update or this build',
+    'Update recovery is pending; restart LocalSR before changing or discarding updates',
+    'The staged update belongs to a different release; download the update again',
+  ];
+
+  for (const locale of ['de', 'zh-CN'] as const) {
+    it(`translates every updater error in ${locale} (F4)`, () => {
+      setLocalePreference(locale);
+      for (const raw of updater) {
+        const shown = plainError(raw).message;
+        expect(shown, raw).not.toBe(raw);
+        expect(shown, raw).not.toBe(`${raw}.`);
+      }
+    });
+  }
+});

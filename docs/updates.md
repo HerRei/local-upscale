@@ -212,7 +212,11 @@ The platform key in a feed is `<os>-<architecture>-<backend>-<kind>`:
 
 The Stable channel rejects prereleases, and both channels reject entries whose
 backend, package kind or worker protocol do not match the installed build. The
-public beta feed is `https://localsr.com/updates/beta.json`.
+public beta feed is `https://localsr.com/updates/beta.json`. When localsr.com cannot be
+reached, the app reads the same file from the latest GitHub release
+(`https://github.com/HerRei/local-upscale/releases/latest/download/beta.json`), so each
+release carries `beta.json` and `stable.json` as assets
+([Releasing](releasing.md), `scripts/attach_release_feeds.py`).
 
 ## Feed format
 

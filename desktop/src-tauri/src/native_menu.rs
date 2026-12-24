@@ -398,6 +398,14 @@ fn menu_layout_for_platform(
     )
 }
 
+/// Actual Pixels has no shortcut on Windows: Windows reports AltGr as Ctrl+Alt, and AltGr+0
+/// types "}" on German, Austrian and Nordic layouts, so a Ctrl+Alt+0 accelerator would turn
+/// that key into a menu command and no "}" could be typed in any field (bug hunt F5). The
+/// menu item and the viewer's 1:1 button stay.
+fn actual_pixels_accelerator(platform: &str) -> Option<&'static str> {
+    (platform != "windows").then_some("CmdOrCtrl+Alt+0")
+}
+
 fn menu_layout_with(
     recipes: &[Recipe],
     pins: &[String],
@@ -481,7 +489,7 @@ fn menu_layout_with(
         entry(
             "view.actual",
             strings.get("native.menu.actualPixels", "Actual Pixels (1:1)"),
-            Some("CmdOrCtrl+Alt+0"),
+            actual_pixels_accelerator(platform),
         ),
         LayoutEntry::Separator,
         // Same choices as the preview header's Original | Split | Enhanced switch.
@@ -1353,6 +1361,46 @@ mod tests {
             }
             assert_eq!(window.items, expected);
         }
+    }
+
+    #[test]
+    fn actual_pixels_has_no_ctrl_alt_shortcut_on_windows_where_altgr_types_braces() {
+        let actual = |platform: &str| {
+            menu_layout_for_platform(&[], &[], platform)
+                .iter()
+                .flat_map(|submenu| submenu.items.iter())
+                .find_map(|entry| match entry {
+                    LayoutEntry::Item {
+                        id, accelerator, ..
+                    } if id == "view.actual" => Some(accelerator.clone()),
+                    _ => None,
+                })
+                .expect("View › Actual Pixels is in the menu")
+        };
+        assert_eq!(actual("windows"), None);
+        assert_eq!(actual("macos").as_deref(), Some("CmdOrCtrl+Alt+0"));
+        assert_eq!(actual("linux").as_deref(), Some("CmdOrCtrl+Alt+0"));
+        let windows = menu_layout_for_platform(&[], &[], "windows");
+        let ctrl_alt: Vec<_> = windows
+            .iter()
+            .flat_map(|submenu| submenu.items.iter())
+            .filter_map(|entry| match entry {
+                LayoutEntry::Item {
+                    accelerator: Some(accelerator),
+                    ..
+                } if accelerator
+                    .strip_prefix("CmdOrCtrl+Alt+")
+                    .is_some_and(|key| key.chars().count() == 1) =>
+                {
+                    Some(accelerator.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            ctrl_alt.is_empty(),
+            "Ctrl+Alt+character shortcuts on Windows: {ctrl_alt:?}"
+        );
     }
 
     #[test]
