@@ -376,13 +376,14 @@ def recover_photo(
     if engine_factory is None:
         engine_factory = _engine_class()
     _check_cancel(cancel_event)
+    swap_at_start = _swap_used() if backend_for(device) == "mps" else None
     engine = engine_factory(
         bundle_dir, device, "auto", model_id=MODEL_ID, output_size=pass_size, total_frames=1
     )
     try:
         run = engine_runner(engine, scale, seed=seed, cancel_event=cancel_event)
         if backend_for(device) == "mps":
-            run = _stop_past_swap_ceiling(run)
+            run = _stop_past_swap_ceiling(run, swap_at_start)
         return recover(
             image,
             scale,
@@ -398,19 +399,35 @@ def recover_photo(
 
 
 SWAP_STOP = (
-    "Recover stopped: the Mac is short of memory and has swapped more than 6 GiB to the "
-    "startup disk. Close other apps and try again, or use Photo M."
+    "Recover stopped: the Mac is short of memory and is swapping to the startup disk. "
+    "Close other apps and try again, or use Photo M."
 )
+# How far swap may grow during a job that started with swap already past the ceiling.
+SWAP_GROWTH_LIMIT = 1024**3
 
 
-def _stop_past_swap_ceiling(run: Callable[[np.ndarray], np.ndarray]) -> Callable:
-    """``run`` that refuses the next pass once swap is past hardware.MACOS_SWAP_CEILING: the
-    gate reads memory once, at the start, and other apps can keep growing."""
+def _swap_used() -> int | None:
     from localsr.core import hardware
+
+    return hardware.macos_swap_used()
+
+
+def _stop_past_swap_ceiling(
+    run: Callable[[np.ndarray], np.ndarray], swap_at_start: int | None = None
+) -> Callable:
+    """``run`` that refuses the next pass once swap is past hardware.MACOS_SWAP_CEILING: the
+    gate reads memory once, at the start, and other apps can keep growing. Swap rarely
+    shrinks on macOS, so a job that starts past the ceiling stops only once it has grown
+    by SWAP_GROWTH_LIMIT since ``swap_at_start``."""
+    from localsr.core import hardware
+
+    limit = hardware.MACOS_SWAP_CEILING
+    if swap_at_start is not None and swap_at_start > limit:
+        limit = swap_at_start + SWAP_GROWTH_LIMIT
 
     def guarded(tile: np.ndarray) -> np.ndarray:
         used = hardware.macos_swap_used()
-        if used is not None and used > hardware.MACOS_SWAP_CEILING:
+        if used is not None and used > limit:
             raise RecoverRefused(SWAP_STOP)
         return run(tile)
 

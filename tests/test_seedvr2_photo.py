@@ -296,7 +296,8 @@ def test_recover_stops_between_passes_once_swap_passes_the_ceiling(monkeypatch):
         def close(self):
             made[-1]["closed"] = True
 
-    readings = iter([4 * GIB, 5 * GIB, 6 * GIB + 1])
+    # The job's own reading before the model loads, then one before each pass.
+    readings = iter([4 * GIB, 4 * GIB, 5 * GIB, 6 * GIB + 1])
     monkeypatch.setattr(hardware, "macos_swap_used", lambda: next(readings))
     with pytest.raises(sp.RecoverRefused, match="swap"):
         sp.recover_photo(
@@ -308,6 +309,58 @@ def test_recover_stops_between_passes_once_swap_passes_the_ceiling(monkeypatch):
             memory=(16 * GIB, 9 * GIB),
         )
     assert made[0]["frames"] == 2 and made[0]["closed"]
+
+
+def _counting_engine(made: list[dict]):
+    class FakeEngine:
+        def __init__(self, bundle_dir, device, precision, **kwargs):
+            made.append({"frames": 0, "closed": False})
+
+        def process_frames(self, frames, **kwargs):
+            made[-1]["frames"] += 1
+            return [np.repeat(np.repeat(frames[0], 2, 0), 2, 1)]
+
+        def close(self):
+            made[-1]["closed"] = True
+
+    return FakeEngine
+
+
+def test_recover_runs_when_swap_was_already_past_the_ceiling_before_it_started(monkeypatch):
+    """Bug hunt V6: swap rarely shrinks on macOS, so earlier work can leave it above 6 GiB.
+    A job that adds none of it must not be stopped right after loading the model."""
+    from localsr.core import hardware
+
+    made: list[dict] = []
+    monkeypatch.setattr(hardware, "macos_swap_used", lambda: 7 * GIB)
+    out = sp.recover_photo(
+        _photo(300, 400),
+        2,
+        bundle_dir="/b",
+        device="mps",
+        engine_factory=_counting_engine(made),
+        memory=(32 * GIB, 20 * GIB),
+    )
+    assert out.shape == (600, 800, 3)
+    assert made[0]["frames"] >= 1 and made[0]["closed"]
+
+
+def test_recover_still_stops_when_the_job_grows_swap_from_a_high_start(monkeypatch):
+    from localsr.core import hardware
+
+    made: list[dict] = []
+    readings = iter([7 * GIB, 7 * GIB, 7 * GIB + sp.SWAP_GROWTH_LIMIT + 1])
+    monkeypatch.setattr(hardware, "macos_swap_used", lambda: next(readings))
+    with pytest.raises(sp.RecoverRefused, match="swap"):
+        sp.recover_photo(
+            _photo(600, 800),
+            4,
+            bundle_dir="/b",
+            device="mps",
+            engine_factory=_counting_engine(made),
+            memory=(16 * GIB, 9 * GIB),
+        )
+    assert made[0]["frames"] == 1 and made[0]["closed"]
 
 
 def test_recover_photo_refuses_before_loading_anything():
