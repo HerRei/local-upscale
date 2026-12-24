@@ -883,7 +883,11 @@
       form: 'foot',
       count: costCount,
       kind:
-        settings.task === 'edit' ? $t('estimate.time.kindEdits') : $t('estimate.time.kindPhotos'),
+        settings.task === 'edit'
+          ? $t('estimate.time.kindEdits')
+          : settings.task === 'video'
+            ? $t('estimate.time.kindVideos')
+            : $t('estimate.time.kindPhotos'),
       deviceName: activeDevice?.name,
       modelName: (id) => modelDisplayName(snapshot, id, true, $t),
       benchmarkRunning: costBenchmarkRunning,

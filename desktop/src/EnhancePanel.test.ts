@@ -1321,6 +1321,16 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
   });
   const row = () => document.querySelector('.foot-cost') as HTMLElement | null;
 
+  it('counts videos as videos, not photos (GUI test R2 B2-09)', () => {
+    const { view } = makeView({ costCount: 3 }, { task: 'video' });
+    render(EnhancePanel, {
+      props: props({ ...view, startAnswer: answer(600), estimateScope: scope }),
+    });
+    const value = row()!.querySelector('.foot-cost-time')!;
+    expect(value.textContent).toContain('for 3 videos');
+    expect(value.textContent).not.toContain('photos');
+  });
+
   it('the estimate is a Time row with no date in its value', () => {
     const { view } = makeView();
     render(EnhancePanel, {
