@@ -274,6 +274,7 @@ class _SaveTask:
     preview: ResultPicturePreview | None = None
     save_bytes: int = 0
     actual_devices: list[str] = field(default_factory=list)
+    remove_method: str = ""
 
 
 def _alpha_plane_8bit(alpha: Any) -> Image.Image:
@@ -594,6 +595,7 @@ class SavePipeline:
                     output_sha256=getattr(task.manager, "last_published_sha256", None) or "",
                     timing_ns=getattr(task.manager, "last_published_ns", None),
                     actual_devices=task.actual_devices,
+                    remove_method=task.remove_method,
                 )
             )
         finally:
@@ -1333,6 +1335,8 @@ def _run_remove_stage(
         f"Removed objects with {result.method} in {result.windows} windows "
         f"({time.monotonic() - started_at:.1f} s)."
     )
+    if method == "auto":
+        runner._remove_method = result.method
     notes.extend(result.notes)
 
     def chw(pixels: np.ndarray) -> Any:
@@ -1896,6 +1900,8 @@ class ImageJobRunner:
         self.preview_factory = preview_factory
         self.save_pipeline = save_pipeline
         self.overlap_save = overlap_save
+        # The fill an ``auto`` Remove objects step used in the current job (JobCompleted).
+        self._remove_method = ""
 
     def run(self, job_id: str, data: Mapping[str, Any]) -> None:
         fmt = str(data["output_format"]).lower()
@@ -1926,6 +1932,7 @@ class ImageJobRunner:
         self.model_adapter.status_callback = self.engine.status_callback
         self.model_adapter.cancel_event = self.cancel_event
         self._take_engine_notes()
+        self._remove_method = ""
         self._text_source = None
         self._text_found = None
         pipeline = resolve_image_pipeline(
@@ -2198,6 +2205,7 @@ class ImageJobRunner:
                                 preview=self._result_preview(job_id, data),
                                 save_bytes=task_save_bytes,
                                 actual_devices=self._automatic_actual_devices(data),
+                                remove_method=self._remove_method,
                             )
                         )
                     except BaseException:
@@ -2235,6 +2243,7 @@ class ImageJobRunner:
                     output_sha256=getattr(manager, "last_published_sha256", None) or "",
                     timing_ns=getattr(manager, "last_published_ns", None),
                     actual_devices=self._automatic_actual_devices(data),
+                    remove_method=self._remove_method,
                 )
             )
         except InterruptedError:
@@ -3326,6 +3335,7 @@ class ImageJobRunner:
                 total_tiles=stopped.total,
                 output_sha256=getattr(manager, "last_published_sha256", None) or "",
                 actual_devices=self._automatic_actual_devices(data),
+                remove_method=self._remove_method,
             )
         )
 
@@ -3360,6 +3370,7 @@ class ImageJobRunner:
                 partial=True,
                 output_sha256=getattr(manager, "last_published_sha256", None) or "",
                 actual_devices=self._automatic_actual_devices(data),
+                remove_method=self._remove_method,
             )
         )
 

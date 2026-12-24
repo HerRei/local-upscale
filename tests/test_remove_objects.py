@@ -725,6 +725,36 @@ def test_auto_does_not_open_generative_for_thin_paint(tmp_path, monkeypatch):
     assert not [m for m in messages if m["type"] == "job_failed"], messages
 
 
+def test_auto_reports_the_method_that_ran_and_an_explicit_one_reports_none(tmp_path, monkeypatch):
+    # Auto with a learned fill on hand fills a thin object with Classic: the completed job
+    # says so, so the result is not labelled with the model the request named (080-list).
+    monkeypatch.setattr(remove_generative, "working_side", lambda _: 512)
+    monkeypatch.setattr(
+        remove_generative, "open_fill", lambda *a, **k: pytest.fail("opened generative")
+    )
+    monkeypatch.setattr(remove_objects, "classic_fill", lambda *_: _constant_fill(0.3))
+    picture = np.zeros((120, 160, 3), np.uint8)
+    mask = np.zeros((120, 160), np.uint8)
+    mask[20:100, 50:52] = 255
+    _, messages = _job(
+        tmp_path,
+        monkeypatch,
+        picture,
+        mask,
+        {"model_id": "bundle", "model_path": str(tmp_path / "bundle")},
+    )
+    (completed,) = [m for m in messages if m["type"] == "job_completed"]
+    assert completed["data"]["remove_method"] == "classic"
+
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+    _, messages = _job(
+        explicit, monkeypatch, picture, mask, {"params": {"remove_method": "classic"}}
+    )
+    (completed,) = [m for m in messages if m["type"] == "job_completed"]
+    assert "remove_method" not in completed["data"]
+
+
 # ----- the squares the viewer shows ----------------------------------------------------------
 
 
