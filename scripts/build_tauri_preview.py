@@ -1533,6 +1533,16 @@ def supports_edit_runtime(platform_name: str | None = None, arch: str | None = N
     return True
 
 
+def edit_runtime_backend(platform_name: str, hip: str | None, cuda: str | None) -> str:
+    """The editing runtime a worker build bundles, from the platform and its PyTorch: Metal on
+    a Mac, the edition's GPU runtime with CUDA or ROCm (Vulkan on Linux, build_edit_runtime),
+    and the CPU runtime for every other edition (CPU, DirectML, Intel XPU). On those FLUX.2
+    klein 4B edits on the CPU (edit_memory.on_device)."""
+    if platform_name == "darwin":
+        return "MPS"
+    return "ROCM" if hip else "CUDA" if cuda else "CPU"
+
+
 MLX_COMPONENT_SCHEMA = 1
 MLX_EXCLUDED_PREFIXES = ("include/", "lib/cmake/", "share/")
 _MACHO_MAGICS = {
@@ -1847,15 +1857,7 @@ def build_worker(
         import torch
         from build_edit_runtime import build as build_edit_runtime
 
-        editing_backend = (
-            "MPS"
-            if sys.platform == "darwin"
-            else "ROCM"
-            if torch.version.hip
-            else "CUDA"
-            if torch.version.cuda
-            else "CPU"
-        )
+        editing_backend = edit_runtime_backend(sys.platform, torch.version.hip, torch.version.cuda)
         build_edit_runtime(editing_backend, ROOT / ".cache/edit-runtime", arch=target_arch)
     else:
         environment["LOCALSR_OMIT_EDIT_RUNTIME"] = "1"
