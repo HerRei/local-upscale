@@ -1,4 +1,4 @@
-import { backendDetail } from './backendText';
+import { backendDetail, splitModelNamePrefix } from './backendText';
 import { formatBytes } from './format';
 import { formatNumber, translate, type Translator } from './i18n';
 
@@ -335,6 +335,17 @@ export function downloadFailureText(
       detail: withName
         ? translate('download.failure.damagedWithName', { name: failure.name })
         : translate('download.failure.damaged'),
+    };
+  }
+  // The host puts the model's name in front of its message (downloads.rs with_model_name), and
+  // for an edit model that name carries the variant the row's name leaves out (bug hunt F3).
+  const named = splitModelNamePrefix(failure.message);
+  if (named) {
+    return {
+      title: translate('download.failure.failedTitle'),
+      detail: withName
+        ? translate('backend.format.namedDetail', { name: named.name, detail: named.detail })
+        : named.detail,
     };
   }
   const raw =

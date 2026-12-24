@@ -282,6 +282,34 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'An administrator must install this update from the download page.':
     'backend.detail.updateAdminRequired',
   'Update download cancelled': 'backend.detail.updateCancelled',
+  // Updater errors (updates.rs) that UpdatePanel and UpdateNotice show (bug hunt F4).
+  'Not enough free disk space to download and install this update': 'backend.detail.updateNoSpace',
+  'Update size or checksum verification failed': 'backend.detail.updateChecksum',
+  'Update exceeded its declared download size': 'backend.detail.updateTooLarge',
+  'Finish processing, cancellation and model downloads before installing':
+    'backend.detail.updateBusy',
+  'Finish or cancel processing before opening Store updates': 'backend.detail.updateStoreBusy',
+  'Discard the downloaded update before changing channels': 'backend.detail.updateDiscardFirst',
+  'This release does not match the installed backend, channel or worker protocol':
+    'backend.detail.updateMismatch',
+  'This release is not newer than the installed version': 'backend.detail.updateNotNewer',
+  'An update operation is already running': 'backend.detail.updateRunning',
+  'An engine installation is already running': 'backend.detail.engineInstallRunning',
+  'The signed release statement does not match this update or this build':
+    'backend.detail.updateStatementMismatch',
+  'This release has no valid signed release statement': 'backend.detail.updateNoStatement',
+  'Update recovery is pending; restart LocalSR before changing or discarding updates':
+    'backend.detail.updateRecoveryPending',
+  'The staged update belongs to a different release; download the update again':
+    'backend.detail.updateStagedOther',
+  'Check for updates first': 'backend.detail.updateCheckFirst',
+  'Download and verify the update first': 'backend.detail.updateDownloadFirst',
+  'No available update to skip': 'backend.detail.updateNothingToSkip',
+  'Automatic update checks are disabled': 'backend.detail.updateChecksOff',
+  'Choose update privacy settings first': 'backend.detail.updatePrivacyFirst',
+  'Signed updates have not been configured for this build': 'backend.detail.updateNotConfigured',
+  'The inference worker did not stop; update was not installed':
+    'backend.detail.updateWorkerDidNotStop',
 };
 
 const decimal = (value: string): string =>
@@ -619,6 +647,13 @@ const patterns: readonly DetailPattern[] = [
     }),
   },
   {
+    // A disk that filled up mid-download: the raw OS error (ENOSPC, Windows ERROR_DISK_FULL).
+    pattern:
+      /^(?:I\/O error: )?(?:No space left on device|There is not enough space on the disk\.?) \(os error (?:28|112)\)\.?$/i,
+    key: 'backend.detail.notEnoughDisk',
+    params: () => ({}),
+  },
+  {
     pattern: /^(.+) would fit at (\d+) px\.$/,
     key: 'backend.format.editAlternativeFits',
     params: (m) => ({ model: m[1], size: decimal(m[2]) }),
@@ -854,6 +889,28 @@ export function cudaUnavailableText(
 ): string {
   if (!raw) return '';
   return formatCudaUnavailableReason(raw, recommendedActive, tr) ?? backendDetail(raw, tr);
+}
+
+function sentenceForm(text: string): string {
+  const capitalized = text[0].toUpperCase() + text.slice(1);
+  return /[.!?…]$/.test(capitalized) ? capitalized : `${capitalized}.`;
+}
+
+/**
+ * A model download error from the host starts with the model's name (`with_model_name` in
+ * downloads.rs: "HAT-S ×4: not enough disk space to finish downloading"), so the exact
+ * sentence never matches. Splits off that name when the rest is a known sentence, and returns
+ * the rest translated; `undefined` when it is not such an error (bug hunt F3).
+ */
+export function splitModelNamePrefix(
+  raw: string | null | undefined,
+  tr: Translator = translate,
+): { name: string; detail: string } | undefined {
+  const match = /^([^:\n]{1,160}): (\S.*)$/s.exec(raw?.trim() ?? '');
+  if (!match) return undefined;
+  const rest = match[2].trim();
+  const detail = backendDetailPart(rest, tr) ?? backendDetailPart(sentenceForm(rest), tr);
+  return detail === undefined ? undefined : { name: match[1].trim(), detail };
 }
 
 export function backendDetail(raw: string | null | undefined, tr: Translator = translate): string {
