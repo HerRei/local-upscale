@@ -7393,6 +7393,10 @@
               folderScanNote = $t('app.folderScan.resultsLeftOut', {
                 count: reply.results_left_out,
               });
+            } else if (!reply.media_ids.length) {
+              // Only the folder's own files are added: one with photos only in folders inside
+              // it said nothing at all (A2-11).
+              folderScanNote = $t('app.folderScan.nothingInFolder', { name: folderName(path) });
             }
           }
         } catch (folderError) {
@@ -7466,6 +7470,12 @@
   }
 
   let folderScanNote = '';
+  /** The last part of a folder path, with either separator. */
+  const folderName = (path: string): string =>
+    path
+      .replace(/[\\/]+$/, '')
+      .split(/[\\/]/)
+      .pop() || path;
   function openFolderQuestion(
     question: AddFolderQuestion,
     duringRun: boolean,
@@ -7549,7 +7559,9 @@
       }
       folderScanNote = folder.resultsLeftOut
         ? $t('app.folderScan.resultsLeftOut', { count: folder.resultsLeftOut })
-        : '';
+        : folder.mediaIds && !folder.mediaIds.length && folder.folder
+          ? $t('app.folderScan.nothingInFolder', { name: folderName(folder.folder) })
+          : '';
       if (folder.mediaIds) {
         if (!folder.mediaIds.length) return;
         duringRun ||= Boolean(folder.queueRunning) || runBusy;

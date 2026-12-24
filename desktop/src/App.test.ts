@@ -31799,6 +31799,17 @@ describe('real-app findings (lane 457)', () => {
     return current;
   };
 
+  it('says when a dropped folder holds nothing of its own (A2-11)', async () => {
+    await mountWith(readySnapshot([image('first', true)]));
+    api.addFolder.mockResolvedValueOnce({ media_ids: [], mode: 'photos', results_left_out: 0 });
+    dropFiles(['/home/tester/folder with spaces']);
+    await waitFor(() =>
+      expect(document.querySelector('.status-bar')?.textContent ?? '').toContain(
+        '“folder with spaces” holds no photos or videos of its own. Folders inside it are not added.',
+      ),
+    );
+  });
+
   it('adds the readable files of a drop and names every file it left out (R1-02)', async () => {
     const user = await mountWith(readySnapshot([image('first', true)]));
     const names = ['a.heic', 'b.jxl', 'c.exr', 'd.psd', 'e.ico'];

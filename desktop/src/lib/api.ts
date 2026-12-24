@@ -106,6 +106,8 @@ export interface ChosenMediaFolder {
   resultsLeftOut?: number;
   queueRunning?: boolean;
   question?: AddFolderQuestion;
+  /** The chosen folder. */
+  folder?: string;
 }
 
 export async function chooseMediaFolder(): Promise<ChosenMediaFolder | null> {
@@ -123,6 +125,7 @@ export async function chooseMediaFolder(): Promise<ChosenMediaFolder | null> {
   }
   if ('media_ids' in result) {
     return {
+      folder: selection,
       mediaIds: result.media_ids,
       mode: result.mode,
       outputDirectory: result.output_directory,

@@ -133,6 +133,7 @@
   "app.folderQuestion.oneSequence": "Eine Sequenz",
   "app.folderQuestion.remember": "Beim nächsten Mal genauso vorgehen",
   "app.folderQuestion.rememberTip": "Lässt sich unter Einstellungen › Allgemein › Ordner mit nummerierten Bildern ändern.",
+  "app.folderScan.nothingInFolder": "„{{name}}“ enthält selbst keine Fotos oder Videos. Ordner darin werden nicht hinzugefügt.",
   "app.folderScan.resultsLeftOut_one": "{{count}} LocalSR-Ergebnis in diesem Ordner wurde übersprungen.",
   "app.folderScan.resultsLeftOut_other": "{{count}} LocalSR-Ergebnisse in diesem Ordner wurden übersprungen.",
   "app.history.redone": "Wiederholt: {{label}}",

@@ -133,6 +133,7 @@
   "app.folderQuestion.oneSequence": "One sequence",
   "app.folderQuestion.remember": "Do the same next time",
   "app.folderQuestion.rememberTip": "You can change this in Settings › General › Folders of numbered pictures.",
+  "app.folderScan.nothingInFolder": "“{{name}}” holds no photos or videos of its own. Folders inside it are not added.",
   "app.folderScan.resultsLeftOut_one": "{{count}} LocalSR result in this folder was left out.",
   "app.folderScan.resultsLeftOut_other": "{{count}} LocalSR results in this folder were left out.",
   "app.history.redone": "Redone: {{label}}",

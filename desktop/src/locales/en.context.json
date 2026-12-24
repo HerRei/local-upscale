@@ -133,6 +133,7 @@
   "app.folderQuestion.oneSequence": "Button label opening numbered files in a folder as a single image sequence.",
   "app.folderQuestion.remember": "Checkbox label remembering the user's choice for folders of numbered pictures.",
   "app.folderQuestion.rememberTip": "Help tooltip beside 'Do the same next time' in the numbered pictures modal.",
+  "app.folderScan.nothingInFolder": "Status note after a folder was added (dropped or chosen) that has no media files directly in it; LocalSR does not look into its subfolders. {{name}} is the folder's name.",
   "app.folderScan.resultsLeftOut_one": "Status bar note when adding a folder skips previously saved LocalSR result files. Form for one ({{count}} is 1).",
   "app.folderScan.resultsLeftOut_other": "Status bar note when adding a folder skips previously saved LocalSR result files. Form for several.",
   "app.history.redone": "Status bar note after redoing an Enhance settings change.",

@@ -130,6 +130,7 @@
   "app.folderQuestion.oneSequence": "单个序列",
   "app.folderQuestion.remember": "下次执行相同操作",
   "app.folderQuestion.rememberTip": "可在“设置 › 常规 › 带编号图片的文件夹”中更改。",
+  "app.folderScan.nothingInFolder": "“{{name}}”中没有照片或视频。其中的子文件夹不会被添加。",
   "app.folderScan.resultsLeftOut_other": "已忽略此文件夹中的 {{count}} 个 LocalSR 结果文件。",
   "app.history.redone": "已重做：{{label}}",
   "app.history.settings": "设置",
