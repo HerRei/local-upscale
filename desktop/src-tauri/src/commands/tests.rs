@@ -6559,6 +6559,14 @@ fn custom_checkpoint_picker_refuses_unreadable_files_without_granting_and_accept
         pth_err.to_string(),
         "garbage_model.pth is not a model file LocalSR can read."
     );
+    assert_eq!(
+        serde_json::to_value(&pth_err).unwrap(),
+        serde_json::json!({
+            "code": "errors.host.unreadableCheckpoint",
+            "params": { "name": "garbage_model.pth" },
+            "detail": "garbage_model.pth is not a model file LocalSR can read.",
+        })
+    );
     assert!(state.grants.check_model_file(&garbage_pth).is_err());
 
     let text_st = dir.path().join("text_as.safetensors");

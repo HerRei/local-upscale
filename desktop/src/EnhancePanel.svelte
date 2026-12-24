@@ -2555,7 +2555,7 @@
                       bind:open={customOpen}
                     >
                       <svelte:fragment slot="trigger">
-                        {$t('modelLibrary.context.custom')}
+                        {$t('enhance.panel.size.custom')}
                       </svelte:fragment>
                       {#if settings.target_size}
                         <TargetSize
