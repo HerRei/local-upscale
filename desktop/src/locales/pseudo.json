@@ -2320,6 +2320,8 @@
   "modelLibrary.video.unavail.liveLabsOff": "[Ĺïṽë ×2 ïš å Ĺåƀš ëẋþëŕïɱëñţ. Ţüŕñ ïţ öñ ïñ Šëţţïñĝš › Ĺåƀš, öŕ çĥööšë åñöţĥëŕ ɱöðëĺ. ~åëïöü~åëïöü~åëïöü~åëïöü~åëïö]",
   "modelLibrary.video.unavail.liveLabsOffTag": "[Öƒƒ ïñ Ĺåƀš ~åë]",
   "modelLibrary.video.unavail.liveNeedsAppleSilicon": "[Ĺïṽë ×2 ŕüñš öñ ţĥë Ñëüŕåĺ Ëñĝïñë öƒ Ɱåçš ŵïţĥ Åþþĺë šïĺïçöñ öñĺÿ. Çĥööšë åñöţĥëŕ ṽïðëö ɱöðëĺ. ~åëïöü~åëïöü~åëïöü~åëïöü~åëïöü~å]",
+  "modelLibrary.video.unavail.liveTooLarge": "[Ĺïṽë ×2 ŵöŕķš öñ ṽïðëöš üþ ţö 1280×720 (öŕ 720×1280 üþŕïĝĥţ); ţĥïš öñë ïš {{width}}×{{height}}. Çĥööšë åñöţĥëŕ ṽïðëö ɱöðëĺ, öŕ å šɱåĺĺëŕ çöþÿ öƒ ţĥë ṽïðëö. ~åëïöü~åëïöü~åëïöü~åëïöü~åëïöü~åëïöü~åëïöü~åëïö]",
+  "modelLibrary.video.unavail.liveTooLargeTag": "[Öṽëŕ 720þ ~å]",
   "modelLibrary.video.unavail.needsGpuMemory": "[{{engine}} ñëëðš {{needed}} ĜƁ öƒ ĜÞÜ ɱëɱöŕÿ. Ţĥïš ĜÞÜ ĥåš {{installed}} ĜƁ. ~åëïöü~åëïöü~å]",
   "modelLibrary.video.unavail.needsGpuTag": "[Ñëëðš {{needed}} ĜƁ ĜÞÜ ~åëï]",
   "modelLibrary.video.unavail.needsMacMemory": "[{{engine}} ñëëðš {{needed}} ĜƁ öƒ ɱëɱöŕÿ. Ţĥïš Ɱåç ĥåš {{installed}} ĜƁ. ~åëïöü~åëïöü~]",

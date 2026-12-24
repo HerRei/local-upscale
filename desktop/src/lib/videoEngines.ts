@@ -382,6 +382,12 @@ export function seedvr2ShareOf1080p(outputSize?: { width: number; height: number
   return Math.min(1, load(outputSize.width, outputSize.height) / load(1920, 1080));
 }
 
+/** Whether a `width` × `height` video fits a Live ×2 program (up to 720p, either way up). */
+export function liveFits(width: number, height: number): boolean {
+  if (!(width > 0) || !(height > 0)) return true;
+  return (width <= 1280 && height <= 720) || (width <= 720 && height <= 1280);
+}
+
 export function videoModelUnavailable(
   model: VideoModel,
   engine: Engine,
@@ -390,6 +396,7 @@ export function videoModelUnavailable(
   tr: Translator = translate,
   intelMac = false,
   outputSize?: { width: number; height: number },
+  sourceSize?: { width: number; height: number },
 ): VideoUnavailable | undefined {
   const defaultTag = tr('performance.v3.unavailable');
   const listed = engine?.video_engines.includes(model.engine_kind) === true;
@@ -484,6 +491,15 @@ export function videoModelUnavailable(
         : unavailable(tr('modelLibrary.video.unavail.liveNeedsAppleSilicon'), defaultTag);
     if (deviceId !== 'mps')
       return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice('Live ×2', tr), defaultTag);
+    // Its Neural Engine programs take 1280×720 or 720×1280 (live_video.program_shape).
+    if (sourceSize && !liveFits(sourceSize.width, sourceSize.height))
+      return unavailable(
+        tr('modelLibrary.video.unavail.liveTooLarge', {
+          width: sourceSize.width,
+          height: sourceSize.height,
+        }),
+        tr('modelLibrary.video.unavail.liveTooLargeTag'),
+      );
     return undefined;
   }
   return listed
@@ -533,6 +549,7 @@ export function videoAvailability(
   tr: Translator = translate,
   intelMac = false,
   outputSize?: { width: number; height: number },
+  sourceSize?: { width: number; height: number },
 ): Record<string, VideoUnavailable | undefined> {
   const result: Record<string, VideoUnavailable | undefined> = {};
   for (const model of models) {
@@ -544,6 +561,7 @@ export function videoAvailability(
       tr,
       intelMac,
       outputSize,
+      sourceSize,
     );
   }
   return result;

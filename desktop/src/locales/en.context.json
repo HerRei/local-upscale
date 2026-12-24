@@ -2320,6 +2320,8 @@
   "modelLibrary.video.unavail.liveLabsOff": "Why Live ×2 cannot be used: its Labs switch is off.",
   "modelLibrary.video.unavail.liveLabsOffTag": "Short tag on the Live ×2 row while its Labs switch is off.",
   "modelLibrary.video.unavail.liveNeedsAppleSilicon": "Why Live ×2 cannot be used: this computer is not a Mac with Apple silicon.",
+  "modelLibrary.video.unavail.liveTooLarge": "Why Live ×2 cannot be used: the open video is larger than its 720p programs. {{width}} and {{height}} are the video's size in pixels.",
+  "modelLibrary.video.unavail.liveTooLargeTag": "Short tag on the Live ×2 row when the open video is larger than 720p.",
   "modelLibrary.video.unavail.needsGpuMemory": "Unavailability reason when discrete GPU VRAM is smaller than a video model's minimum.",
   "modelLibrary.video.unavail.needsGpuTag": "Short list tag when a video or photo model needs more GPU VRAM.",
   "modelLibrary.video.unavail.needsMacMemory": "Unavailability reason when Mac unified memory is smaller than a video model's minimum.",

@@ -338,6 +338,22 @@ describe('per-model availability and library helpers', () => {
       'Live ×2 runs on the Neural Engine of Macs with Apple silicon only. Choose another video model.',
     );
     expect(videoModelUnavailable(live, null, mac(16), 'mps')?.tag).toBe('Unavailable');
+    // Bug hunt V14: a video above 720p is refused at start, so the row says so before it.
+    const forSource = (width: number, height: number) =>
+      videoModelUnavailable(live, liveEngine, mac(16), 'mps', undefined, false, undefined, {
+        width,
+        height,
+      });
+    expect(forSource(1280, 720)).toBeUndefined();
+    expect(forSource(720, 1280)).toBeUndefined();
+    expect(forSource(640, 360)).toBeUndefined();
+    expect(forSource(1920, 1080)).toEqual({
+      reason:
+        'Live ×2 works on videos up to 1280×720 (or 720×1280 upright); this one is 1920×1080. Choose another video model, or a smaller copy of the video.',
+      tag: 'Over 720p',
+    });
+    expect(forSource(1080, 1920)?.tag).toBe('Over 720p');
+    expect(forSource(1281, 600)?.tag).toBe('Over 720p');
     expect(videoEngineName(LIVE_ENGINE_KIND)).toBe('Live ×2');
     // It runs frame by frame: its help text is its own, not the several-frames one.
     expect(isLiveVideo(live)).toBe(true);
