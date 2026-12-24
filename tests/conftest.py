@@ -2,11 +2,47 @@
 
 import gc
 import json
+import os
+import sys
 import threading
 import time
 from pathlib import Path
 
 import pytest
+
+REAL_HOME = Path.home()
+
+
+# First fixture of the file: it must be set up before anything asks for `monkeypatch`, so
+# the test's monkeypatch is torn down first and gives back this fixture's values.
+@pytest.fixture(autouse=True)
+def private_home(tmp_path_factory):
+    """Each test gets an empty home and empty cache folders, so caches a real run left on
+    the machine can't decide a test (24 Dec: a "usable" MLX probe verdict in the dev Mac's
+    ~/Library/Caches/LocalSR skipped a mocked failing check). It has its own MonkeyPatch:
+    a test's `monkeypatch.undo()` also undoes the other fixtures' settings, never these."""
+    home = tmp_path_factory.mktemp("home")
+    with pytest.MonkeyPatch.context() as patch:
+        # Rust and cargo find their toolchains through the home folder.
+        for name, folder in (("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")):
+            if name not in os.environ and (REAL_HOME / folder).is_dir():
+                patch.setenv(name, str(REAL_HOME / folder))
+        patch.setenv("HOME", str(home))
+        if sys.platform == "win32":
+            patch.setenv("USERPROFILE", str(home))
+        patch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+        patch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+        for name, folder in (
+            ("XDG_CACHE_HOME", ".cache"),
+            ("XDG_CONFIG_HOME", ".config"),
+            ("XDG_DATA_HOME", ".local/share"),
+            ("XDG_STATE_HOME", ".local/state"),
+        ):
+            patch.setenv(name, str(home / folder))
+        # The on-disk probe caches that sit beside the media runtime's (MLX child check).
+        patch.setenv("LOCALSR_PROBE_CACHE", str(home / "probe-cache" / "media-runtime.json"))
+        patch.delenv("LOCALSR_MLX_PROBE_CACHE", raising=False)
+        yield home
 
 
 @pytest.fixture(autouse=True)
