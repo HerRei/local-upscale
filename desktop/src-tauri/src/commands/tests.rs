@@ -12557,7 +12557,13 @@ mod kandinsky {
             .filter(|model| model.engine_kind == "kandinsky_sr")
         {
             assert_eq!(model.scales, [1, 2, 4]);
-            assert_eq!(model.parameters, [CREATIVITY_PARAM, "fast_preview_decoder"]);
+            // The TAEF1 preview decoder (353) is offered on Q8, BF16 and Flash; the AMD-only
+            // INT8 (lane 400) came later and was not tried with it.
+            if model.model_id == "kandinsky_imagesr_2_int8" {
+                assert_eq!(model.parameters, [CREATIVITY_PARAM]);
+            } else {
+                assert_eq!(model.parameters, [CREATIVITY_PARAM, "fast_preview_decoder"]);
+            }
             assert_eq!(model.license_name, "MIT AND Apache-2.0");
             assert!(model.attribution_required);
             let parts: Vec<_> = model
@@ -20117,7 +20123,9 @@ fn ffmpeg_check_runs_only_a_program_the_host_found_or_was_shown() {
 /// Settings › Labs.
 mod flash {
     use super::*;
-    use crate::catalog::{FLASH_FEATURE, FLASH_LABS_FEATURE, FLASH_MODEL_ID};
+    use crate::catalog::{FLASH_FEATURE, FLASH_LABS_FEATURE};
+
+    const FLASH_MODEL_ID: &str = "kandinsky_imagesr_2_flash_q8";
 
     /// The estimate state with Flash installed, the engine's features and the switch as given.
     fn flash_state(switch_on: bool) -> (tempfile::TempDir, Arc<AppState>, String) {

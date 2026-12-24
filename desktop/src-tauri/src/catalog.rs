@@ -98,7 +98,6 @@ pub const RECOVER_FEATURE: &str = "image_seedvr2_recover";
 pub const RECOVER_LABS_FEATURE: &str = "image_seedvr2_recover_labs";
 
 /// Kandinsky ImageSR 2.0 Flash (Labs): the 2B one-step photo model, its own family.
-pub const FLASH_MODEL_ID: &str = "kandinsky_imagesr_2_flash_q8";
 pub const FLASH_FAMILY: &str = "kandinsky_imagesr_2_flash";
 /// The engine runs Flash (`core/kandinsky_sr.FLASH_FEATURE`).
 pub const FLASH_FEATURE: &str = "image_kandinsky_sr_flash";
