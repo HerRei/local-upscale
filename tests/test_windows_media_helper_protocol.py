@@ -466,9 +466,24 @@ def test_a_time_window_decodes_only_its_frames_and_soundtrack(win_helper, long_c
         "--duration-seconds",
         "10",
     )
+    # The helper starts in a fixed time (process, Media Foundation, the reader) that dominates
+    # on a fast runner (CI: whole clip 0.91 s). Time a 0.5 s decode as that baseline and
+    # compare only what is left, so the check still catches a helper that decodes everything.
+    _h, _s, _f, startup_seconds = decode_timed(
+        win_helper,
+        long_clip,
+        (0.0, 0.5),
+        "--audio",
+        str(tmp_path / "startup.wav"),
+        "--start-seconds",
+        "0",
+        "--duration-seconds",
+        "0.5",
+    )
     timing = (
         f"localsr-media, a 10 s window from the middle of a {LONG_CLIP_SECONDS} s clip: "
-        f"{window_seconds:.2f} s; the whole clip: {whole_seconds:.2f} s"
+        f"{window_seconds:.2f} s; the whole clip: {whole_seconds:.2f} s; "
+        f"a 0.5 s decode: {startup_seconds:.2f} s"
     )
     assert len(whole) == LONG_CLIP_SECONDS * LONG_CLIP_FPS, timing
     assert header["timescale"] == whole_header["timescale"]
@@ -479,7 +494,7 @@ def test_a_time_window_decodes_only_its_frames_and_soundtrack(win_helper, long_c
     with wave.open(audio["path"], "rb") as back:
         seconds = back.getnframes() / back.getframerate()
     assert abs(audio["start"] - 60.0) < 0.1 and abs(seconds - 10.0) < 0.2, (audio, seconds, timing)
-    assert window_seconds < whole_seconds * 0.6, timing
+    assert window_seconds - startup_seconds < (whole_seconds - startup_seconds) * 0.6, timing
     # The timing goes to the warnings summary of the CI log.
     warnings.warn(timing, stacklevel=1)
 
