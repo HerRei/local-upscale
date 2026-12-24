@@ -212,22 +212,9 @@ jobs:
           PY
 
       # Most system-codec tests build their sources with the ffmpeg CLI and check results with
-      # ffprobe, which the runner image lacks (114 of 155 skipped without them). Homebrew's
-      # bottle only; a failure here leaves those tests skipped, not the job red.
-      - name: Install the ffmpeg CLI for the system-codec test fixtures
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 20
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_UPGRADE: "1"
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: |
-          command -v ffmpeg || brew install ffmpeg
-          ffmpeg -hide_banner -version | head -1
-          ffprobe -hide_banner -version | head -1
-
+      # ffprobe, which the runner image lacks, so 114 of 155 skip here. Homebrew has no Intel
+      # bottle path fast enough: `brew install ffmpeg` hit a 20-minute limit and starved the
+      # next step, so those fixtures stay skipped on this runner.
       # Image I/O, 16-bit, PNG/TIFF writing, vImage resizing and the VideoToolbox helper
       # (built here for x86_64 and run on the Intel runner's own VideoToolbox).
       - name: Run Intel Mac media and image tests
