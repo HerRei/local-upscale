@@ -1126,3 +1126,19 @@ def test_on_a_radeon_vii_photo_s_is_loaded_on_the_cpu(monkeypatch, tmp_path):
     assert loads == [("cpu", torch.float32)]
     assert upscale(Image.fromarray(scene(60, 40)), (240, 160)).size == (240, 160)
     assert any("CPU" in note for note in notes), notes
+
+
+@pytest.mark.parametrize("fmt", ["png", "tif"])
+def test_the_tag_fits_a_result_name_at_the_file_name_limit(tmp_path, fmt):
+    """The host fits result names to 255 bytes. The marker once staged the published file as
+    `.<name>.tag`, 5 bytes longer, and failed the job after publishing it; it now goes into
+    the save's own short temporary name, so the name's length does not matter."""
+    out = tmp_path / "out"
+    out.mkdir()
+    name = "x" * (255 - len(f".{fmt}")) + f".{fmt}"
+    path, notes, _manager = _save_job(
+        tmp_path, fmt, composite_tag=True, output_path=str(out / name)
+    )
+    assert notes == []
+    assert path.name == name and XMP_MARK in path.read_bytes()
+    assert sorted(entry.name for entry in out.iterdir()) == [name]
