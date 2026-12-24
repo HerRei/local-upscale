@@ -1,195 +1,28 @@
 name: CI
 
+# Lane 513 diagnostic only (reverted before the fix lands): samples several hosted Windows
+# hosts, dumps CPUID/XCR0 and runs bf16 CPU ops and the crashing tests with and without
+# the oneDNN ISA cap.
 on:
-  push:
-    branches: [main, "release/**"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
-  actions: read
   contents: read
-
-concurrency:
-  group: localsr-ci-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   PIP_BREAK_SYSTEM_PACKAGES: "1"
   PIP_NO_CACHE_DIR: "1"
 
 jobs:
-  lint:
-    name: Lint & format (Linux X64)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.11'
-      - name: Lint from the isolated environment
-        run: |
-          python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install \
-            --disable-pip-version-check --upgrade "pip==26.2.1"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --disable-pip-version-check "ruff==0.17.3" "vulture==2.16"
-          ACTIONLINT_ARCHIVE="$RUNNER_TEMP/actionlint.tar.gz"
-          curl --fail --silent --show-error --location \
-            --output "$ACTIONLINT_ARCHIVE" \
-            https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz
-          echo "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  $ACTIONLINT_ARCHIVE" | sha256sum --check
-          tar -xzf "$ACTIONLINT_ARCHIVE" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint" -color \
-            -config-file .github/actionlint.yaml \
-            .github/workflows/*.yml
-          "$RUNNER_TEMP/venv/bin/python" scripts/check_beta_readiness.py
-          "$RUNNER_TEMP/venv/bin/python" -m ruff check src tests scripts
-          "$RUNNER_TEMP/venv/bin/python" -m ruff format --check src tests scripts
-          "$RUNNER_TEMP/venv/bin/python" -m vulture src scripts packaging ci/vulture_whitelist.py \
-            --exclude src/localsr/video_models/seedvr2/vendor
-
-  e2e-ui:
-    name: UI end-to-end (Chromium + WebKit) ${{ matrix.shard }}/4
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    # Four parts in parallel (2 Chromium, 2 WebKit, ~686 tests each): with two parts, shard
-    # 2/2 hit 30 minutes at test 1305/1342, and three parts still left an all-WebKit shard
-    # with 914 tests.
+  diag-windows:
+    name: AMX diag ${{ matrix.image }} ${{ matrix.n }}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-      - name: Install locked frontend dependencies and the browsers
-        working-directory: desktop
-        run: |
-          npm ci
-          npx playwright install --with-deps chromium webkit
-      - name: Check frontend formatting
-        working-directory: desktop
-        run: npm run format:check
-      # Behaviour tests run across four shards here; the @visual pixel tests run in the
-      # pinned Playwright container (e2e-visual) so Linux baselines match every run.
-      - name: Run the UI tests against the Vite dev server
-        working-directory: desktop
-        run: npx playwright test --grep-invert @visual --shard=${{ matrix.shard }}/4
-      # The window audit (axe, geometry, keyboard) needs no pixel baselines, so it runs on
-      # one shard only.
-      - name: Run the window audit and the keyboard audit
-        if: matrix.shard == 1
-        working-directory: desktop
-        run: |
-          npm run u1:audit
-          npm run u1:keyboard
-      - name: Keep the report of a failed run
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: playwright-report-${{ matrix.shard }}
-          path: |
-            desktop/playwright-report
-            desktop/test-results
-          retention-days: 7
-
-  test-linux:
-    name: Test Linux X64
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      # Reclaim disk space for the inference dependencies.
-      - name: Free hosted Linux disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-            /usr/share/swift /usr/local/share/powershell /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force > /dev/null || true
-          df -h /
-      - name: Install Linux test prerequisites
-        # Exercise the external-FFmpeg and legacy-video tests.
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.11'
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
-        with:
-          toolchain: stable
-          components: clippy
-      - name: Build frontend for Rust host
-        working-directory: desktop
-        run: npm ci && npm run build
-      - name: Verify release window build has no devdiag
-        run: python scripts/check_release_has_no_devdiag.py window desktop/dist
-      - name: Check all Rust host targets
-        working-directory: desktop/src-tauri
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Check release-tools binary targets
-        working-directory: desktop/src-tauri
-        run: cargo clippy --all-targets --features release-tools -- -D warnings
-      - name: Run Rust host unit tests
-        working-directory: desktop/src-tauri
-        run: cargo test --lib
-      - name: Install the Python test environment
-        # Runs even when a Rust step failed, so the Python suite still reports.
-        # CPU wheels avoid CUDA's disk cost; resolution is verified by hosted CI.
-        id: pyenv
-        if: ${{ !cancelled() }}
-        run: |
-          python -m venv "$RUNNER_TEMP/venv"
-          PYTHON="$RUNNER_TEMP/venv/bin/python"
-          "$PYTHON" -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
-          "$PYTHON" -m pip install --disable-pip-version-check \
-            "torch==2.15.0" \
-            "torchvision==0.29.2" \
-            --index-url https://download.pytorch.org/whl/cpu
-          "$PYTHON" -m pip install --disable-pip-version-check -e ".[dev,video,face]"
-          # The GPU check's tests run the exported graphs on ONNX Runtime's CPU provider;
-          # onnxruntime comes from pyproject.toml, while onnx and pytest-xdist stay test-only here.
-          "$PYTHON" -m pip install --disable-pip-version-check "onnx==1.22.0" "numpy<2" "pytest-xdist==3.9.0"
-          "$PYTHON" -m pip install --disable-pip-version-check build
-      - name: Type check
-        if: ${{ !cancelled() && steps.pyenv.outcome == 'success' }}
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" -m pyright --pythonpath "$RUNNER_TEMP/venv/bin/python"
-      - name: Run the Python test suite
-        # Four workers, one file per worker at a time; tests/test_png_writer.py needs most of
-        # the memory on its own and runs afterwards in a fresh process (as in the queue gate).
-        if: ${{ !cancelled() && steps.pyenv.outcome == 'success' }}
-        run: |
-          PYTHON="$RUNNER_TEMP/venv/bin/python"
-          echo "Python random-order seed: 38037"
-          status=0
-          "$PYTHON" -m pytest tests/ -v -rfE -n 4 --dist loadfile \
-            --ignore=tests/test_png_writer.py \
-            --random-order --random-order-seed=38037 || status=1
-          "$PYTHON" -m pytest tests/test_png_writer.py -v -rfE \
-            --random-order --random-order-seed=38037 || status=1
-          exit "$status"
-      - name: Build and verify the Python package
-        if: ${{ !cancelled() && steps.pyenv.outcome == 'success' }}
-        run: |
-          PYTHON="$RUNNER_TEMP/venv/bin/python"
-          "$PYTHON" -m build
-          "$PYTHON" scripts/verify_python_package_data.py dist/*.whl dist/*.tar.gz
-
-  test-windows:
-    name: Test Windows X64
-    runs-on: windows-2022
+        image: [windows-2022, windows-2025]
+        n: [1, 2, 3, 4, 5]
     defaults:
       run:
         shell: pwsh
@@ -197,206 +30,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      # Torch wheel paths can exceed the default Win32 path limit.
       - name: Enable Win32 long paths
         run: Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -Value 1
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.11'
-      - name: Ensure signed Microsoft VC++ runtime
-        run: ./scripts/ensure_windows_vc_runtime.ps1
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
-        with:
-          toolchain: stable
-          components: clippy
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
-        with:
-          arch: x64
-      - name: Build frontend for Rust host
-        working-directory: desktop
-        run: npm ci && npm run build
-      - name: Verify release window build has no devdiag
-        run: python scripts/check_release_has_no_devdiag.py window desktop/dist
-      - name: Check all Rust host targets
-        working-directory: desktop/src-tauri
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Check release-tools binary targets
-        working-directory: desktop/src-tauri
-        run: cargo clippy --all-targets --features release-tools -- -D warnings
-      - name: Run Rust host unit tests
-        working-directory: desktop/src-tauri
-        run: cargo test --lib
-      - name: Install the Python test environment
-        # Runs even when a Rust step failed, so the Python suite still reports.
-        id: pyenv
-        if: ${{ !cancelled() }}
+      - name: Install
         run: |
-          $root = Join-Path $env:RUNNER_TEMP "lsr-tests"
-          New-Item -ItemType Directory -Force -Path "$root\tmp" | Out-Null
-          $env:TEMP = "$root\tmp"
-          $env:TMP = "$root\tmp"
-          python -m venv "$root\venv"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $python = "$root\venv\Scripts\python.exe"
-          & $python -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m pip install --disable-pip-version-check --no-cache-dir `
-            "torch==2.15.0" `
-            "torchvision==0.29.2" `
-            --index-url https://download.pytorch.org/whl/cpu
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m pip install --disable-pip-version-check --no-cache-dir -e ".[dev,video,face]"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m pip install --disable-pip-version-check --no-cache-dir "onnx==1.22.0" "numpy<2" "pytest-xdist==3.9.0"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -c "import torch, torchvision; print(f'torch={torch.__version__} torchvision={torchvision.__version__} cpu_capability={torch.backends.cpu.get_cpu_capability()}')"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # Some hosted runners stop torch with an illegal instruction; the CPU names them.
           Write-Output "cpu=$((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)"
-      - name: Run the Python test suite
-        # Four workers, one file per worker at a time; tests/test_png_writer.py needs most of
-        # the memory on its own and runs afterwards in a fresh process (as in the queue gate).
-        if: ${{ !cancelled() && steps.pyenv.outcome == 'success' }}
+          python -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
+          python -m pip install --disable-pip-version-check "torch==2.15.0" "torchvision==0.29.2" --index-url https://download.pytorch.org/whl/cpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --disable-pip-version-check -e ".[dev,video,face]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --disable-pip-version-check "onnx==1.22.0" "numpy<2" "pytest-xdist==3.9.0"
+      - name: CPUID and ops
+        run: python scripts/diag_amx_sigill.py
+      - name: Crashing tests, no cap
+        continue-on-error: true
         run: |
-          $root = Join-Path $env:RUNNER_TEMP "lsr-tests"
-          $env:TEMP = "$root\tmp"
-          $env:TMP = "$root\tmp"
-          $python = "$root\venv\Scripts\python.exe"
-          $status = 0
-          & $python -m pytest tests/ -v -rfE -n 4 --dist loadfile --ignore=tests/test_png_writer.py
-          if ($LASTEXITCODE -ne 0) { $status = 1 }
-          & $python -m pytest tests/test_png_writer.py -v -rfE
-          if ($LASTEXITCODE -ne 0) { $status = 1 }
-          exit $status
-
-  test-macos:
-    name: Test macOS arm64
-    # Hosted Apple Silicon matches the shipped arm64 target.
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.11'
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
-        with:
-          toolchain: stable
-          components: clippy
-      - name: Build frontend for Rust host
-        working-directory: desktop
-        run: npm ci && npm run build
-      - name: Verify release window build has no devdiag
-        run: python scripts/check_release_has_no_devdiag.py window desktop/dist
-      - name: Check all Rust host targets
-        working-directory: desktop/src-tauri
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Check release-tools binary targets
-        working-directory: desktop/src-tauri
-        run: cargo clippy --all-targets --features release-tools -- -D warnings
-      - name: Run Rust host unit tests
-        working-directory: desktop/src-tauri
-        run: cargo test --lib
-      - name: Install the Python test environment
-        # Runs even when a Rust step failed, so the Python suite still reports.
-        id: pyenv
-        if: ${{ !cancelled() }}
+          python -m pytest -v -rfE tests/test_seedvr2_int8_convrot.py::test_dequantized_route_follows_the_activation_dtype "tests/test_kandinsky_i2i_lowmem.py::test_tight_qwen_matches_same_precision_resident_encoder" tests/test_kandinsky_lowmem.py::test_banded_vae_under_autocast_is_as_close_to_fp32_as_the_whole_vae tests/test_kandinsky_memory_plan.py::test_streaming_with_chunked_attention_is_the_resident_output_bit_for_bit tests/test_win_rocm.py::test_probe_script_emits_valid_jsonl_on_cpu_fallback -n 5
+          Write-Output "pytest_exit=$LASTEXITCODE"
+      - name: Crashing tests, ONEDNN_MAX_CPU_ISA=AVX512_CORE_BF16
+        env:
+          ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
         run: |
-          python3.11 -m venv "$RUNNER_TEMP/venv"
-          PYTHON="$RUNNER_TEMP/venv/bin/python"
-          "$PYTHON" -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
-          "$PYTHON" -m pip install --disable-pip-version-check "torch==2.15.0" "torchvision==0.29.2"
-          "$PYTHON" -m pip install --disable-pip-version-check -e ".[dev,video,face]"
-          "$PYTHON" -m pip install --disable-pip-version-check "onnx==1.22.0" "numpy<2" "pytest-xdist==3.9.0"
-      - name: Run the Python test suite
-        # Two workers (3 vCPU, 7 GB), one file per worker at a time; tests/test_png_writer.py
-        # needs most of the memory on its own and runs afterwards in a fresh process.
-        if: ${{ !cancelled() && steps.pyenv.outcome == 'success' }}
-        run: |
-          PYTHON="$RUNNER_TEMP/venv/bin/python"
-          status=0
-          "$PYTHON" -m pytest tests/ -v -rfE -n 2 --dist loadfile \
-            --ignore=tests/test_png_writer.py || status=1
-          "$PYTHON" -m pytest tests/test_png_writer.py -v -rfE || status=1
-          exit "$status"
-
-  devdiag-positive-control:
-    name: Devdiag positive control (Linux X64)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.11'
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-      - name: Install locked frontend dependencies
-        working-directory: desktop
-        run: npm ci
-      - name: Build window in devdiag mode
-        working-directory: desktop
-        run: npx vite build --mode devdiag
-      - name: Verify scanner catches devdiag in positive control
-        run: python scripts/check_release_has_no_devdiag.py window desktop/dist --expect-present
-
-  e2e-visual:
-    name: UI visual regression (Linux Playwright container)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    container:
-      image: mcr.microsoft.com/playwright:v1.65.2-noble
-      options: --ipc=host
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-      - name: Install locked frontend dependencies
-        working-directory: desktop
-        run: npm ci
-      # First push before Linux baselines are committed generates them inside the pinned
-      # container (while still running every test assertion) and uploads them as an artifact.
-      # Once *-linux.png baselines are committed, every PR compares strictly against them.
-      - name: Run @visual tests
-        id: visual
-        working-directory: desktop
-        run: |
-          if [ -n "$(find e2e/__screenshots__ -name '*-linux.png' -print -quit)" ]; then
-            echo "generated=false" >> "$GITHUB_OUTPUT"
-            npx playwright test --grep @visual
-          else
-            echo "generated=true" >> "$GITHUB_OUTPUT"
-            npx playwright test --grep @visual --update-snapshots=missing
-          fi
-      - name: Upload generated Linux baselines
-        if: steps.visual.outputs.generated == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: linux-visual-baselines
-          path: desktop/e2e/__screenshots__/**/*-linux.png
-          retention-days: 7
-      - name: Keep the report of a failed run
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: playwright-visual-report
-          path: |
-            desktop/playwright-report
-            desktop/test-results
-          retention-days: 7
+          python -m pytest -v -rfE tests/test_seedvr2_int8_convrot.py::test_dequantized_route_follows_the_activation_dtype "tests/test_kandinsky_i2i_lowmem.py::test_tight_qwen_matches_same_precision_resident_encoder" tests/test_kandinsky_lowmem.py::test_banded_vae_under_autocast_is_as_close_to_fp32_as_the_whole_vae tests/test_kandinsky_memory_plan.py::test_streaming_with_chunked_attention_is_the_resident_output_bit_for_bit tests/test_win_rocm.py::test_probe_script_emits_valid_jsonl_on_cpu_fallback -n 5
