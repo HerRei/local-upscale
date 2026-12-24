@@ -3,7 +3,7 @@ import {
   formatDuration as formatDurationIntl,
   formatNumber,
 } from './i18n/format';
-import { translate, type Translator } from './i18n';
+import { translate, type MessageKey, type Translator } from './i18n';
 
 export function formatBytes(bytes: number, decimals?: number, locale?: string): string {
   return formatBytesIntl(bytes, decimals, locale);
@@ -11,7 +11,7 @@ export function formatBytes(bytes: number, decimals?: number, locale?: string): 
 
 export type TimeUnit = 's' | 'min' | 'h' | 'd';
 
-const TIME_UNIT_KEYS: Record<TimeUnit, string> = {
+const TIME_UNIT_KEYS: Record<TimeUnit, MessageKey> = {
   s: 'estimate.time.unitSecond',
   min: 'estimate.time.unitMinute',
   h: 'estimate.time.unitHour',
