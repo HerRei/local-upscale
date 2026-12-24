@@ -33,6 +33,9 @@ from localsr.core.model_catalog import (
 from localsr.core.preparation import PreparationTimeout, bounded_preparation
 
 FEATURE = "image_kandinsky_sr"
+# The engine runs Kandinsky ImageSR 2.0 Flash (Labs). The host lists it to the window only while
+# the user's switch in Settings > Labs is on, and a marker that the switch can be offered.
+FLASH_FEATURE = "image_kandinsky_sr_flash"
 # What a result says when a whole tile did not fit and the VAE worked in its own tiles.
 VAE_TILES_NOTE = (
     "Kandinsky ImageSR ran its VAE in 512-pixel parts because a whole tile did not fit in "
@@ -58,6 +61,22 @@ MLX_MIN_BYTES = 8 * GIB
 # out of speculative streaming while admitting 16 GB-RAM PCs (11.2 GiB free). Replace this one
 # constant once the AMD measurement lands.
 STREAM_Q8_HOST_RAM_BYTES = int(7.5 * GIB)
+# Kandinsky ImageSR 2.0 Flash holds the whole photo as one latent, so its memory grows with
+# the result. The release card (https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash,
+# one H100, PyTorch 2.10, BF16, x4, Creativity 4) gives peak PyTorch allocations of 8.38 GiB at
+# 4096x4096, 13.81 GiB at 6144x6144 and 21.41 GiB at 8192x8192: a straight line of 4.04 GiB
+# (weights and VAE) plus 0.259 GiB per million result pixels (278 bytes per pixel). LocalSR's Q8
+# bundle is charged the BF16 figures (its own Q8, MLX and attention-fallback peaks are not
+# measured yet), plus 1.5 GiB for the CUDA context, the allocator's reserve and the fallback's
+# score batches (flash.SCORE_BUDGET), so the smallest photo needs about 5.6 GB.
+FLASH_FIXED_BYTES = int(4.04 * GIB)
+FLASH_BYTES_PER_OUTPUT_PIXEL = 278
+FLASH_MARGIN_BYTES = int(1.5 * GIB)
+# On a Mac the CPU side shares the memory: the bicubic reference, the decoded result and its
+# wavelet correction (FP32 RGB) and the output buffer, about 64 bytes per result pixel.
+FLASH_MAC_HOST_BYTES_PER_PIXEL = 64
+# The size bundle_peak_bytes quotes for Flash: the card's smallest measured result.
+FLASH_REFERENCE_SHAPE = (4096, 4096)
 _UNSET: Any = object()
 
 _stores: dict[str, ModelStore] = {}
@@ -285,7 +304,7 @@ def bundle_peak_bytes(
 ) -> int:
     """Measured peak memory for ``model`` on ``device_kind``."""
     if is_flash(model):
-        return _flash_resident_need(model, device_kind, compute_dtype)
+        return _flash_resident_need(model, device_kind, compute_dtype, FLASH_REFERENCE_SHAPE)
     if device_kind == "cuda" and compute_dtype is not None:
         from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan, _resident_need_bytes
 
@@ -451,6 +470,7 @@ def admit(
     ram_free: int | None = None,
     mps_free: Any = _UNSET,
     held_host: int = 0,
+    output_shape: tuple[int, int] | None = None,
 ) -> Admission:
     """Admit a job for ``device`` from the memory ``model`` needs there.
 
@@ -460,7 +480,9 @@ def admit(
     free VRAM, and host RAM for pinned blocks when the chosen plan streams (resident jobs do
     not pay the stream host-RAM charge), unless the engine already holds the model there
     (``loaded_on``): ``load`` then rechecks with the cached bundle's reusable bytes. The CPU
-    needs the measured peak in RAM. Test kwargs replace hardware readings deterministically.
+    needs the measured peak in RAM. Flash's need grows with the result: ``output_shape``
+    (height, width) sizes it, and without one the smallest result is checked. Test kwargs
+    replace hardware readings deterministically.
     """
     import psutil
     import torch
@@ -499,7 +521,7 @@ def admit(
             else:
                 budget = int(mps_free)
                 reason = f"{budget / GIB:.1f} GB free on mps"
-            choose_memory_plan(model, device, budget, reason)
+            choose_memory_plan(model, device, budget, reason, output_shape=output_shape)
     elif kind == "cuda" and loaded_on != torch.device(device):
         total_vram: int | None = None if cuda_total is None else int(cuda_total)
         if cuda_free is None:
@@ -550,6 +572,7 @@ def admit(
             host_free=available_host,
             compute_dtype=resolved_dtypes[0],
             sdpa_kind=sdpa_kind,
+            output_shape=output_shape,
         )
     elif kind == "cpu" and ram < model.peak_memory_bytes + 2 * GIB:
         raise KandinskyRefused(
@@ -765,17 +788,40 @@ def _choose_plan(
     return (plan if budget >= need else None), need
 
 
-def _flash_resident_need(model: CatalogPhotoModel, kind: str, compute_dtype: object) -> int:
-    """Conservative Flash working-set floor until device-specific real-photo sweeps."""
+def flash_output_pixels(output_shape: tuple[int, int] | None) -> int:
+    """Pixels of Flash's padded result for ``output_shape`` (height, width); without a shape,
+    the smallest picture the release pads to (flash.MIN_SIDE square)."""
+    from localsr.image_models.kandinsky_sr.flash import plan_flash
+
+    if output_shape is None:
+        height = width = 1
+    else:
+        height, width = max(1, int(output_shape[0])), max(1, int(output_shape[1]))
+    plan = plan_flash(height, width, 1)
+    return plan.padded_height * plan.padded_width
+
+
+def _flash_resident_need(
+    model: CatalogPhotoModel,
+    kind: str,
+    compute_dtype: object,
+    output_shape: tuple[int, int] | None = None,
+) -> int:
+    """Memory a Flash job needs on ``kind`` for a result of ``output_shape`` (height, width):
+    Flash holds the whole photo as one latent, so unlike the 4B's fixed tiles its working set
+    grows with the result. Without a shape, the need of the smallest result (the floor)."""
     from localsr.core.cuda_precision import normalize_compute_dtype
 
-    # The MLX path uses one block at a time, but a complete latent and VAE patch.
+    pixels = flash_output_pixels(output_shape)
+    work = FLASH_FIXED_BYTES + FLASH_BYTES_PER_OUTPUT_PIXEL * pixels
+    if kind == "cuda" and normalize_compute_dtype(compute_dtype) == "fp32":
+        # Weights and activations in FP32 (cards without native BF16): twice the BF16 figure.
+        work *= 2
+    need = work + FLASH_MARGIN_BYTES
     if kind == "mps":
-        return MLX_MIN_BYTES
-    peak = model.peak_vram_bytes if kind == "cuda" else model.peak_memory_bytes
-    if normalize_compute_dtype(compute_dtype) == "fp32":
-        peak += 3 * GIB
-    return peak
+        # The Mac's memory also holds what the CPU side keeps of the whole result.
+        need += FLASH_MAC_HOST_BYTES_PER_PIXEL * pixels
+    return int(need)
 
 
 def choose_memory_plan(
@@ -787,10 +833,12 @@ def choose_memory_plan(
     host_free: int | None = None,
     compute_dtype: object = "bf16",
     sdpa_kind: str | None = None,
+    output_shape: tuple[int, int] | None = None,
 ) -> MemoryChoice:
     """The first plan of the device's ladder (lowmem.py) that fits ``budget`` bytes and, for
     streamed CUDA/ROCm plans, host RAM. Refuses when telemetry is unavailable (``budget is None``)
-    or when no plan fits (no forced smallest plan and no missing-reading resident assumption)."""
+    or when no plan fits (no forced smallest plan and no missing-reading resident assumption).
+    ``output_shape`` (height, width of the result) sizes Flash's need, which grows with it."""
     import psutil
 
     from localsr.image_models.kandinsky_sr.lowmem import (
@@ -803,7 +851,7 @@ def choose_memory_plan(
     if is_flash(model):
         from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
 
-        need = _flash_resident_need(model, kind, compute_dtype)
+        need = _flash_resident_need(model, kind, compute_dtype, output_shape)
         if budget is None:
             raise KandinskyRefused(_unreadable_memory_refusal(model, device, reason))
         if budget < need:
@@ -1230,7 +1278,7 @@ def preview_photo_plans(
         if is_flash(model):
             from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
 
-            need = _flash_resident_need(model, kind, compute_name)
+            need = _flash_resident_need(model, kind, compute_name, output_shape)
             plan = LowMemoryPlan() if budget >= need else None
         else:
             peak = _resident_peak(model, kind)
@@ -1503,12 +1551,14 @@ def load(
     memory_budget: int | None = None,
     log: Callable[[str], None] | None = None,
     forced_plan: Any = None,
+    output_shape: tuple[int, int] | None = None,
 ):
     """The loaded bundle under the memory plan the device's memory allows (lowmem.py): the
     engine's cached one when it runs on the same device and dtype with that plan, else a fresh
     load that replaces it in the cache. Where the resident plan fits, the bundle loads exactly
     as before the plans existed. ``memory_budget`` (bytes) caps the device's reading, so tests
-    can stand in for a smaller GPU; ``log`` gets the plan and why."""
+    can stand in for a smaller GPU; ``log`` gets the plan and why. ``output_shape`` (height,
+    width of the result) sizes Flash's need, as in ``admit``."""
     import torch
 
     from localsr.core.memory_errors import is_out_of_memory
@@ -1566,6 +1616,7 @@ def load(
             host_free=host_free,
             compute_dtype=admission.compute_dtype,
             sdpa_kind=sdpa_kind,
+            output_shape=output_shape,
         )
     use_mlx = (
         forced_plan is None

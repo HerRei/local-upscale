@@ -507,6 +507,125 @@ def test_flash_memory_plan_requires_resident_blocks(device):
         kandinsky_sr.choose_memory_plan(model, device, 3 * 2**30, "test")
 
 
+@pytest.mark.parametrize(
+    ("side", "card_gib"),
+    [(4096, 8.38), (6144, 13.81), (8192, 21.41)],
+)
+def test_flash_need_follows_the_release_cards_bf16_peaks(side, card_gib):
+    # https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash: peak PyTorch allocation
+    # of Flash BF16 at x4 on an H100. LocalSR charges that plus its margin on CUDA/ROCm.
+    model = PHOTO_CATALOG_BY_ID[FLASH_ID]
+    need = kandinsky_sr._flash_resident_need(model, "cuda", "bf16", (side, side))
+    work = (need - kandinsky_sr.FLASH_MARGIN_BYTES) / 2**30
+    assert work == pytest.approx(card_gib, abs=0.02)
+    # A Mac also pays for the CPU side of the whole result; FP32 compute doubles the work.
+    assert kandinsky_sr._flash_resident_need(model, "mps", "bf16", (side, side)) > need
+    assert kandinsky_sr._flash_resident_need(model, "cuda", "fp32", (side, side)) > 2 * need - (
+        2 * kandinsky_sr.FLASH_MARGIN_BYTES
+    )
+
+
+def test_flash_need_grows_with_the_result_and_gates_an_8_gb_card():
+    model = PHOTO_CATALOG_BY_ID[FLASH_ID]
+    gib = 2**30
+    floor = kandinsky_sr._flash_resident_need(model, "cuda", "bf16")
+    assert 5 * gib < floor < 6 * gib
+    assert floor < model.min_vram_gb * gib
+    # The smallest result is the release's padded 496 px square.
+    assert floor == kandinsky_sr._flash_resident_need(model, "cuda", "bf16", (100, 80))
+    budget = int(7.5 * gib)
+    choice = kandinsky_sr.choose_memory_plan(
+        model, "cuda", budget, "test", compute_dtype="bf16", output_shape=(2048, 2048)
+    )
+    assert choice.plan.is_resident and choice.need_bytes < budget
+    with pytest.raises(kandinsky_sr.KandinskyRefused, match="graphics memory"):
+        kandinsky_sr.choose_memory_plan(
+            model, "cuda", budget, "test", compute_dtype="bf16", output_shape=(4096, 4096)
+        )
+    with pytest.raises(kandinsky_sr.KandinskyRefused):
+        kandinsky_sr.admit(
+            model,
+            "cuda",
+            "auto",
+            cuda_free=budget,
+            cuda_total=8 * gib,
+            cuda_bf16=True,
+            ram_free=32 * gib,
+            output_shape=(4096, 4096),
+        )
+    kandinsky_sr.admit(
+        model,
+        "cuda",
+        "auto",
+        cuda_free=budget,
+        cuda_total=8 * gib,
+        cuda_bf16=True,
+        ram_free=32 * gib,
+        output_shape=(2048, 2048),
+    )
+    # The Mac's gate: a 4096 px result fits a 24 GB Mac's usual free memory, an 8192 px one not.
+    kandinsky_sr.admit(
+        model, "mps", "auto", total_ram=24 * gib, mps_free=14 * gib, output_shape=(4096, 4096)
+    )
+    with pytest.raises(kandinsky_sr.KandinskyRefused, match="Mac"):
+        kandinsky_sr.admit(
+            model, "mps", "auto", total_ram=24 * gib, mps_free=14 * gib, output_shape=(8192, 8192)
+        )
+
+
+def test_flash_preview_plans_size_the_need_by_the_result():
+    model = PHOTO_CATALOG_BY_ID[FLASH_ID]
+    gib = 2**30
+
+    def entry(shape):
+        (result,) = kandinsky_sr.preview_photo_plans(
+            "cuda:0",
+            output_shape=shape,
+            model_ids=[FLASH_ID],
+            total_ram=32 * gib,
+            ram_free=24 * gib,
+            device_total=8 * gib,
+            device_free=int(7.5 * gib),
+        )
+        return result
+
+    if kandinsky_sr.runtime_issue() is not None:
+        pytest.skip("the Kandinsky runtime is not installed")
+    small, large = entry((2048, 2048)), entry((4096, 4096))
+    assert small["admitted"] and not large["admitted"]
+    assert large["required_bytes"] > small["required_bytes"] > 5 * gib
+    assert large["required_bytes"] >= kandinsky_sr._flash_resident_need(
+        model, "cuda", "bf16", (4096, 4096)
+    )
+
+
+def test_a_flash_job_admits_and_loads_for_its_result_size(tmp_path, monkeypatch):
+    from test_kandinsky_sr import job_data, make_runner, write_photo
+
+    source = tmp_path / "in.png"
+    write_photo(source, width=24, height=20)
+    pipeline = tiny_flash_pipeline(side=496)
+    runner, emitted, _ = make_runner(monkeypatch, tmp_path, pipeline)
+    shapes = []
+    admit, load = kandinsky_sr.admit, kandinsky_sr.load
+
+    def admit_spy(*args, **kwargs):
+        shapes.append(("admit", kwargs.get("output_shape")))
+        return admit(*args, **kwargs)
+
+    def load_spy(*args, **kwargs):
+        shapes.append(("load", kwargs.get("output_shape")))
+        return load(*args, **kwargs)
+
+    monkeypatch.setattr(kandinsky_sr, "admit", admit_spy)
+    monkeypatch.setattr(kandinsky_sr, "load", load_spy)
+    runner.run("k1", job_data(tmp_path, source, scale=2, model_id=FLASH_ID))
+    from localsr.protocol.messages import JobCompleted
+
+    assert any(isinstance(message, JobCompleted) for message in emitted)
+    assert shapes == [("admit", (40, 48)), ("load", (40, 48))]
+
+
 @pytest.mark.parametrize("model_id", [Q8.model_id, FLASH_ID])
 @pytest.mark.parametrize("patch_preview", [False, True])
 def test_optional_fast_decoder_is_scoped_to_preview_and_released(

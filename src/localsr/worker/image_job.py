@@ -2929,11 +2929,13 @@ class ImageJobRunner:
                 loaded = self.engine.loaded_entry(str(directory))
                 if loaded is not None and pipeline.preprocess_stages:
                     kandinsky_sr.empty_device_cache(device)
+                in_height, in_width = (int(size) for size in image["tensor"].shape[-2:])
                 admission = kandinsky_sr.admit(
                     model,
                     device,
                     str(data.get("precision") or "auto"),
                     loaded_on=loaded[1] if loaded is not None else None,
+                    output_shape=(in_height * factor, in_width * factor),
                 )
         except InterruptedError:
             raise
@@ -3026,6 +3028,7 @@ class ImageJobRunner:
                         status=status,
                         log=self._log,
                         forced_plan=forced_plan,
+                        output_shape=(height * factor, width * factor),
                     )
                     load_step_downs = getattr(network, "step_downs", None)
                     if load_step_downs:
