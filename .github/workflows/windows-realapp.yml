@@ -193,6 +193,22 @@ jobs:
               ForEach-Object { "$($_.LastWriteTime.ToString('HH:mm:ss')) $($_.FullName)" }
           }
           Get-ChildItem -LiteralPath desktop/src-tauri/target/debug -Force | Select-Object Mode, Name | Format-Table -AutoSize | Out-String -Width 200
+          # Then the app on its own, with the debugging port Edge WebDriver would ask for: does
+          # its WebView2 start at all, and how soon?
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
+          $app = Start-Process -FilePath desktop/src-tauri/target/debug/localsr-next.exe -PassThru
+          $started = Get-Date
+          $answer = $null
+          while (-not $answer -and ((Get-Date) - $started).TotalSeconds -lt 180 -and -not $app.HasExited) {
+            Start-Sleep -Seconds 5
+            try { $answer = Invoke-RestMethod -Uri http://127.0.0.1:9222/json/version -TimeoutSec 3 } catch { }
+          }
+          "After $([int]((Get-Date) - $started).TotalSeconds) s: exited=$($app.HasExited) devtools=$($answer | ConvertTo-Json -Compress)"
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'localsr|msedgewebview2' } |
+            ForEach-Object { "$($_.ProcessId) $($_.Name) $($_.CommandLine)" } | Select-Object -First 12
+          Get-ChildItem -LiteralPath desktop/src-tauri/target/debug/LocalSR-Data -Recurse -Force -Depth 3 -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.FullName } | Select-Object -First 40
+          if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
       - name: Save reports in the job log and summary
         if: always()
         run: |
