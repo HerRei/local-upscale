@@ -41,7 +41,7 @@ export function makeActionError(
   };
 }
 
-/** Single-line text for the 54 px status bar (D78) and inline alerts. */
+/** Single-line text for the status bar's second line (D78) and inline alerts. */
 export function formatActionErrorLine(error: Pick<ActionError, 'title' | 'message'>): string {
   const title = error.title.trim();
   const message = error.message.trim();
