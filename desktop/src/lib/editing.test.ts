@@ -22,6 +22,7 @@ import {
   editModelFits,
   editModelOverMinimum,
   editNeededMemory,
+  editOnCpuRoute,
   editPeakEstimate,
   editRecommendedSize,
   editReserve,
@@ -621,6 +622,55 @@ describe('Mage-Flow runs on the CPU on every computer', () => {
       vae: 'gpu',
       vramLimitMb: 8192,
     });
+  });
+});
+
+describe('FLUX.2 klein 4B on the CPU where no GPU can edit', () => {
+  const fluxQ4 = models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!;
+  const fluxQ8 = models.find((model) => model.model_id === 'flux2_klein_4b_q8_0')!;
+  const mage = models.find((model) => model.model_id === 'mage_flow_edit_turbo_q6_k')!;
+  /** As the host lists it on such a computer (`editing.rs::on_this_computer`). */
+  const onCpu = (model: EditModel): EditModel => ({ ...model, cpu_only: true });
+  const cpu: DeviceInfo = { ...gpu('cpu', 16), type: 'cpu', name: 'CPU', is_integrated: false };
+  const pc = (ramGb: number) => {
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.system_ram_total = ramGb * EDIT_GIB;
+    capabilities.devices = [cpu];
+    return capabilities;
+  };
+
+  it('marks only the klein 4B bundles, which stay GPU bundles until the host moves them', () => {
+    expect(models.filter((model) => model.cpu_fallback).map((model) => model.model_id)).toEqual([
+      'flux2_klein_4b_q4_0',
+      'flux2_klein_4b_q8_0',
+    ]);
+    expect(editOnCpuRoute(fluxQ4)).toBe(false);
+    expect(editOnCpuRoute(onCpu(fluxQ4))).toBe(true);
+    expect(editOnCpuRoute(mage)).toBe(false);
+    expect(editingDevices(pc(16), onCpu(fluxQ4)).map((device) => device.id)).toEqual(['cpu']);
+    expect(editingDevices(pc(16), fluxQ4)).toEqual([]);
+  });
+
+  it('judges klein on the CPU by system memory, like the engine', () => {
+    // 4.5 GiB at 512 px plus the 4 GiB reserve (edit_memory._plan_on_host).
+    expect(editHostMemoryGb(onCpu(fluxQ4))).toBe(9);
+    expect(editHostMemoryGb(onCpu(fluxQ8))).toBe(11);
+    expect(editFitFor(onCpu(fluxQ4), pc(8), cpu)).toBe('too_heavy');
+    expect(editFitFor(onCpu(fluxQ4), pc(12), cpu)).toBe('heavy');
+    expect(editFitFor(onCpu(fluxQ4), pc(16), cpu)).toBe('runs');
+    expect(
+      recommendAnyEditModel(
+        models.map((m) => (m.cpu_fallback ? onCpu(m) : m)),
+        pc(16),
+        cpu,
+      )?.model_id,
+    ).toBe('flux2_klein_4b_q4_0');
+  });
+
+  it('starts at 512 px on the CPU route, where an edit takes minutes', () => {
+    expect(editRecommendedSize(onCpu(fluxQ4), pc(64), cpu, autoExpert)).toBe(512);
+    // Mage-Flow keeps its size from system memory.
+    expect(editRecommendedSize(mage, pc(64), cpu, autoExpert)).toBe(1024);
   });
 });
 

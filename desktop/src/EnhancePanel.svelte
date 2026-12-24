@@ -3266,7 +3266,11 @@
               {#each plan.filter((stage) => stage.kind !== 'edit_addon' && stage.kind !== 'expand_addon') as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
                 {@const name = stage.editModel
                   ? stage.editModel.cpu_only && editPreviews
-                    ? $t('enhance.panel.edit.mageFlowCpu', { model: 'Mage-Flow' })
+                    ? $t('enhance.panel.edit.mageFlowCpu', {
+                        model: stage.editModel.cpu_fallback
+                          ? editFamilyLabel(stage.editModel.family)
+                          : 'Mage-Flow',
+                      })
                     : editFamilyLabel(stage.editModel.family)
                   : stage.custom !== undefined
                     ? (customModels(settings).find(

@@ -605,7 +605,12 @@ export function hardwareBundleEstimate(
   }
   // kind === 'edit'
   let baseSeconds = 90;
-  if (options?.cpuOnly || id.includes('mage_flow')) {
+  if (options?.cpuOnly && id.includes('flux2_klein')) {
+    // FLUX.2 klein 4B on the CPU route, before a measured run: Mage-Flow's 96 s on an M1 Pro's
+    // eight performance cores, doubled for the x86 CPUs of PCs with no GPU that can edit.
+    // Mirrors estimate.rs.
+    baseSeconds = id.includes('q8') ? 200 : 180;
+  } else if (options?.cpuOnly || id.includes('mage_flow')) {
     baseSeconds = 90;
   } else if (id.includes('flux2_klein')) {
     baseSeconds = (id.includes('q8') ? 95 : 65) * mult;

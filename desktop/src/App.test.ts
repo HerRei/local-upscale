@@ -1323,9 +1323,13 @@ describe('Edit task', () => {
     expect(api.startEdit).not.toHaveBeenCalled();
   });
 
-  it('sends Mage-Flow to CPU while the selected accelerator remains DirectML', async () => {
+  it('sends FLUX.2 klein 4B to the CPU while the selected accelerator remains DirectML', async () => {
     const snapshot = editSnapshot(16);
-    snapshot.engine!.features.push('edit_memory_preview');
+    snapshot.engine!.features.push('edit_memory_preview', 'edit_cpu_fallback');
+    // As the host lists the bundles on a computer with no GPU that can edit.
+    snapshot.edit.models.forEach((model) => {
+      if (model.cpu_fallback) model.cpu_only = true;
+    });
     snapshot.settings.device_id = 'dml:0';
     snapshot.settings.edit_max_dimension = 0;
     const example = snapshot.capabilities.devices[0];
@@ -1344,12 +1348,16 @@ describe('Edit task', () => {
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     const start = screen.getByRole<HTMLButtonElement>('button', { name: 'Edit' });
     await waitFor(() => expect(start.disabled).toBe(false));
+    // Before Start the window says the edit runs on the CPU and takes minutes.
+    expect(document.querySelector('.panel-foot')?.textContent).toContain(
+      'No GPU here can edit, so FLUX.2 klein 4B runs on the CPU. Expect several minutes per edit, more at larger sizes.',
+    );
     await user.click(start);
     await waitFor(() =>
       expect(api.startEdit).toHaveBeenCalledWith(
         expect.objectContaining({
           device: 'cpu',
-          model_id: 'mage_flow_edit_turbo_q6_k',
+          model_id: 'flux2_klein_4b_q4_0',
           max_dimension: 512,
         }),
       ),

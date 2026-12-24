@@ -357,6 +357,19 @@ describe('the words of a time', () => {
     expect(videoClassicCell?.basis).toBe('per frame · estimate');
   });
 
+  it('estimates FLUX.2 klein 4B on the CPU route in minutes, not GPU seconds', async () => {
+    const { hardwareBundleEstimate } = await import('./modelTime');
+    const cpu = (id: string) =>
+      hardwareBundleEstimate('edit', id, 'cpu', 'CPU', undefined, { cpuOnly: true })?.cell.text;
+    expect(cpu('flux2_klein_4b_q4_0')).toBe('≈ 3 min');
+    expect(cpu('flux2_klein_4b_q8_0')).toBe('≈ 3 min');
+    expect(cpu('mage_flow_edit_turbo_q6_k')).toBe('≈ 2 min');
+    // On a GPU it keeps its GPU estimate (65 s on an M1 Pro, scaled by an unknown GPU's class).
+    expect(
+      hardwareBundleEstimate('edit', 'flux2_klein_4b_q4_0', 'mps', 'Apple M1 Pro')?.cell.text,
+    ).toBe('≈ 2 min');
+  });
+
   it('matches Apple M1 Pro from device.chip when device.name is generic Apple GPU (Metal)', async () => {
     const { hardwareBundleEstimate, hardwareDurationMultiplier } = await import('./modelTime');
     const m1ProReported = {

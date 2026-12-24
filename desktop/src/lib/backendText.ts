@@ -694,7 +694,7 @@ const patterns: readonly DetailPattern[] = [
     params: (m) => ({ gb: decimal(m[1]) }),
   },
   {
-    pattern: /^(Edit|Mage-Flow) needs about ([\d.]+) GB of free RAM\.$/,
+    pattern: /^(Edit|Mage-Flow|FLUX\.2 klein 4B) needs about ([\d.]+) GB of free RAM\.$/,
     key: 'backend.format.editHostMemory',
     params: (m, tr) => ({
       name: m[1] === 'Edit' ? tr('statusBar.action.edit') : m[1],

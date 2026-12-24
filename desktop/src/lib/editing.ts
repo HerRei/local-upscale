@@ -375,6 +375,16 @@ export function editRunsOnCpu(model: Pick<EditModel, 'cpu_only'> | undefined): b
 }
 
 /**
+ * Whether the bundle runs on the CPU because no GPU here can edit (`cpu_fallback`, marked
+ * `cpu_only` by the host on such a computer): FLUX.2 klein 4B, minutes per edit.
+ */
+export function editOnCpuRoute(
+  model: Pick<EditModel, 'cpu_only' | 'cpu_fallback'> | undefined,
+): boolean {
+  return editRunsOnCpu(model) && Boolean(model?.cpu_fallback);
+}
+
+/**
  * A CPU-only bundle beside a dedicated card: system memory decides, as on a Mac, with the
  * host's reserve instead of macOS's (`edit_memory._plan_on_host`). A Mac's own rules stand.
  */
@@ -569,9 +579,11 @@ export function recommendAnyEditModel(
     }
   }
   for (const family of EDIT_FAMILIES) {
-    const fit = models
-      .filter((model) => model.family === family.id && editModelFits(model, capabilities, device))
-      .at(-1);
+    const fits = models.filter(
+      (model) => model.family === family.id && editModelFits(model, capabilities, device),
+    );
+    // On the CPU route the smallest size edits fastest, as the engine prefers it.
+    const fit = editOnCpuRoute(fits[0]) ? fits[0] : fits.at(-1);
     if (fit) return fit;
   }
   return undefined;
@@ -1106,7 +1118,8 @@ function editHostRecommendedSize(
   addon?: EditModel,
 ): number {
   const total = capabilities.system_ram_total;
-  if (!total) return 512;
+  // On the CPU route one edit at 512 px takes minutes: a larger size is chosen by hand.
+  if (!total || editOnCpuRoute(model)) return 512;
   for (const candidate of [1024, 768] as const) {
     const { totalNeeded } = editSystemMemoryNeededForSize(
       model,
