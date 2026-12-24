@@ -397,7 +397,7 @@ jobs:
           # The binaries come from the release, -updates and -security pockets, so the exact
           # source versions need all three (build_source_bundle.py falls back to Launchpad for
           # versions the archive has superseded since the runner image was built).
-          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
           for pocket in "$codename" "$codename-updates" "$codename-security"; do
             grep -Eq "^deb-src( \[[^]]*\])? [^ ]+ $pocket( |$)" /etc/apt/sources.list.d/deb-src.list ||
               { echo "deb-src lacks the $pocket pocket" >&2; exit 1; }
@@ -948,7 +948,7 @@ jobs:
           # The binaries come from the release, -updates and -security pockets, so the exact
           # source versions need all three (build_source_bundle.py falls back to Launchpad for
           # versions the archive has superseded since the runner image was built).
-          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
           for pocket in "$codename" "$codename-updates" "$codename-security"; do
             grep -Eq "^deb-src( \[[^]]*\])? [^ ]+ $pocket( |$)" /etc/apt/sources.list.d/deb-src.list ||
               { echo "deb-src lacks the $pocket pocket" >&2; exit 1; }
