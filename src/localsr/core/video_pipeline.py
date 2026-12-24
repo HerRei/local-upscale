@@ -1427,7 +1427,7 @@ def _run_video_frames(
                 if ctx.sleep_failure_cause is not None:
                     raise sleep_recovery.SleepRecoveryError(
                         sleep_recovery.sleep_failure_message(
-                            partial_saved=False,
+                            saved_path=None,
                             platform_name=ctx.sleep_platform_name,
                         )
                     ) from ctx.sleep_failure_cause
@@ -1484,7 +1484,7 @@ def _run_video_frames(
         partial_saved = bool(output_path) and Path(str(output_path)).is_file()
         raise sleep_recovery.SleepRecoveryError(
             sleep_recovery.sleep_failure_message(
-                partial_saved=partial_saved,
+                saved_path=str(output_path) if partial_saved else None,
                 platform_name=ctx.sleep_platform_name,
             ),
             partial_output_path=str(output_path) if partial_saved else None,

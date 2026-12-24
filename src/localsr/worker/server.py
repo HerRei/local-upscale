@@ -4655,7 +4655,7 @@ class WorkerServer:
             partial_saved = bool(written_path) and Path(str(written_path)).is_file()
             raise SleepRecoveryError(
                 sleep_failure_message(
-                    partial_saved=partial_saved,
+                    saved_path=str(written_path) if partial_saved else None,
                     platform_name=sleep_detector.platform_name,
                 ),
                 partial_output_path=str(written_path) if partial_saved else None,
