@@ -218,7 +218,10 @@ def test_workflow_installs_the_pinned_build_before_bundling_and_restores_it_for_
     assert "scripts/build_webkitgtk.sh check-symbols" in tier_a
     # The tier-A job also waits for the source-built NVSHMEM (scripts/build_nvshmem.py).
     assert "needs: [webkitgtk, nvshmem]" in tier_a
-    assert "needs: [plan-labs, webkitgtk]" in labs
+    # The Labs job also waits for the CUDA 12 NVSHMEM build, but runs its other legs when that
+    # build fails (only the CUDA 12 (Legacy) leg uses it).
+    assert "needs: [plan-labs, webkitgtk, nvshmem-cu12]" in labs
+    assert "!cancelled()" in labs and "needs.webkitgtk.result == 'success'" in labs
     # No apt-get install between removing Ubuntu's packages and putting them back.
     between = tier_a[tier_a.index("scripts/build_webkitgtk.sh install") : restore]
     assert "apt-get install" not in between
