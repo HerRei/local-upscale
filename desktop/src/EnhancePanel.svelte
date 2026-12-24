@@ -672,7 +672,7 @@
           $t,
         )
       : null;
-  $: facts = mediaFacts(selectedMedia);
+  $: facts = mediaFacts(selectedMedia, $t);
   $: hasEditMask = engineFeatures.includes('edit_mask');
   $: hasEditRefs = engineFeatures.includes('edit_references');
   $: editRefModelLimit =
