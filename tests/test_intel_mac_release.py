@@ -249,7 +249,10 @@ def test_intel_mac_smoke_workflow_is_b_tier_and_never_required() -> None:
     assert isinstance(parsed, dict)
 
     triggers = parsed.get(True) or parsed.get("on")
-    assert set(triggers) == {"workflow_dispatch"}
+    # By hand, and on every release branch and tag: the Intel Mac label goes only once the
+    # packaged app job is green on the release commit (docs/releasing.md).
+    assert set(triggers) == {"workflow_dispatch", "push"}
+    assert triggers["push"] == {"branches": ["release/**"], "tags": ["v*"]}
     assert parsed.get("permissions") == {"contents": "read"}
 
     jobs = parsed["jobs"]
@@ -826,3 +829,150 @@ def test_locked_environment_reads_a_windows_editable_uri(monkeypatch) -> None:
     monkeypatch.setattr(checker, "url2pathname", nturl2path.url2pathname)
     path = checker._editable_path("file:///C:/Users/a%20b/checkout")
     assert str(path).replace("\\", "/") == "C:/Users/a b/checkout"
+
+
+def _intel_workflow() -> dict:
+    return yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "intel-mac-smoke.yml").read_text(encoding="utf-8")
+    )
+
+
+def test_the_intel_mac_source_smoke_runs_the_media_and_image_tests() -> None:
+    job = _intel_workflow()["jobs"]["intel-mac-smoke"]
+    step = next(s for s in job["steps"] if s.get("name") == "Run Intel Mac media and image tests")
+    assert step.get("if") == "${{ !cancelled() }}"
+    assert "continue-on-error" not in step
+    for test_file in (
+        "tests/test_system_codecs.py",
+        "tests/test_image_io.py",
+        "tests/test_16bit_pipeline.py",
+        "tests/test_png_writer.py",
+        "tests/test_vimage_resize.py",
+    ):
+        assert test_file in step["run"]
+        assert (ROOT / test_file).is_file()
+
+
+def test_the_intel_mac_app_job_builds_the_release_app_and_runs_it_from_the_dmg() -> None:
+    job = _intel_workflow()["jobs"]["intel-mac-app"]
+    assert job["runs-on"] == "macos-15-intel"
+    # A failure must show: the download keeps its label while this job is red.
+    assert "continue-on-error" not in job
+    script = "\n".join(str(step.get("run", "")) for step in job["steps"])
+    assert "--require-hashes" in script and "$LOCK_FILE" in script
+    assert job["env"]["LOCK_FILE"] == "requirements/locks/macos-x86_64-cpu.txt"
+    # The release's media runtime and checks, as in release_macos_intel.sh.
+    assert "packaging/ffmpeg/install_media_runtime.py" in script
+    assert "--private-preview-media" not in script
+    assert 'scripts/release_targets.py --update-env "$TARGET_ID"' in script
+    assert job["env"]["TARGET_ID"] == "macos-x86_64-cpu"
+    assert 'build_tauri_preview.py --target "$RUST_TARGET" --skip-checks --bundles app' in script
+    assert job["env"]["RUST_TARGET"] == "x86_64-apple-darwin"
+    assert "verify_macho_tree.py" in script and "--require x86_64" in script
+    assert "make_macos_dmg.py" in script
+    assert "verify_tauri_release_package.py" in script and "--architecture x86_64" in script
+    assert 'scripts/smoke_intel_mac_app.py "$DMG"' in script
+    assert "sysctl.proc_translated" in script
+    # Only the reports leave the runner, never the unsigned app.
+    upload = next(s for s in job["steps"] if "upload-artifact" in str(s.get("uses", "")))
+    assert ".dmg" not in upload["with"]["path"] and ".app" not in upload["with"]["path"]
+
+
+def test_ci_checks_the_x86_64_mac_host() -> None:
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    job = ci["jobs"]["test-macos"]
+    toolchain = next(s for s in job["steps"] if "rust-toolchain" in str(s.get("uses", "")))
+    assert "x86_64-apple-darwin" in toolchain["with"]["targets"]
+    runs = [str(step.get("run", "")) for step in job["steps"]]
+    assert "cargo check --locked --target x86_64-apple-darwin --all-targets" in runs
+
+
+def _smoke_app():
+    return _load_module("smoke_intel_mac_app", SCRIPTS / "smoke_intel_mac_app.py")
+
+
+@pytest.mark.parametrize(
+    ("machine", "values", "native"),
+    [
+        ("x86_64", {"sysctl.proc_translated": None, "hw.optional.arm64": None}, True),
+        ("x86_64", {"sysctl.proc_translated": "0", "hw.optional.arm64": None}, True),
+        # Rosetta: an x86_64 process on Apple silicon proves nothing about Intel Macs.
+        ("x86_64", {"sysctl.proc_translated": "1", "hw.optional.arm64": "1"}, False),
+        ("arm64", {"sysctl.proc_translated": "0", "hw.optional.arm64": "1"}, False),
+    ],
+)
+def test_the_app_smoke_refuses_anything_but_a_native_intel_mac(machine, values, native) -> None:
+    smoke = _smoke_app()
+    report = smoke.processor_report(lambda name: values.get(name), machine=machine)
+    if native:
+        smoke.check_native_x86_64(report)
+    else:
+        with pytest.raises(RuntimeError):
+            smoke.check_native_x86_64(report)
+
+
+def test_the_app_smoke_wants_x86_64_only_programs(tmp_path: Path) -> None:
+    smoke = _smoke_app()
+    app = tmp_path / "LocalSR.app"
+    for path in smoke.app_binaries(app).values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+    assert smoke.check_binaries(app, archs=lambda path: ["x86_64"]) == {
+        "host": ["x86_64"],
+        "worker": ["x86_64"],
+        "media_helper": ["x86_64"],
+    }
+    with pytest.raises(RuntimeError, match="not x86_64 only"):
+        smoke.check_binaries(app, archs=lambda path: ["arm64", "x86_64"])
+    (app / "Contents" / "Resources" / "engine" / "localsr-media").unlink()
+    with pytest.raises(RuntimeError, match="media_helper"):
+        smoke.check_binaries(app, archs=lambda path: ["x86_64"])
+
+
+def test_the_app_smoke_refuses_core_ml_mlx_editing_and_newer_torch_paths() -> None:
+    smoke = _smoke_app()
+    absent = smoke.edition_absent_features()
+    assert {"image_edit", "edit_expand", "video_flashvsr", "video_seedvr2"} <= absent
+    assert {"image_kandinsky_sr", "image_vosr", "image_dereflect"} <= absent
+    good = (["image", "video_frame", "diagnosis"], ["spandrel_image"], [{"id": "cpu"}])
+    smoke.check_edition(*good, absent)
+    # The VM's virtual GPU may show torch a Metal device; without a Neural Engine that is fine.
+    smoke.check_edition(good[0], good[1], [{"id": "mps", "neural_engine": False}], absent)
+    with pytest.raises(RuntimeError, match="image_edit"):
+        smoke.check_edition([*good[0], "image_edit"], good[1], good[2], absent)
+    with pytest.raises(RuntimeError, match="video engines"):
+        smoke.check_edition(good[0], ["spandrel_image", "flashvsr"], good[2], absent)
+    with pytest.raises(RuntimeError, match="Neural Engine"):
+        smoke.check_edition(good[0], good[1], [{"id": "mps", "neural_engine": True}], absent)
+
+
+def test_the_worker_imports_without_apple_silicon_only_modules() -> None:
+    """MLX and coremltools exist only on Apple silicon (neither is in the Intel Mac lock).
+    Every module the worker imports later must load without them, as on an Intel Mac."""
+    code = (
+        "import importlib.abc, sys\n"
+        "class Block(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name.split('.')[0] in {'mlx', 'coremltools'}:\n"
+        "            raise ModuleNotFoundError(f'No module named {name!r} (Intel Mac)')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, Block())\n"
+        "for name in [n for n in sys.modules if n.split('.')[0] in {'mlx', 'coremltools'}]:\n"
+        "    del sys.modules[name]\n"
+        "from localsr.worker.server import import_check\n"
+        "sys.exit(import_check())\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+        capture_output=True,
+        text=True,
+        timeout=900,
+        check=False,
+    )
+    lines = result.stdout.strip().splitlines()
+    assert lines, result.stderr[-4000:]
+    report = json.loads(lines[-1])
+    assert report["checked"] > 0
+    assert report["failed"] == {}, report
+    assert result.returncode == 0, result.stderr[-4000:]
