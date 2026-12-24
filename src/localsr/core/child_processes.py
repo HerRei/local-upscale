@@ -21,6 +21,8 @@ import weakref
 _running: weakref.WeakSet[subprocess.Popen] = weakref.WeakSet()
 _lock = threading.Lock()
 _low_priority = False
+# Linux: the nice value each process had before Low priority lowered it, by pid.
+_normal_nice: dict[int, int] = {}
 
 _PRIO_DARWIN_PROCESS = 4
 _PRIO_DARWIN_BG = 0x1000
@@ -59,11 +61,7 @@ def _apply_pid_priority(pid: int, enabled: bool, *, is_self: bool = False) -> No
             pass
         return
     if sys.platform.startswith("linux"):
-        if enabled:
-            try:
-                os.setpriority(os.PRIO_PROCESS, 0 if is_self else pid, _LOW_NICE)
-            except OSError:
-                pass
+        _apply_linux_nice(pid, enabled, 0 if is_self else pid)
         try:
             import psutil
 
@@ -72,6 +70,44 @@ def _apply_pid_priority(pid: int, enabled: bool, *, is_self: bool = False) -> No
                 proc.ionice(psutil.IOPRIO_CLASS_IDLE if enabled else psutil.IOPRIO_CLASS_NONE)
         except Exception:
             pass
+
+
+def _apply_linux_nice(pid: int, enabled: bool, who: int) -> None:
+    """Lower ``pid`` to nice 10, or give it back the nice value it had before.
+
+    Raising the priority again needs CAP_SYS_NICE or an RLIMIT_NICE that allows the old
+    value; without either the kernel refuses, the process stays at nice 10 until the
+    engine starts again (the Linux texts say so), and the old value is kept for a later try.
+    A process already at nice 10 or lower priority is left alone.
+    """
+    try:
+        current = os.getpriority(os.PRIO_PROCESS, who)
+        if enabled:
+            if current < _LOW_NICE:
+                with _lock:
+                    _normal_nice.setdefault(pid, current)
+                os.setpriority(os.PRIO_PROCESS, who, _LOW_NICE)
+            elif who != 0 and current == _LOW_NICE:
+                # A program started while the engine ran low inherited its nice 10: its
+                # normal value is the engine's.
+                with _lock:
+                    inherited = _normal_nice.get(os.getpid())
+                    if inherited is not None:
+                        _normal_nice.setdefault(pid, inherited)
+            return
+        with _lock:
+            normal = _normal_nice.get(pid)
+        if normal is None:
+            return
+        if current > normal:
+            os.setpriority(os.PRIO_PROCESS, who, normal)
+        with _lock:
+            _normal_nice.pop(pid, None)
+    except ProcessLookupError:
+        with _lock:
+            _normal_nice.pop(pid, None)
+    except OSError:
+        pass
 
 
 def set_low_priority(enabled: bool) -> None:

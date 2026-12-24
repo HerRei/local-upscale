@@ -3027,6 +3027,7 @@
   "runSettings.halo.label": "边缘重叠",
   "runSettings.halo.tip": "每个分块四周的重叠像素数，用于避免分块间出现接缝。重叠越大处理越慢，通常无需调大。",
   "runSettings.lowPriority.tip": "保持其他应用流畅响应，但会延长任务耗时（在 Mac 上大约翻倍）。可在任务运行期间切换。",
+  "runSettings.lowPriority.tipLinux": "保持其他应用流畅响应，但会延长任务耗时。可在任务运行期间开启；关闭此选项将在下次引擎启动时完全生效。",
   "runSettings.memory.hardwareReady": "硬件就绪",
   "runSettings.memory.levelHigh": "高",
   "runSettings.memory.levelLow": "低",

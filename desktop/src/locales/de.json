@@ -3099,6 +3099,7 @@
   "runSettings.halo.label": "Überlappung",
   "runSettings.halo.tip": "Überlappung in Pixeln um jede Kachel, damit keine Nähte zwischen Kacheln sichtbar werden; größere Werte sind langsamer und selten nötig.",
   "runSettings.lowPriority.tip": "Hält andere Apps reaktionsfähig, verlängert aber die Laufzeit – auf einem Mac etwa aufs Doppelte. Lässt sich auch während eines Auftrags umschalten.",
+  "runSettings.lowPriority.tipLinux": "Hält andere Apps reaktionsfähig, verlängert aber die Laufzeit. Lässt sich während eines Auftrags einschalten; das Ausschalten wirkt erst beim nächsten Start der Engine vollständig.",
   "runSettings.memory.hardwareReady": "Hardware bereit",
   "runSettings.memory.levelHigh": "hoch",
   "runSettings.memory.levelLow": "niedrig",

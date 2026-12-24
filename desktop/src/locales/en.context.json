@@ -3099,6 +3099,7 @@
   "runSettings.halo.label": "Field label for the tile overlap (halo) selector in Run settings.",
   "runSettings.halo.tip": "Help tooltip for the Halo selector in Run settings.",
   "runSettings.lowPriority.tip": "Help tooltip for the 'Run at low priority' checkbox in Run settings.",
+  "runSettings.lowPriority.tipLinux": "Help tooltip for the 'Run at low priority' checkbox in Run settings on Linux, where switching it off needs an engine restart to take full effect.",
   "runSettings.memory.hardwareReady": "Status label in the Run settings hardware card when memory pressure is unknown.",
   "runSettings.memory.levelHigh": "Memory pressure level word for >= 90% usage.",
   "runSettings.memory.levelLow": "Memory pressure level word for < 75% usage.",

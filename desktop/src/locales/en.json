@@ -3099,6 +3099,7 @@
   "runSettings.halo.label": "Tile overlap",
   "runSettings.halo.tip": "Overlap in pixels around each tile so seams between tiles do not show. Larger overlaps are slower and rarely needed.",
   "runSettings.lowPriority.tip": "Keeps other apps responsive and makes jobs take longer, about twice as long on a Mac. You can switch it during a job.",
+  "runSettings.lowPriority.tipLinux": "Keeps other apps responsive and makes jobs take longer. You can switch it on during a job; switching it off takes full effect the next time the engine starts.",
   "runSettings.memory.hardwareReady": "Hardware ready",
   "runSettings.memory.levelHigh": "high",
   "runSettings.memory.levelLow": "low",
