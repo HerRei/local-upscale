@@ -70,9 +70,18 @@ def test_the_engine_never_picks_mage_by_itself_on_a_pc_without_a_gpu() -> None:
         mage = next(row for row in results if row["model_id"] == MAGE)
         # It still runs when chosen ...
         assert mage["plan"] is not None, device
-        # ... but is not automatic, and nothing else is admitted on its own here.
+        # ... but is not automatic; FLUX.2 klein 4B Q4_0 takes the CPU route instead (lane 494).
         assert mage["automatic"] is False, device
-        assert not [row for row in results if row["automatic"] and row["plan"]], device
+        automatic_ids = [row["model_id"] for row in results if row["automatic"] and row["plan"]]
+        assert automatic_ids == ["flux2_klein_4b_q4_0"], device
+
+    # Beside a 2 GB GPU, klein does not take the CPU route and nothing is admitted on its own.
+    small_gpu = EditMemory(16 * GIB, int(11.2 * GIB), gpu_total=2 * GIB, gpu_free=int(1.5 * GIB))
+    gpu_results = image_edit.preview_edits("cuda:0", candidates, sampler=lambda _: small_gpu)
+    mage_gpu = next(row for row in gpu_results if row["model_id"] == MAGE)
+    assert mage_gpu["plan"] is not None
+    assert mage_gpu["automatic"] is False
+    assert not [row for row in gpu_results if row["automatic"] and row["plan"]]
 
 
 def test_model_licenses_doc_marks_mage_labs_with_the_disclosure() -> None:
