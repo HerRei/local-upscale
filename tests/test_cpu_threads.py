@@ -49,6 +49,31 @@ def test_threads_for_keeps_at_least_one_thread():
     assert threads_for(1, 0.0) == 1
 
 
+def test_other_work_that_fits_on_cores_beyond_the_default_costs_no_thread():
+    # A 4-thread default on 24 cores (a CPU quota in a container): ten CPUs of other work
+    # run on the twenty cores the engine does not use.
+    assert threads_for(4, 10.0, spare=20) == 4
+    assert threads_for(4, 22.0, spare=20) == 2
+    # A Mac with eight performance and two efficiency cores, PyTorch on eight.
+    assert threads_for(8, 2.0, spare=2) == 8
+    assert threads_for(8, 3.0, spare=2) == 7
+
+
+@pytest.mark.parametrize(
+    ("default", "usable", "physical", "spare"),
+    [
+        (4, 24, 24, 20),  # a CPU quota of four on a 24-core machine
+        (8, 10, 10, 2),  # M1 Pro: PyTorch on the eight performance cores of ten
+        (8, 16, 8, 0),  # eight cores with two hardware threads each: no free core
+        (24, 24, 24, 0),  # PyTorch on every core
+        (8, 4, 8, 0),  # the process may run on fewer CPUs than PyTorch's default
+        (8, 10, None, 0),  # the core count is unknown
+    ],
+)
+def test_spare_cores_are_the_usable_cores_beyond_the_default(default, usable, physical, spare):
+    assert cpu_threads.spare_cores(default, usable, physical) == spare
+
+
 def test_other_load_leaves_out_this_process():
     before = CpuTimes(when=10.0, busy=1000, own=400)
     # Two seconds at 100 ticks per second: 1 400 busy ticks, 1 000 of them this process's.
@@ -192,10 +217,14 @@ class FakePsutil:
 
     Error = OSError
 
-    def __init__(self, affinity=None):
+    def __init__(self, affinity=None, physical=4):
         self.per_cpu = [WindowsCpu(0.0, 0.0, 0.0, 0.0, 0.0) for _ in range(4)]
         self.own = ProcessTimes(0.0, 0.0, 0.0, 0.0)
         self.affinity = affinity
+        self.physical = physical
+
+    def cpu_count(self, logical=True):
+        return len(self.per_cpu) if logical else self.physical
 
     def cpu_times(self, percpu=False):
         assert percpu
@@ -243,6 +272,44 @@ def test_windows_and_macos_get_the_governor_through_psutil(monkeypatch, platform
 
     assert threads.refresh() == (6 if platform == "win32" else 5)
     assert fake_torch.calls == [threads.chosen]
+
+
+def test_the_governor_counts_cores_beyond_pytorchs_default_as_free(monkeypatch):
+    import torch
+
+    # Two of four cores busy with other work while PyTorch runs on two: nothing to give up.
+    fake = FakePsutil(physical=4)
+    fake_torch = FakeTorch(2)
+    monkeypatch.setitem(sys.modules, "psutil", fake)
+    monkeypatch.setattr(torch, "get_num_threads", fake_torch.get_num_threads)
+    monkeypatch.setattr(torch, "set_num_threads", fake_torch.set_num_threads)
+    clock = [100.0]
+    monkeypatch.setattr(cpu_threads.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(cpu_threads, "_darwin_sysctl_int", lambda _name: None)
+
+    threads = cpu_threads.for_engine({}, platform="darwin")
+    clock[0] += 2.0
+    for cpu in (2, 3):
+        fake.keep_busy(cpu, 2.0)
+
+    assert threads.refresh() == 2
+    assert fake_torch.calls == []
+
+
+def test_linux_counts_the_free_cores_too(monkeypatch):
+    import psutil
+    import torch
+
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 4)
+    monkeypatch.setattr(
+        cpu_threads.os, "sched_getaffinity", lambda _pid: set(range(24)), raising=False
+    )
+    monkeypatch.setattr(cpu_threads.os, "sysconf", lambda _name: 100, raising=False)
+    monkeypatch.setattr(psutil, "cpu_count", lambda logical=True: 24 if logical else 24)
+
+    threads = cpu_threads.for_engine({}, platform="linux")
+
+    assert threads.spare == 20
 
 
 def test_other_platforms_get_no_governor():

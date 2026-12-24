@@ -12,7 +12,12 @@ most, since Linux moves other work to the performance cores first.
 So between tiles the engine looks at how busy the CPUs it may use were since it last
 looked, apart from its own process, and keeps one thread fewer than PyTorch's default
 for each CPU's worth of other work, never fewer than a quarter of the default. With
-nothing else running it keeps the default. A thread count chosen elsewhere is left
+nothing else running it keeps the default. Cores beyond PyTorch's default take other
+work first: the efficiency cores of a Mac (PyTorch runs on the performance cores), or
+the rest of the machine when a CPU quota sets the default lower (on the test gate's
+24 cores with a quota of four, the earlier rule dropped to one thread for other
+containers' work and an upscale took 1.3 to 1.4 times as long). Hardware threads of a
+core PyTorch runs on are not free cores. A thread count chosen elsewhere is left
 alone: one the user set (``OMP_NUM_THREADS``, ``MKL_NUM_THREADS``), and any count other
 code set that is neither the default nor one this chose (the CPU benchmark's sweep).
 Benchmark v4 switches it off for its scored part, whose thread count is frozen.
@@ -123,9 +128,26 @@ def other_load(before: CpuTimes, after: CpuTimes, ticks_per_second: float) -> fl
     return max(0.0, ticks / ticks_per_second / seconds)
 
 
-def threads_for(default: int, others: float) -> int:
-    """One thread fewer than ``default`` per CPU of other work, at least a quarter."""
-    return max(max(1, default // 4), default - max(0, math.ceil(others - NOISE)))
+def threads_for(default: int, others: float, spare: int = 0) -> int:
+    """One thread fewer than ``default`` per CPU of other work beyond the ``spare`` cores
+    PyTorch does not use, at least a quarter."""
+    return max(max(1, default // 4), default - max(0, math.ceil(others - spare - NOISE)))
+
+
+def spare_cores(default: int, usable: int, physical: int | None) -> int:
+    """The cores this process may use beyond PyTorch's ``default``: other work runs there
+    without taking a core from the engine. Counted in physical cores, so a second hardware
+    thread of an engine core is not one; 0 when the core count is unknown."""
+    if not physical:
+        return 0
+    return max(0, min(usable, physical) - default)
+
+
+def _physical_cores(psutil_module) -> int | None:
+    try:
+        return psutil_module.cpu_count(logical=False)
+    except (AttributeError, OSError, ValueError):
+        return None
 
 
 def _no_ceiling() -> int | None:
@@ -142,6 +164,7 @@ class CpuThreads:
         ticks_per_second: float,
         clock: Callable[[], float] | None = None,
         ceiling: Callable[[], int | None] | None = None,
+        spare: int = 0,
     ) -> None:
         self._torch = torch_module
         self._read = read
@@ -151,6 +174,8 @@ class CpuThreads:
         self._ceiling = ceiling or _no_ceiling
         self._lock = threading.Lock()
         self.default = torch_module.get_num_threads()
+        # Cores beyond the default that other work can use without taking one from the engine.
+        self.spare = spare
         self.chosen = self.default
         # The count from the other work alone, before the ceiling.
         self._choice = self.default
@@ -177,7 +202,7 @@ class CpuThreads:
                     if others is not None or self._last is None:
                         self._last = reading
                     if others is not None:
-                        self._choice = threads_for(self.default, others)
+                        self._choice = threads_for(self.default, others, self.spare)
                         self._others = others
                         self._due = now + REFRESH_SECONDS
                 limit = self._ceiling()
@@ -252,7 +277,16 @@ def for_engine(
         import torch
 
         cpus = frozenset(os.sched_getaffinity(0))
-        return CpuThreads(torch, lambda: read_cpu_times(cpus), os.sysconf("SC_CLK_TCK"))
+        try:
+            import psutil
+        except ImportError:
+            physical = None
+        else:
+            physical = _physical_cores(psutil)
+        spare = spare_cores(torch.get_num_threads(), len(cpus), physical)
+        return CpuThreads(
+            torch, lambda: read_cpu_times(cpus), os.sysconf("SC_CLK_TCK"), spare=spare
+        )
     if platform not in {"win32", "darwin"}:
         return None
     try:
@@ -269,4 +303,9 @@ def for_engine(
     if platform == "darwin" and (_darwin_sysctl_int("hw.nperflevels") or 0) >= 2:
         efficiency_cores = _darwin_sysctl_int("hw.perflevel1.physicalcpu")
     ceiling = background_ceiling(efficiency_cores, _darwin_in_background)
-    return CpuThreads(torch, psutil_reader(psutil, cpus), 1.0, ceiling=ceiling)
+    try:
+        usable_count = len(cpus) if cpus else psutil.cpu_count(logical=True) or 0
+    except (AttributeError, OSError):
+        usable_count = 0
+    spare = spare_cores(torch.get_num_threads(), usable_count, _physical_cores(psutil))
+    return CpuThreads(torch, psutil_reader(psutil, cpus), 1.0, ceiling=ceiling, spare=spare)
