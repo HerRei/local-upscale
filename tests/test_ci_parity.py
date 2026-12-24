@@ -135,7 +135,10 @@ def test_test_windows_installs_the_pinned_ffmpeg_and_refuses_ffmpeg_skips():
     steps = _workflow("ci.yml")["jobs"]["test-windows"]["steps"]
     names = [step.get("name") for step in steps]
     install = _step(steps, "Install the pinned FFmpeg for the user-FFmpeg tests")
-    assert "choco install ffmpeg --version=9.0.1" in install["run"]
+    # The full build (libsvtav1 for the HDR fixtures), and the real binaries ahead of
+    # Chocolatey's shims, which a cancel would stop without stopping FFmpeg.
+    assert "choco install ffmpeg-full --version=9.0.1" in install["run"]
+    assert "GITHUB_PATH" in install["run"]
     assert names.index(install["name"]) < names.index("Run the Python test suite")
     run = _step(steps, "Run the Python test suite")["run"]
     assert "--junitxml" in run and "user-installed ffmpeg" in run
