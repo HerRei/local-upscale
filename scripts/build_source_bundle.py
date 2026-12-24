@@ -63,6 +63,14 @@ EXTRA_SOURCE_RULES = {
         "WebKitGTK built from the upstream release pinned in packaging/linux/webkitgtk.json; "
         "use the source/ directory scripts/build_webkitgtk.sh build writes next to it",
     ),
+    "nvshmem": (
+        # The Linux CUDA engine ships NVSHMEM's host library built from NVIDIA's Apache-2.0
+        # source (scripts/build_nvshmem.py) instead of the wheel's EULA binary.
+        re.compile(r"(^|/)libnvshmem_host\.so[^/]*$"),
+        "NVSHMEM's host library built from the Apache-2.0 release pinned in "
+        "packaging/linux/nvshmem.json; use the source/ directory scripts/build_nvshmem.py build "
+        "writes next to it",
+    ),
     "appimage-runtime": (
         re.compile(r"^AppRun$"),
         "AppImage type2-runtime 20251108 (MIT, including patches/libfuse/mount.c.diff) "
@@ -79,6 +87,8 @@ EXTRA_SOURCE_RULES = {
 }
 # The pinned upstream WebKitGTK the AppImages bundle (scripts/build_webkitgtk.sh).
 WEBKITGTK_PIN = ROOT / "packaging" / "linux" / "webkitgtk.json"
+# The pinned NVSHMEM source release the Linux CUDA engine's libnvshmem_host is built from.
+NVSHMEM_PIN = ROOT / "packaging" / "linux" / "nvshmem.json"
 # LGPL libraries a Linux package may only carry as the build host's own Ubuntu copies,
 # so that the Ubuntu source fetched for them is their exact corresponding source.
 # PyTorch's ROCm wheel bundles copies built on AlmaLinux; build_tauri_preview.py swaps
@@ -577,6 +587,21 @@ def _verify_webkitgtk_extra_source(supplied: Path) -> None:
         raise SystemExit(f"--extra-source webkitgtk ({supplied}) lacks {', '.join(missing)}")
 
 
+def _verify_nvshmem_extra_source(supplied: Path) -> None:
+    """The NVSHMEM source directory must hold the pinned tarball, recipe and licence texts."""
+    pin = json.loads(NVSHMEM_PIN.read_text(encoding="utf-8"))
+    tarball = supplied / f"nvshmem-{pin['tag']}.tar.gz"
+    if not tarball.is_file() or sha256(tarball) != pin["sha256"]:
+        raise SystemExit(
+            f"--extra-source nvshmem ({supplied}) lacks nvshmem-{pin['tag']}.tar.gz "
+            f"with the pinned SHA-256 {pin['sha256']}"
+        )
+    needed = [*pin["notice_files"], "build_nvshmem.py", "nvshmem.json", "BUILD-INFO.txt"]
+    missing = [name for name in needed if not (supplied / name).is_file()]
+    if missing:
+        raise SystemExit(f"--extra-source nvshmem ({supplied}) lacks {', '.join(missing)}")
+
+
 def _verify_libraw_extra_source(files: list[str], supplied: Path) -> None:
     """Refuse a libraw archive whose version differs from the bundled rawpy dist-info."""
     versions = sorted({m.group(1) for f in files if (m := RAWPY_DIST_INFO.search(f))})
@@ -657,12 +682,14 @@ def build(arguments: argparse.Namespace) -> dict:
                 _verify_libraw_extra_source(files, supplied)
             if name == "webkitgtk":
                 _verify_webkitgtk_extra_source(supplied)
+            if name == "nvshmem":
+                _verify_nvshmem_extra_source(supplied)
             copy_tree(supplied, target)
         elif supplied.is_file():
-            if name == "webkitgtk":
+            if name in ("webkitgtk", "nvshmem"):
                 raise SystemExit(
-                    "--extra-source webkitgtk must be the source/ directory of the pinned build "
-                    "(tarball, patches, build script and licence texts), not a single file"
+                    f"--extra-source {name} must be the source/ directory of the pinned build "
+                    "(tarball, build script and licence texts), not a single file"
                 )
             if name == "libraw":
                 _verify_libraw_extra_source(files, supplied)
@@ -777,6 +804,14 @@ def build(arguments: argparse.Namespace) -> dict:
         if "webkitgtk" in report["components"]
         else ""
     )
+    nvshmem_note = (
+        "`extra-sources/nvshmem/` holds the NVSHMEM release tarball (NVIDIA's Apache-2.0 source)\n"
+        "the Linux CUDA engine's `libnvshmem_host.so.3` was built from, unmodified, with the build\n"
+        "script, its pin (`nvshmem.json`, including the CMake options and the CUDA toolkit),\n"
+        "`BUILD-INFO.txt` and NVSHMEM's `LICENSE`, `NOTICE` and `License.txt`.\n"
+        if "nvshmem" in report["components"]
+        else ""
+    )
     appimage_runtime_note = (
         "`extra-sources/appimage-runtime/`, `extra-sources/libfuse/` and "
         "`extra-sources/squashfuse/` hold the exact source archives (and libfuse patch) for the\n"
@@ -798,6 +833,7 @@ def build(arguments: argparse.Namespace) -> dict:
         + opencv_note
         + appimage_runtime_note
         + webkitgtk_note
+        + nvshmem_note
         + "This software uses libraries from the FFmpeg project under the LGPLv2.1; LocalSR does\n"
         "not own FFmpeg. To relink the media runtime, rebuild it with `media-runtime/README.md`\n"
         "and replace the bundled `libav*`/`libsw*` shared libraries.\n",

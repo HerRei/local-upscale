@@ -181,6 +181,17 @@ if sys.platform == "linux":
 # CUDA 13 Linux wheels use nvidia/cu13/lib, and some dependencies still use
 # component directories. Keep each native library where Torch's loader looks.
 # PyInstaller's torch hook only infers the older nvidia.<component> imports.
+# NVSHMEM is the exception: the nvidia-nvshmem-cu13 wheel's binary is under the CUDA Toolkit
+# EULA, which does not list it as distributable, so the Linux CUDA job builds libnvshmem_host
+# from NVIDIA's Apache-2.0 source (scripts/build_nvshmem.py) and names that build in
+# LOCALSR_NVSHMEM_BUILD. Its copies are swapped in after Analysis, NVSHMEM's licence texts
+# go beside it, and the wheel's metadata (with its EULA licence file) stays out. Without
+# the variable the wheel's binary stays, and verify_nvidia_redistributables.py below refuses it.
+nvshmem_build = os.environ.get("LOCALSR_NVSHMEM_BUILD") or None
+if nvshmem_build:
+    if str(ROOT / "scripts") not in sys.path:
+        sys.path.insert(0, str(ROOT / "scripts"))
+    import build_nvshmem  # noqa: E402
 if sys.platform == "linux" and "+cu132" in metadata.version("torch"):
     for dist in metadata.distributions():
         if not dist.name.startswith("nvidia-"):
@@ -188,7 +199,11 @@ if sys.platform == "linux" and "+cu132" in metadata.version("torch"):
         for file in dist.files or ():
             if file.parts[0] == "nvidia" and ".so" in file.suffixes:
                 spandrel_binaries.append((str(dist.locate_file(file)), file.parent.as_posix()))
+        if nvshmem_build and dist.name.lower() == build_nvshmem.REPLACED_DISTRIBUTION:
+            continue
         datas += copy_metadata(dist.name)
+    if nvshmem_build:
+        datas += build_nvshmem.licence_datas(Path(nvshmem_build))
 
 onnx_hidden = []
 if find_spec("onnxruntime") is not None:
@@ -428,6 +443,19 @@ analysis = Analysis(
     noarchive=False,
     optimize=1,
 )
+
+# Every copy of libnvshmem_host (the nvidia/nvshmem/lib one and the one PyInstaller's
+# dependency analysis puts at the top level) becomes the source build named above.
+if nvshmem_build:
+    _nvshmem_binaries, _nvshmem_swapped = build_nvshmem.rewrite_binaries(
+        list(analysis.binaries), Path(nvshmem_build)
+    )
+    analysis.binaries = TOC(_nvshmem_binaries)
+    # Should a hook still collect the wheel's metadata, it stays out as well.
+    analysis.datas = TOC(
+        entry for entry in analysis.datas if not build_nvshmem.is_replaced_metadata(entry[0])
+    )
+    print(f"NVSHMEM: {_nvshmem_swapped} libnvshmem_host entries now come from {nvshmem_build}")
 
 if sys.platform == "darwin" and target_arch in ("arm64", "x86_64"):
     sys.path.insert(0, str(ROOT / "scripts"))

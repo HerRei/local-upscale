@@ -628,10 +628,10 @@
       "component": "NVIDIA NVSHMEM Host Runtime",
       "licence": "Apache-2.0",
       "vendor": "NVIDIA",
-      "basis": "NVIDIA publishes the NVSHMEM v3.7.2 source under Apache-2.0 (https://github.com/NVIDIA/nvshmem, tag v3.7.2-0). The shipped libnvshmem_host.so.3 is NVIDIA's binary from the nvidia-nvshmem-cu13 3.7.2 wheel, whose License.txt is the CUDA Toolkit EULA (NVSHMEM is not named in its Attachment A); libtorch_nvshmem.so (needed by libtorch_cuda.so) needs it. Open owner question, lane 470 (2026-12-23).",
+      "basis": "Built by CI from NVIDIA's Apache-2.0 NVSHMEM source (https://github.com/NVIDIA/nvshmem/blob/v3.7.2-0/LICENSE), tag v3.7.2-0, pinned by SHA-256 in packaging/linux/nvshmem.json (scripts/build_nvshmem.py, CUDA 13.2 on Ubuntu 22.04, every cluster transport off), in place of the nvidia-nvshmem-cu13 wheel's binary, which is under the CUDA Toolkit EULA and not in its Attachment A. scripts/build_nvshmem.py check-tree proves by GNU build-id that the AppImage carries that build, that nvidia/nvshmem/ holds NVSHMEM's LICENSE, NOTICE and License.txt, and that libtorch_nvshmem.so finds every symbol it imports; verify_nvidia_redistributables.py refuses NVIDIA's own build. The library statically links the CUDA Runtime (libcudart_static.a, libcudadevrt.a), which Attachment A lists. The tarball, pin, build script and BUILD-INFO.txt ship as extra-sources/nvshmem/ via build_source_bundle.py --extra-source nvshmem.",
       "notice": "THIRD_PARTY_NOTICES.md#NVIDIA CUDA packages",
-      "source": "none",
-      "reviewed": "2026-12-20",
+      "source": "nvshmem",
+      "reviewed": "2026-12-24",
       "review_on_new": true
     },
     {

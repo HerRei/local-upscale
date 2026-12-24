@@ -5,6 +5,8 @@ The policy is ``packaging/nvidia/redistributables.json``. Every forbidden file,
 every unrecognized native/binary file under ``nvidia/``, every file matching
 ``nvidia_name_pattern``, and (when scanning a directory tree) every PE binary
 whose VERSIONINFO ``CompanyName`` identifies NVIDIA must match an allowed entry.
+An allowed entry with ``source_build`` (NVSHMEM) also needs each matched binary in a
+scanned tree to be LocalSR's own build of the Apache-2.0 source, not NVIDIA's binary.
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ def classify(names: list[str], policy: dict, *, tree: Path | None = None) -> dic
         )
         for entry in policy["forbidden"]
     ]
-    report: dict = {"allowed": {}, "forbidden": [], "unknown": []}
+    report: dict = {"allowed": {}, "forbidden": [], "unknown": [], "not_source_built": []}
     for path in names:
         normalized = path.replace("\\", "/")
         name = Path(normalized).name
@@ -62,6 +64,12 @@ def classify(names: list[str], policy: dict, *, tree: Path | None = None) -> dic
             continue
         entry = next((e for e, ps in allowed if any(p.search(name) for p in ps)), None)
         if entry is not None:
+            problem = source_build_problem(entry, tree / path) if tree is not None else None
+            if problem:
+                report["not_source_built"].append(
+                    {"file": path, "component": entry["component"], "reason": problem}
+                )
+                continue
             report["allowed"].setdefault(entry["component"], []).append(path)
             continue
 
@@ -82,8 +90,31 @@ def classify(names: list[str], policy: dict, *, tree: Path | None = None) -> dic
         if is_unknown_nvidia:
             report["unknown"].append(path)
 
-    report["ok"] = not report["forbidden"] and not report["unknown"]
+    report["ok"] = (
+        not report["forbidden"] and not report["unknown"] and not report["not_source_built"]
+    )
     return report
+
+
+def source_build_problem(entry: dict, path: Path) -> str | None:
+    """Why ``path`` is not the source build an allowed entry with ``source_build`` requires.
+
+    NVSHMEM is allowed only as LocalSR's build of NVIDIA's Apache-2.0 source
+    (scripts/build_nvshmem.py): its binary carries the pinned prefix as a marker, while
+    NVIDIA's wheel binary, under the CUDA Toolkit EULA, carries NVIDIA's build path.
+    """
+    rule = entry.get("source_build")
+    if not rule:
+        return None
+    real = path.resolve()
+    if not real.is_file() or detect_binary_format(real) is None:
+        return None  # names-only checks and non-binaries carry nothing to read
+    data = real.read_bytes()
+    if rule["forbidden_marker"].encode() in data:
+        return f"NVIDIA's own build ({rule['forbidden_marker']!r}), not the Apache-2.0 source build"
+    if rule["marker"].encode() not in data:
+        return f"lacks the source build's marker {rule['marker']!r}"
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -112,7 +143,9 @@ def main(argv: list[str] | None = None) -> int:
     if not report["ok"]:
         print(
             "NVIDIA redistribution check failed: remove the listed libraries or record a verified "
-            "license basis in packaging/nvidia/redistributables.json.",
+            "license basis in packaging/nvidia/redistributables.json. A not_source_built file "
+            "must come from its source build (NVSHMEM: scripts/build_nvshmem.py, given to "
+            "tauri_worker.spec as LOCALSR_NVSHMEM_BUILD).",
             file=sys.stderr,
         )
         return 1

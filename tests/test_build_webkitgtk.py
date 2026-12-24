@@ -216,7 +216,8 @@ def test_workflow_installs_the_pinned_build_before_bundling_and_restores_it_for_
     deb = tier_a.index("--bundles deb")
     assert restore < deb
     assert "scripts/build_webkitgtk.sh check-symbols" in tier_a
-    assert "needs: webkitgtk" in tier_a
+    # The tier-A job also waits for the source-built NVSHMEM (scripts/build_nvshmem.py).
+    assert "needs: [webkitgtk, nvshmem]" in tier_a
     assert "needs: [plan-labs, webkitgtk]" in labs
     # No apt-get install between removing Ubuntu's packages and putting them back.
     between = tier_a[tier_a.index("scripts/build_webkitgtk.sh install") : restore]
