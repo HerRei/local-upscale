@@ -462,6 +462,18 @@ pub struct DeviceInfo {
     /// description), which stays when Windows changes the `directml:N` order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
+    /// Whether Faster and Finest change anything on this device (the engine's rules, from
+    /// `inference.speed_mode_effects`); missing from an engine that does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_modes: Option<SpeedModeEffects>,
+}
+
+/// What Run settings › Speed can change on a device: Faster, Finest, or neither (then the
+/// row is fixed at Balanced).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SpeedModeEffects {
+    pub faster: bool,
+    pub finest: bool,
 }
 
 /// Per-model-family automatic skip when a device crashed only for that family.
@@ -2962,6 +2974,40 @@ impl BuildInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_devices_speed_effects_reach_the_window_and_stay_absent_from_an_older_engine() {
+        let reported = serde_json::json!({
+            "id": "cuda:0", "type": "cuda", "name": "NVIDIA L4 (CUDA)",
+            "total_memory": 1, "free_memory": 1, "supports_fp16": true,
+            "recommended_tile_sizes": [256],
+            "speed_modes": {"faster": false, "finest": true},
+        });
+        let device: DeviceInfo = serde_json::from_value(reported).unwrap();
+        assert_eq!(
+            device.speed_modes,
+            Some(SpeedModeEffects {
+                faster: false,
+                finest: true
+            })
+        );
+        let sent = serde_json::to_value(&device).unwrap();
+        assert_eq!(
+            sent["speed_modes"],
+            serde_json::json!({"faster": false, "finest": true})
+        );
+
+        let older: DeviceInfo = serde_json::from_value(serde_json::json!({
+            "id": "cpu", "type": "cpu", "name": "CPU", "total_memory": 1, "free_memory": 1,
+            "supports_fp16": false, "recommended_tile_sizes": [256],
+        }))
+        .unwrap();
+        assert_eq!(older.speed_modes, None);
+        assert!(serde_json::to_value(&older)
+            .unwrap()
+            .get("speed_modes")
+            .is_none());
+    }
 
     #[test]
     fn catalog_models_without_the_preset_flag_stay_preset_eligible() {

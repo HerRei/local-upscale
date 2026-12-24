@@ -551,6 +551,15 @@ export interface DeviceInfo {
   neural_engine?: boolean;
   /** DirectML adapters: a name that stays when Windows changes the `directml:N` order. */
   identity?: string;
+  /** Whether Faster and Finest change anything on this device (the engine's rules); an
+   * older engine leaves it out. */
+  speed_modes?: SpeedModeEffects;
+}
+
+/** What Run settings › Speed can change on a device; neither fixes the row at Balanced. */
+export interface SpeedModeEffects {
+  faster: boolean;
+  finest: boolean;
 }
 
 /** Weight-free planner preview returned by the worker for one candidate model. */

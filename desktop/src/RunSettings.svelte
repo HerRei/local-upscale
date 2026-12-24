@@ -11,6 +11,7 @@
   } from './lib/hardwareRoutes';
   import { t } from './lib/i18n';
   import { hardwareChoices, hardwarePreferencePatch, selectedHardware } from './lib/neuralEngine';
+  import { speedChoice, speedModeEffects } from './lib/speedModes';
   import { detectPlatform } from './lib/platform';
   import { editingDevices, editDevice, editRunsOnCpu } from './lib/editing';
   import type {
@@ -54,10 +55,13 @@
   $: npuRunning =
     npuSelected && selectedHardware(settings, capabilities, selectedModel) === settings.device_id;
 
-  // Speed changes what Auto picks on a GPU (FP16 or FP32, Neural Engine or not); the CPU, an
-  // ONNX Runtime GPU route and an NPU always run one way, so every speed is the same there.
-  $: speedFixed = settings.device_id === 'cpu' || onnxGpu || npuSelected;
-  $: speedValue = speedFixed ? 'balanced' : (settings.speed_mode ?? 'balanced');
+  // Speed changes what Auto picks on a GPU (FP16 or FP32, Neural Engine or not). The engine
+  // says per device whether Faster and Finest change anything there (none on the CPU, an ONNX
+  // Runtime GPU route, an NPU or an Intel GPU; on NVIDIA past Turing only Finest, and only with
+  // the TensorRT pack). An older engine does not say: then only those routes are fixed.
+  $: speedEffects = speedModeEffects(capabilities, settings.device_id, onnxGpu || npuSelected);
+  $: speedFixed = !speedEffects.faster && !speedEffects.finest;
+  $: speedValue = speedChoice(settings.speed_mode, speedEffects);
 
   $: automaticDevice =
     settings.task === 'edit' || ownEngine ? undefined : automaticHardwareDevice(capabilities);
@@ -263,9 +267,13 @@
         on:change={(event) =>
           updateSettings({ speed_mode: event.currentTarget.value as SpeedMode })}
       >
-        <option value="faster">{$t('runSettings.speed.faster')}</option><option value="balanced">
+        <option value="faster" disabled={!speedEffects.faster}
+          >{$t('runSettings.speed.faster')}</option
+        ><option value="balanced">
           {$t('runSettings.speed.balanced')}
-        </option><option value="finest">{$t('runSettings.speed.finest')}</option>
+        </option><option value="finest" disabled={!speedEffects.finest}
+          >{$t('runSettings.speed.finest')}</option
+        >
       </select>
     </div>
   {/if}

@@ -785,6 +785,8 @@ def get_capability_report() -> dict:
     if sys.platform in {"win32", "linux"}:
         _detect_openvino(devices, available_ram)
 
+    _add_speed_mode_effects(devices)
+
     cpu_budget = max(512 * 1024 * 1024, int(available_ram * 0.65))
     cpu_device: dict[str, Any] = {
         "id": "cpu",
@@ -795,6 +797,7 @@ def get_capability_report() -> dict:
         "supports_fp16": False,
         "recommended_tile_sizes": _recommended_tiles(cpu_budget),
         "is_integrated": False,
+        "speed_modes": {"faster": False, "finest": False},
     }
     # The app calls it "CPU"; the brand names it on the benchmark's CPU board and groups.
     brand = cpu_brand()
@@ -817,6 +820,27 @@ def get_capability_report() -> dict:
     }
     report.update(_system_pressure_snapshot(total_ram, available_ram))
     return report
+
+
+def _add_speed_mode_effects(devices: list[dict]) -> None:
+    """Tell each device whether Faster and Finest change anything there (Run settings ›
+    Speed is fixed where neither does)."""
+    from .inference import speed_mode_effects
+
+    for device in devices:
+        kind = device["type"]
+        index = None
+        if kind in {"cuda", "rocm"}:
+            try:
+                index = int(str(device["id"]).partition(":")[2])
+            except ValueError:
+                index = None
+        try:
+            device["speed_modes"] = speed_mode_effects(
+                kind, index, neural_engine=bool(device.get("neural_engine"))
+            )
+        except Exception:  # noqa: BLE001 - the report must list the device anyway
+            logger.debug("Could not tell what the speeds change on %s", device["id"], exc_info=True)
 
 
 _GPU_TYPES = {"mps", "cuda", "rocm", "xpu", "directml", "openvino"}

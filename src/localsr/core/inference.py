@@ -1479,6 +1479,62 @@ def resolve_precision(
     return torch.float32, False
 
 
+def speed_mode_effects(
+    device_type: str,
+    device_index: int | None = None,
+    *,
+    neural_engine: bool = False,
+    gate: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
+    backend: str | None = None,
+    tensorrt: bool | None = None,
+) -> dict[str, bool]:
+    """Whether Faster and Finest change anything against Balanced on a device, from the
+    rules the engine runs (``resolve_precision``, the Neural Engine and the PULSE TensorRT
+    pack), so the Speed row is live only where a mode does something.
+
+    ``device_type`` is the capability report's (``mps``, ``cuda``, ``rocm``, ...). Faster
+    changes something where a model's gate entry for this backend meets Faster's floor but
+    not the strict bar; Finest where an entry passes the strict bar (Balanced then runs
+    FP16), on a Mac with the Neural Engine, and on NVIDIA with the TensorRT pack.
+    """
+    none = {"faster": False, "finest": False}
+    if device_type not in {"mps", "cuda", "rocm"}:
+        return none
+    if backend is None:
+        backend = (
+            APPLE_FP16_BACKEND if device_type == "mps" else fp16_backend_key("cuda", device_index)
+        )
+    table = load_fp16_gate() if gate is None else gate
+    backend_table = table.get(backend) if backend else None
+    effects = dict(none)
+    for architecture in backend_table if isinstance(backend_table, Mapping) else ():
+        modes = {
+            mode: resolve_precision(
+                "auto",
+                "cuda" if device_type == "rocm" else device_type,
+                architecture,
+                True,
+                gate=table,
+                device_index=device_index,
+                backend=backend,
+                speed_mode=mode,
+            )[0]
+            for mode in speed_modes.MODES
+        }
+        effects["faster"] |= modes[speed_modes.FASTER] != modes[speed_modes.BALANCED]
+        effects["finest"] |= modes[speed_modes.FINEST] != modes[speed_modes.BALANCED]
+    if device_type == "mps" and neural_engine:
+        effects["finest"] = True
+    if device_type == "cuda":
+        if tensorrt is None:
+            from . import pulse_tensorrt
+
+            index = 0 if device_index is None else device_index
+            tensorrt = pulse_tensorrt.eligible("PULSE", torch.device("cuda", index), "auto")
+        effects["finest"] |= bool(tensorrt)
+    return effects
+
+
 def _auto_fp16_note(device: torch.device) -> str:
     return AUTO_FP16_NOTE if device.type == "mps" else AUTO_FP16_NOTE_GPU
 
