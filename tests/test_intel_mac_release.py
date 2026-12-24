@@ -861,6 +861,8 @@ def test_the_intel_mac_app_job_builds_the_release_app_and_runs_it_from_the_dmg()
     script = "\n".join(str(step.get("run", "")) for step in job["steps"])
     assert "--require-hashes" in script and "$LOCK_FILE" in script
     assert job["env"]["LOCK_FILE"] == "requirements/locks/macos-x86_64-cpu.txt"
+    # The release venv's Python (uv's managed x86_64 CPython), whose layout the licence gate knows.
+    assert "--managed-python --python cpython-3.11" in script and "-macos-x86_64-none" in script
     # The release's media runtime and checks, as in release_macos_intel.sh.
     assert "packaging/ffmpeg/install_media_runtime.py" in script
     assert "--private-preview-media" not in script
