@@ -103,6 +103,7 @@
       "tier": "B",
       "optional": true,
       "labs": true,
+      "external_engine": true,
       "portable_zip": "LocalSR-v0.8.0-beta-Windows-XPU-x86_64-portable.zip"
     },
     {

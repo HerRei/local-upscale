@@ -195,6 +195,11 @@ HOST_PROVIDED_LIBRARIES = (
 )
 
 
+def external_payload_backend() -> str:
+    """The backend an external engine payload declares: CI's edition, else CUDA."""
+    return (os.environ.get("LOCALSR_UPDATE_BACKEND") or "cuda").upper()
+
+
 def windows_host() -> bool:
     """True when this build runs on Windows. Tests patch this, never the global ``os.name``:
     with ``os.name`` changed, every ``Path()`` in the process (pytest's own included) raises."""
@@ -2175,7 +2180,8 @@ def main() -> int:
     )
     parser.add_argument("--target", help="Native Rust target triple")
     parser.add_argument(
-        "--external-engine-prefix", help="Create adjacent CUDA engine payloads for NSIS"
+        "--external-engine-prefix",
+        help="Create adjacent engine payloads for NSIS (the CUDA and ROCm editions)",
     )
     parser.add_argument(
         "--separate-mlx",
@@ -2242,6 +2248,8 @@ def main() -> int:
         output = BUILD_ROOT / "engine-payload"
         if output.exists():
             shutil.rmtree(output)
+        # CI names the edition's engine (release_targets.py --update-env, for CUDA and ROCm);
+        # a local build without it is the CUDA edition.
         eid = os.environ.get("LOCALSR_ENGINE_ID") or compute_engine_id(
             release_target("windows-x86_64-cuda"),
             os.environ.get("GITHUB_SHA")
@@ -2254,6 +2262,7 @@ def main() -> int:
             version=release_version(),
             os_name="windows",
             arch="x86_64",
+            backend=external_payload_backend(),
             protocol_version=protocol_version(),
             engine_id=eid,
         )

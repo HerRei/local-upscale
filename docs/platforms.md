@@ -77,7 +77,8 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
 - **Intel XPU on Windows** ships as a Tier B (Labs) installer and portable zip for Intel
   Arc and Core Ultra GPUs (`windows-x86_64-xpu`, `LocalSR-v*-Windows-XPU-x86_64.exe`),
   built and attached on its own by `windows-installers.yml`, so a failure never blocks a
-  Tier A release. It runs PyTorch 2.15.0+xpu and bundles the same kind of explicit Intel
+  Tier A release. Like the CUDA engine, its engine is over the installer's 2 GB limit and
+  ships as `.engine.tar.gz.part-*` files beside the installer. It runs PyTorch 2.15.0+xpu and bundles the same kind of explicit Intel
   oneAPI allowlist as the Linux edition, as Windows DLLs in `_internal/Library/bin`, each
   checked against its wheel `RECORD` SHA-256 hash; the Intel graphics driver supplies the
   Level Zero loader and `OpenCL.dll`. The edition also carries ONNX Runtime DirectML, so

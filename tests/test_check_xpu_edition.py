@@ -43,13 +43,15 @@ def build(tmp_path: Path):
     installer.write_bytes(b"i" * 4000)
     portable = tmp_path / "LocalSR-Windows-XPU-x86_64-portable.zip"
     portable.write_bytes(b"z" * 4500)
+    part = tmp_path / "LocalSR-Windows-XPU-x86_64.engine.tar.gz.part-000"
+    part.write_bytes(b"p" * 2000)
 
     def run(installed=RUNNER_PROBE, frozen=RUNNER_PROBE):
         smoke = tmp_path / "smoke.json"
         smoke.write_text(json.dumps({"passed": True, "backend_probe": installed}))
         probe = tmp_path / "probe.json"
         probe.write_text(json.dumps(frozen))
-        return check(smoke, probe, engine, installer, [portable])
+        return check(smoke, probe, engine, installer, [portable], [part])
 
     run.engine = engine
     return run
@@ -66,6 +68,7 @@ def test_passes_a_runner_build_and_reports_what_each_part_adds(build) -> None:
         "torch_xpu_bytes": 5000,
         "directml_fallback_bytes": 390,
         "portable_zip_bytes": 4500,
+        "engine_parts_bytes": 2000,
     }
     assert result["installed_fallback_device"] == "cpu"
 

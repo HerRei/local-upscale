@@ -154,6 +154,7 @@
       "index": "xpu",
       "suffix": "Windows-XPU-x86_64.exe",
       "signing": "unsigned-direct-installer",
+      "external_engine": true,
       "scratch_peak_gib": 30,
       "update": {
         "backend": "xpu",

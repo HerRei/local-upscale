@@ -359,7 +359,8 @@ def download_table(release_version: str) -> str:
             [
                 (
                     "Windows, Intel Arc or Core Ultra (Labs)",
-                    f"`{package('windows-x86_64-xpu')}`",
+                    f"`{package('windows-x86_64-xpu')}` and all "
+                    f"`{update_files(entries['windows-x86_64-xpu'], release_version)['engine_prefix']}.part-*` files in the same folder",
                 )
             ]
             if has_windows_xpu
@@ -444,6 +445,17 @@ def portable_section(entries: dict[str, dict], release_version: str) -> str:
             "Windows, NVIDIA",
             "windows-x86_64-cuda",
             "downloads the CUDA engine, or imports the `.engine.tar.gz.part-*` files above",
+        ),
+        *(
+            [
+                (
+                    "Windows, Intel Arc or Core Ultra (Labs)",
+                    "windows-x86_64-xpu",
+                    "downloads the Intel XPU engine, or imports the `.engine.tar.gz.part-*` files above",
+                )
+            ]
+            if version_tuple >= (0, 8, 0)
+            else []
         ),
         *(
             [("Windows on ARM (Snapdragon, Labs)", "windows-arm64-qnn", "the engine is inside")]

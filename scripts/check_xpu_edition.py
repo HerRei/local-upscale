@@ -12,8 +12,8 @@ the frozen engine folder, and fails unless both show:
   a fallback device that is in that list.
 
 The engine must not carry the OpenVINO plugin: like the Linux XPU edition, this one
-omits it. The report records the installer, engine and portable zip sizes and what the
-Intel runtime and the DirectML fallback add.
+omits it. The report records the installer, engine, engine parts and portable zip sizes
+and what the Intel runtime and the DirectML fallback add.
 """
 
 from __future__ import annotations
@@ -56,7 +56,9 @@ def _size(paths) -> int:
     return sum(path.stat().st_size for path in paths if path.is_file())
 
 
-def measure(engine: Path, installer: Path, portable: list[Path]) -> dict[str, int]:
+def measure(
+    engine: Path, installer: Path, portable: list[Path], parts: list[Path]
+) -> dict[str, int]:
     internal = engine / "_internal"
     return {
         "installer_bytes": installer.stat().st_size,
@@ -69,6 +71,7 @@ def measure(engine: Path, installer: Path, portable: list[Path]) -> dict[str, in
             internal / "onnxruntime" / "capi" / name for name in DIRECTML_FILES
         ),
         "portable_zip_bytes": _size(portable),
+        "engine_parts_bytes": _size(parts),
     }
 
 
@@ -78,6 +81,7 @@ def check(
     engine: Path,
     installer: Path,
     portable: list[Path],
+    parts: list[Path] = (),
 ) -> dict:
     smoke = json.loads(smoke_report.read_text(encoding="utf-8"))
     installed = smoke.get("backend_probe")
@@ -94,7 +98,7 @@ def check(
     return {
         "passed": not problems,
         "problems": problems,
-        "sizes": measure(engine, installer, portable),
+        "sizes": measure(engine, installer, portable, list(parts)),
         "installed_devices": (installed or {}).get("devices"),
         "installed_fallback_device": (installed or {}).get("fallback_device"),
     }
@@ -107,10 +111,14 @@ def main() -> None:
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--installer", type=Path, required=True)
     parser.add_argument("--portable-glob", required=True)
+    parser.add_argument("--parts-glob", default="", help="The engine parts beside the installer")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     portable = [Path(path) for path in sorted(glob.glob(args.portable_glob))]
-    result = check(args.smoke_report, args.engine_probe, args.engine, args.installer, portable)
+    parts = [Path(path) for path in sorted(glob.glob(args.parts_glob))] if args.parts_glob else []
+    result = check(
+        args.smoke_report, args.engine_probe, args.engine, args.installer, portable, parts
+    )
     args.report.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     for key, value in result["sizes"].items():
         print(f"{key}: {value} ({value / 1024**2:.1f} MiB)")
