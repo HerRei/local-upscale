@@ -396,6 +396,10 @@ test.describe('screens @visual', () => {
     await openApp(page, sectionClip);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
+    // The foot's Time row comes with the first estimate and takes 32 px from the inspector. Tick
+    // the row only once it is there: `check()` scrolls the row into view, and against the taller
+    // inspector it stopped at the old scroll end, 26 px short of the picture's position.
+    await expect(page.locator('.foot-cost .foot-cost-value')).toBeVisible();
     await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
     await showPane(page, 'preview');
     await expect(page.locator('.video-loading')).toHaveCount(0);
