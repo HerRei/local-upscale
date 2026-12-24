@@ -1341,6 +1341,12 @@
   }
 
   $: handleStagePreviewChange(stagePreview);
+  // A video run's frame is named, so it does not read as a finished result (GUI test R2 B2-12).
+  $: shownStepLabel =
+    stepLabel ||
+    (processing && selectedMedia?.kind === 'video' && videoSourcePreview
+      ? $t('viewer.video.livePreview')
+      : '');
   $: displayedSourcePreview =
     (processing &&
       !holdingOriginal &&
@@ -3713,9 +3719,9 @@
           </span>
         {/if}
       {/each}
-      {#if processing && stepLabel && !holdingOriginal && !resultPreview && !pairShown}
+      {#if processing && shownStepLabel && !holdingOriginal && !resultPreview && !pairShown}
         <div class="step-label" aria-hidden="true">
-          <span class="activity-dot"></span><span>{stepLabel}</span>
+          <span class="activity-dot"></span><span>{shownStepLabel}</span>
         </div>
       {/if}
       {#if activeSequenceProxy && selectedMedia}

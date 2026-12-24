@@ -445,6 +445,8 @@ it('keeps the current source frame below completed tiles and rejects stale sourc
   );
   source(1, 'late-frame-two');
   expect(container.querySelector('.source-image')?.getAttribute('src')).toContain('frame-three');
+  // GUI test R2 B2-12: the live frame is labelled, in the step label's place.
+  expect(container.querySelector('.step-label')?.textContent).toBe('Live preview');
 });
 
 it('shows overlapping SeedVR2 regions over the source without inventing a HAT grid', async () => {
