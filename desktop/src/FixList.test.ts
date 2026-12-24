@@ -4,7 +4,6 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FixList from './FixList.svelte';
 import { demoSnapshot } from './lib/demo';
-import { formatBytes } from './lib/format';
 import type { UiSettings } from './lib/types';
 
 afterEach(() => {
@@ -15,10 +14,8 @@ afterEach(() => {
 // The Fix list by itself: popovers that must close when their row goes away.
 function props(mediaKind: 'image' | 'video', settings: Partial<UiSettings>, features: string[]) {
   const snapshot = demoSnapshot();
-  // Installed, so a row names no download size unless a test asks for one (A-07).
-  const installed = ['cidnet_lowlight', 'denoise_realplksr_1x'];
   const models = snapshot.catalog.models.map((model) =>
-    installed.includes(model.model_id) ? { ...model, installed: true } : model,
+    model.model_id === 'cidnet_lowlight' ? { ...model, installed: true } : model,
   );
   return {
     settings: { ...snapshot.settings, task: 'upscale', ...settings } as UiSettings,
@@ -94,19 +91,6 @@ describe('FixList', () => {
       expect(value().querySelector('.fix-value-strength')).toBeNull();
     });
 
-    it('names the download size of a model still to download, as Low light does (A-07)', () => {
-      const start = props('image', { fix_stages: [noise], fixes: ['noise'] }, ['fix_strength']);
-      const models = start.models.map((model) =>
-        model.model_id === noise.model_id ? { ...model, installed: false } : model,
-      );
-      const size = models.find((model) => model.model_id === noise.model_id)!.size_bytes;
-      render(FixList, { ...start, models });
-      expect(value().textContent?.trim()).toBe(`RealPLKSR Denoise · ${formatBytes(size)}`);
-      expect(value().getAttribute('aria-label')).toBe(
-        `Noise options, RealPLKSR Denoise · ${formatBytes(size)}`,
-      );
-    });
-
     it('puts the strength in a part of its own that never shortens', () => {
       render(
         FixList,
@@ -138,9 +122,6 @@ describe('FixList', () => {
       const start = props('image', { fix_stages: [picked], fixes: ['noise'] }, ['fix_strength']);
       render(FixList, {
         ...start,
-        models: start.models.map((model) =>
-          model.model_id === picked.model_id ? { ...model, installed: true } : model,
-        ),
         changedPicks: [
           { key: 'noise', model: byId(picked.model_id), preset: byId('denoise_realplksr_1x') },
         ],

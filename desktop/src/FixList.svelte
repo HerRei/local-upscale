@@ -1349,20 +1349,11 @@
           {@const blurAmountPct = blurHasAmount
             ? (blurAmountDraft ?? Math.round(amountOf(entry) * 100))
             : 0}
-          {@const strengthPart = blurHasAmount ? `${blurAmountPct}%` : parts?.strength}
-          {@const sizePart =
-            model &&
-            !(stage?.installed ?? model.installed) &&
-            !downloadMap.has(model.model_id) &&
-            model.size_bytes > 0
-              ? formatBytes(model.size_bytes)
-              : ''}
-          {@const displayStrength = [strengthPart, sizePart].filter(Boolean).join(' · ')}
+          {@const displayStrength = blurHasAmount ? `${blurAmountPct}%` : parts?.strength}
           {@const modelRoleText = model ? modelRole(model, $t) : ''}
           <!-- The strength part carries its own leading space: a flex row drops a bare space
                between its items. The spoken name starts with the row, as the other fix values'
-               do, and says what the hidden ring and the pick mean (GUI round 2, #12). A model
-               still to download names its size there, as Low light and Faces do (A-07). -->
+               do, and says what the hidden ring and the pick mean (GUI round 2, #12). -->
           <Popover
             label={$t('enhance.fix.optionsAria', { row: row.label })}
             triggerLabel={$t('enhance.fix.optionsTriggerAria', {
