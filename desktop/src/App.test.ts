@@ -8,7 +8,7 @@ import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import App from './App.svelte';
-import { resetLocaleForTests } from './lib/i18n';
+import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
 import {
   LIBRARY_LINK as LIBRARY_LINK_NOW,
   chooseContent,
@@ -9276,6 +9276,29 @@ describe('Comparing saved results', () => {
     const openMore = async (user: ReturnType<typeof userEvent.setup>) => {
       await user.click(await screen.findByRole('button', { name: 'More actions' }));
     };
+
+    it('re-translates Show in folder, Open and the Content reason on a live language switch (D2-01)', async () => {
+      onTestFinished(resetLocaleForTests);
+      const finished = pairHost(readySnapshot([image('photo', true)]));
+      finished.settings.task = 'upscale';
+      finished.jobs = [completedJob('a1')];
+      api.listMediaResults.mockResolvedValue(historyOf('photo', [row('a1')]));
+      await mountWith(finished);
+      const directLabels = () =>
+        [...document.querySelectorAll('.status-actions > button')].map((node) =>
+          node.textContent?.trim(),
+        );
+      const contentTitle = () =>
+        document.querySelector('#content-label')?.closest('.panel-row')?.getAttribute('title');
+      await waitFor(() => expect(directLabels().slice(0, 2)).toEqual(['Show in folder', 'Open']));
+      await waitFor(() => expect(contentTitle()).toBe('Auto-detected: Default for camera media'));
+      setLocalePreference('de');
+      await tick();
+      await waitFor(() =>
+        expect(directLabels().slice(0, 2)).toEqual(['Im Ordner zeigen', 'Öffnen']),
+      );
+      expect(contentTitle()).toBe('Automatisch erkannt: Standard für Kameramedien');
+    });
 
     it('is offered in More for a file result and absent for a .frames sequence', async () => {
       const snapshot = pairHost(readySnapshot([image('photo', true)]));
