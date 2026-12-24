@@ -1203,6 +1203,7 @@ async fn download_one<R: tauri::Runtime>(
     let mut failures = 0_u32;
     let mut server_attempts = 0_u32;
     let mut trickle_reconnects = 0_u32;
+    let mut range_restarts = 0_u32;
     loop {
         check_cancel(cancellation)?;
         let before = fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
@@ -1231,6 +1232,15 @@ async fn download_one<R: tauri::Runtime>(
         let message = error.to_string();
         if message.starts_with("model server sent more data than expected") {
             return Err(error);
+        }
+        if message == RANGE_RESTART_ERROR {
+            range_restarts += 1;
+            if range_restarts > 1 {
+                return Err(AppError::Download(format!(
+                    "download size mismatch: the model server's file ends before the expected \
+                     {expected_size} bytes; the partial file was removed"
+                )));
+            }
         }
         let is_trickle = message.starts_with(TRICKLE_ERROR);
         let after = fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
@@ -1414,9 +1424,7 @@ async fn download_attempt<R: tauri::Runtime>(
     if offset > 0 && status == StatusCode::RANGE_NOT_SATISFIABLE {
         // Stale or mismatched partial file: discard and retry cleanly from byte 0.
         let _ = fs::remove_file(partial).await;
-        return Err(AppError::Download(
-            "connection ended before resume range could be satisfied".into(),
-        ));
+        return Err(AppError::Download(RANGE_RESTART_ERROR.into()));
     }
     if !status.is_success() {
         return Err(AppError::Download(format!(
@@ -1781,6 +1789,10 @@ const HEALTHY_BURST_BYTES: u64 = 5 * 1024 * 1024;
 const HEALTHY_BYTES_PER_SEC: u64 = 250 * 1024;
 const MAX_CONSECUTIVE_TRICKLE_RECONNECTS: u32 = 2;
 const TRICKLE_ERROR: &str = "the model server connection slowed to a trickle";
+/// A ranged GET answered 416: the partial file was removed and the download starts again from
+/// byte 0, once. A second 416 means the server's file ends before the catalog size, so a
+/// restart can only download the same short file again (bug hunt F8).
+const RANGE_RESTART_ERROR: &str = "connection ended before resume range could be satisfied";
 /// How often a wait for the server looks at the cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(250);
 
@@ -2654,6 +2666,101 @@ mod tests {
                 }
                 server.abort();
             }
+        });
+    }
+
+    /// A server file shorter than the catalog size: the full GET ends early, the resume gets
+    /// 416, the part is removed and the download starts once more from byte 0. The second 416
+    /// fails with a size error instead of downloading the short file every ~10 s forever.
+    #[test]
+    fn a_server_file_shorter_than_the_catalog_restarts_once_then_fails_as_damaged() {
+        use tauri::Listener;
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap())
+            });
+            let payload = vec![42_u8; 2 * 1024 * 1024];
+            let short = payload[..1024 * 1024].to_vec();
+            let ranges = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let recorded = ranges.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let router = Router::new().route(
+                "/model.bin",
+                get(move |headers: axum::http::HeaderMap| {
+                    let short = short.clone();
+                    let recorded = recorded.clone();
+                    async move {
+                        let range = headers
+                            .get(http_header::RANGE)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_owned();
+                        recorded.lock().unwrap().push(range.clone());
+                        if range.is_empty() {
+                            Response::builder()
+                                .status(AxumStatus::OK)
+                                .header(http_header::CONTENT_LENGTH, short.len())
+                                .body(Body::from(short))
+                                .unwrap()
+                        } else {
+                            Response::builder()
+                                .status(AxumStatus::RANGE_NOT_SATISFIABLE)
+                                .header(http_header::CONTENT_RANGE, "bytes */1048576")
+                                .body(Body::empty())
+                                .unwrap()
+                        }
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            state.catalog.lock().unwrap().models = vec![test_image_model(
+                "m",
+                "model.bin",
+                &payload,
+                format!("http://{addr}/model.bin"),
+            )];
+            let clock = Box::leak(Box::new(FakeRetryClock::default()));
+            let result = download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "m".into(),
+                false,
+                DownloadEnv {
+                    allow_local_http: true,
+                    available_space_override: Some(10_000_000),
+                    retry_clock: Some(clock),
+                    progress_interval: None,
+                },
+            )
+            .await;
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("download size mismatch"), "{error}");
+            assert_eq!(
+                *ranges.lock().unwrap(),
+                ["", "bytes=1048576-", "", "bytes=1048576-"]
+            );
+            let events = events.lock().unwrap();
+            let failed = events
+                .iter()
+                .find(|e| e["type"] == "download-failed")
+                .unwrap();
+            assert_eq!(failed["data"]["reason"], "damaged");
+            assert_eq!(failed["data"]["downloaded_bytes"], 0);
+            assert!(!state.model_root().join("model.bin").exists());
+            server.abort();
         });
     }
 
