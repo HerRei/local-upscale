@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import sys
@@ -1606,3 +1607,43 @@ def test_prune_keeps_library_needed_by_pruned_and_kept_through_another_library(
     assert not paths["usr/lib/libncurses.so.6"].exists()
     assert paths["usr/lib/libz.so.1"].exists()
     assert paths["usr/lib/libvpxhelper.so.1"].exists()
+
+
+def test_fetch_extra_sources_retries_a_dropped_connection(tmp_path, monkeypatch):
+    import urllib.error
+
+    calls = {"n": 0}
+
+    class Body(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def flaky_urlopen(request, timeout):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise urllib.error.URLError(ConnectionResetError(10054, "reset by peer"))
+        return Body(b"payload")
+
+    monkeypatch.setattr(fetch_extra_sources.urllib.request, "urlopen", flaky_urlopen)
+    partial = tmp_path / "x.tar.partial"
+    request = fetch_extra_sources.urllib.request.Request("https://example.invalid/x.tar")
+    fetch_extra_sources._download(request, partial, sleep=lambda _s: None)
+    assert partial.read_bytes() == b"payload"
+    assert calls["n"] == 3
+
+
+def test_fetch_extra_sources_gives_up_after_the_last_attempt(tmp_path, monkeypatch):
+    import urllib.error
+
+    def always_reset(request, timeout):
+        raise urllib.error.URLError(ConnectionResetError(10054, "reset by peer"))
+
+    monkeypatch.setattr(fetch_extra_sources.urllib.request, "urlopen", always_reset)
+    partial = tmp_path / "x.tar.partial"
+    request = fetch_extra_sources.urllib.request.Request("https://example.invalid/x.tar")
+    with pytest.raises(urllib.error.URLError):
+        fetch_extra_sources._download(request, partial, attempts=2, sleep=lambda _s: None)
+    assert not partial.exists()
