@@ -1860,10 +1860,13 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
         return false;
     }
     // A Video AI engine writes a lossless master first and converts it at the end, so a
-    // stopped job has nothing to keep on the system encoders.
+    // stopped job has nothing to keep on the system encoders. Live ×2 streams straight to
+    // the system encoder, as the frame-by-frame engine does.
+    let live = data["model_kind"].as_str() == Some(crate::catalog::LIVE_ENGINE_KIND);
     if data["model_kind"]
         .as_str()
         .is_some_and(|kind| kind != "spandrel_image")
+        && !live
     {
         return false;
     }
@@ -1877,7 +1880,12 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
         return false;
     }
     if let Some(item) = media.as_ref() {
-        let scale = u32::try_from(data["output_scale"].as_u64().unwrap_or(1)).unwrap_or(1);
+        // Live ×2 always doubles, so its output is always even.
+        let scale = if live {
+            2
+        } else {
+            u32::try_from(data["output_scale"].as_u64().unwrap_or(1)).unwrap_or(1)
+        };
         let out_w = item.width.saturating_mul(scale);
         let out_h = item.height.saturating_mul(scale);
         if out_w % 2 != 0 || out_h % 2 != 0 {

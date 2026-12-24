@@ -1428,25 +1428,53 @@ class SystemCodecs:
                 output.setnchannels(channels)
                 output.setsampwidth(2)
                 output.setframerate(rate)
+                held = None
                 first = True
+
+                def frame_start(frame) -> Fraction:
+                    return (
+                        frame.pts * frame.time_base
+                        if frame.pts is not None and frame.time_base is not None
+                        else Fraction(str(frame.time or 0))
+                    )
+
+                def start_at(audio_start: Fraction) -> None:
+                    nonlocal skip, written
+                    gap = audio_start - video_start
+                    if gap > Fraction(1, 1000):
+                        pad = bytes(round(gap * rate) * sample_bytes)
+                        output.writeframes(pad)
+                        written += len(pad)
+                    elif gap < 0:
+                        skip = round(-gap * rate)
+
                 for frame in master.decode(audio):
                     if cancel_event is not None and cancel_event.is_set():
                         raise InterruptedError("video job cancelled")
                     if first:
+                        # Hold the first frame until the second shows where it really ends.
                         first = False
-                        audio_start = (
-                            frame.pts * frame.time_base
-                            if frame.pts is not None and frame.time_base is not None
-                            else Fraction(str(frame.time or 0))
-                        )
-                        gap = audio_start - video_start
-                        if gap > Fraction(1, 1000):
-                            pad = bytes(round(gap * rate) * sample_bytes)
-                            output.writeframes(pad)
-                            written += len(pad)
-                        elif gap < 0:
-                            skip = round(-gap * rate)
+                        held = frame
+                        continue
+                    if held is not None:
+                        # A trim keeps the whole block that straddles its start but clamps
+                        # that block's time to the start: where it overlaps the next
+                        # block, it began earlier by that much, and that head is dropped.
+                        audio_start = frame_start(held)
+                        if held.sample_rate and frame.pts is not None:
+                            ends_at = frame_start(frame)
+                            began = ends_at - Fraction(held.samples, held.sample_rate)
+                            if began < audio_start - Fraction(1, 1000):
+                                audio_start = began
+                        start_at(audio_start)
+                        for converted in resampler.resample(held):
+                            write_converted(converted, output)
+                        held = None
                     for converted in resampler.resample(frame):
+                        write_converted(converted, output)
+                if held is not None:
+                    start_at(frame_start(held))
+                    for converted in resampler.resample(held):
                         write_converted(converted, output)
                 for converted in resampler.resample(None):
                     write_converted(converted, output)
@@ -1454,6 +1482,28 @@ class SystemCodecs:
             wav.unlink(missing_ok=True)
             return None
         return wav
+
+
+def downmix_note(source: Path) -> str | None:
+    """The note for a source whose decoded tracks the helper takes as stereo WAV:
+    surround is mixed down to two channels on these routes."""
+    import av
+
+    try:
+        with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
+            channels = max(
+                (
+                    stream.codec_context.layout.nb_channels
+                    for stream in master.streams
+                    if stream.type == "audio" and stream_decodable(stream)
+                ),
+                default=0,
+            )
+    except (av.FFmpegError, OSError):
+        return None
+    if channels <= 2:
+        return None
+    return f"The {channels}-channel audio was mixed down to stereo on this export route."
 
 
 __all__ = [
@@ -1464,6 +1514,7 @@ __all__ = [
     "SystemCodecs",
     "SystemCodecsError",
     "detect_system_codecs",
+    "downmix_note",
     "frame_from_payload",
     "helper_candidates",
     "payload_from_frame",

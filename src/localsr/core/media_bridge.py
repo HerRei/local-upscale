@@ -38,7 +38,7 @@ from .media_codecs import (
     require_even_dimensions,
 )
 from .media_route import note_route
-from .system_codecs import SystemCodecs, SystemCodecsError, detect_system_codecs
+from .system_codecs import SystemCodecs, SystemCodecsError, detect_system_codecs, downmix_note
 
 if TYPE_CHECKING:
     from .image_sequence import ImageSequence
@@ -484,7 +484,9 @@ def _streamed_source(
     return StreamedVideo(
         path=path,
         reference=str(reference),
-        probe=replace(probe, frame_count=frames, duration_seconds=duration),
+        probe=replace(
+            probe, frame_count=frames, duration_seconds=duration, frame_count_estimated=True
+        ),
         decoder=provider,
     )
 
@@ -621,6 +623,8 @@ def transcode_output(
         hdr_metadata=hdr_metadata,
         **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
     )
+    if note_callback is not None and (note := downmix_note(Path(source))):
+        note_callback(note)
 
 
 __all__ = [

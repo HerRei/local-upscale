@@ -129,8 +129,7 @@ def automatic_export(
                 raise
             if cache is None:
                 raise SystemCodecsError(
-                    f"{error}. Choose Automatic or AV1 under Output › Video format. "
-                    "The video encoder stopped part-way; run the job again with "
+                    f"{error}. The video encoder stopped part-way; run the job again with "
                     "AV1 under Output › Video format."
                 ) from error
             if warning_callback:

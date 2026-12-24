@@ -2321,6 +2321,8 @@
   "modelLibrary.video.unavail.liveLabsOff": "Live ×2 ist ein Labs-Experiment. Schalte es unter Einstellungen › Labs ein oder wähle ein anderes Modell.",
   "modelLibrary.video.unavail.liveLabsOffTag": "In Labs aus",
   "modelLibrary.video.unavail.liveNeedsAppleSilicon": "Live ×2 läuft nur auf der Neural Engine von Macs mit Apple Silicon. Wähle ein anderes Videomodell.",
+  "modelLibrary.video.unavail.liveTooLarge": "Live ×2 verarbeitet Videos bis 1280×720 (hochkant 720×1280); dieses ist {{width}}×{{height}}. Wähle ein anderes Videomodell oder eine kleinere Kopie des Videos.",
+  "modelLibrary.video.unavail.liveTooLargeTag": "Über 720p",
   "modelLibrary.video.unavail.needsGpuMemory": "{{engine}} benötigt {{needed}} GB Grafikspeicher. Diese GPU hat {{installed}} GB.",
   "modelLibrary.video.unavail.needsGpuTag": "Benötigt {{needed}} GB GPU",
   "modelLibrary.video.unavail.needsMacMemory": "{{engine}} benötigt {{needed}} GB Speicher. Dieser Mac hat {{installed}} GB.",

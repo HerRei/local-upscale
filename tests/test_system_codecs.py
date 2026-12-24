@@ -1907,6 +1907,57 @@ def test_master_audio_trims_samples_before_video_start(tmp_path):
     assert not empty_wav.exists()
 
 
+def _clicked_flac(path: Path, *, click_seconds: float, seconds: float = 2.0, rate=48000) -> Path:
+    """Matroska with FLAC audio in 4608-sample blocks (96 ms) and one click."""
+    with av.open(str(path), "w", format="matroska") as container:
+        audio = container.add_stream("flac", rate=rate)
+        audio.layout = "mono"
+        block = 4608
+        total = int(seconds * rate)
+        samples = np.zeros(total, dtype=np.int16)
+        start = int(click_seconds * rate)
+        samples[start : start + rate // 50] = 20000
+        for offset in range(0, total, block):
+            chunk = samples[offset : offset + block]
+            frame = av.AudioFrame.from_ndarray(chunk.reshape(1, -1), format="s16", layout="mono")
+            frame.sample_rate = rate
+            frame.pts = offset
+            frame.time_base = Fraction(1, rate)
+            for packet in audio.encode(frame):
+                container.mux(packet)
+        for packet in audio.encode():
+            container.mux(packet)
+    return path
+
+
+@pytest.mark.parametrize("start_seconds", [0.28, 0.44])
+def test_trimmed_master_audio_keeps_lip_sync_inside_a_long_block(tmp_path, start_seconds):
+    """A trim start inside a 96 ms FLAC block: the block's part before the start is
+    dropped, not played at the start, so the sound is not late (bug hunt V2)."""
+    import wave
+
+    from localsr.core.video_io import _remux_source_streams, _write_timing_stand_in
+
+    rate = 48000
+    source = _clicked_flac(tmp_path / "source.mkv", click_seconds=1.0)
+    timing = tmp_path / "timing.mkv"
+    _write_timing_stand_in(timing, [(0, 40), (1000, 40)])
+    tracks = tmp_path / "tracks.mkv"
+    assert _remux_source_streams(
+        timing,
+        source,
+        tracks,
+        container_format="mkv",
+        source_start_seconds=start_seconds,
+    )
+    wav = SystemCodecs._master_audio(tracks, tmp_path / "audio.wav", None)
+    assert wav is not None
+    with wave.open(str(wav), "rb") as reader:
+        pcm = np.frombuffer(reader.readframes(reader.getnframes()), dtype=np.int16)
+    onset = int(np.flatnonzero(np.abs(pcm) > 1000)[0])
+    assert onset / rate == pytest.approx(1.0 - start_seconds, abs=0.002)
+
+
 def test_anamorphic_sar_is_preserved_across_system_probe_decode_and_export(
     tmp_path, bridge, runtime
 ):

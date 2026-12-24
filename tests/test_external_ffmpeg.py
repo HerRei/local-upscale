@@ -14,6 +14,7 @@ import av
 import numpy as np
 import pytest
 from test_hdr import make_hdr
+from test_video_delivery import caption_cues, make_mov_text_mp4
 from test_video_timing import make_vfr, run_standard, timestamps
 
 from localsr.core import external_ffmpeg, media_codecs
@@ -2267,3 +2268,31 @@ def test_ten_bit_sdr_hevc_with_ten_bit_x265_still_streams(monkeypatch):
     )
     monkeypatch.setattr(external_ffmpeg, "_probe_hardware_encoder", lambda *args: "quality")
     assert streams_to_user(ffmpeg, "hevc", "mkv", "", 10, 1920, 1080, True) is True
+
+
+@pytest.mark.parametrize("stream_to_system", [True, False])
+@pytest.mark.parametrize("container", ["mp4", "mkv"])
+def test_user_ffmpeg_export_keeps_mp4_timed_text_captions(
+    tmp_path, user_ffmpeg, container, stream_to_system
+):
+    # Bug hunt V5: the Matroska pipe to the user's FFmpeg cannot hold mov_text, so MP4
+    # captions were dropped with a false "Subtitles incompatible with MP4" note.
+    source = make_mov_text_mp4(tmp_path / "captions.mp4")
+    frames = list(decode_timed_frames(str(source)))
+    output = tmp_path / f"out.{container}"
+    notes = []
+    encode_video(
+        iter(frames),
+        str(output),
+        fps=25,
+        width=64,
+        height=64,
+        video_codec="hevc",
+        container_format=container,
+        audio_source=str(source),
+        external_ffmpeg=user_ffmpeg,
+        stream_to_system=stream_to_system,
+        note_callback=notes.append,
+    )
+    assert caption_cues(output) == [(1.0, "first"), (1.6, "second")]
+    assert not [n for n in notes if "Subtitles" in n], notes

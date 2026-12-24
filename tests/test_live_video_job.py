@@ -238,3 +238,181 @@ def test_video_job_dispatches_live_requests_to_the_live_job(tmp_path, monkeypatc
         worker, "live-7", _request(tmp_path / "in.mp4", tmp_path / "out.mp4")
     )
     assert calls == ["live-7"]
+
+
+def _fake_system_bridge(*supported):
+    from localsr.core.media_bridge import MediaBridge
+    from localsr.core.system_codecs import SystemCodecsError
+
+    def encoder_for(codec, *, hdr=False, container="mp4", video_bit_depth=8):
+        if (codec, container) in supported and not hdr and video_bit_depth == 8:
+            return f"fake-{codec}"
+        raise SystemCodecsError(f"unsupported {(codec, container, hdr, video_bit_depth)}")
+
+    system = SimpleNamespace(
+        label="FakeSystem",
+        encoder_for=encoder_for,
+        can_encode=lambda codec, *a, **kw: any(c == codec for c, _ in supported),
+        readable=lambda *_a, **_kw: False,
+    )
+    user = SimpleNamespace(encoder_for=lambda codec, *, hdr=False, **_kw: f"user-{codec}")
+    return MediaBridge(system=system, user=user)
+
+
+@pytest.mark.parametrize(
+    ("extra", "master"),
+    [
+        # Automatic on a Mac: the whole clip streams to the system HEVC encoder, no master.
+        ({"video_codec": "hevc", "_automatic_codec": True}, False),
+        ({"video_codec": "h264"}, False),
+        # A trimmed clip goes through a lossless master first, so its room is still counted.
+        ({"video_codec": "hevc", "start_frame": 2}, True),
+        # AV1 is encoded in process: never a master.
+        ({"video_codec": "av1"}, False),
+    ],
+)
+def test_live_job_counts_a_master_only_where_one_is_written(
+    tmp_path, messages, monkeypatch, extra, master
+):
+    from localsr.core import disk_space, media_bridge
+
+    class StopAfterRoom(RuntimeError):
+        pass
+
+    seen = []
+
+    def room(data, width, height, frames, master=False):
+        seen.append((width, height, master))
+        raise StopAfterRoom
+
+    bridge = _fake_system_bridge(("h264", "mp4"), ("hevc", "mp4"))
+    monkeypatch.setattr(media_bridge, "load_media_bridge", lambda _setting: bridge)
+    monkeypatch.setattr(media_bridge, "validate_export", lambda *a, **kw: None)
+    monkeypatch.setattr(disk_space, "require_video_room", room)
+    source = _make_video(tmp_path / "in.mp4", 6, audio=False)
+    with pytest.raises(StopAfterRoom):
+        live_job.run_live_video_job(
+            _worker(tmp_path),
+            "live-room",
+            _request(source, tmp_path / "out.mp4", **extra),
+            upscaler_factory=_Nearest,
+        )
+    assert seen == [(128, 96, master)]
+
+
+def test_live_job_reports_the_encoder_error_when_decoding_is_slow(tmp_path, messages, monkeypatch):
+    # Bug hunt V8: the job closed the decoder while its thread was still inside it, and
+    # "generator already executing" replaced the encoder's own error.
+    import time
+
+    import localsr.core.video_io as video_io
+
+    source = _make_video(tmp_path / "in.mp4", 40)
+    real = video_io.decode_timed_frames
+
+    def slow(*args, **kwargs):
+        for frame in real(*args, **kwargs):
+            time.sleep(0.3)  # a source the system decoder reads slowly
+            yield frame
+
+    monkeypatch.setattr(video_io, "decode_timed_frames", slow)
+
+    class Broken(_Nearest):
+        def __call__(self, rgb):
+            out = super().__call__(rgb)
+            return out if self.calls < 3 else out[:-2]  # the encoder refuses frame 3
+
+    with pytest.raises(Exception) as caught:
+        live_job.run_live_video_job(
+            _worker(tmp_path),
+            "live-slow",
+            _request(source, tmp_path / "out.mp4"),
+            upscaler_factory=Broken,
+        )
+    assert "generator already executing" not in str(caught.value)
+    assert "shape" in str(caught.value)
+    assert Broken.instances[0].closed
+
+
+def test_live_job_is_not_partial_when_its_output_path_is_spelled_unnormalised(tmp_path, messages):
+    source = _make_video(tmp_path / "in.mp4", 6, audio=False)
+    live_job.run_live_video_job(
+        _worker(tmp_path),
+        "live-path",
+        _request(source, str(tmp_path) + "//out.mp4"),
+        upscaler_factory=_Nearest,
+    )
+    (done,) = [m for m in messages if m["type"] == "video_job_completed"]
+    assert done["data"]["partial"] is False and done["data"]["kept_frames"] == 0
+
+
+def _make_tone_video(path: Path, count: int, fps: int = 25) -> Path:
+    with av.open(str(path), mode="w") as container:
+        stream = container.add_stream("libvpx-vp9", rate=fps)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        sound = container.add_stream("flac", rate=48000)
+        sound.layout = "mono"
+        for index in range(count):
+            frame = av.VideoFrame.from_ndarray(
+                np.full((48, 64, 3), 60, dtype=np.uint8), format="rgb24"
+            )
+            frame.pts = index
+            frame.time_base = Fraction(1, fps)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+        total = 48000 * count // fps
+        tone = (0.3 * 32767 * np.sin(2 * np.pi * 440 * np.arange(total) / 48000)).astype(np.int16)
+        for start in range(0, total, 1024):
+            block = av.AudioFrame.from_ndarray(
+                tone[None, start : start + 1024], format="s16", layout="mono"
+            )
+            block.sample_rate = 48000
+            block.pts = start
+            for packet in sound.encode(block):
+                container.mux(packet)
+        for packet in sound.encode():
+            container.mux(packet)
+    return path
+
+
+def _loudest_sample(path: Path) -> float:
+    with av.open(str(path)) as result:
+        return max(
+            float(np.abs(frame.to_ndarray().astype(np.float64)).max())
+            for frame in result.decode(audio=0)
+        )
+
+
+def test_live_job_cleans_up_audio_when_asked(tmp_path, messages):
+    # Bug hunt V13: the plan listed "Clean up audio" for Live x2, which ignored it.
+    class Silencer:
+        sample_rate = 48_000
+        calls = 0
+
+        def denoise_channels(self, channels, *, cancel_event=None, progress_cb=None):
+            Silencer.calls += 1
+            return np.zeros_like(channels)
+
+    source = _make_tone_video(tmp_path / "in.mkv", 25)
+    worker = _worker(tmp_path)
+    worker._audio_denoiser = lambda _job_id, _data: Silencer()
+    plain, cleaned = tmp_path / "plain.mkv", tmp_path / "cleaned.mkv"
+    live_job.run_live_video_job(
+        worker,
+        "live-a",
+        _request(source, plain, container="mkv", video_codec="av1"),
+        upscaler_factory=_Nearest,
+    )
+    live_job.run_live_video_job(
+        worker,
+        "live-b",
+        _request(source, cleaned, container="mkv", video_codec="av1", audio_denoise=True),
+        upscaler_factory=_Nearest,
+    )
+    assert Silencer.calls >= 1
+    assert _loudest_sample(plain) > 0.1 * _loudest_sample(source) > 0
+    assert _loudest_sample(cleaned) < 0.01 * _loudest_sample(source)
+    stages = {m["data"]["stage"] for m in messages if m["type"] == "video_stage_progress"}
+    assert "audio_denoise" in stages

@@ -5155,6 +5155,25 @@ fn auto_video_codec_keep_partial_follows_resolved_platform_route() {
         &state,
         &request(json!({"model_kind": "flashvsr", "video_codec": "av1"}))
     ));
+    // Live ×2 streams to the system encoder and can keep its finished part (bug hunt V9),
+    // also from an odd-sized source, since its output is always twice the size.
+    for codec in ["auto", "h264", "hevc", "prores"] {
+        assert!(
+            job_can_keep_partial(
+                &state,
+                &request(json!({"model_kind": "live_ane", "video_codec": codec}))
+            ),
+            "{codec}"
+        );
+    }
+    assert!(job_can_keep_partial(
+        &state,
+        &request(json!({"model_kind": "live_ane", "video_path": "/odd.mp4"}))
+    ));
+    assert!(!job_can_keep_partial(
+        &state,
+        &request(json!({"model_kind": "live_ane", "video_codec": "hevc", "start_frame": 10}))
+    ));
     assert!(!job_can_keep_partial(
         &state,
         &request(json!({"video_bit_depth": 10}))
