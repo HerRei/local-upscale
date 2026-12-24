@@ -396,6 +396,32 @@ if sys.platform == "linux" and "+xpu" in metadata.version("torch").lower():
     for distribution_name in runtime.metadata_names:
         datas += copy_metadata(distribution_name)
 
+# AMD's Windows ROCm Torch keeps the HIP runtime, the math libraries and their device kernels
+# in the rocm-sdk wheels, which torch loads by package path (scripts/collect_win_rocm_runtime.py).
+if sys.platform == "win32" and "+rocm" in metadata.version("torch").lower():
+    sys.path[:0] = [str(ROOT / "scripts"), str(SOURCE)]
+    from collect_win_rocm_runtime import collect_runtime as collect_win_rocm_runtime
+    from collect_win_rocm_runtime import llvm_openmp, replace_microsoft_openmp
+
+    win_rocm_openmp, win_rocm_openmp_licence = llvm_openmp(ROOT / "staging")
+    datas.append((str(win_rocm_openmp_licence), "llvm-openmp"))
+    # The ROCm wheels carry no licence files; these are the projects' own at AMD's build pins.
+    datas += [
+        (str(path), "licenses/windows-rocm")
+        for path in sorted((ROOT / "packaging" / "third-party" / "windows-rocm-licenses").iterdir())
+    ]
+    win_rocm = collect_win_rocm_runtime(
+        ROOT / "staging",
+        torch_version=metadata.version("torch"),
+        prefix=Path(sys.prefix),
+        distributions=metadata.distributions(),
+    )
+    spandrel_binaries += win_rocm.binaries
+    datas += win_rocm.datas
+    hiddenimports = sorted(set(hiddenimports) | set(win_rocm.hiddenimports))
+    datas += copy_metadata("rocm") + copy_metadata("rocm-sdk-core")
+    print(f"Windows ROCm runtime: {win_rocm.total_bytes / 1024**3:.2f} GiB")
+
 analysis = Analysis(
     [str(ROOT / "packaging" / "worker_entrypoint.py")],
     pathex=[str(SOURCE)],
@@ -650,6 +676,10 @@ analysis.binaries = TOC(
         or _is_windows_system_dll(entry[0])
     )
 )
+
+if sys.platform == "win32" and "+rocm" in metadata.version("torch").lower():
+    # Microsoft's libomp140.x86_64.dll may not be redistributed; LLVM's runtime takes its name.
+    analysis.binaries = TOC(replace_microsoft_openmp(analysis.binaries, win_rocm_openmp))
 
 pyz = PYZ(analysis.pure)
 executable = EXE(

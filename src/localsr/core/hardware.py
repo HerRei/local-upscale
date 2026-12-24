@@ -720,12 +720,34 @@ def get_capability_report() -> dict:
             mps_device["chip"] = chip
         devices.append(mps_device)
 
-    if torch.cuda.is_available():
+    # The Windows ROCm edition has kernels for a few AMD targets only; other AMD GPUs and a
+    # HIP runtime that does not start are left to DirectML (core/windows_rocm.py).
+    windows_rocm = sys.platform == "win32" and bool(getattr(torch.version, "hip", None))
+    rocm_skipped: list[dict] = []
+    hip_started = torch.cuda.is_available()
+    if hip_started:
         is_rocm = bool(getattr(torch.version, "hip", None))
         backend_type = "rocm" if is_rocm else "cuda"
         backend_name = "ROCm" if is_rocm else "CUDA"
         arch_list = None if is_rocm else _cuda_arch_list()
         for index in range(torch.cuda.device_count()):
+            if windows_rocm:
+                from .rocm_env import normalize_rocm_arch
+                from .windows_rocm import arch_supported
+
+                properties = torch.cuda.get_device_properties(index)
+                raw_arch = str(getattr(properties, "gcnArchName", "") or "")
+                if not arch_supported(raw_arch):
+                    # Checked before any memory query: HIP has no kernels for this card.
+                    logger.info(
+                        "Skipping %s (%s): no ROCm kernels in this engine",
+                        properties.name,
+                        raw_arch,
+                    )
+                    rocm_skipped.append(
+                        {"name": str(properties.name), "arch": normalize_rocm_arch(raw_arch)}
+                    )
+                    continue
             with torch.cuda.device(index):
                 free, total = torch.cuda.mem_get_info(index)
                 properties = torch.cuda.get_device_properties(index)
@@ -815,6 +837,10 @@ def get_capability_report() -> dict:
         "npu_architectures": _npu_architectures() if has_npu else None,
         "device_choice": _device_choice(devices),
     }
+    if windows_rocm:
+        from .windows_rocm import fallback_notice
+
+        report["rocm_fallback"] = fallback_notice(devices, rocm_skipped, hip_started)
     report.update(_system_pressure_snapshot(total_ram, available_ram))
     return report
 
@@ -1169,9 +1195,14 @@ def device_driver_fingerprint(device: dict) -> str | None:
         return platform.mac_ver()[0] or None
     if kind == "rocm":
         # The in-kernel amdgpu has no module version: the kernel release names its driver.
-        driver = _read_linux_module_version("amdgpu") or (
-            f"kernel:{platform.release()}" if sys.platform.startswith("linux") else None
-        )
+        if sys.platform == "win32":
+            from .windows_rocm import amd_driver_version
+
+            driver = amd_driver_version()
+        else:
+            driver = _read_linux_module_version("amdgpu") or (
+                f"kernel:{platform.release()}" if sys.platform.startswith("linux") else None
+            )
         hip = getattr(torch.version, "hip", None)
         parts = [p for p in (driver, f"hip:{hip}" if hip else None) if p]
         return "|".join(parts) or None

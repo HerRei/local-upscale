@@ -190,12 +190,12 @@
     },
     {
       "id": "xz-liblzma",
-      "glob": "engine/_internal/{liblzma.so.5,liblzma-*.so.*,pillow.libs/liblzma-*.so.*,liblzma.5.dylib}",
-      "platforms": ["linux", "macos"],
+      "glob": "engine/_internal/{torch/lib/liblzma.dll,liblzma.so.5,liblzma-*.so.*,pillow.libs/liblzma-*.so.*,liblzma.5.dylib}",
+      "platforms": ["windows", "linux", "macos"],
       "component": "XZ Utils (liblzma)",
       "licence": "0BSD",
       "vendor": "XZ Utils",
-      "basis": "liblzma is licensed under BSD Zero Clause License (0BSD) (https://github.com/tukaani-project/xz/blob/master/COPYING).",
+      "basis": "liblzma is licensed under BSD Zero Clause License (0BSD) (https://github.com/tukaani-project/xz/blob/master/COPYING). The Windows ROCm Torch wheel's torch/lib/liblzma.dll is XZ Utils 5.8.1 (PE CompanyName \"The Tukaani Project\").",
       "notice": "none",
       "source": "none",
       "reviewed": "2026-12-20"
@@ -722,7 +722,7 @@
     },
     {
       "id": "pytorch-core-windows",
-      "glob": "engine/_internal/{torch/_C.*.pyd,torch/lib/{c10,c10_cuda,caffe2_nvrtc,shm,torch,torch_cpu,torch_cuda,torch_global_deps,torch_python}.dll}",
+      "glob": "engine/_internal/{torch/_C.*.pyd,torch/lib/{c10,c10_cuda,c10_hip,caffe2_nvrtc,shm,torch,torch_cpu,torch_cuda,torch_global_deps,torch_hip,torch_python}.dll}",
       "platforms": ["windows"],
       "component": "PyTorch",
       "licence": "BSD-3-Clause",
@@ -1574,6 +1574,102 @@
       "notice": "THIRD_PARTY_NOTICES.md#AOTriton 0.12b MIT notice",
       "source": "none",
       "reviewed": "2026-12-21"
+    },
+    {
+      "id": "amd-rocm-runtime-windows",
+      "glob": "engine/_internal/{_rocm_sdk_core/bin/{amdhip64_*,hiprtc*,rocm_kpack}.dll,_rocm_sdk_libraries/bin/{MIOpen,MIOpenCKGroupedConv_gfx*,hipblas,hipdnn_backend,hipfft,hipfftw,hiprand,hipsolver,hipsparse,libhipblaslt,libtensilelite-host,origami,rocblas,rocfft,rocrand,rocsparse}.dll,_rocm_sdk_libraries/bin/hipdnn_plugins/engines/*.dll}",
+      "platforms": ["windows"],
+      "component": "AMD ROCm 10.2.0 Runtime and Math Libraries (Windows)",
+      "licence": "MIT",
+      "vendor": "AMD",
+      "basis": "AMD's rocm-sdk-core, rocm-sdk-libraries and rocm-sdk-device-gfx* 10.2.0 wheels (https://stable.repo.amd.com/rocm/whl-next/), built by TheRock 9a27442c51d1857d642a0990bdd5de19a55226aa from ROCm/rocm-systems 43fa692e568e65a1fb84f2d1c74415b042839f10 (CLR, HIP, rocm-kpack: MIT) and ROCm/rocm-libraries 8faffed0f978198ccf6fcfbd57e8db6afc83f35f (rocBLAS, hipBLAS, hipBLASLt, MIOpen with Composable Kernel, hipDNN, rocFFT, hipFFT, rocRAND, hipRAND, rocSPARSE, hipSPARSE, hipSOLVER, origami: MIT, with the third-party terms in their LICENSE files). The licence files ship in engine/_internal/licenses/windows-rocm/ (packaging/third-party/windows-rocm-licenses/README.md). Every file matches its wheel RECORD SHA-256 (scripts/collect_win_rocm_runtime.py).",
+      "notice": "engine/_internal/licenses/windows-rocm/clr.txt",
+      "source": "none",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "amd-rocm-comgr-windows",
+      "glob": "engine/_internal/_rocm_sdk_core/bin/amd_comgr.dll",
+      "platforms": ["windows"],
+      "component": "AMD Code Object Manager (Comgr) with LLVM",
+      "licence": "Apache-2.0 WITH LLVM-exception AND NCSA",
+      "vendor": "AMD",
+      "basis": "The rocm-sdk-core 10.2.0 wheel's own _rocm_sdk_core/share/doc/amd_comgr/LICENSE.txt: \"The Comgr Project is under the Apache License v2.0 with LLVM Exceptions\", followed by the Legacy Comgr License (University of Illinois/NCSA). Built from ROCm/llvm-project bdc35841c97ff51400273b91d7bc05c96e19c2d9 (https://github.com/ROCm/llvm-project/blob/bdc35841c97ff51400273b91d7bc05c96e19c2d9/amd/comgr/LICENSE.txt).",
+      "notice": "engine/_internal/_rocm_sdk_core/share/doc/amd_comgr/LICENSE.txt",
+      "source": "none",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "amd-rocm-device-libs-windows",
+      "glob": "engine/_internal/_rocm_sdk_core/lib/llvm/amdgcn/bitcode/*.bc",
+      "platforms": ["windows"],
+      "component": "ROCm Device Libraries (AMDGPU bitcode for HIPRTC)",
+      "licence": "NCSA",
+      "vendor": "AMD",
+      "basis": "ROCm/llvm-project bdc35841c97ff51400273b91d7bc05c96e19c2d9 amd/device-libs/LICENSE.TXT: \"ROCm-Device-Libs Release License\", University of Illinois/NCSA Open Source License (https://github.com/ROCm/llvm-project/blob/bdc35841c97ff51400273b91d7bc05c96e19c2d9/amd/device-libs/LICENSE.TXT).",
+      "notice": "engine/_internal/licenses/windows-rocm/device-libs.txt",
+      "source": "none",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "amd-rocsolver-windows",
+      "glob": "engine/_internal/_rocm_sdk_libraries/bin/rocsolver.dll",
+      "platforms": ["windows"],
+      "component": "rocSOLVER",
+      "licence": "BSD-2-Clause AND BSD-3-Clause",
+      "vendor": "AMD",
+      "basis": "ROCm/rocm-libraries 8faffed0f978198ccf6fcfbd57e8db6afc83f35f projects/rocsolver/LICENSE.md: AMD's two-clause BSD licence, and \"This product includes code derived from the LAPACK and MAGMA projects\" under their three-clause BSD terms (https://github.com/ROCm/rocm-libraries/blob/8faffed0f978198ccf6fcfbd57e8db6afc83f35f/projects/rocsolver/LICENSE.md).",
+      "notice": "engine/_internal/licenses/windows-rocm/rocsolver.txt",
+      "source": "none",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "amd-rocm-openblas-windows",
+      "glob": "engine/_internal/_rocm_sdk_core/bin/rocm-openblas.dll",
+      "platforms": ["windows"],
+      "component": "OpenBLAS with reference LAPACK (AMD's rocm-openblas build)",
+      "licence": "BSD-3-Clause",
+      "vendor": "AMD",
+      "basis": "TheRock 9a27442c51d1857d642a0990bdd5de19a55226aa third-party/host-blas builds OpenMathLib/OpenBLAS 18638c70eff1f0d08e2833b2724deaa128d6a334 (OpenBLAS-18638c7.tar.gz, SHA-256 5d81882fdf45a92a190bda2be2922d3372fef19af8f4442f720c0ebc4d10eba8); OpenBLAS LICENSE and lapack-netlib/LICENSE are BSD-3-Clause (https://github.com/OpenMathLib/OpenBLAS/blob/18638c70eff1f0d08e2833b2724deaa128d6a334/LICENSE). torch_cpu.dll imports it; rocm-openblas64.dll is not shipped.",
+      "notice": "engine/_internal/licenses/windows-rocm/openblas.txt",
+      "source": "none",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "amd-rocm-kernels-windows",
+      "glob": "engine/_internal/_rocm_sdk_libraries/bin/{hipblaslt,rocblas}/library/**/*.{co,hsaco}",
+      "platforms": ["windows"],
+      "component": "hipBLASLt, rocBLAS and Tensile AMDGPU device code (Windows)",
+      "licence": "MIT",
+      "vendor": "AMD",
+      "basis": "Compiled GPU kernels for gfx1030, gfx1100, gfx1101, gfx1102, gfx1200 and gfx1201 from the rocm-sdk-device-gfx* 10.2.0 wheels; hipBLASLt, rocBLAS and Tensile are MIT (https://github.com/ROCm/rocm-libraries/blob/8faffed0f978198ccf6fcfbd57e8db6afc83f35f/projects/hipblaslt/LICENSE.md, https://github.com/ROCm/rocm-libraries/blob/8faffed0f978198ccf6fcfbd57e8db6afc83f35f/projects/rocblas/LICENSE.md).",
+      "notice": "engine/_internal/licenses/windows-rocm/rocblas.txt",
+      "source": "none",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "amd-aotriton-windows",
+      "glob": "engine/_internal/torch/lib/aotriton_v2.dll",
+      "platforms": ["windows"],
+      "component": "AOTriton 0.14.2b",
+      "licence": "MIT",
+      "vendor": "AMD",
+      "basis": "PyTorch 2.15.0 cmake/External/aotriton.cmake pins AOTriton 0.14.2b at c11b5b886a10a00f925f74133d38b3505e67ccd9; its LICENSE is MIT (https://github.com/ROCm/aotriton/blob/c11b5b886a10a00f925f74133d38b3505e67ccd9/LICENSE). Its kernel images (torch/lib/aotriton.images/amd-gfx110x and amd-gfx120x, .zip archives) come from AMD's amd-torch-device-gfx110x and gfx12-0 wheels.",
+      "notice": "engine/_internal/licenses/windows-rocm/aotriton.txt",
+      "source": "none",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "llvm-openmp-windows",
+      "glob": "engine/_internal/torch/lib/libomp140.x86_64.dll",
+      "platforms": ["windows"],
+      "component": "LLVM OpenMP Runtime 23.1.7 (in place of Microsoft's libomp140.x86_64.dll)",
+      "licence": "Apache-2.0 WITH LLVM-exception",
+      "vendor": "LLVM",
+      "basis": "conda-forge llvm-openmp-23.1.7-ha52be66_0.conda (SHA-256 1061b2e62b871b6b4849ec434ebd0f51381a399bf74ee83af57cefd4acd947a5; Library/bin/libomp.dll SHA-256 c849aad3c34b6e4be7fcf309378afb3accd7a5e21daf44c43ae875ce231e0317), built from llvm-project llvmorg-23.1.7, licence Apache-2.0 WITH LLVM-exception (info/licenses/openmp/LICENSE.TXT). It replaces the Microsoft build AMD's torch wheel bundles, which Visual Studio lists under debug_nonredist (https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution); scripts/collect_win_rocm_runtime.py.",
+      "notice": "engine/_internal/llvm-openmp/LICENSE.TXT",
+      "source": "none",
+      "reviewed": "2026-12-24"
     }
   ]
 }

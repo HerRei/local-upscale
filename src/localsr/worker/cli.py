@@ -37,6 +37,10 @@ def main():
         architectures = torch.cuda.get_arch_list()
         print("CUDA architectures:", ", ".join(architectures))
         raise SystemExit(0 if "sm_120" in architectures else 1)
+    if sys.argv[1:2] == ["--check-windows-rocm"]:
+        from localsr.core.windows_rocm import check_main
+
+        raise SystemExit(check_main())
     if sys.argv[1:2] == ["--large-result-preview"]:
         from localsr.worker.result_preview import large_result_main
 
