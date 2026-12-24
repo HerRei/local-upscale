@@ -248,7 +248,9 @@ export function timeText(
     label = tr('estimate.time.oldMeasurement');
     title =
       stale === 'version'
-        ? tr('estimate.time.staleVersionTitle', { date })
+        ? dateInfo.isToday
+          ? tr('estimate.time.staleVersionTodayTitle')
+          : tr('estimate.time.staleVersionTitle', { date })
         : tr('estimate.time.staleAgeTitle', { date });
   } else if (rough) {
     label = tr('modelLibrary.time.cell.roughEstimate');
@@ -264,9 +266,11 @@ export function timeText(
     const anchorModel = weakest?.anchor_model_id
       ? modelName(weakest.anchor_model_id)
       : tr('estimate.time.anotherModel');
-    title = date
-      ? tr('estimate.time.anchorTitleDate', { model: anchorModel, date })
-      : tr('estimate.time.anchorTitle', { model: anchorModel });
+    title = !date
+      ? tr('estimate.time.anchorTitle', { model: anchorModel })
+      : dateInfo.isToday
+        ? tr('estimate.time.anchorTitleToday', { model: anchorModel })
+        : tr('estimate.time.anchorTitleDate', { model: anchorModel, date });
   } else if (estimate.source === 'shared') {
     label = tr('modelLibrary.time.cell.estimate');
     title =
@@ -274,9 +278,11 @@ export function timeText(
         ? tr('estimate.time.sharedTitle', { computer })
         : tr('estimate.time.sharedTitleCount', { count: estimate.shared_count, computer });
   } else if (estimate.source === 'job' && (estimate.whole_job || (weakest?.samples ?? 1) >= 2)) {
-    title = date
-      ? tr('estimate.time.jobsTitleDate', { device, date })
-      : tr('estimate.time.jobsTitle', { device });
+    title = !date
+      ? tr('estimate.time.jobsTitle', { device })
+      : dateInfo.isToday
+        ? tr('estimate.time.jobsTitleToday', { device })
+        : tr('estimate.time.jobsTitleDate', { device, date });
   } else {
     label = tr('modelLibrary.time.cell.measured');
     if (estimate.source === 'job') {
@@ -318,6 +324,9 @@ export function timeText(
       label = tr('modelLibrary.time.cell.estimate');
       action = 'benchmark';
       title += ` ${tr('estimate.time.opensBenchmarkSuffix')}`;
+    } else if (estimate.source === 'anchor' || estimate.source === 'arch') {
+      // Scaled from another model's or similar models' speed: not measured (R1-04).
+      label = tr('modelLibrary.time.cell.estimate');
     } else {
       label = tr('modelLibrary.time.cell.measured');
     }
