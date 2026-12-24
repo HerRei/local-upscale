@@ -1808,7 +1808,7 @@ mod tests {
     }
 
     #[test]
-    fn fermi_without_direct3d_12_recommends_cpu_with_reason_and_keeps_igpu_directml() {
+    fn fermi_without_direct3d_12_recommends_cpu_with_reason_and_keeps_amd_igpu_directml() {
         let fermi_only = [adapter("NVIDIA GeForce GTX 560", 0x10DE, GIB, false, false)];
         // Both with compute capability (2.1) and on an older driver that only answers
         // name+driver, Fermi lacks Direct3D 12 and must fall back to CPU with a reason.
