@@ -25532,7 +25532,8 @@ describe('video3 regressions', () => {
     await waitFor(() => {
       const strong = document.querySelector('.status-copy strong')?.textContent ?? '';
       const detail = document.querySelector('.status-detail')?.textContent ?? '';
-      expect(strong).toContain('10%');
+      // 29 of 300 frames are done: 9.7 %, rounded down (R1-06).
+      expect(strong).toContain('9%');
       expect(detail).toContain('Frame 30 of 300');
       expect(detail).toContain('ETA');
       expect(detail).not.toContain('measuring first tile');
