@@ -3,8 +3,8 @@
 LocalSR bundles only royalty-free codecs. For H.264, HEVC, AAC and the other
 patent-licensed formats it can use, in this order:
 
-1. the codecs that ship with the operating system (macOS today), reached
-   through the ``localsr-media`` helper, and
+1. the codecs that ship with the operating system (macOS's AVFoundation and
+   Windows's Media Foundation), reached through the ``localsr-media`` helper, and
 2. an FFmpeg the user installed and selected.
 
 Both hand frames through lossless FFV1/FLAC intermediates, so the pipeline

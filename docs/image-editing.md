@@ -347,12 +347,17 @@ models until the system runs out of memory.
 
 `scripts/build_tauri_preview.py` prepares the editing runtime automatically and
 `packaging/tauri_worker.spec` includes it with the engine. Models remain optional
-downloads. Apple Silicon uses a pinned source build with Metal; Windows CUDA uses
-upstream's SHA-256-pinned native release and CUDA runtime archives. Linux CUDA/ROCm
-editions use the same pinned native Vulkan release, requiring a working Vulkan
-driver on the selected GPU. CPU and DirectML editions do not advertise editing
-on an unsupported device. Inference on XPU/DirectML is not implemented in this
-editing workflow.
+downloads. Apple Silicon uses a pinned source build with Metal. The Windows
+editions use upstream's SHA-256-pinned prebuilt archives (the CPU archive for the
+CPU and DirectML editions; the CUDA 12 archive and its CUDA runtime archive for the
+CUDA edition), with the archives' licence files kept beside them. Linux editions
+build the pinned source with LocalSR's patch: a CPU runtime for the CPU and XPU
+editions and a Vulkan runtime for the CUDA and ROCm editions, which needs a
+working Vulkan driver on the selected GPU. GPU editing runs on Apple silicon and
+on CUDA or ROCm graphics cards that are not integrated, so AMD APUs under ROCm get
+only the editing models that run on the CPU. CPU and DirectML editions do not
+advertise editing on an unsupported device. Inference on XPU/DirectML is not
+implemented in this editing workflow.
 
 Vulkan GPUs are matched by card name, not by PyTorch's device index. Ambiguous
 identical GPUs are refused unless a single device is exposed to Vulkan using

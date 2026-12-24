@@ -138,13 +138,17 @@ On Windows, PATH search uses absolute drive or network share folders and ignores
 
 ## Usability consequences
 
-- H.264/HEVC videos need a user-installed FFmpeg on Windows and Linux; macOS
-  uses its own codecs.
-- The desktop defaults to Automatic: HEVC through the Mac hardware encoder for
-  SDR MP4 exports, AV1 otherwise. The Python API defaults to AV1 in MP4. AV1
-  encodes more slowly than x264 and some older players and editors cannot open
-  it; VP9 and lossless FFV1 (MKV) are alternatives.
-- Comparison playback copies are VP9/Opus WebM.
+- H.264/HEVC videos need a user-installed FFmpeg on Linux. macOS uses its own
+  codecs, and Windows its Media Foundation codecs through `localsr-media.exe`
+  (HEVC needs an installed HEVC transform); a format neither covers needs a
+  user-installed FFmpeg there too.
+- The desktop defaults to Automatic: HEVC through the system encoder for SDR MP4
+  exports where macOS or Windows Media Foundation passed the encode probe, AV1
+  otherwise. The Python API defaults to AV1 in MP4. AV1 encodes more slowly than
+  x264 and some older players and editors cannot open it; VP9 and lossless FFV1
+  (MKV) are alternatives.
+- Playback copies are MP4 through the system codecs on a Mac (H.264, HEVC above
+  2304 px) and VP9/Opus WebM on Windows and Linux.
 - HDR preservation exports 10-bit AV1, VP9 or FFV1, or HEVC Main 10 through the
   user's FFmpeg (libx265).
 - Linux AppImages cannot play H.264 in the comparison player without conversion.
