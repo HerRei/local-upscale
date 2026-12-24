@@ -4506,7 +4506,6 @@
                   type="button"
                   disabled={busy ||
                     Boolean(dl) ||
-                    (Boolean(editPreviews) && !isAddon && !isReflection && !memory?.plan) ||
                     (selectedEdit.terms_acceptance_required && !termsAccepted)}
                   title={editTooHeavy ? tooHeavyDownloadTitle : undefined}
                   on:click={() => void download(selectedEdit, termsAccepted)}

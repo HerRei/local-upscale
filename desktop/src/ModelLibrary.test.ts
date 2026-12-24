@@ -251,6 +251,46 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     );
   });
 
+  it('lets a too-heavy edit model download once its licence is ticked, as its title says (D2-03)', async () => {
+    const user = userEvent.setup();
+    const download = vi.fn(async () => {});
+    const tooHeavy = {
+      model_id: 'flux3_image_klein_q4_k_m',
+      device: 'cpu',
+      plan: null,
+      automatic: false,
+      reason: 'too_heavy',
+      message: 'Needs more memory than this computer has.',
+      required_bytes: 20 * 1024 ** 3,
+      available_ram: 4 * 1024 ** 3,
+      available_gpu: 0,
+      missing_bytes: 16 * 1024 ** 3,
+      ceiling: 0,
+      smaller_size: null,
+      sizes: [],
+    };
+    renderLibrary(undefined, {}, { download, editPreviews: [tooHeavy] });
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    const more = screen.queryByRole('button', { name: /^Show \d+ more/ });
+    if (more) await user.click(more);
+    await user.click(screen.getByRole('button', { name: /^FLUX\.3 Image Klein/ }));
+    const detail = screen.getByLabelText('Model details');
+    const downloadBtn = within(detail).getByRole('button', {
+      name: /^Download /,
+    }) as HTMLButtonElement;
+    expect(downloadBtn.title).toBe(
+      'Too heavy for this computer. You can still download it, for example to move it to another one.',
+    );
+    expect(downloadBtn.disabled).toBe(true);
+    await user.click(within(detail).getByRole('checkbox', { name: /^I reviewed the FLUX/ }));
+    expect(downloadBtn.disabled).toBe(false);
+    await user.click(downloadBtn);
+    expect(download).toHaveBeenCalledWith(
+      expect.objectContaining({ model_id: 'flux3_image_klein_q4_k_m' }),
+      true,
+    );
+  });
+
   it('shows filename and "Your own file" without invented license for user custom files', async () => {
     const user = userEvent.setup();
     const { openLicense, openSource } = renderLibrary((snapshot) => {
