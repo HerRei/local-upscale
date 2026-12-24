@@ -557,9 +557,12 @@ def test_flash_need_covers_localsrs_measured_peaks(dtype, shape, reserved_gib, k
     assert need >= kfd_gib
 
 
-def test_flash_fp32_4096_fits_a_16_gb_card_and_the_floor_needs_12_gb():
+def test_flash_fp32_4096_fits_a_16_gb_card_and_the_floor_needs_12_gb(monkeypatch):
     model = PHOTO_CATALOG_BY_ID[FLASH_ID]
     gib = 2**30
+    # FP32 cards are AMD ones without native BF16 (the Radeon VII); NVIDIA cards without it run
+    # Flash in FP16 (test_kandinsky_flash_platforms.py).
+    monkeypatch.setattr(kandinsky_sr, "_is_rocm", lambda: True)
     # The forced 4096 px run peaked at 11.15 GiB; the old doubled line charged 18.3 GiB.
     choice = kandinsky_sr.choose_memory_plan(
         model, "cuda", 16 * gib, "test", compute_dtype="fp32", output_shape=(4096, 4096)

@@ -224,9 +224,16 @@ def _cuda_index(device: str) -> int:
     return torch.cuda.current_device() if index is None else index
 
 
-# Per-engine CUDA/ROCm non-native BF16 override (default: FP32 on non-native-BF16 CUDA,
-# ROCm keeps its existing policy; never FP16 because Kandinsky overflows in FP16).
+# Per-engine CUDA/ROCm non-native BF16 override (default: FP32 on non-native-BF16 CUDA for the
+# 4B, FP16 for Flash on NVIDIA; ROCm keeps its existing policy; the 4B never runs FP16 because
+# it overflows there).
 KANDINSKY_SR_CUDA_DTYPE_ENV = "LOCALSR_KANDINSKY_SR_CUDA_DTYPE"
+
+
+def _is_rocm() -> bool:
+    import torch
+
+    return bool(getattr(torch.version, "hip", None))
 
 
 def _resolve_dtypes(
@@ -236,29 +243,37 @@ def _resolve_dtypes(
     quantized: bool,
     *,
     cuda_bf16: bool | None = None,
+    flash: bool = False,
 ) -> tuple[str, str]:
     if kind != "cuda":
         return _dtypes(kind, precision, quantized)
     if precision == "fp32":
         return ("fp32", "fp32")
-    # Kandinsky overflows to constant black in FP16 (measured on T4 sm_75, 15 Dec 2026),
-    # so CUDA/ROCm never falls back to FP16. On CUDA GPUs without native BF16 (Turing sm_75,
-    # Volta, Pascal), emulated BF16 loses fused SDPA and uses 3 GiB more VRAM while running
-    # 1.6x slower than FP32 on T4, so CUDA defaults to FP32 (bf16 still selectable via env).
+    # The 4B overflows to constant black in FP16 (measured on T4 sm_75, 15 Dec 2026): its
+    # residual stream is rounded to the compute dtype after every block. On CUDA GPUs without
+    # native BF16 (Turing sm_75, Volta, Pascal), emulated BF16 loses fused SDPA and uses 3 GiB
+    # more VRAM while running 1.6x slower than FP32 on T4, so the 4B defaults to FP32 (bf16
+    # still selectable via env). Flash keeps its residual stream in FP32 (flash.py), and on a
+    # T4 (lane 491, 8 GD-0 photos at x2 and x4, results up to 4096 px) FP16 with an FP16 VAE
+    # gave 40.6-53 dB against FP32 with the same LPIPS and DISTS, no overflow, 2.4x the speed
+    # and peaks under the BF16 charge; an overflow still falls back to FP32 (flash.py).
+    # ROCm without native BF16 keeps its policy: FP16 was not measured there.
     if cuda_bf16 is not None:
-        return ("bf16", "bf16") if cuda_bf16 else ("fp32", "fp32")
+        if cuda_bf16:
+            return ("bf16", "bf16")
+        return ("fp16", "fp16") if flash and not _is_rocm() else ("fp32", "fp32")
     import torch
 
     from localsr.core.cuda_precision import choose_cuda_bf16_dtype
 
-    is_rocm = bool(getattr(torch.version, "hip", None))
+    is_rocm = _is_rocm()
     chosen = choose_cuda_bf16_dtype(
         device,
-        fp16_safe=False,
+        fp16_safe=flash and not is_rocm,
         allow_emulated_bf16=is_rocm,
         env_var=KANDINSKY_SR_CUDA_DTYPE_ENV,
     )
-    name = "bf16" if chosen == torch.bfloat16 else "fp32"
+    name = {torch.bfloat16: "bf16", torch.float16: "fp16"}.get(chosen, "fp32")
     return (name, name)
 
 
@@ -366,7 +381,7 @@ def can_keep_resident(
     if loaded_device != target_device:
         return False
     compute_name, vae_name = _resolve_dtypes(
-        kind, device, precision, model.quantized, cuda_bf16=cuda_bf16
+        kind, device, precision, model.quantized, cuda_bf16=cuda_bf16, flash=is_flash(model)
     )
     if loaded_compute_dtype is not None and loaded_compute_dtype != COMPUTE_DTYPES[compute_name]:
         return False
@@ -564,7 +579,7 @@ def admit(
             else int(ram_free)
         )
         resolved_dtypes = _resolve_dtypes(
-            kind, device, precision, model.quantized, cuda_bf16=cuda_bf16
+            kind, device, precision, model.quantized, cuda_bf16=cuda_bf16, flash=is_flash(model)
         )
         sdpa_kind = _resolve_cuda_sdpa_kind(kind, device, resolved_dtypes[0], cuda_bf16=cuda_bf16)
         smallest_need = _smallest_cuda_plan_need_bytes(model, resolved_dtypes[0], sdpa_kind)
@@ -589,7 +604,7 @@ def admit(
             f"memory on the CPU; this computer has {ram / GIB:.0f} GB."
         )
     compute, vae = resolved_dtypes or _resolve_dtypes(
-        kind, device, precision, model.quantized, cuda_bf16=cuda_bf16
+        kind, device, precision, model.quantized, cuda_bf16=cuda_bf16, flash=is_flash(model)
     )
     return Admission(
         device=torch.device(device),
@@ -1189,7 +1204,9 @@ def preview_photo_plans(
                 import torch
 
                 if torch.cuda.is_available():
-                    compute_name, _ = _resolve_dtypes(kind, device, precision, model.quantized)
+                    compute_name, _ = _resolve_dtypes(
+                        kind, device, precision, model.quantized, flash=is_flash(model)
+                    )
                 else:
                     compute_name, _ = _dtypes(kind, precision, model.quantized)
             else:

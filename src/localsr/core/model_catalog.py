@@ -3149,10 +3149,10 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "with similar detail, but it invents more skin texture on faces. It works on the "
             "whole photo at once rather than in tiles, so the memory it needs grows with the "
             "result: about 6.5 GB of graphics memory for a small photo and about 10 GB for a "
-            "4096-pixel result, and about 4 GB more on cards without native BF16 (such as the "
-            "NVIDIA RTX 20 series or the AMD Radeon VII). Not on the CPU, DirectML, Intel or "
-            "OpenVINO devices, and not for video. Q8 weights, 2.4 GB with the VAE: it needs a Mac "
-            "with 24 GB of memory or a graphics card with 8 GB (12 GB without native BF16)."
+            "4096-pixel result, and about 4 GB more on AMD cards without native BF16 (such as "
+            "the Radeon VII). Not on the CPU, DirectML, Intel or OpenVINO devices, and not for "
+            "video. Q8 weights, 2.4 GB with the VAE: it needs a Mac with 24 GB of memory or a "
+            "graphics card with 8 GB (12 GB on AMD cards without native BF16)."
         ),
         summary="Fast one-step diffusion for photos, 2B, Q8",
         family="kandinsky_imagesr_2_flash",

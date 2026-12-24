@@ -22,14 +22,15 @@ import importlib
 import logging
 import math
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .engine import FinishedRows, KandinskyImageSR, TileDone, timestep_for
+from .engine import FinishedRows, KandinskyImageSR, Q8Linear, TileDone, timestep_for
 from .tiling import edge_window
 from .transformer import BAKED_TIMESTEPS, baked_timestep_index
 
@@ -523,6 +524,46 @@ class KandinskyImageSRFlash(KandinskyImageSR):
     def plan(self, height: int, width: int, factor: int) -> FlashPlan:
         return plan_flash(height, width, factor, side=self.vae_side, overlap=self.overlap)
 
+    @contextmanager
+    def in_fp32(self) -> Iterator[None]:
+        """Run in FP32 for the duration: every floating tensor of the transformer and the
+        autoencoders, and the Q8 layers' expansion. The dtypes are put back afterwards (an FP16
+        or BF16 value survives FP32 exactly), so the cached bundle stays what the engine holds."""
+        modules = [
+            m
+            for m in (self.transformer, self.vae, self.fast_autoencoder)
+            if isinstance(m, nn.Module)
+        ]
+        tensors = {
+            id(tensor): (tensor, tensor.dtype)
+            for module in modules
+            for tensor in (*module.parameters(), *module.buffers())
+            if tensor.is_floating_point() and tensor.dtype != torch.float32
+        }
+        layers = [
+            (layer, layer.compute_dtype)
+            for module in modules
+            for layer in module.modules()
+            if isinstance(layer, Q8Linear)
+        ]
+        dtypes = self.compute_dtype, self.vae_dtype
+        for tensor, _ in tensors.values():
+            tensor.data = tensor.data.float()
+        for layer, _ in layers:
+            layer.compute_dtype = torch.float32
+        self.compute_dtype = self.vae_dtype = torch.float32
+        try:
+            yield
+        finally:
+            for tensor, dtype in tensors.values():
+                tensor.data = tensor.data.to(dtype)
+            for layer, dtype in layers:
+                layer.compute_dtype = dtype
+            self.compute_dtype, self.vae_dtype = dtypes
+            from .engine import _release_cached
+
+            _release_cached(self.device)
+
     @torch.no_grad()
     def run(
         self,
@@ -536,7 +577,39 @@ class KandinskyImageSRFlash(KandinskyImageSR):
         cancel_event: threading.Event | None = None,
     ) -> FlashPlan:
         """Super-resolve ``image`` (3, H, W) float 0..1 at ``factor`` (1, 2 or 4). Rows come
-        once the wavelet correction is done; ``tile_done`` reports each decoded VAE patch."""
+        once the wavelet correction is done; ``tile_done`` reports each decoded VAE patch.
+
+        In FP16 (NVIDIA cards without native BF16, kandinsky_sr._resolve_dtypes) a photo that
+        overflows (a non-finite or constant result; no rows have been handed over then) is run
+        again in FP32."""
+        kwargs = dict(rows=rows, tile_done=tile_done, tile_started=tile_started)
+        try:
+            return self._run(image, factor, creativity, cancel_event=cancel_event, **kwargs)
+        except RuntimeError as error:
+            if torch.float16 not in (self.compute_dtype, self.vae_dtype) or (
+                "numerical overflow" not in str(error)
+            ):
+                raise
+            logger.warning(
+                "Kandinsky ImageSR Flash overflowed in FP16 (%s); running the photo in FP32.", error
+            )
+        from .engine import _release_cached
+
+        _release_cached(self.device)
+        with self.in_fp32():
+            return self._run(image, factor, creativity, cancel_event=cancel_event, **kwargs)
+
+    def _run(
+        self,
+        image: torch.Tensor,
+        factor: int,
+        creativity: int,
+        *,
+        rows: Callable[[FinishedRows], None],
+        tile_done: Callable[[TileDone], None] | None,
+        tile_started: Callable[[int, int], None] | None,
+        cancel_event: threading.Event | None,
+    ) -> FlashPlan:
         timestep = timestep_for(factor, creativity)
         index_value = (
             self.transformer.timestep_index(timestep)
