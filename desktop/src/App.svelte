@@ -117,6 +117,7 @@
     disambiguateCompareLabels,
     outputGroups,
     resultDetails,
+    resultQualityName,
     pickKey,
     toggleSlotOutcome,
     swapSlots,
@@ -636,7 +637,8 @@
         meta: result
           ? [
               result.partial ? $t('unfinished.label') : '',
-              result.ui?.quality,
+              // `Best`, as the Outputs rows say, not the stored `best` (A2-17).
+              resultQualityName(result.ui?.quality, $t),
               result.scale ? `${result.scale}×` : '',
               result.elapsed_seconds ? formatDuration(result.elapsed_seconds) : '',
             ]

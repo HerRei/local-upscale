@@ -6,7 +6,14 @@
   import InlineMessage from './InlineMessage.svelte';
   import MoreMenu, { type MoreMenuItem } from './MoreMenu.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
-  import { MAX_SLOTS, pickKey, pickKindBlock, type OutputGroup } from './lib/compareOutputs';
+  import {
+    MAX_SLOTS,
+    pickKey,
+    pickKindBlock,
+    resultFixNames,
+    resultQualityName,
+    type OutputGroup,
+  } from './lib/compareOutputs';
   import { OPENER_FEEDBACK_MS } from './lib/openers';
   import {
     imageFormatLabel,
@@ -151,15 +158,7 @@
       ?.scrollIntoView?.({ block: 'nearest' });
   }
   $: slot = (pick: ComparePick) => picks.findIndex((entry) => pickKey(entry) === pickKey(pick)) + 1;
-  const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
   const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
-  function qualityLabel(quality: string | undefined, tr: Translator): string {
-    if (!quality) return '';
-    if (quality === 'quick') return tr('benchmark.role.quick');
-    if (quality === 'best') return tr('benchmark.role.best');
-    if (quality === 'custom') return tr('outputs.quality.custom');
-    return capitalize(quality);
-  }
   /** What a result row says under its model: settings for an upscale, the edit size for an Edit. */
   function detail(result: ResultSummary, source: MediaItem, tr: Translator): string {
     const [width, height] =
@@ -171,7 +170,9 @@
     const unfinished = unfinishedLabel(result, source.duration_seconds, source.fps, tr);
     return [
       unfinished,
-      result.notes.includes('no model ran.') ? '' : qualityLabel(result.ui?.quality, tr),
+      result.notes.includes('no model ran.') ? '' : resultQualityName(result.ui?.quality, tr),
+      // The clean-up steps tell two runs of one preset apart (A2-17).
+      ...resultFixNames(result, tr),
       result.scale ? `${result.scale}×` : '',
       width ? `${width} × ${height}` : '',
       result.kind !== 'video' ? imageFormatLabel(result.output_name || result.output_path) : '',
