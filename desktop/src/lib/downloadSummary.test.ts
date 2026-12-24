@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { DownloadRun } from './downloadSummary';
+import { resetLocaleForTests, setLocalePreference } from './i18n';
 
 const catalog: Record<string, { name: string; size: number }> = {
   ddcolor: { name: 'DDColor', size: 900_000_000 },
@@ -344,5 +345,42 @@ describe('DownloadRun', () => {
 
     run.observe([retrying, { ...receiving, phase: 'waiting_for_connection' }], 15);
     expect(run.line(70, name, size)!.detail).toBe('56 of 130 MB · Waiting for the connection…');
+  });
+});
+
+describe('download speed in German (bug hunt F11)', () => {
+  afterEach(() => resetLocaleForTests());
+
+  it('uses the decimal comma like the sizes next to it', () => {
+    setLocalePreference('de');
+    const run = new DownloadRun();
+    const item = (done: number) => ({
+      model_id: 'a',
+      status: 'downloading',
+      progress: (done / 1e9) * 100,
+      downloaded_bytes: done,
+      total_bytes: 1e9,
+      phase: 'downloading' as const,
+      received_bytes: done,
+    });
+    run.observe([item(0) as never], 0);
+    run.observe([item(5_000_000) as never], 1);
+    run.observe([item(10_000_000) as never], 2);
+    run.observe([item(12_500_000) as never], 5);
+    expect(
+      run.line(
+        5,
+        () => 'HAT-S',
+        () => 1e9,
+      )!.names,
+    ).toBe('2,5 MB/s');
+    resetLocaleForTests();
+    expect(
+      run.line(
+        5,
+        () => 'HAT-S',
+        () => 1e9,
+      )!.names,
+    ).toBe('2.5 MB/s');
   });
 });

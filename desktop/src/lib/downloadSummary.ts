@@ -1,5 +1,5 @@
 import { DownloadDetail, type DownloadPhase } from './downloadProgress';
-import { translate, type Translator } from './i18n';
+import { formatNumber, translate, type Translator } from './i18n';
 import type { ModelDownloadStatus } from './types';
 
 export interface DownloadLine {
@@ -36,7 +36,12 @@ function formatSpeed(bytesPerSecond: number): string {
     index >= 3 || (index === 2 && value < 10 && !Number.isInteger(Number(value.toFixed(1))))
       ? 1
       : 0;
-  return `${value.toFixed(decimals)} ${units[index]}`;
+  const shown = formatNumber(Number(value.toFixed(decimals)), {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+    useGrouping: false,
+  });
+  return `${shown} ${units[index]}`;
 }
 
 function itemDoneBytes(status: DownloadStatusInput, total: number): number {
