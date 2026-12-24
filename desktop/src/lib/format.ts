@@ -13,6 +13,15 @@ export function formatDuration(seconds: number, locale?: string): string {
   return formatDurationIntl(seconds, locale);
 }
 
+/** A video's length: a clip under a second keeps its hundredths, so one frame never reads
+ *  `0 s` (GUI test R2 B2-10). */
+export function formatClipLength(seconds: number, locale?: string): string {
+  if (Number.isFinite(seconds) && seconds > 0 && seconds < 0.995) {
+    return `${formatNumber(Math.round(seconds * 100) / 100, { maximumFractionDigits: 2 }, locale)} s`;
+  }
+  return formatDurationIntl(seconds, locale);
+}
+
 /**
  * `7.3 GB` with a no-break space, so a line that wraps never parts a size from its unit
  * (`7.3⏎GB download`). For text that is shown; titles and spoken names keep the plain space.

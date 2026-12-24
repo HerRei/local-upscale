@@ -167,6 +167,44 @@ describe('video comparison player', () => {
     expect(videos[1].currentTime).toBeCloseTo(0.5 / 30);
   });
 
+  it('counts a one-frame source as one frame when the player reports two (GUI test R2 B2-10)', async () => {
+    // A 0.04 s webm whose container says 0.083 s: the probe counted one frame.
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/oneframe.webm',
+      enhancedSrc: '',
+      fps: 24,
+      sourceFrames: 1,
+    });
+    const videos = rendered.container.querySelectorAll('video');
+    for (const video of videos)
+      Object.defineProperty(video, 'duration', { configurable: true, value: 0.083 });
+    for (const video of videos) await fireEvent.loadedMetadata(video);
+    const transport = screen.getByRole('group', { name: 'Video playback controls' });
+    expect(transport.textContent).toContain('1 frame');
+    expect(transport.textContent).not.toContain('2 frames');
+  });
+
+  it('reads the end time at the end of playback (GUI test R2 B2-20)', async () => {
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      fps: 30,
+    });
+    const videos = rendered.container.querySelectorAll('video');
+    for (const video of videos) {
+      Object.defineProperty(video, 'duration', { configurable: true, value: 1.999 });
+      await fireEvent.loadedMetadata(video);
+    }
+    videos[1].currentTime = 1.99;
+    await fireEvent.timeUpdate(videos[1]);
+    const times = [
+      ...screen
+        .getByRole('group', { name: 'Video playback controls' })
+        .querySelectorAll('.transport-time'),
+    ].map((node) => node.textContent?.trim());
+    expect(times).toEqual(['0:02', '0:02']);
+  });
+
   it('steps by the kept file’s own rate when the player reports a longer clip', async () => {
     // Two frames of a 30 fps video (0.0667 s in the file); the player says 0.10 s.
     const rendered = render(VideoComparison, {

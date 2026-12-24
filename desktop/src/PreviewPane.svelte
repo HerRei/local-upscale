@@ -3254,6 +3254,9 @@
                 : videoFps}
             sequence={playableSequence}
             sequenceFrames={playableSequence ? selectedMedia.frame_count : 0}
+            sourceFrames={!hasVideoResult && !playableSequence && !sectionClipShown
+              ? selectedMedia.frame_count
+              : 0}
             keptFrames={videoComparison.enhanced_url && !sectionClipShown
               ? (showingUnfinished?.frames ?? 0)
               : 0}
