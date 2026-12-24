@@ -518,20 +518,17 @@ if sys.platform == "linux" and "+xpu" in metadata.version("torch").lower():
         else:
             _rewritten_binaries.append((_dest, _src, _kind))
     analysis.binaries = TOC(_rewritten_binaries)
-# PyInstaller's PE dependency scan finds the same Intel DLLs in the build environment's
-# Library/bin and would add a second copy to _internal; only the Library/bin copies (the
-# ones xpu-runtime.json hashes) ship. ur_adapter_opencl.dll imports OpenCL.dll: the ICD
-# loader the GPU driver installs in System32 is used, never intel-opencl-rt's copy (the
-# CPU OpenCL runtime is not shipped). Any other DLL from Library/bin stops the build, so
-# nothing outside the reviewed allowlist ships by accident.
+# Only the allowlisted Library/bin copies (the ones xpu-runtime.json hashes) ship from the
+# Intel wheels: the PE scan's second copies, the torch hook's sweep of all mkl, intel-openmp
+# and tbb DLLs, and intel-opencl-rt's OpenCL.dll are left out (collect_xpu_runtime.py).
 if windows_xpu_runtime_names:
     from collect_xpu_runtime import keep_windows_binaries
 
-    analysis.binaries = TOC(
-        keep_windows_binaries(
-            analysis.binaries, Path(sys.prefix) / "Library" / "bin", windows_xpu_runtime_names
-        )
+    _kept, _dropped = keep_windows_binaries(
+        analysis.binaries, Path(sys.prefix) / "Library" / "bin", windows_xpu_runtime_names
     )
+    print(f"Windows XPU: left out {len(_dropped)} Intel DLLs outside the allowlist: {_dropped}")
+    analysis.binaries = TOC(_kept)
 # The CUDA wheels contain optional profiling libraries and alternate builds outside
 # the redistribution list in the CUDA Toolkit EULA's Attachment A, plus the unused
 # NVBLAS drop-in (listed in Attachment A, excluded because LocalSR does not load it).

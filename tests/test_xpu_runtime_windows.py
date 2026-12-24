@@ -309,36 +309,39 @@ def test_release_gate_checks_the_library_bin_copies_byte_for_byte(
     assert [item["file"] for item in mismatches] == ["engine/_internal/Library/bin/umf.dll"]
 
 
-def test_the_build_keeps_one_copy_of_each_intel_dll_and_refuses_unlisted_ones(
-    tmp_path: Path,
-) -> None:
+def test_the_build_ships_only_the_allowlisted_library_bin_copies(tmp_path: Path) -> None:
     library_bin = tmp_path / "venv/Library/bin"
     torch_lib = tmp_path / "venv/Lib/site-packages/torch/lib"
     for folder, name in (
         (library_bin, "sycl9.dll"),
         (library_bin, "OpenCL.dll"),
-        (library_bin, "svml_dispmd.dll"),
+        (library_bin, "mkl_intel_thread.3.dll"),
+        (library_bin, "libiomp5md.dll"),
         (torch_lib, "torch_xpu.dll"),
+        (torch_lib, "libiomp5md.dll"),
     ):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / name).write_bytes(pe())
-    runtime = {"sycl9.dll"}
     entries = [
         ("Library\\bin\\sycl9.dll", str(library_bin / "sycl9.dll"), "BINARY"),
+        # The PE dependency scan's second copy.
         ("sycl9.dll", str(library_bin / "sycl9.dll"), "BINARY"),
         ("OpenCL.dll", str(library_bin / "OpenCL.dll"), "BINARY"),
+        # What hook-torch sweeps from mkl and intel-openmp (seen on the 24 Dec CI run).
+        ("mkl_intel_thread.3.dll", str(library_bin / "mkl_intel_thread.3.dll"), "BINARY"),
+        ("libiomp5md.dll", str(library_bin / "libiomp5md.dll"), "BINARY"),
         ("torch/lib/torch_xpu.dll", str(torch_lib / "torch_xpu.dll"), "BINARY"),
+        ("torch/lib/libiomp5md.dll", str(torch_lib / "libiomp5md.dll"), "BINARY"),
     ]
 
-    kept = keep_windows_binaries(entries, library_bin, runtime)
+    kept, dropped = keep_windows_binaries(entries, library_bin, {"sycl9.dll"})
 
-    assert [entry[0] for entry in kept] == ["Library\\bin\\sycl9.dll", "torch/lib/torch_xpu.dll"]
-    with pytest.raises(RuntimeError, match="outside the Intel runtime allowlist: svml_dispmd.dll"):
-        keep_windows_binaries(
-            [*entries, ("svml_dispmd.dll", str(library_bin / "svml_dispmd.dll"), "BINARY")],
-            library_bin,
-            runtime,
-        )
+    assert [entry[0] for entry in kept] == [
+        "Library\\bin\\sycl9.dll",
+        "torch/lib/torch_xpu.dll",
+        "torch/lib/libiomp5md.dll",
+    ]
+    assert dropped == ["OpenCL.dll", "libiomp5md.dll", "mkl_intel_thread.3.dll", "sycl9.dll"]
 
 
 def test_the_worker_spec_collects_the_windows_runtime_only_for_an_xpu_torch() -> None:

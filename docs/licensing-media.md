@@ -459,8 +459,9 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
     oneMKL load by name (`scripts/collect_xpu_runtime.py`); the same SHA-256
     checks as on Linux apply (`src/localsr/core/xpu_runtime.py`,
     `scripts/verify_shipped_binaries.py`), the DLLs go to
-    `_internal/Library/bin/`, and a build that pulls any other DLL from the
-    Intel wheels stops. The Intel GPU driver, the Level Zero loader
+    `_internal/Library/bin/`, and every other DLL from the Intel wheels is left
+    out of the package, including the ones PyInstaller's torch hook collects
+    from `mkl`, `intel-openmp` and `tbb`. The Intel GPU driver, the Level Zero loader
     (`ze_loader.dll`) and `OpenCL.dll` come from Windows; `intel-opencl-rt`
     and `intel-openmp` are not shipped. The edition also carries ONNX Runtime
     DirectML and `DirectML.dll`, as the DirectML edition does, as its fallback,

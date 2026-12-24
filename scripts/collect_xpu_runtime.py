@@ -284,18 +284,21 @@ def collect_runtime(
 
 def keep_windows_binaries(
     entries: Iterable[tuple[str, str, str]], library_bin: Path, runtime_names: set[str]
-) -> list[tuple[str, str, str]]:
-    """Filter PyInstaller's binaries for the Windows XPU edition.
+) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """Filter PyInstaller's binaries for the Windows XPU edition; return (kept, dropped).
 
-    PyInstaller's PE dependency scan finds the Intel DLLs in the build environment's
-    Library/bin a second time and would put copies at the top of _internal; only the
-    Library/bin copies (the ones xpu-runtime.json hashes) ship. ur_adapter_opencl.dll
-    imports OpenCL.dll: the ICD loader that GPU drivers install in System32 is used, never
-    intel-opencl-rt's copy. Any other DLL from Library/bin stops the build, so nothing
-    outside the reviewed allowlist ships by accident.
+    From the build environment's Library/bin only the allowlisted copies under
+    Library/bin ship (the ones xpu-runtime.json hashes). Everything else from there is
+    dropped: the PE dependency scan's second copies at the top of _internal, and the
+    torch hook's sweep of every mkl, intel-openmp and tbb DLL (pyinstaller-hooks-contrib
+    hook-torch collects all of Library/bin when torch depends on mkl). ur_adapter_opencl.dll
+    imports OpenCL.dll, which comes from the GPU driver in System32; torch/lib carries its
+    own libiomp5md.dll. A DLL the engine needs but the allowlist lacks shows up as a failed
+    import in the packaged smoke test, never as an unreviewed file in the package.
     """
     library_bin = library_bin.resolve()
-    kept = []
+    kept: list[tuple[str, str, str]] = []
+    dropped: list[str] = []
     for entry in entries:
         destination = entry[0].replace("\\", "/")
         name = Path(destination).name.lower()
@@ -303,10 +306,6 @@ def keep_windows_binaries(
             kept.append(entry)
         elif destination.lower() == f"library/bin/{name}" and name in runtime_names:
             kept.append(entry)
-        elif name in runtime_names or name == "opencl.dll":
-            continue
         else:
-            raise RuntimeError(
-                f"Windows XPU build pulled a DLL outside the Intel runtime allowlist: {destination}"
-            )
-    return kept
+            dropped.append(destination)
+    return kept, sorted(set(dropped))
