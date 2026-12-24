@@ -167,6 +167,22 @@ fn text<'a>(value: &'a Value, key: &str, default: &'a str) -> &'a str {
         .unwrap_or(default)
 }
 
+/// Seconds of one FLUX.2 klein 4B edit on the CPU route at `edge` px, before this computer has
+/// measured one. Measured with real weights on a loaded 24-core Core Ultra 7 270K Plus (24 Dec
+/// 2026): Q4_0 at 512 px 96 s on all cores and 175 s on 8 threads, Q8_0 112 s at 512 px and
+/// 314 s at 1024 px, 2.8 times the 512 px time: loading and text encoding take about two fifths
+/// of a 512 px edit whatever the size, sampling the rest, which grows with the pixels. The seed
+/// is the 8-thread time, for the eight-core desktops of PCs without a GPU that can edit.
+pub(crate) fn klein_cpu_seconds(model_id: &str, edge: u32) -> f64 {
+    let at_512 = if model_id.contains("q8") {
+        210.0
+    } else {
+        180.0
+    };
+    let area = (f64::from(edge) / 512.0).powi(2);
+    at_512 * (0.4 + 0.6 * area)
+}
+
 fn integer(value: &Value, key: &str, default: u32) -> u32 {
     value[key]
         .as_u64()
@@ -689,14 +705,9 @@ impl<'a> Estimator<'a> {
                 }
             }
             "frame" => 38.0,
-            // FLUX.2 klein 4B on the CPU route (a PC with no GPU that can edit). Not measured
-            // yet: Mage-Flow's 96 s on an M1 Pro's eight performance cores, doubled for the
-            // four- to eight-core x86 CPUs of PCs without such a GPU, and scaled by the edit's
-            // pixels. The first finished edit replaces it.
+            // FLUX.2 klein 4B on the CPU route (a PC with no GPU that can edit).
             "edit" if work.device == "cpu" && id.contains("flux2_klein") => {
-                let edge = f64::from(integer(request, "max_dimension", 512));
-                let seconds = if id.contains("q8") { 200.0 } else { 180.0 };
-                return seconds * (edge / 512.0).powi(2);
+                return klein_cpu_seconds(id, integer(request, "max_dimension", 512));
             }
             "edit" if work.device == "cpu" => return 90.0,
             "edit" if id.contains("qwen") => {

@@ -595,7 +595,7 @@ def estimate_bundle_time(
     if kind == "edit":
         if cpu_only and "flux2_klein" in mid:
             # FLUX.2 klein 4B on the CPU route, before a measured run (modelTime.ts).
-            base = 200.0 if "q8" in mid else 180.0
+            base = 210.0 if "q8" in mid else 180.0
         elif cpu_only or "mage_flow" in mid:
             base = 90.0
         elif "flux2_klein" in mid:
