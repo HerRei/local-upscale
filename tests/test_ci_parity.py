@@ -179,6 +179,17 @@ def test_platform_acceptance_can_start_the_windows_real_webview_run_on_a_branch(
     assert job["if"] == "${{ inputs.windows_realapp }}"
     for other in ("windows", "linux-realapp"):
         assert "!inputs.windows_realapp" in workflow["jobs"][other]["if"]
+    # The Linux real-app worker is frozen from PyPI's PyAV too, under the same opt-out, so
+    # nothing built in this workflow may leave the runner.
+    linux = workflow["jobs"]["linux-realapp"]["steps"]
+    freeze = _step(linux, "Install CPU Python environment and freeze worker")
+    assert freeze["env"]["LOCALSR_PRIVATE_PREVIEW_MEDIA"] == "1"
+    uses = [
+        str(step.get("uses", ""))
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+    ]
+    assert not any("upload-artifact" in use for use in uses)
 
 
 def test_the_real_app_smoke_seeds_the_settings_document_the_host_reads():
