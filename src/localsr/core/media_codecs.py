@@ -272,14 +272,31 @@ def add_parameter_copy(output, template):
     from av.bitstream import BitStreamFilterContext
 
     BitStreamFilterContext("null", in_stream=template, out_stream=stream)
+    if "matroska" in str(getattr(output.format, "name", "")):
+        # Matroska names codecs by ID, yet FFmpeg's muxer refuses a copied foreign tag
+        # (MP4's ``mp4a`` for AAC) at normal strictness, so an MP4's AAC was dropped from
+        # MKV exports (GUI test R2 B2-03). Below normal it is accepted and not written.
+        output.container_options.setdefault("strict", "unofficial")
+    copy_stream_tags(stream, template)
     return stream
+
+
+def copy_stream_tags(stream, template) -> None:
+    """Carry ``template``'s language and title over, so players still pick the right
+    audio and caption track (GUI test R2 B2-05)."""
+    for key in ("language", "title"):
+        value = template.metadata.get(key)
+        if value and value != "und":
+            stream.metadata[key] = value
 
 
 def add_copied_stream(output, template):
     """The output stream ``template``'s packets travel into unchanged. A decodable stream
     is set up from its codec context, so the muxer chooses the tag for its container."""
     if stream_decodable(template):
-        return output.add_stream_from_template(template)
+        stream = output.add_stream_from_template(template)
+        copy_stream_tags(stream, template)
+        return stream
     return add_parameter_copy(output, template)
 
 

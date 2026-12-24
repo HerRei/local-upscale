@@ -4693,7 +4693,7 @@ class WorkerServer:
                 frames_processed=state["done"],
                 elapsed_seconds=float(elapsed),
                 inference_seconds=float(elapsed),
-                notes=" ".join(export_notes),
+                notes=" ".join(dict.fromkeys(export_notes)),
             )
         )
 

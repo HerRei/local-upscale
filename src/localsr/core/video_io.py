@@ -49,6 +49,7 @@ from .media_codecs import (
     add_parameter_copy,
     add_subrip_stream,
     audio_stream_usable,
+    copy_stream_tags,
     encode_spec,
     is_mov_text,
     mov_text_to_subrip,
@@ -3333,23 +3334,39 @@ def _encode_video(
         if (source is not None and source.is_file()) or (
             sub_source is not None and sub_source.is_file()
         ):
-            copied = _remux_source_streams(
-                encoded_temporary,
-                source if source is not None and source.is_file() else sub_source,
-                mux_temporary,
-                container_format=container_format,
-                subtitle_source=(
-                    sub_source if sub_source is not None and sub_source != source else None
-                ),
-                reencode_audio=reencode_audio,
-                force_audio_transcode=stopped,
-                cut_packet_durations=stopped,
-                source_start_seconds=float(source_start_seconds),
-                cancel_event=final_cancel_event,
-                warning_callback=warning_callback,
-                note_callback=note_callback,
-                copy_audio=copy_audio,
-            )
+            try:
+                copied = _remux_source_streams(
+                    encoded_temporary,
+                    source if source is not None and source.is_file() else sub_source,
+                    mux_temporary,
+                    container_format=container_format,
+                    subtitle_source=(
+                        sub_source if sub_source is not None and sub_source != source else None
+                    ),
+                    reencode_audio=reencode_audio,
+                    force_audio_transcode=stopped,
+                    cut_packet_durations=stopped,
+                    source_start_seconds=float(source_start_seconds),
+                    cancel_event=final_cancel_event,
+                    warning_callback=warning_callback,
+                    note_callback=note_callback,
+                    copy_audio=copy_audio,
+                )
+            except VideoStageError as error:
+                from .disk_space import disk_full_from
+
+                if disk_full_from(error, mux_temporary.parent) is None:
+                    raise
+                # The mux writes a second copy of the encoded video. When the disk fills up
+                # there, the encoded video is kept rather than the whole job thrown away
+                # (GUI test R2 B2-06), and the note says what is missing.
+                mux_temporary.unlink(missing_ok=True)
+                note = muxed_tracks_left_out_note(encoded_temporary.stat().st_size)
+                if note_callback:
+                    note_callback(note)
+                if warning_callback:
+                    warning_callback(note)
+                copied = False
             publish(mux_temporary if copied else encoded_temporary)
         else:
             publish(encoded_temporary)
@@ -3370,6 +3387,17 @@ def _encode_video(
                 temporary.unlink()
             except FileNotFoundError:
                 pass
+
+
+def muxed_tracks_left_out_note(encoded_bytes: int) -> str:
+    """The note for a video kept without its sound and captions because the disk filled up."""
+    from .disk_space import format_size
+
+    return (
+        "The disk ran out of room while the sound and captions were added, so the video was "
+        "saved without them. Adding them needs about "
+        f"{format_size(int(encoded_bytes) + (1 << 20))} more free space."
+    )
 
 
 def _owned_output_temporary(destination: Path, phase: str, directory: str | None = None) -> Path:
@@ -3509,11 +3537,16 @@ def _remux_source_streams(
                     warning_callback(audio_warning)
                 else:
                     warnings.warn(audio_warning, stacklevel=2)
-                audio_inputs = [
+                kept = [
                     stream
                     for stream in audio_inputs
                     if audio_stream_usable(stream, container_format if copy_audio else None)
                 ]
+                # A soundtrack left out goes into the job's notes too, so the finished
+                # job says it (GUI test R2 B2-03); a conversion stays a log line.
+                if len(kept) < len(audio_inputs) and note_callback:
+                    note_callback(audio_warning)
+                audio_inputs = kept
         if not audio_inputs and not subtitle_inputs:
             return False
 
@@ -3523,6 +3556,9 @@ def _remux_source_streams(
         # The system encoder's H.264, HEVC and ProRes have no decoder in LocalSR's runtime.
         # This video is always LocalSR's own encode in this container, so its tag fits.
         video_out = add_parameter_copy(output_container, video_in)
+        source_video = next(iter(source_container.streams.video), None)
+        if source_video is not None:
+            copy_stream_tags(video_out, source_video)
         video_audio_outputs: dict[int, object] = {}
         for stream in video_audio_inputs:
             video_audio_outputs[stream.index] = add_copied_stream(output_container, stream)
@@ -3603,6 +3639,7 @@ def _remux_source_streams(
                     subtitle_outputs if subtitle_container is not None else auxiliary_outputs
                 )
                 target_map[stream.index] = output_container.add_stream_from_template(stream)
+                copy_stream_tags(target_map[stream.index], stream)
             except (av.FFmpegError, ValueError, OSError):
                 if subtitle_is_bitmap(stream):
                     omitted_bitmap = True
