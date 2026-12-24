@@ -1794,7 +1794,7 @@
   "modelCatalog.realesrgan_x4plus_anime_6b.role": "动漫与线稿，色彩干净平整",
   "modelCatalog.realplksr_hfa2k_anime_x4.description": "实验性动漫画面放大模型。可能会柔化细线和网点、使白纸变暗，并降低色彩饱和度。",
   "modelCatalog.realplksr_hfa2k_anime_x4.role": "动漫画面，可能会柔化细线",
-  "modelCatalog.realplksr_nomoswebphoto_x4.description": "高保真 RealPLKSR 照片放大模型。“最佳”在显卡和 Mac 上使用它。",
+  "modelCatalog.realplksr_nomoswebphoto_x4.description": "高保真 RealPLKSR 照片放大模型。“最佳”预设会在显卡和 Mac 上使用它。",
   "modelCatalog.realplksr_nomoswebphoto_x4.role": "照片细节，也适用于压缩 JPEG",
   "modelCatalog.realwebphoto_v4_dat2_x4.description": "Philip Hofmann 开发的 DAT2 Transformer 模型，专为放大前已经过缩放、压缩且带有噪点的照片训练。速度比“最佳”慢得多，因此没有预设会自动选用它。",
   "modelCatalog.realwebphoto_v4_dat2_x4.role": "缩放、压缩过的网络与手机照片",

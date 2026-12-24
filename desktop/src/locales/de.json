@@ -1832,7 +1832,7 @@
   "modelCatalog.realesrgan_x4plus_anime_6b.role": "Anime und Linienzeichnungen; klare, flächige Farben",
   "modelCatalog.realplksr_hfa2k_anime_x4.description": "Experimenteller Upscaler für Anime-Frames. Kann feine Linien und Rastertöne weichzeichnen, weißes Papier abdunkeln und die Farbsättigung verringern.",
   "modelCatalog.realplksr_hfa2k_anime_x4.role": "Anime-Frames; kann feine Linien weichzeichnen",
-  "modelCatalog.realplksr_nomoswebphoto_x4.description": "Detailgetreuer RealPLKSR-Foto-Upscaler. „Beste“ verwendet ihn auf Grafikkarten und Macs.",
+  "modelCatalog.realplksr_nomoswebphoto_x4.description": "Detailgetreuer RealPLKSR-Foto-Upscaler. Die Voreinstellung „Beste“ verwendet ihn auf Grafikkarten und Macs.",
   "modelCatalog.realplksr_nomoswebphoto_x4.role": "Fotodetails, auch aus komprimierten JPEGs",
   "modelCatalog.realwebphoto_v4_dat2_x4.description": "Philip Hofmanns DAT2-Transformer, trainiert auf Fotos, die vor dem Hochskalieren skaliert, komprimiert und verrauscht waren. Deutlich langsamer als „Beste“, sodass keine Vorgabe dieses Modell automatisch auswählt.",
   "modelCatalog.realwebphoto_v4_dat2_x4.role": "Skalierte, komprimierte Web- und Smartphone-Fotos",
