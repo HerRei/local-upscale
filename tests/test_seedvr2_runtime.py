@@ -20,6 +20,10 @@ def test_directml_runtime_keeps_frame_engine_and_explains_seedvr2_incompatibilit
     monkeypatch.setattr(
         video_engines, "flashvsr_runtime_issue", lambda: "DirectML is not Apple Silicon"
     )
+    # A DirectML engine runs on Windows: no Neural Engine, whatever computer runs the test.
+    monkeypatch.setattr(
+        video_engines, "live_runtime_issue", lambda: video_engines.LIVE_NOT_APPLE_SILICON
+    )
     assert _video_engines() == ["spandrel_image"]
     assert "video_seedvr2" not in _engine_features()
     with pytest.raises(ValueError, match="PyTorch version"):

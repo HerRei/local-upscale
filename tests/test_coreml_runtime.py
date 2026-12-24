@@ -3786,6 +3786,15 @@ def test_real_corrupt_program_or_left_over_staging_falls_back_to_pytorch(tmp_pat
 # The background conversion in its own process ------------------------------------
 
 
+# The converter only runs where Core ML does (coreml_available: macOS on Apple silicon, and
+# the engine reaches compile_in_child only for an "mps" job). Linux runs these tests too, for
+# the child-process handling; the stub child and the checks use POSIX priorities and signals,
+# which Windows does not have.
+posix_converter = pytest.mark.skipif(
+    os.name == "nt", reason="the Core ML converter child runs only on macOS; the stub needs POSIX"
+)
+
+
 def _stub_converter(monkeypatch, tmp_path, action):
     """Replace the converter child with a small script: it records its pid and priority, then
     runs ``action`` (Python source with ``staging`` bound)."""
@@ -3803,12 +3812,14 @@ def _stub_converter(monkeypatch, tmp_path, action):
             end = time.monotonic() + 2
             while os.getpriority(os.PRIO_PROCESS, 0) == 0 and time.monotonic() < end:
                 time.sleep(0.01)
-            Path({str(record)!r}).write_text(json.dumps({{
+            # Written aside and renamed, so a reader never sees the file before its content.
+            Path({str(record) + ".part"!r}).write_text(json.dumps({{
                 "pid": os.getpid(),
                 "nice": os.getpriority(os.PRIO_PROCESS, 0),
                 "traced": traced.stat().st_size,
                 "arguments": sys.argv[3:],
             }}))
+            os.replace({str(record) + ".part"!r}, {str(record)!r})
             """
         )
         + textwrap.dedent(action)
@@ -3835,6 +3846,7 @@ def _alive(pid):
     return True
 
 
+@posix_converter
 def test_a_background_conversion_runs_in_its_own_low_priority_process(tmp_path, monkeypatch):
     """coremltools holds the GIL while it converts, so in a thread it slowed the next photo's
     tiles 4x. In a child process it cannot; the child runs at nice 10 and its program lands at
@@ -3861,6 +3873,7 @@ def test_a_background_conversion_runs_in_its_own_low_priority_process(tmp_path, 
     assert [path.name for path in program.directory.parent.iterdir()] == [program.directory.name]
 
 
+@posix_converter
 def test_a_conversion_that_never_returns_is_stopped_and_frees_the_helper(tmp_path, monkeypatch):
     _fake_toolchain(monkeypatch)
     record = _stub_converter(monkeypatch, tmp_path, "time.sleep(600)\n")
@@ -3876,6 +3889,7 @@ def test_a_conversion_that_never_returns_is_stopped_and_frees_the_helper(tmp_pat
     assert list(program.directory.parent.iterdir()) == []
 
 
+@posix_converter
 def test_a_failed_child_conversion_reports_the_converter_s_error(tmp_path, monkeypatch):
     _fake_toolchain(monkeypatch)
     _stub_converter(
@@ -3893,6 +3907,7 @@ def test_a_failed_child_conversion_reports_the_converter_s_error(tmp_path, monke
     assert list(program.directory.parent.iterdir()) == []
 
 
+@posix_converter
 def test_a_killed_converter_is_a_resource_failure_and_stores_nothing(tmp_path, monkeypatch):
     _fake_toolchain(monkeypatch)
     _stub_converter(monkeypatch, tmp_path, "os.kill(os.getpid(), 9)\n")
@@ -3902,6 +3917,7 @@ def test_a_killed_converter_is_a_resource_failure_and_stores_nothing(tmp_path, m
     assert coreml_runtime._is_resource_failure(raised.value)
 
 
+@posix_converter
 def test_engine_shutdown_stops_a_background_conversion(tmp_path, monkeypatch):
     from localsr.core import child_processes
 
@@ -3918,12 +3934,14 @@ def test_engine_shutdown_stops_a_background_conversion(tmp_path, monkeypatch):
 
     helper = threading.Thread(target=convert)
     helper.start()
-    deadline = time.monotonic() + 10
-    while not record.exists() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    pid = json.loads(record.read_text())["pid"]
-    child_processes.stop_all()  # what the engine runs on exit and on SIGTERM
-    helper.join(10)
+    try:
+        deadline = time.monotonic() + 10
+        while not record.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        pid = json.loads(record.read_text())["pid"]
+    finally:
+        child_processes.stop_all()  # what the engine runs on exit and on SIGTERM
+        helper.join(10)
     assert not helper.is_alive() and not _alive(pid)
     assert len(errors) == 1 and coreml_runtime._is_resource_failure(errors[0])
 

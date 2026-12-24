@@ -106,16 +106,36 @@ def test_stream_keeps_order_and_upscales_every_frame():
 
 
 def test_stream_runs_decode_upscale_and_consumer_side_by_side():
-    def slow_upscale(rgb):
-        time.sleep(0.01)
+    """While the consumer still holds frame 0, the upscaler works on frame 1 and the decoder
+    reads frame 2: all three stages at once. One after the other, neither could start."""
+    decoding = [threading.Event() for _ in range(6)]
+    upscaling = [threading.Event() for _ in range(6)]
+    release = threading.Event()
+
+    def frames():
+        for index, frame in enumerate(_frames(6)):
+            decoding[index].set()
+            yield frame
+
+    def upscale(rgb):
+        index = int(rgb[0, 0, 0])
+        upscaling[index].set()
+        if index == 1:
+            # Holds frame 1 until the consumer has seen the overlap.
+            release.wait(10)
         return _double(rgb)
 
-    started = time.perf_counter()
-    for _frame in stream(_frames(40, delay=0.01), slow_upscale):
-        time.sleep(0.01)
-    elapsed = time.perf_counter() - started
-    # One after the other: 40 x 30 ms = 1.2 s. Overlapped: about 40 x 10 ms.
-    assert elapsed < 0.85
+    seen = []
+    try:
+        for frame in stream(frames(), upscale):
+            if frame.index == 0:
+                assert upscaling[1].wait(10), "the upscaler waited for the consumer"
+                assert decoding[2].wait(10), "the decoder waited for the upscaler"
+                release.set()
+            seen.append(frame.index)
+    finally:
+        release.set()
+    assert seen == list(range(6))
 
 
 def test_stream_bounds_the_frames_in_flight():

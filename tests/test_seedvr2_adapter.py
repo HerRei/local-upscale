@@ -416,7 +416,13 @@ def test_seedvr2_mac_gate_reads_what_macos_can_free(
 ):
     """Lane 447: on a 16 GB Mac with a browser open psutil's "available" (4.6 GiB) left out the
     memory macOS compresses on demand, so a 0.5 MP Recover pass was refused."""
+    import psutil
+
     from localsr.core import hardware
+
+    # A 16 GB Mac, whatever computer runs the test (the CI runner has 7 GB).
+    measured = psutil.virtual_memory()
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: measured._replace(total=16 * 2**30))
 
     model_id = "seedvr2_3b_q4"
     model = adapter.VIDEO_CATALOG_BY_ID[model_id]
@@ -438,8 +444,9 @@ def test_seedvr2_mac_gate_reads_what_macos_can_free(
         raise Loaded
 
     monkeypatch.setattr(adapter, "setup_generation_context", load)
-    expected = Loaded if admitted else RuntimeError
-    with pytest.raises(expected):
+    # Refused for the free memory, not for the size of the Mac.
+    expected = (Loaded, None) if admitted else (RuntimeError, "needs about .* of free memory")
+    with pytest.raises(expected[0], match=expected[1]):
         adapter.SeedVR2Engine(
             str(tmp_path), "mps", "auto", model_id=model_id, output_size=(704, 704), total_frames=1
         )
