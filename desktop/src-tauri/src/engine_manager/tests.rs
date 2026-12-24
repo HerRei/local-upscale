@@ -4527,6 +4527,9 @@ fn linux_xpu_backend_is_supported_parsed_normalized_and_inferred() {
 
     assert!(backend_supported_on_os("linux", "xpu"));
     assert!(!backend_supported_on_os("windows", "xpu"));
+    // The Windows ROCm edition (windows-x86_64-rocm) updates through its own feed entry.
+    assert!(backend_supported_on_os("windows", "rocm"));
+    assert!(!backend_supported_on_os("macos", "rocm"));
     assert!(!backend_supported_on_os("macos", "xpu"));
     assert_eq!(normalized_manifest_backend("XPU").unwrap(), "xpu");
     assert_eq!(

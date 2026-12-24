@@ -3245,6 +3245,8 @@
   "settings.performance.hardware.refresh": "Button label to re-detect available hardware devices.",
   "settings.performance.hardware.refreshed": "Brief confirmation label shown after hardware detection finishes.",
   "settings.performance.hardware.refreshing": "Button label while hardware detection is running.",
+  "settings.performance.hardware.rocmFallbackCpu": "Note under Hardware in the Windows AMD ROCm edition when neither ROCm nor DirectML can run on the AMD GPU, so the CPU is used. {{device}} is the GPU name.",
+  "settings.performance.hardware.rocmFallbackDirectml": "Note under Hardware in the Windows AMD ROCm edition when ROCm cannot run on an AMD GPU (no ROCm support for that GPU, or ROCm did not start) and DirectML runs on it instead. {{device}} is the GPU name.",
   "settings.performance.hardware.tip": "Help tooltip text next to Hardware in Settings > Performance.",
   "settings.performance.hardware.tipArm": "Help tooltip text next to Hardware on Windows on ARM devices.",
   "settings.performance.hardware.tipIntelMac": "Help tooltip text next to Hardware in the Intel Mac (x86_64) edition, which runs on the CPU only.",

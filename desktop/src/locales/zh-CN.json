@@ -3173,6 +3173,8 @@
   "settings.performance.hardware.refresh": "刷新",
   "settings.performance.hardware.refreshed": "已刷新",
   "settings.performance.hardware.refreshing": "正在刷新…",
+  "settings.performance.hardware.rocmFallbackCpu": "{{device}} 无法使用 AMD ROCm，DirectML 也未能启动，因此 LocalSR 改用 CPU。",
+  "settings.performance.hardware.rocmFallbackDirectml": "{{device}} 无法使用 AMD ROCm，因此 LocalSR 改用 DirectML。",
   "settings.performance.hardware.tip": "用于运行模型的处理器；GPU 通常比 CPU 快得多。在 Mac 上，Neural Engine 可运行“快速”等支持的模型。",
   "settings.performance.hardware.tipArm": "用于运行模型的处理器；GPU 通常比 CPU 快得多。在 Snapdragon 电脑上，NPU 可运行“快速”等支持的模型。",
   "settings.performance.hardware.tipIntelMac": "用于运行模型的处理器。Intel Mac 版在 CPU 上运行所有模型。",

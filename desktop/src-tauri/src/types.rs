@@ -517,6 +517,10 @@ pub struct CapabilityInfo {
     /// Automatic default device choice and why it landed there (C24).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_choice: Option<DeviceChoice>,
+    /// Windows ROCm edition: an AMD GPU that ROCm cannot serve (no kernels for its target, or
+    /// HIP did not start) and the route that runs instead (`core/windows_rocm.py`).
+    #[serde(default)]
+    pub rocm_fallback: serde_json::Value,
 }
 
 impl CapabilityInfo {

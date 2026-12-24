@@ -625,6 +625,18 @@ export interface CapabilityInfo {
   npu_architectures?: string[];
   /** Automatic default device choice and why it landed there (C24). */
   device_choice?: DeviceChoice;
+  /**
+   * Windows ROCm edition: an AMD GPU ROCm cannot serve, because the engine has no kernels for
+   * its target (`arch`) or HIP did not start (`init`), and the route that runs instead.
+   */
+  rocm_fallback?: RocmFallback | null;
+}
+
+export interface RocmFallback {
+  name: string;
+  reason: 'arch' | 'init';
+  arch?: string | null;
+  uses: 'directml' | 'rocm' | 'cpu';
 }
 
 export interface EngineInfo {
