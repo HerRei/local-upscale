@@ -819,8 +819,21 @@ fn a2_06_whole_job_time_is_not_stretched_far_past_the_runs_it_has_seen() {
     let db = lock(&state.database).unwrap();
     db.insert_media("small", "/small.png", "small.png", "image")
         .unwrap();
-    db.update_media_probe("/small.png", "image", 64, 64, 1, 0.0, 0.0, "", "", "", false, "")
-        .unwrap();
+    db.update_media_probe(
+        "/small.png",
+        "image",
+        64,
+        64,
+        1,
+        0.0,
+        0.0,
+        "",
+        "",
+        "",
+        false,
+        "",
+    )
+    .unwrap();
     for (id, seconds) in [("s1", 2.0), ("s2", 2.2)] {
         db.insert_job(id, "small", &photo_request().to_string())
             .unwrap();
