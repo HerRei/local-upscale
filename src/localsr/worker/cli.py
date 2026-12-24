@@ -31,6 +31,11 @@ def main():
     configure_rocm_env(set_miopen_gemm=False)
     configure_triton_cache()
     configure_mlx_runtime()
+    if sys.argv[1:2] == ["--cpu-smoke"]:
+        # Every bundled native library on a tiny CPU input (CI runs it without AVX2).
+        from localsr.core.cpu_smoke import main as cpu_smoke_main
+
+        raise SystemExit(cpu_smoke_main(sys.argv[2:]))
     if sys.argv[1:2] == ["--check-cuda-arch"]:
         import torch
 
