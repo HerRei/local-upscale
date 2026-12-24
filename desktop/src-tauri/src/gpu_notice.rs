@@ -324,14 +324,30 @@ pub fn select_best_adapter(adapters: &[DxgiAdapter]) -> Option<&DxgiAdapter> {
     select_best_hardware_adapter(adapters, true)
 }
 
+/// Intel adapters with less dedicated memory than this are integrated graphics (UHD, Iris Xe,
+/// Core Ultra Arc iGPUs report about 128 MB); every discrete Arc card has 4 GB or more.
+const INTEL_DISCRETE_MIN_DEDICATED: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Whether the DirectML engine is worth advising for this adapter. Not for Intel integrated
+/// graphics: on a UHD 620 (lane 278) DirectML took 3-4.6x as long as the CPU (Quick 40 s vs
+/// 10 s, Photo S 30 s vs 9.8 s, Real-ESRGAN 119 s vs 25.7 s), and the DirectML engine's
+/// Automatic falls back to the CPU there after its first-tile check anyway.
+fn directml_helps(adapter: &DxgiAdapter) -> bool {
+    match GpuVendor::from_pci_id(adapter.vendor_id) {
+        GpuVendor::Intel => adapter.dedicated_video_memory >= INTEL_DISCRETE_MIN_DEDICATED,
+        GpuVendor::Amd | GpuVendor::Nvidia => true,
+        GpuVendor::Other(_) => false,
+    }
+}
+
 /// Format the one-line GPU download suggestion for the highest-ranked adapter.
 pub fn download_notice_for_adapters(adapters: &[DxgiAdapter]) -> Option<String> {
     let adapter = select_best_adapter(adapters)?;
     let name = clean_adapter_name(&adapter.name);
     let download = match GpuVendor::from_pci_id(adapter.vendor_id) {
         GpuVendor::Nvidia => "CUDA",
-        GpuVendor::Amd | GpuVendor::Intel => "DirectML",
-        GpuVendor::Other(_) => return None,
+        GpuVendor::Amd | GpuVendor::Intel if directml_helps(adapter) => "DirectML",
+        GpuVendor::Amd | GpuVendor::Intel | GpuVendor::Other(_) => return None,
     };
     Some(format!(
         "Your {name} can run LocalSR much faster with the {download} edition."
@@ -397,20 +413,22 @@ fn windows_nvidia_seen(adapters: &[DxgiAdapter]) -> Vec<String> {
 }
 
 /// On Windows, a CUDA block recommends DirectML when a Direct3D 12 hardware adapter is
-/// present (including an integrated GPU beside a Fermi or Kepler card without it), and the
-/// CPU engine with a reason when no adapter supports Direct3D 12.
+/// present that DirectML is faster on (an AMD integrated GPU beside a Fermi or Kepler card
+/// counts, an Intel one does not), and the CPU engine with a reason otherwise.
 #[cfg(any(windows, test))]
 fn windows_blocked_recommendation(
     block: &CudaBlock,
     adapters: &[DxgiAdapter],
 ) -> EngineRecommendation {
     match select_best_adapter(adapters) {
-        Some(adapter) => blocked_recommendation_with_note(
+        Some(adapter) if directml_helps(adapter) => blocked_recommendation_with_note(
             block,
             "directml",
             Some(clean_adapter_name(&adapter.name)),
             false,
         ),
+        // DirectML runs on this integrated GPU, but slower than the CPU.
+        Some(_) => blocked_recommendation_with_note(block, "cpu", None, false),
         None => blocked_recommendation_with_note(block, "cpu", None, true),
     }
 }
@@ -458,8 +476,8 @@ pub fn recommend_for_dxgi_adapters(adapters: &[DxgiAdapter]) -> EngineRecommenda
     };
     let backend = match GpuVendor::from_pci_id(adapter.vendor_id) {
         GpuVendor::Nvidia => "cuda",
-        GpuVendor::Amd | GpuVendor::Intel => "directml",
-        GpuVendor::Other(_) => "cpu",
+        GpuVendor::Amd | GpuVendor::Intel if directml_helps(adapter) => "directml",
+        GpuVendor::Amd | GpuVendor::Intel | GpuVendor::Other(_) => "cpu",
     };
     EngineRecommendation {
         backend: backend.into(),
@@ -1159,15 +1177,15 @@ mod tests {
         );
 
         let intel = [adapter(
-            "Intel(R) UHD Graphics 620",
+            "Intel(R) Arc(TM) A770 Graphics",
             0x8086,
-            128 * 1024 * 1024,
+            16 * GIB,
             false,
             true,
         )];
         assert_eq!(
             download_notice_for_adapters(&intel).as_deref(),
-            Some("Your Intel UHD Graphics 620 can run LocalSR much faster with the DirectML edition.")
+            Some("Your Intel Arc A770 Graphics can run LocalSR much faster with the DirectML edition.")
         );
 
         let nvidia = [adapter(
@@ -1181,6 +1199,61 @@ mod tests {
             download_notice_for_adapters(&nvidia).as_deref(),
             Some("Your NVIDIA GeForce RTX 4070 can run LocalSR much faster with the CUDA edition.")
         );
+    }
+
+    #[test]
+    fn intel_integrated_graphics_get_no_directml_advice() {
+        // Lane 278 on a UHD 620: DirectML took 3-4.6x as long as the CPU (Quick 40 s vs 10 s,
+        // Photo S 30 s vs 9.8 s, Real-ESRGAN 119 s vs 25.7 s), and the DirectML engine's
+        // Automatic then runs on the CPU, so the download would gain nothing.
+        for name in [
+            "Intel(R) UHD Graphics 620",
+            "Intel(R) Iris(R) Xe Graphics",
+            "Intel(R) Arc(TM) 140V GPU (16GB)",
+        ] {
+            let igpu = [adapter(name, 0x8086, 128 * 1024 * 1024, false, true)];
+            assert_eq!(download_notice_for_adapters(&igpu), None, "{name}");
+            assert_eq!(
+                recommend_for_dxgi_adapters(&igpu),
+                EngineRecommendation {
+                    backend: "cpu".into(),
+                    adapter_name: None,
+                    cuda_unavailable_reason: None,
+                },
+                "{name}"
+            );
+        }
+        // A discrete Arc card beside the iGPU keeps the DirectML advice.
+        let hybrid = [
+            adapter(
+                "Intel(R) UHD Graphics 770",
+                0x8086,
+                128 * 1024 * 1024,
+                false,
+                true,
+            ),
+            adapter(
+                "Intel(R) Arc(TM) A380 Graphics",
+                0x8086,
+                6 * GIB,
+                false,
+                true,
+            ),
+        ];
+        assert_eq!(recommend_for_dxgi_adapters(&hybrid).backend, "directml");
+        assert_eq!(
+            download_notice_for_adapters(&hybrid).as_deref(),
+            Some("Your Intel Arc A380 Graphics can run LocalSR much faster with the DirectML edition.")
+        );
+        // AMD integrated graphics keep it (not measured slower).
+        let amd_apu = [adapter(
+            "AMD Radeon(TM) 780M",
+            0x1002,
+            512 * 1024 * 1024,
+            false,
+            true,
+        )];
+        assert_eq!(recommend_for_dxgi_adapters(&amd_apu).backend, "directml");
     }
 
     #[test]
@@ -1768,7 +1841,8 @@ mod tests {
             .as_deref()
             .is_some_and(|text| text.contains("Direct3D 12")));
 
-        // If a Direct3D 12 integrated GPU is also present, DirectML can run on it.
+        // An Intel integrated GPU beside it runs DirectML slower than the CPU (lane 278), so
+        // the CPU engine is advised, without claiming that DirectML cannot run.
         let fermi_plus_igpu = [
             adapter(
                 "Intel(R) UHD Graphics 630",
@@ -1784,11 +1858,29 @@ mod tests {
             Some("GeForce GTX 560, 2.1, 391.35\n"),
             None,
         );
-        assert_eq!(hybrid_rec.backend, "directml");
-        assert_eq!(
-            hybrid_rec.adapter_name.as_deref(),
-            Some("Intel UHD Graphics 630")
+        assert_eq!(hybrid_rec.backend, "cpu");
+        let reason = hybrid_rec.cuda_unavailable_reason.as_deref().unwrap();
+        assert!(reason.contains("CPU engine"), "{reason}");
+        assert!(!reason.contains("Direct3D 12"), "{reason}");
+
+        // A Direct3D 12 AMD GPU beside it still runs DirectML.
+        let fermi_plus_amd = [
+            adapter(
+                "AMD Radeon(TM) 780M",
+                0x1002,
+                512 * 1024 * 1024,
+                false,
+                true,
+            ),
+            fermi_only[0].clone(),
+        ];
+        let (amd_rec, _) = windows(
+            &fermi_plus_amd,
+            Some("GeForce GTX 560, 2.1, 391.35\n"),
+            None,
         );
+        assert_eq!(amd_rec.backend, "directml");
+        assert_eq!(amd_rec.adapter_name.as_deref(), Some("AMD Radeon 780M"));
     }
 
     #[test]
