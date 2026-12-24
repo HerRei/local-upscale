@@ -37,6 +37,30 @@ WINDOWS_CUDA_RUNTIME = (
     "cudart-sd-bin-win-cu12-x64.zip",
     "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d",
 )
+# The licence files each pinned archive carries (its root-level *.txt files), read from the
+# archives themselves. Upstream's Windows build links BoringSSL statically into sd-cli.exe
+# (SD_OPENSSL=ON, SD_BUILD_BORINGSSL=ON) and, for cuda12, CUTLASS into stable-diffusion.dll.
+# These files ship beside the runtime; an archive whose set differs is refused, so a new pin
+# cannot silently drop or add a licence. THIRD_PARTY_NOTICES.md quotes each of them.
+ARCHIVE_NOTICES = {
+    "sd-master-f036d77-bin-win-cpu-x64.zip": frozenset(
+        {"boringssl.txt", "ggml.txt", "libwebm.txt", "libwebp.txt", "stable-diffusion.cpp.txt"}
+    ),
+    "sd-master-f036d77-bin-win-cuda12-x64.zip": frozenset(
+        {
+            "boringssl.txt",
+            "cutlass.txt",
+            "ggml.txt",
+            "libwebm.txt",
+            "libwebp.txt",
+            "stable-diffusion.cpp.txt",
+        }
+    ),
+    "sd-master-f036d77-bin-win-rocm-10.1.0-x64.zip": frozenset(
+        {"boringssl.txt", "libwebm.txt", "libwebp.txt"}
+    ),
+    "cudart-sd-bin-win-cu12-x64.zip": frozenset(),
+}
 
 
 def prebuilt_asset(
@@ -116,6 +140,9 @@ def cmake_options(
 
 def unpack_verified_release(asset, destination: Path):
     name, expected = asset
+    notices = ARCHIVE_NOTICES.get(name)
+    if notices is None:
+        raise ValueError(f"Native runtime archive has no reviewed licence notice list: {name}")
     cache = ROOT / ".cache" / name
     cache.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
@@ -136,14 +163,26 @@ def unpack_verified_release(asset, destination: Path):
         raise ValueError(f"Native runtime archive checksum mismatch: {name}")
     extracted = set()
     with zipfile.ZipFile(cache) as archive:
+        entries = []
         for entry in archive.infolist():
             path = PurePosixPath(entry.filename.replace("\\", "/"))
             if path.is_absolute() or ".." in path.parts or any(":" in part for part in path.parts):
                 raise ValueError("Unsafe native runtime archive")
-            if entry.is_dir():
-                continue
-            filename = path.name
-            wanted = filename in {"sd-cli", "sd-cli.exe"} or _is_runtime_library(filename)
+            if not entry.is_dir():
+                entries.append((entry, path.name))
+        found = {filename for _, filename in entries if filename.lower().endswith(".txt")}
+        if found != notices:
+            changes = sorted(notices - found) + sorted(found - notices)
+            raise ValueError(
+                f"Native runtime archive licence notices changed ({', '.join(changes)}): {name}. "
+                "Review them and update ARCHIVE_NOTICES and THIRD_PARTY_NOTICES.md."
+            )
+        for entry, filename in entries:
+            wanted = (
+                filename in {"sd-cli", "sd-cli.exe"}
+                or _is_runtime_library(filename)
+                or filename in notices
+            )
             if wanted:
                 if filename in extracted:
                     raise ValueError("Duplicate native runtime archive filename")
@@ -241,7 +280,9 @@ def build(backend: str, destination: Path, source: Path | None = None, arch: str
             raise RuntimeError("The verified native archive contains no editing executable")
         if sys.platform == "win32" and backend == "CUDA":
             unpack_verified_release(WINDOWS_CUDA_RUNTIME, destination)
-        write_notices(source, destination, revision, actual_backend)
+        write_notices(
+            source, destination, revision, actual_backend, archive_notices=ARCHIVE_NOTICES[asset[0]]
+        )
         print(f"Prepared pinned editing runtime ({actual_backend}); no models were loaded.")
         return
     patch_digest = apply_source_patch(source)
@@ -297,7 +338,9 @@ def build(backend: str, destination: Path, source: Path | None = None, arch: str
     print(f"Built editing runtime ({actual_backend}); no models were loaded.")
 
 
-def write_notices(source, destination, revision, backend, patch_digest=None):
+def write_notices(
+    source, destination, revision, backend, patch_digest=None, archive_notices=frozenset()
+):
     for relative in (
         "LICENSE",
         "ggml/LICENSE",
@@ -328,6 +371,22 @@ def write_notices(source, destination, revision, backend, patch_digest=None):
         notice += (
             "Prebuilt Windows archives also bundle libwebp and libwebm (BSD-3-Clause with WebM\n"
             "Additional IP Rights Grant); their license and patent notices are copied beside this file.\n"
+        )
+    if "boringssl.txt" in archive_notices:
+        notice += (
+            "The prebuilt sd-cli.exe statically links BoringSSL (Apache-2.0, boringssl.txt) and\n"
+            "cpp-httplib (MIT) for downloads over HTTPS.\n"
+        )
+    if "cutlass.txt" in archive_notices:
+        notice += (
+            "The prebuilt CUDA stable-diffusion.dll contains NVIDIA CUTLASS kernels "
+            "(BSD-3-Clause, cutlass.txt).\n"
+        )
+    if archive_notices:
+        notice += (
+            "The archive's own license files are kept beside this file: "
+            + ", ".join(sorted(archive_notices))
+            + ". THIRD_PARTY_NOTICES.md quotes them.\n"
         )
     if patch_digest:
         # The MIT license asks for the notice to stay with the software; the change is LocalSR's.
