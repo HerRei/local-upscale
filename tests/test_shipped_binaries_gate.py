@@ -1629,6 +1629,22 @@ def test_l7_macos_x86_64_libiomp5_rawpy_and_ort_pass_with_notices_and_fail_when_
     assert bad_parsed["missing_notices"]
 
 
+def test_intel_mac_torchvision_dylibs_pass_the_gate(tmp_path: Path) -> None:
+    """torchvision 0.17.2's x86_64 wheel (the Intel Mac lock) ships these in `.dylibs`;
+    PyInstaller puts them next to the worker. GitHub's Intel Mac runner found libz 1.2.13."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_macos_tree(tmp_path / "intel-mac")
+    internal = tree / "Contents/Resources/engine/_internal"
+    for name in ("libz.1.2.13.dylib", "libpng16.16.dylib", "libjpeg.8.2.2.dylib"):
+        _write(internal / name, MACHO_MAGIC)
+    report = tmp_path / "report.json"
+    rc = gate.main([str(tree), "--platform", "macos", "--output", str(report)])
+    parsed = json.loads(report.read_text(encoding="utf-8"))
+    assert rc == 0, parsed["unmatched"]
+    assert parsed["matched_entries"]["zlib"] == 1
+
+
 def test_windows_vcruntime140_threads_passes_release_and_preview_without_loosening(
     tmp_path: Path,
 ) -> None:

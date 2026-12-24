@@ -214,7 +214,7 @@
     },
     {
       "id": "zlib",
-      "glob": "engine/_internal/{libz.so.1,libz.*.so.*,torchvision.libs/libz.*.so.*,libz.1.3.*.dylib,av.libs/libz-1.dll,torch/lib/zlibwapi.dll,torchvision/zlib.dll}",
+      "glob": "engine/_internal/{libz.so.1,libz.*.so.*,torchvision.libs/libz.*.so.*,libz.1.3.*.dylib,libz.1.2.13.dylib,av.libs/libz-1.dll,torch/lib/zlibwapi.dll,torchvision/zlib.dll}",
       "platforms": ["windows", "linux", "macos"],
       "component": "zlib / zlib-ng",
       "licence": "Zlib",
