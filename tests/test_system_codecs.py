@@ -841,10 +841,21 @@ def packet_bytes(path: Path, kind: str) -> list[bytes]:
 
 
 def stream_seconds(stream) -> float:
-    return float(stream.duration * stream.time_base)
+    if stream.duration is not None:
+        return float(stream.duration * stream.time_base)
+    # Matroska keeps no per-stream duration: the last packet's end is the track's length.
+    container = stream.container
+    container.seek(0)
+    ends = [
+        float((packet.pts + (packet.duration or 0)) * packet.time_base)
+        for packet in container.demux(stream)
+        if packet.pts is not None
+    ]
+    start = float(stream.start_time * stream.time_base) if stream.start_time else 0.0
+    return max(ends, default=0.0) - start
 
 
-@pytest.mark.parametrize("container", ["mp4", "mov"])
+@pytest.mark.parametrize("container", ["mp4", "mov", "mkv"])
 @pytest.mark.parametrize("stopped", [False, True])
 def test_remux_copies_streams_the_runtime_cannot_decode(tmp_path, runtime, container, stopped):
     from test_video_timing import ffmpeg
@@ -885,7 +896,10 @@ def test_remux_copies_streams_the_runtime_cannot_decode(tmp_path, runtime, conta
         video_seconds = stream_seconds(result.streams.video[0])
         assert video_seconds == pytest.approx(1.2, abs=0.01)
         # A stop cuts copied audio inside its last packet; a whole clip keeps that packet.
-        tolerance = 0.002 if stopped else 1024 / 48000 + 0.002
+        # Matroska stores no shortened duration for a copied AAC block, so there the
+        # stopped clip's sound may run up to one packet past the picture as well.
+        exact = stopped and not (container == "mkv" and copied)
+        tolerance = 0.002 if exact else 1024 / 48000 + 0.002
         assert stream_seconds(result.streams.audio[0]) == pytest.approx(
             video_seconds, abs=tolerance
         )
@@ -1679,11 +1693,13 @@ def test_plan_matches_route(request, tmp_path, runtime, audio, route, container)
     source = tone_source(tmp_path, audio)
     warnings: list[str] = []
     output = route_export(request, tmp_path, route, container, source, warnings)
-    # Only a track no program of the route can keep is left out: without a converter,
-    # Matroska refuses AAC by its MP4 tag, and the system codecs cannot read Matroska.
-    lost = not aac_decodable(source) and (
-        (route == "bundled" and audio == "aac-mp4" and container == "mkv")
-        or (route in {"stream-cli", "master-system"} and audio == "aac-mkv")
+    # Only a track no program of the route can keep is left out: the system codecs cannot
+    # read Matroska. The bundled route copies MP4's AAC into Matroska under its own tag
+    # (GUI test R2 B2-03; it used to be refused by its MP4 tag and left out).
+    lost = (
+        not aac_decodable(source)
+        and route in {"stream-cli", "master-system"}
+        and audio == "aac-mkv"
     )
     tracks = audio_tracks(output)
     if lost:
@@ -2987,3 +3003,30 @@ def test_native_high_depth_trim_with_sound_keeps_master_audio_window(tmp_path, b
         video, audio = result.streams.video[0], result.streams.audio[0]
         assert float(video.duration * video.time_base) == pytest.approx(0.16, abs=0.002)
         assert float(audio.duration * audio.time_base) == pytest.approx(0.16, abs=0.03)
+
+
+def test_remux_notes_a_soundtrack_it_has_to_leave_out(tmp_path, monkeypatch):
+    # GUI test R2 B2-03: an MKV export left out an MP4's AAC with no word on screen. The
+    # warning only went to the log; the job's notes now say the video has no sound.
+    from test_video_timing import ffmpeg
+
+    from localsr.core import video_io
+
+    encoded = tmp_path / "encoded.mkv"
+    ffmpeg(
+        "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=0.4",
+        "-c:v", "libvpx-vp9", encoded,
+    )  # fmt: skip
+    source = aac_tone(tmp_path / "source.mp4", seconds=0.4)
+    monkeypatch.setattr(video_io, "audio_stream_usable", lambda stream, container: False)
+    notes, warned = [], []
+    assert not video_io._remux_source_streams(
+        encoded,
+        source,
+        tmp_path / "output.mkv",
+        container_format="mkv",
+        warning_callback=warned.append,
+        note_callback=notes.append,
+    )
+    assert len(notes) == 1 and notes[0].startswith("This video's audio uses a format LocalSR")
+    assert warned == notes

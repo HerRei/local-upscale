@@ -508,6 +508,13 @@ def require_video_room(
         # per-image headers and the sidecar; scratch sits beside the result.
         require_room([(folder, (6 * width * height + 2 * height + 4096) * max(frames, 1))])
         return
+    if data.get("video_codec") == "ffv1" and not master:
+        # Lossless FFV1 is nowhere near the lossy 1/20 byte per pixel: reserve what a
+        # lossless master takes (0.9 byte per pixel and frame at 8 bits, a quarter more
+        # above), once for the encoded file and once for the final mux (GUI test R2 B2-06).
+        per_copy = 0.9 * (1.25 if int(data.get("video_bit_depth") or 8) > 8 else 1.0)
+        require_room([(folder, 2 * int(width * height * max(frames, 1) * per_copy) + 2 * _SLACK)])
+        return
     if data.get("video_codec") == "prores_hq" and not master:
         # ProRes HQ needs a much larger compressed-output allowance than inter-frame
         # video. Two half-byte-per-pixel encodes can coexist during the final mux.
