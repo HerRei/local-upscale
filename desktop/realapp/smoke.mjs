@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * T4: Linux real-app GUI smoke harness (tauri-driver + WebKitWebDriver under Xvfb).
+ * T4: real-app GUI smoke harness: tauri-driver with WebKitWebDriver under Xvfb on Linux, and
+ * with Microsoft Edge WebDriver against WebView2 on Windows.
  *
  * Exercises three real-app flows against a devdiag-instrumented LocalSR binary
  * bundled with its frozen Python engine, using zero external npm dependencies
@@ -17,6 +18,15 @@
  *   xvfb-run -a node desktop/realapp/smoke.mjs \
  *     --app desktop/src-tauri/target/debug/localsr-next \
  *     --report build/acceptance/linux-realapp-smoke.json
+ *
+ * Windows (WebView2): Windows takes the account's folders from the shell, not from the
+ * environment, so the profile is isolated as a portable copy instead: the harness writes the
+ * LocalSR-portable.txt marker and a seeded LocalSR-Data folder beside the app and removes both
+ * at the end (it refuses to start if either is already there).
+ *   node desktop/realapp/smoke.mjs --portable \
+ *     --app desktop/src-tauri/target/debug/localsr-next.exe \
+ *     --native-driver C:\\path\\to\\msedgedriver.exe \
+ *     --report build/acceptance/windows-realapp-smoke.json
  *
  * Self-test (verifies pure fixture, PNG, and invariant helpers without a GUI):
  *   node desktop/realapp/smoke.mjs --self-test
@@ -335,6 +345,52 @@ export function seedIsolatedProfile({ dataHome, cacheHome, modelPath, outputDir 
   return { nextRoot, settingsPath };
 }
 
+/** The marker and data folder of a portable copy (desktop/src-tauri/src/portable_copy.rs). */
+export const PORTABLE_MARKER = 'LocalSR-portable.txt';
+export const PORTABLE_DATA = 'LocalSR-Data';
+
+/**
+ * Make the app beside `appPath` a portable copy with a seeded profile: the marker, and
+ * LocalSR-Data/next/settings.json (a portable copy keeps `next` directly in its data folder).
+ * Refuses to touch a folder that already holds either, so a real copy is never overwritten.
+ */
+export function seedPortableProfile({ appPath, modelPath, outputDir }) {
+  const appDir = path.dirname(appPath);
+  const marker = path.join(appDir, PORTABLE_MARKER);
+  const data = path.join(appDir, PORTABLE_DATA);
+  for (const existing of [marker, data]) {
+    if (fs.existsSync(existing)) {
+      throw new Error(`Refusing to seed a portable profile: ${existing} already exists`);
+    }
+  }
+  fs.writeFileSync(marker, 'LocalSR real-app smoke test\n', 'utf8');
+  // seedIsolatedProfile puts `next` under <dataHome>/LocalSR; a portable copy has it under data.
+  const nextRoot = path.join(data, 'next');
+  const seeded = seedIsolatedProfile({
+    dataHome: path.join(data, '.seed'),
+    cacheHome: path.join(data, 'cache'),
+    modelPath,
+    outputDir,
+  });
+  fs.mkdirSync(nextRoot, { recursive: true });
+  const settingsPath = path.join(nextRoot, 'settings.json');
+  fs.renameSync(seeded.settingsPath, settingsPath);
+  fs.rmSync(path.join(data, '.seed'), { recursive: true, force: true });
+  return {
+    nextRoot,
+    settingsPath,
+    cleanup: () => {
+      // WebView2's helper processes can hold the web data for a moment after the app quits.
+      try {
+        fs.rmSync(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
+        fs.rmSync(marker, { force: true });
+      } catch (error) {
+        console.warn(`Could not remove the portable profile beside the app: ${error.message}`);
+      }
+    },
+  };
+}
+
 function readDevDiagSinkEvents(nextRoot) {
   const dir = path.join(nextRoot, 'devdiag');
   if (!fs.existsSync(dir)) return [];
@@ -488,6 +544,8 @@ function parseArgs(argv) {
     port: Number(process.env.TAURI_DRIVER_PORT || 4444),
     driverBin: process.env.TAURI_DRIVER_BIN || 'tauri-driver',
     driverUrl: process.env.TAURI_DRIVER_URL || '',
+    nativeDriver: process.env.TAURI_NATIVE_DRIVER || '',
+    portable: false,
     report: '',
     timeoutMs: Number(process.env.LOCALSR_REALAPP_TIMEOUT_MS || 120_000),
     keepTmp: false,
@@ -499,6 +557,8 @@ function parseArgs(argv) {
     else if (arg === '--port') opts.port = Number(argv[++i]);
     else if (arg === '--driver-bin') opts.driverBin = argv[++i];
     else if (arg === '--driver-url') opts.driverUrl = argv[++i];
+    else if (arg === '--native-driver') opts.nativeDriver = argv[++i];
+    else if (arg === '--portable') opts.portable = true;
     else if (arg === '--report') opts.report = argv[++i];
     else if (arg === '--timeout-ms') opts.timeoutMs = Number(argv[++i]);
     else if (arg === '--keep-tmp') opts.keepTmp = true;
@@ -565,7 +625,20 @@ function runSelfTest() {
     assert.equal(leakedCheck.ok, false);
     assert.ok(leakedCheck.violations.some((v) => v.includes('privacy leak')));
     assert.ok(leakedCheck.violations.some((v) => v.includes('M1 violation')));
-    console.log('PASS: desktop/realapp/smoke.mjs --self-test (fixtures, PNG verifier, devdiag invariants)');
+
+    const appDir = path.join(tmp, 'app');
+    fs.mkdirSync(appDir);
+    const appPath = path.join(appDir, 'localsr-next.exe');
+    fs.writeFileSync(appPath, '');
+    const portable = seedPortableProfile({ appPath, modelPath, outputDir });
+    assert.equal(portable.nextRoot, path.join(appDir, PORTABLE_DATA, 'next'));
+    assert.equal(JSON.parse(fs.readFileSync(portable.settingsPath, 'utf8')).custom_model_path, modelPath);
+    assert.ok(fs.existsSync(path.join(appDir, PORTABLE_MARKER)));
+    assert.ok(!fs.existsSync(path.join(appDir, PORTABLE_DATA, '.seed')));
+    assert.throws(() => seedPortableProfile({ appPath, modelPath, outputDir }), /already exists/);
+    portable.cleanup();
+    assert.deepEqual(fs.readdirSync(appDir), ['localsr-next.exe']);
+    console.log('PASS: desktop/realapp/smoke.mjs --self-test (fixtures, PNG verifier, devdiag invariants, portable profile)');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -597,7 +670,10 @@ async function runRealAppSmoke(opts) {
     width: 256,
     height: 256,
   });
-  const { nextRoot } = seedIsolatedProfile({ dataHome, cacheHome, modelPath, outputDir });
+  const profile = opts.portable
+    ? seedPortableProfile({ appPath, modelPath, outputDir })
+    : seedIsolatedProfile({ dataHome, cacheHome, modelPath, outputDir });
+  const { nextRoot } = profile;
 
   let driverProc = null;
   let driverLogs = '';
@@ -605,7 +681,8 @@ async function runRealAppSmoke(opts) {
   const driver = new WebDriverClient(driverUrl);
   const startedAt = Date.now();
   const report = {
-    suite: 'T4-linux-realapp-smoke',
+    suite: `T4-${process.platform === 'win32' ? 'windows' : 'linux'}-realapp-smoke`,
+    portable: opts.portable,
     app: appPath,
     passed: false,
     flows: {},
@@ -615,7 +692,9 @@ async function runRealAppSmoke(opts) {
 
   try {
     if (!opts.driverUrl) {
-      driverProc = spawn(opts.driverBin, ['--port', String(opts.port)], {
+      const driverArgs = ['--port', String(opts.port)];
+      if (opts.nativeDriver) driverArgs.push('--native-driver', opts.nativeDriver);
+      driverProc = spawn(opts.driverBin, driverArgs, {
         env: {
           ...process.env,
           XDG_DATA_HOME: dataHome,
@@ -851,6 +930,7 @@ async function runRealAppSmoke(opts) {
     }
     if (!opts.keepTmp) {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+      profile.cleanup?.();
     }
   }
 

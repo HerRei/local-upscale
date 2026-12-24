@@ -14,6 +14,11 @@ on:
         type: string
         required: false
         default: ""
+      windows_realapp:
+        description: Run only the Windows real-app smoke in WebView2 (windows-realapp.yml) instead of the acceptance jobs
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -34,8 +39,15 @@ jobs:
     with:
       installer_run: ${{ inputs.installer_run != '' && inputs.installer_run || '50975842872' }}
 
+  # The nightly and release-tag Windows real-app smoke (OD-17), started by hand on a branch.
+  windows-realapp:
+    if: ${{ inputs.windows_realapp }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-realapp.yml
+
   windows:
-    if: ${{ !inputs.windows_real_checks }}
+    if: ${{ !inputs.windows_real_checks && !inputs.windows_realapp }}
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -125,7 +137,7 @@ jobs:
           }
 
   linux-realapp:
-    if: ${{ !inputs.windows_real_checks }}
+    if: ${{ !inputs.windows_real_checks && !inputs.windows_realapp }}
     name: Linux real-app smoke (T4)
     runs-on: ubuntu-24.04
     timeout-minutes: 45

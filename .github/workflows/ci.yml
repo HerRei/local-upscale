@@ -229,6 +229,18 @@ jobs:
       - name: Run Rust host unit tests
         working-directory: desktop/src-tauri
         run: cargo test --lib
+      # The user-FFmpeg tests (streamed export through the user's own ffmpeg) skip without
+      # one; the same pinned build as platform-acceptance.yml, so they run on Windows too.
+      - name: Install the pinned FFmpeg for the user-FFmpeg tests
+        id: ffmpeg
+        if: ${{ !cancelled() }}
+        run: |
+          choco install ffmpeg --version=9.0.1 --yes --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ffmpeg -version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ffprobe -version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install the Python test environment
         # Runs even when a Rust step failed, so the Python suite still reports.
         id: pyenv
@@ -266,10 +278,19 @@ jobs:
           $env:TMP = "$root\tmp"
           $python = "$root\venv\Scripts\python.exe"
           $status = 0
-          & $python -m pytest tests/ -v -rfE -n 4 --dist loadfile --ignore=tests/test_png_writer.py
+          & $python -m pytest tests/ -v -rfE -n 4 --dist loadfile --ignore=tests/test_png_writer.py `
+            --junitxml "$root\windows-tests.xml"
           if ($LASTEXITCODE -ne 0) { $status = 1 }
           & $python -m pytest tests/test_png_writer.py -v -rfE
           if ($LASTEXITCODE -ne 0) { $status = 1 }
+          # With FFmpeg installed, no test may skip for want of one.
+          if ("${{ steps.ffmpeg.outcome }}" -eq "success") {
+            [xml]$junit = Get-Content -LiteralPath "$root\windows-tests.xml" -Raw
+            $missing = @($junit.SelectNodes("//testcase[skipped[contains(@message, 'user-installed ffmpeg') or contains(@message, 'user-installed ffprobe')]]"))
+            "Tests skipped for want of a user FFmpeg: $($missing.Count)"
+            foreach ($case in $missing) { "  $($case.classname)::$($case.name)" }
+            if ($missing.Count -ne 0) { $status = 1 }
+          }
           exit $status
 
   test-macos:

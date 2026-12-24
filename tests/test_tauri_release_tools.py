@@ -3115,17 +3115,24 @@ def test_check_release_version_rejects_stale_previous_engine_files(tmp_path: Pat
     assert release_version.check(f"v{current_version}", tmp_path) == current_version
 
 
-def test_windows_installers_workflow_smokes_074_update_and_keeps_regression_chains() -> None:
+def test_windows_installers_workflow_smokes_the_newest_update_and_keeps_regression_chains() -> None:
     workflow = (ROOT / ".github" / "workflows" / "windows-installers.yml").read_text(
         encoding="utf-8"
     )
-    for tag in ("v0.6.4-beta", "v0.7.0-beta", "v0.7.1-beta", "v0.7.4-beta"):
+    for tag in ("v0.6.4-beta", "v0.7.0-beta", "v0.7.1-beta"):
         assert f'"{tag}"' in workflow
     assert '--update-from $installers["v0.6.4-beta"] --update-from $installers["v0.7.0-beta"]' in (
         workflow
     )
     assert '--update-from $installers["v0.7.1-beta"]' in workflow
-    assert '--update-from $installers["v0.7.4-beta"]' in workflow
+    # The newest older release is read from upgrade_check, so it moves with OLDER_RELEASES.
+    assert "upgrade_check.older_releases_for('${{ matrix.id }}')[-1]" in workflow
+    assert "--update-from $installers[$latest]" in workflow
+    # And OLDER_RELEASES ends with the newest published Windows release.
+    record = (ROOT / "packaging/windows/previous-engine-files.txt").read_text(encoding="utf-8")
+    published = next(line for line in record.splitlines() if line.startswith("# Releases: "))
+    newest = published.removeprefix("# Releases: ").split(", ")[-1]
+    assert upgrade_check.older_releases_for("windows-x86_64-cpu")[-1] == f"v{newest}"
 
 
 def test_upgrade_check_cuda_targets_skip_pre_070_withdrawn_releases() -> None:

@@ -177,7 +177,9 @@ jobs:
           $artifact = Join-Path "$env:LSR\out" $name
           $buildArgs = @('--skip-checks', '--bundles', 'nsis')
           # Hosted runners have no GPU; the installed-package smoke test still probes the backend.
-          if ("${{ matrix.backend }}" -eq "DirectML") { $env:LOCALSR_SKIP_DIRECTML_PROBE = "1" }
+          # The DirectML leg runs the real adapter probe (DXGI and ONNX Runtime's DirectML
+          # provider; the runner has only WARP, which the probe leaves out), so a probe that
+          # hangs or fails without a GPU fails here within the smoke test's timeout.
           if ("${{ matrix.backend }}" -eq "CUDA") {
             $buildArgs += @('--external-engine-prefix', "$([IO.Path]::GetFileNameWithoutExtension($name)).engine.tar.gz")
           }
@@ -258,16 +260,19 @@ jobs:
       # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
       # of older releases, built from their tags, must accept this release's engine package,
       # and this host must record and start the engine they install. CUDA has no bundled
-      # engine to fall back on, so it is the edition where that matters most.
+      # engine to fall back on, so it is the edition where that matters most; the CPU leg runs
+      # the same check for every release in upgrade_check.older_releases_for(), as the Linux CPU
+      # AppImage does; DirectML shares the CPU leg's updater code.
       # The 0.7.0 uninstall: an update writes the new engine over the old one and leaves the
       # files only the old engine had, and the per-user uninstall of an updated CPU or
       # DirectML copy stopped with exit 2. Those editions install the published installers of
       # older releases for one user, update them to this one as the in-app updater does, and
-      # uninstall: exit 0, and only the user's own files are left. Add each new release here.
+      # uninstall: exit 0, and only the user's own files are left. The newest of those comes from
+      # OLDER_RELEASES, so adding a release there adds it here.
       # (CUDA's installers need their engine parts of several GB beside them; its uninstaller
       # uses the generated release list just like CPU and DirectML.)
       - name: Compute older-release upgrade probe cache key
-        if: matrix.backend == 'CUDA'
+        if: matrix.backend == 'CUDA' || matrix.backend == 'CPU'
         id: upgrade-cache-key
         shell: pwsh
         run: |
@@ -280,7 +285,7 @@ jobs:
       # with a single cache step nothing was saved when the job ran out of time (0.8.0 RC2).
       # A partial set is saved under <key>-partial-<run> and picked up by the next run.
       - name: Restore compiled older-release upgrade probes
-        if: matrix.backend == 'CUDA'
+        if: matrix.backend == 'CUDA' || matrix.backend == 'CPU'
         id: upgrade-probe-restore
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -298,10 +303,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ("${{ matrix.backend }}" -eq "CUDA") {
+          if ("${{ matrix.backend }}" -ne "DirectML") {
             # On D:, the runner's larger drive: C: (82 GB free) filled up in 0.7.1, and D:
             # (157 GB free) filled up in 0.7.4 after 12 tags accumulated old-host cargo targets
             # and unpacked profiles. --prune-cargo-target keeps disk usage bounded across tags.
+            # Given no tags, the check takes upgrade_check.older_releases_for(<target>): every
+            # release in OLDER_RELEASES, less the withdrawn pre-0.7 CUDA ones.
             Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
             python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload "$env:LSR\out" `
               --work "D:\lsr-upgrade\upgrade-check" --cargo-target "D:\lsr-upgrade\cargo-old" `
@@ -310,13 +317,19 @@ jobs:
             Remove-Item -LiteralPath "D:\lsr-upgrade\upgrade-check", "D:\lsr-upgrade\cargo-old" -Recurse -Force -ErrorAction SilentlyContinue
             Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
             if ($code -ne 0) { throw "An older release cannot update to this one" }
-          } else {
+          }
+          if ("${{ matrix.backend }}" -ne "CUDA") {
             $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
             $artifact = Join-Path "$env:LSR\out" "LocalSR-v$version-${{ matrix.suffix }}"
+            # The newest older release comes from the same list as upgrade_check, so a new
+            # release added to OLDER_RELEASES is also installed over here.
+            $latest = python -c "import sys; sys.path.insert(0, 'scripts'); import upgrade_check; print(upgrade_check.older_releases_for('${{ matrix.id }}')[-1])"
+            if ($LASTEXITCODE -ne 0 -or -not $latest) { throw "Could not read the newest older release" }
+            "Newest older release: $latest"
             $older = "$env:LSR\older-installers"
             New-Item -ItemType Directory -Force -Path $older | Out-Null
             $installers = @{}
-            foreach ($tag in @("v0.6.4-beta", "v0.7.0-beta", "v0.7.1-beta", "v0.7.4-beta")) {
+            foreach ($tag in (@("v0.6.4-beta", "v0.7.0-beta", "v0.7.1-beta", $latest) | Select-Object -Unique)) {
               $name = "LocalSR-$tag-${{ matrix.suffix }}"
               gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --dir $older --clobber
               if ($LASTEXITCODE -ne 0) { throw "Could not download $name" }
@@ -333,13 +346,13 @@ jobs:
               --update-from $installers["v0.7.1-beta"]
             if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.7.1 does not uninstall cleanly" }
             python scripts/smoke_tauri_installer.py --artifact-glob $artifact --timeout 1800 `
-              --update-from $installers["v0.7.4-beta"]
-            if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.7.4 does not uninstall cleanly" }
+              --update-from $installers[$latest]
+            if ($LASTEXITCODE -ne 0) { throw "A copy updated from $latest does not uninstall cleanly" }
           }
 
       - name: Save compiled older-release upgrade probes
         if: >-
-          always() && matrix.backend == 'CUDA'
+          always() && (matrix.backend == 'CUDA' || matrix.backend == 'CPU')
           && steps.upgrade-cache-key.outputs.key != ''
           && steps.upgrade-probe-restore.outputs.cache-hit != 'true'
           && (steps.upgrade-check.outcome == 'success' || steps.upgrade-check.outcome == 'failure')
@@ -350,10 +363,10 @@ jobs:
 
       # The smoke test above runs as the runner's administrator. "Just me" must also install
       # for a standard user without administrator rights, and asking for "Everyone" without
-      # them must not install anything into Program Files.
+      # them must not install anything into Program Files. Every edition: CUDA's installer
+      # takes its engine parts from its own folder, which the standard user reads as well.
       - name: Install as a standard user without administrator rights
-        if: matrix.backend == 'CPU'
-        timeout-minutes: 20
+        timeout-minutes: ${{ matrix.backend == 'CUDA' && 45 || 20 }}
         run: |
           $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
           $artifact = Join-Path "$env:LSR\out" "LocalSR-v$version-${{ matrix.suffix }}"
