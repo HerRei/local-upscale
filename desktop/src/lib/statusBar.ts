@@ -35,6 +35,8 @@ export interface StatusBarView {
   effectiveStatusTitle: string;
   /** End-of-queue summary (`14 done · 2 cancelled · 9 min`) until selection, edit, or next start (W-26). */
   queueEndSummary?: string;
+  /** Under the end summary: the failed photo of the run and why (A2-14); '' when none failed. */
+  queueEndFailure?: string;
   queuedCount: number;
   activityDetail: string;
   downloadedNote: string;

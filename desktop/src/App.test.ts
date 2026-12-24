@@ -30376,6 +30376,65 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
     );
   });
 
+  it('names the failed photo and its reason under the summary (A2-14)', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const state = readySnapshot([p1, p2]);
+    state.settings.task = 'upscale';
+    await mountWith(state);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    const fire = () => (api.listenForStateChange.mock.calls.at(-1)?.[0] as () => void)();
+    const record = (fields: Partial<JobRecord>): JobRecord => ({
+      id: 'j1',
+      media_id: 'p1',
+      media_name: 'p1.png',
+      media_kind: 'image',
+      status: 'queued',
+      progress: 0,
+      output_path: '',
+      error: '',
+      created_at: 1001,
+      ...fields,
+    });
+
+    // The run starts: both photos wait or run.
+    const lineOne = () => document.querySelector('.status-copy strong')?.textContent?.trim();
+    const idle = lineOne();
+    state.runtime.active_job_id = 'j1';
+    state.runtime.status_title = 'Upscaling';
+    state.jobs = [
+      record({ id: 'j2', media_id: 'p2', media_name: 'p2.png', created_at: 1002 }),
+      record({ status: 'running' }),
+    ];
+    fire();
+    await waitFor(() => expect(lineOne()).not.toBe(idle));
+
+    // It ends with the second photo failed.
+    state.runtime.active_job_id = '';
+    state.runtime.status_title = 'Complete';
+    state.jobs = [
+      record({
+        id: 'j2',
+        media_id: 'p2',
+        media_name: 'p2.png',
+        created_at: 1002,
+        status: 'failed',
+        error_code: 'model_missing',
+      }),
+      record({ status: 'completed', progress: 100, output_path: '/out/p1.png' }),
+    ];
+    state.runtime.queue_summary = { done: 1, failed: 1, cancelled: 0, skipped: 0, seconds: 60 };
+    fire();
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent?.trim()).toBe(
+        '1 done · 1 failed · 1 min',
+      ),
+    );
+    expect(document.querySelector('.status-line-2 .status-detail')?.textContent?.trim()).toBe(
+      'p2.png: The model for this job is no longer installed. Download it and add the job again.',
+    );
+  });
+
   it("the foot's estimate is cleared at the end", async () => {
     api.estimateStart.mockResolvedValue(4800);
     const p1 = image('p1', true);

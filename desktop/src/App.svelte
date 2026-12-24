@@ -144,6 +144,7 @@
     jobCountText,
     mediaInRun,
     photoJobLabel,
+    queueFailureNote,
     queueMatch,
     queueRunSince,
     queueSummary,
@@ -2626,6 +2627,9 @@
   // (waiting, running, finished, failed or cancelled) is not offered again.
   let runSince: number | null = null;
   $: runSince = queueRunSince(snapshot.jobs, runSince, cancelling);
+  // When the last run began: kept after it ends, for the failed photo under its summary (A2-14).
+  let lastRunSince: number | null = null;
+  $: if (runSince !== null) lastRunSince = runSince;
   $: runMedia = mediaInRun(snapshot.jobs, runSince);
   $: newMedia = runnableMedia.filter((media) => !runMedia.has(media.id));
   // What the status bar adds to the engine's phase text while a picture is processed: the model,
@@ -4197,6 +4201,10 @@
   $: queueEndSummary =
     queueSummarySig && queueSummarySig !== dismissedQueueSummarySig
       ? queueSummary(snapshot.runtime.queue_summary, $t)
+      : '';
+  $: queueEndFailure =
+    queueEndSummary && snapshot.runtime.queue_summary?.failed
+      ? queueFailureNote(snapshot.jobs, lastRunSince, $t)
       : '';
   $: holdFootEstimateCleared = Boolean(queueEndSummary);
   function dismissQueueEndSummary(): void {
@@ -11802,6 +11810,7 @@
     downloadFailureLine,
     effectiveStatusTitle,
     queueEndSummary,
+    queueEndFailure,
     queuedCount,
     activityDetail: panelNoteDuringRun && panelNote ? panelNote : activityDetail,
     downloadedNote,
