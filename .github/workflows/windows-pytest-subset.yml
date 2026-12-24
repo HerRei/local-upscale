@@ -1,0 +1,101 @@
+name: Windows pytest subset
+
+# A merge train pushes its tested result to a scratch branch ci/train-<id> before it lands
+# on the release-candidate branch; this runs the Windows-sensitive part of the Python suite
+# on it (scripts/select_windows_subset.py picks the tests), so a Windows-only failure stops
+# the train instead of turning the next full CI run red. The full suite stays in ci.yml.
+# workflow_dispatch works once this file is on the default branch.
+on:
+  push:
+    branches: ["ci/train-**"]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Branch the tested commit merges onto; its changes since then pick tests
+        required: false
+        default: l/080-rc2
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-pytest-subset-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIP_BREAK_SYSTEM_PACKAGES: "1"
+  PIP_NO_CACHE_DIR: "1"
+
+jobs:
+  subset:
+    name: Windows pytest subset (X64)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 200
+      # Torch wheel paths can exceed the default Win32 path limit.
+      - name: Enable Win32 long paths
+        run: Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -Value 1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Ensure signed Microsoft VC++ runtime
+        run: ./scripts/ensure_windows_vc_runtime.ps1
+      - name: Select the tests
+        env:
+          BASE: ${{ inputs.base || 'l/080-rc2' }}
+        run: |
+          git fetch --no-tags --depth=200 origin "+refs/heads/${env:BASE}:refs/remotes/origin/${env:BASE}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/select_windows_subset.py --base "origin/$env:BASE" --explain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/select_windows_subset.py --base "origin/$env:BASE" `
+            --serial tests/test_png_writer.py `
+            --out "$env:RUNNER_TEMP\subset-ids.txt" --serial-out "$env:RUNNER_TEMP\subset-serial.txt"
+          exit $LASTEXITCODE
+      - name: Install the Python test environment
+        # The same environment as ci.yml's Test Windows X64 job.
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "lsr-tests"
+          New-Item -ItemType Directory -Force -Path "$root\tmp" | Out-Null
+          $env:TEMP = "$root\tmp"
+          $env:TMP = "$root\tmp"
+          python -m venv "$root\venv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = "$root\venv\Scripts\python.exe"
+          & $python -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip install --disable-pip-version-check --no-cache-dir `
+            "torch==2.15.0" `
+            "torchvision==0.29.2" `
+            --index-url https://download.pytorch.org/whl/cpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip install --disable-pip-version-check --no-cache-dir -e ".[dev,video,face]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip install --disable-pip-version-check --no-cache-dir "onnx==1.22.0" "numpy<2" "pytest-xdist==3.9.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run the subset
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "lsr-tests"
+          $env:TEMP = "$root\tmp"
+          $env:TMP = "$root\tmp"
+          $python = "$root\venv\Scripts\python.exe"
+          $ids = "$env:RUNNER_TEMP\subset-ids.txt"
+          $serial = "$env:RUNNER_TEMP\subset-serial.txt"
+          $status = 0
+          # An empty argument file would make pytest run the whole suite.
+          if ((Get-Item $ids).Length -gt 0) {
+            & $python -m pytest "@$ids" -v -rfE -n 4 --dist loadfile
+            if ($LASTEXITCODE -ne 0) { $status = 1 }
+          }
+          if ((Get-Item $serial).Length -gt 0) {
+            & $python -m pytest "@$serial" -v -rfE
+            if ($LASTEXITCODE -ne 0) { $status = 1 }
+          }
+          exit $status
