@@ -1,9 +1,15 @@
 name: Intel Mac CPU smoke (Labs)
 
-# B-tier, manual-only smoke test on GitHub's hosted Intel Mac runner (macos-15-intel).
+# B-tier smoke tests on GitHub's hosted Intel Mac runner (macos-15-intel): the engine from
+# source (intel-mac-smoke) and the packaged x86_64 app from its DMG (intel-mac-app). The Intel
+# Mac download says "not yet run on an Intel Mac" until intel-mac-app is green on the release
+# commit (docs/releasing.md, "Intel Mac label"), so it runs on every release branch and tag.
 # Never listed in required.yml or scripts/required_checks.py.
 on:
   workflow_dispatch:
+  push:
+    branches: ["release/**", "l/080-g507"]
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -205,6 +211,23 @@ jobs:
           print(json.dumps(timings, indent=2))
           PY
 
+      # Image I/O, 16-bit, PNG/TIFF writing, vImage resizing and the VideoToolbox helper
+      # (built here for x86_64 and run on the Intel runner's own VideoToolbox).
+      - name: Run Intel Mac media and image tests
+        if: ${{ !cancelled() }}
+        run: |
+          python -m pytest \
+            tests/test_system_codecs.py \
+            tests/test_image_io.py \
+            tests/test_16bit_pipeline.py \
+            tests/test_output_writer.py \
+            tests/test_png_writer.py \
+            tests/test_tiff_orientation.py \
+            tests/test_vimage_resize.py \
+            tests/test_media_route.py \
+            -q -ra --tb=short \
+            --junitxml=build/intel-smoke/media-tests.xml
+
       # Every catalog architecture (the benchmark's shape profiles, generated weights, nothing
       # downloaded) on a real x86_64 CPU with AVX2: Rosetta reports no AVX2 and cannot show it.
       - name: Run every catalog architecture on the CPU (generated weights)
@@ -258,4 +281,156 @@ jobs:
         with:
           name: intel-mac-smoke
           path: build/intel-smoke/
+          retention-days: 14
+
+  # The packaged app, built the way scripts/release_macos_intel.sh builds it (unsigned here:
+  # no Developer ID on a hosted runner) and run from its DMG on a real x86_64 CPU. Not
+  # continue-on-error: a red run keeps the download's "not yet run on an Intel Mac" label.
+  intel-mac-app:
+    name: Intel Mac packaged app (x86_64 DMG, B-tier, Labs)
+    runs-on: macos-15-intel
+    timeout-minutes: 210
+    env:
+      PYTHONUNBUFFERED: "1"
+      PIP_NO_CACHE_DIR: "1"
+      CARGO_INCREMENTAL: "0"
+      RUST_TARGET: x86_64-apple-darwin
+      TARGET_ID: macos-x86_64-cpu
+      LOCK_FILE: requirements/locks/macos-x86_64-cpu.txt
+      OUT: build/intel-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+          targets: x86_64-apple-darwin
+
+      - name: Record the runner (x86_64, not translated)
+        run: |
+          mkdir -p "$OUT"
+          uname -m
+          sysctl -n machdep.cpu.brand_string
+          sw_vers
+          xcode-select -p
+          swiftc --version
+          df -h .
+          test "$(uname -m)" = x86_64
+          test "$(python -c 'import platform; print(platform.machine())')" = x86_64
+          test "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 0
+
+      - name: Create the locked x86_64 build environment (L2 lock)
+        run: |
+          python -m venv "$RUNNER_TEMP/venv-x86"
+          VENV_PY="$RUNNER_TEMP/venv-x86/bin/python"
+          "$VENV_PY" -m pip install --disable-pip-version-check \
+            --require-hashes -r "$LOCK_FILE"
+          "$VENV_PY" -m pip install --disable-pip-version-check --no-deps -e .
+          # Only build the DMG and are not shipped (release_macos_intel.sh LOCK_ALLOW); the
+          # versions uv.lock pins for the macos-release extra.
+          "$VENV_PY" -m pip install --disable-pip-version-check \
+            "dmgbuild==1.6.7" "ds-store==1.3.3" "mac-alias==2.2.3"
+          echo "$RUNNER_TEMP/venv-x86/bin" >> "$GITHUB_PATH"
+
+      - name: Install the media runtime build tools
+        run: |
+          brew install meson ninja nasm pkgconf
+          cmake --version
+
+      # The release's licensing-clean FFmpeg/PyAV and OpenCV builds, not PyPI's wheels, so the
+      # app has no H.264 encoder of its own and its MP4 export must go through localsr-media.
+      - name: Replace PyPI media wheels with the licensing-clean runtime
+        run: |
+          python packaging/ffmpeg/install_media_runtime.py \
+            --work-dir "$RUNNER_TEMP/lgpl-media" --jobs 4
+          python scripts/verify_codec_allowlist.py --python-env "$(command -v python)"
+          python scripts/verify_opencv_api.py --python-env "$(command -v python)" \
+            --output "$OUT/opencv-api.json"
+          python scripts/check_locked_environment.py --lock "$LOCK_FILE" \
+            --allow localsr --allow dmgbuild --allow ds-store --allow mac-alias
+          python scripts/verify_macos_deployment.py --minimum 14.0 \
+            --tree "$(python -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')"
+
+      - name: Validate release identity and catalogs
+        run: |
+          python scripts/check_release_version.py
+          python scripts/check_desktop_architecture.py
+          python scripts/export_desktop_catalog.py --check
+          python scripts/export_desktop_steps.py --check
+
+      - name: Give the build its update identity
+        run: |
+          # Compiled into the host, as in release_macos_intel.sh.
+          python scripts/release_targets.py --update-env "$TARGET_ID" --commit "$GITHUB_SHA" \
+            >> "$GITHUB_ENV"
+
+      - name: Install locked frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build the x86_64 worker and app (no edit runtime)
+        run: python scripts/build_tauri_preview.py --target "$RUST_TARGET" --skip-checks --bundles app
+
+      - name: Check the app and make its DMG
+        run: |
+          VERSION=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          APP="$OUT/LocalSR.app"
+          rm -rf "$APP"
+          ditto "desktop/src-tauri/target/$RUST_TARGET/release/bundle/macos/LocalSR.app" "$APP"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION%%-*}" \
+            -c "Set :CFBundleVersion ${VERSION%%-*}" "$APP/Contents/Info.plist"
+          python scripts/verify_codec_allowlist.py --tree "$APP" --output "$OUT/app-policy.json"
+          python scripts/verify_macho_tree.py "$APP" --require x86_64 \
+            --main "$APP/Contents/MacOS/localsr-next" --report "$OUT/macho-arch.json"
+          python scripts/verify_macos_deployment.py --tree "$APP" --minimum 14.0
+          DMG="$OUT/LocalSR-v$VERSION-macOS-x86_64-Labs.dmg"
+          python scripts/make_macos_dmg.py --app "$APP" --out "$DMG" \
+            --volname "LocalSR $VERSION (Intel Labs)"
+          python scripts/verify_tauri_release_package.py "$DMG" --platform macos \
+            --architecture x86_64 --report "$OUT/dmg-architecture.json"
+          rm -rf "$APP"
+          echo "DMG=$DMG" >> "$GITHUB_ENV"
+
+      - name: Run the packaged app from its DMG on the Intel Mac
+        run: |
+          python scripts/smoke_intel_mac_app.py "$DMG" --version "$VERSION" \
+            --commit "$GITHUB_SHA" --out-dir "$OUT/smoke"
+
+      - name: Summarize the Intel Mac app run
+        if: always()
+        run: |
+          for file in "$OUT/smoke/intel-mac-app.json" "$OUT/dmg-architecture.json"; do
+            if [ -f "$file" ]; then
+              {
+                echo "### $(basename "$file")"
+                echo '```json'
+                cat "$file"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+      # Reports only: the unsigned app and DMG are never uploaded.
+      - name: Upload Intel Mac app reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: intel-mac-app
+          path: |
+            build/intel-app/*.json
+            build/intel-app/smoke/
+          if-no-files-found: ignore
           retention-days: 14

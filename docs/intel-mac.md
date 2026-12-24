@@ -6,6 +6,9 @@ last PyTorch release with Intel Mac wheels, and ONNX Runtime 1.23.2, the last wi
 wheels. The Apple silicon edition is much faster and has every feature; on an Apple silicon
 Mac, use that one.
 
+The packaged app has not yet run on an Intel Mac. Its engine and features ran from source on
+GitHub's Intel Mac runner, and the packaged app only under Rosetta on Apple silicon.
+
 ## What works
 
 All of these run on the CPU, so they are slower than on a GPU.

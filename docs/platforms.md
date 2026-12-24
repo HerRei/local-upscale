@@ -7,7 +7,7 @@ fetched on demand.
 | Package | Engine | Status | Runs on (our machines and user reports) |
 | --- | --- | --- | --- |
 | macOS · Apple Silicon | MPS and Neural Engine | Published | MacBook Pro M1 Pro, 16 GB |
-| macOS · Intel x86-64 | CPU (Intel Mac edition, Labs) | Labs (Tier B), from v0.8.0-beta | — |
+| macOS · Intel x86-64 | CPU (Intel Mac edition, Labs) | Labs (Tier B), from v0.8.0-beta | Packaged app not yet run on an Intel Mac (Rosetta on Apple silicon only) |
 | Windows · x86-64 | CPU | Published · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); Core i7-8550U |
 | Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published · not code-signed | Intel UHD 620, driver 24.20.100.6286; GeForce RTX 5070 (user report, #149, #150) |
 | Windows · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Windows download (CPU, CUDA and DirectML from v0.7.0-beta; DirectML only before) | From v0.3.2-beta · not code-signed | Core i7-12700H graphics listed as an OpenVINO device (#230); same engine as the Linux row below |

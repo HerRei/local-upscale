@@ -219,3 +219,111 @@ def test_behaviour_worker_runs_real_cpu_photo_and_video_jobs_end_to_end():
     assert report["video"]["frames"] == 6
     assert report["video"]["audio_streams"] == 1
     assert report["stray_children"] == 0
+    # The report names what the worker offered, for the edition checks of the Intel Mac app job.
+    assert "spandrel_image" in report["video_engines"]
+    assert any(device.get("id") == "cpu" for device in report["devices"])
+    assert report["system_video"] is None
+
+
+def test_mps_without_the_neural_engine_fails_unless_the_edition_has_none():
+    with pytest.raises(AssertionError, match="Core ML"):
+        bw.check_neural_engine([{"id": "mps"}, {"id": "cpu"}], allow_mps_without=False)
+    bw.check_neural_engine([{"id": "mps"}, {"id": "cpu"}], allow_mps_without=True)
+    bw.check_neural_engine([{"id": "mps", "neural_engine": True}], allow_mps_without=False)
+    bw.check_neural_engine([{"id": "cpu"}], allow_mps_without=False)
+
+
+def _fake_helper(tmp_path: Path, probe: dict, *, exit_code: int = 0) -> Path:
+    helper = tmp_path / "localsr-media"
+    helper.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "assert sys.argv[1] == 'probe' and sys.argv[2].endswith('.mp4'), sys.argv\n"
+        f"print(json.dumps({probe!r}))\n"
+        f"sys.exit({exit_code})\n",
+        encoding="utf-8",
+    )
+    helper.chmod(0o755)
+    return helper
+
+
+GOOD_PROBE = {
+    "readable": True,
+    "duration": 0.5,
+    "video": {"codec": "avc1", "width": 64, "height": 64, "frames": 6, "decodable": True},
+    "audio": {"codec": "aac", "decodable": True},
+}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake helper is a POSIX script")
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({}, None),
+        ({"readable": False}, "cannot decode"),
+        ({"video": {**GOOD_PROBE["video"], "codec": "hvc1"}}, "codec"),
+        ({"video": {**GOOD_PROBE["video"], "width": 32}}, "dimensions"),
+        ({"video": {**GOOD_PROBE["video"], "frames": 5}}, "frame count"),
+        ({"audio": None}, "audio"),
+    ],
+)
+def test_the_system_video_verifier_reads_the_output_with_the_helper(tmp_path, change, message):
+    output = tmp_path / "out.mp4"
+    output.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    helper = _fake_helper(tmp_path, {**GOOD_PROBE, **change})
+    kwargs = {"expected_width": 64, "expected_height": 64, "expected_frames": 6}
+    if message is None:
+        report = bw.verify_system_video_output(output, helper, **kwargs)
+        assert (report["codec"], report["frames"], report["audio_codec"]) == ("avc1", 6, "aac")
+    else:
+        with pytest.raises(AssertionError, match=message):
+            bw.verify_system_video_output(output, helper, **kwargs)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake helper is a POSIX script")
+def test_the_system_video_verifier_fails_when_the_helper_cannot_read_the_file(tmp_path):
+    output = tmp_path / "out.mp4"
+    output.write_bytes(b"\x00")
+    helper = _fake_helper(tmp_path, GOOD_PROBE, exit_code=3)
+    with pytest.raises(AssertionError, match="could not probe"):
+        bw.verify_system_video_output(
+            output, helper, expected_width=64, expected_height=64, expected_frames=6
+        )
+    with pytest.raises(AssertionError, match="missing or empty"):
+        bw.verify_system_video_output(
+            tmp_path / "none.mp4", helper, expected_width=64, expected_height=64, expected_frames=6
+        )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the system codec helper is macOS only")
+def test_behaviour_worker_writes_an_h264_mp4_through_the_system_helper_on_macos():
+    import shutil
+
+    if shutil.which("swiftc") is None:
+        pytest.skip("needs swiftc to build localsr-media")
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from build_media_helper import build
+
+    build()
+    helper = ROOT / "build" / "media-helper" / "localsr-media"
+    env = dict(
+        os.environ, PYTHONPATH=str((ROOT / "src").resolve()), LOCALSR_MEDIA_HELPER=str(helper)
+    )
+    report = bw.run_behaviour_check(
+        [_worker_interpreter(env), "-m", "localsr.worker.server"],
+        env=env,
+        run_import_check=False,
+        timeout=180.0,
+        system_video_helper=helper,
+    )
+    assert report["system_video"] == {
+        "width": 64,
+        "height": 64,
+        "frames": 6,
+        "codec": "avc1",
+        # The soundtrack codec follows the source's (the verifier checked it decodes).
+        "audio_codec": report["system_video"]["audio_codec"],
+        "size_bytes": report["system_video"]["size_bytes"],
+    }
+    assert report["system_video"]["audio_codec"]
+    assert report["stray_children"] == 0
