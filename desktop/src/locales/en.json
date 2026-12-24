@@ -393,6 +393,8 @@
   "backend.format.pinnedDownloads": "{{active}} active · pinned and verified before installation",
   "backend.format.portableUpdate": "This is a portable copy of LocalSR. Download the new zip from the download page and move the folder {{folder}} into it.",
   "backend.format.prepareMacPercent": "Preparing for this Mac (once) · {{percent}}",
+  "backend.format.readingModel": "Reading the model file…",
+  "backend.format.readingModelSlow": "Reading the model file is taking long ({{elapsed}} s). The job stops in {{left}} s if it is not done.",
   "backend.format.resized": "Resized to {{size}}; no model ran.",
   "backend.format.routeChecking": "Checking that {{device}} gives the same result as the CPU (once per model and tile size).",
   "backend.format.routeCoremlGpu": "{{model}} does not run on the Neural Engine, so it runs on the Apple GPU.",

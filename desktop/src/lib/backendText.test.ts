@@ -284,3 +284,26 @@ describe('the size in the writing line (lane 457, R1-06)', () => {
     );
   });
 });
+
+describe('the engine reading a model file (A2-08)', () => {
+  afterEach(resetLocaleForTests);
+  const raw = (elapsed: number) =>
+    `Reading fbcnn_color.pth. ${elapsed} s so far; the job stops in ${180 - elapsed} s if it is not ready.`;
+
+  it('reads as progress without the file name, and names the limit only once it is slow', () => {
+    expect(backendDetail(raw(0))).toBe('Reading the model file…');
+    expect(backendDetail(raw(14))).toBe('Reading the model file…');
+    expect(backendDetail(raw(20))).toBe(
+      'Reading the model file is taking long (20 s). The job stops in 160 s if it is not done.',
+    );
+    for (const text of [backendDetail(raw(0)), backendDetail(raw(30))]) {
+      expect(text).not.toContain('fbcnn_color.pth');
+    }
+  });
+
+  it('is translated', () => {
+    setLocalePreference('de');
+    expect(backendDetail(raw(3))).toBe('Modelldatei wird gelesen …');
+    expect(backendDetail(raw(30))).toContain('150 s');
+  });
+});

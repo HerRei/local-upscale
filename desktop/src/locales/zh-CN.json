@@ -386,6 +386,8 @@
   "backend.format.pinnedDownloads": "{{active}} 个进行中 · 安装前会锁定版本并校验",
   "backend.format.portableUpdate": "这是 LocalSR 的便携版。请从下载页面下载新的 zip 压缩包，并将 {{folder}} 文件夹移入其中。",
   "backend.format.prepareMacPercent": "正在为此 Mac 准备（仅一次） · {{percent}}",
+  "backend.format.readingModel": "正在读取模型文件…",
+  "backend.format.readingModelSlow": "读取模型文件耗时较长（{{elapsed}} s）。如果仍未完成，任务将在 {{left}} s 后停止。",
   "backend.format.resized": "已调整尺寸为 {{size}}，未运行模型。",
   "backend.format.routeChecking": "正在检查 {{device}} 的结果是否与 CPU 一致（每个模型和分块尺寸仅检查一次）。",
   "backend.format.routeCoremlGpu": "{{model}} 无法在 Neural Engine 上运行，已改用 Apple GPU。",

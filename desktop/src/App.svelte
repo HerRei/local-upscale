@@ -2629,12 +2629,14 @@
   $: newMedia = runnableMedia.filter((media) => !runMedia.has(media.id));
   // What the status bar adds to the engine's phase text while a picture is processed: the model,
   // the live frame and a note for an HDR source shown as SDR.
+  // In a job of several steps the model of the step that runs is named (A2-08).
+  $: runningStepName = statusText.runningStepModelName(snapshot, activeJob, $t);
   $: jobWhat = activeJob?.kind
     ? activeJob.kind === 'edit'
       ? activeJob.label
         ? $t('app.edit.jobLabel', { label: activeJob.label })
         : $t('statusBar.action.edit')
-      : (activeJob.model_name ?? activeJob.model_label ?? '')
+      : runningStepName || (activeJob.model_name ?? activeJob.model_label ?? '')
     : '';
   $: activityModel = jobWhat
     ? jobWhat

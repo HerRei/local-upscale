@@ -393,6 +393,8 @@
   "backend.format.pinnedDownloads": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.format.portableUpdate": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.format.prepareMacPercent": "Host or engine message shown in the desktop interface.",
+  "backend.format.readingModel": "Status line while the engine reads a model file from disk before a step. Shown for the first seconds.",
+  "backend.format.readingModelSlow": "Status line when reading a model file from disk takes longer than usual. {{elapsed}} and {{left}} are whole seconds.",
   "backend.format.resized": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.format.routeChecking": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.format.routeCoremlGpu": "Host or engine message shown in the desktop interface.",
