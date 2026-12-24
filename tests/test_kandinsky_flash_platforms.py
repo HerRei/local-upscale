@@ -98,19 +98,47 @@ def test_flash_runs_fp16_on_nvidia_cards_without_native_bf16(monkeypatch):
     forced = kandinsky_sr.admit(flash, "cuda:0", "auto", cuda_free=14 * GIB, ram_free=16 * GIB)
     assert forced.compute_dtype == torch.float32
 
-    # The test kwarg path agrees; ROCm without native BF16 keeps its policy (FP16 unmeasured).
-    def resolve():
+    # The test kwarg path agrees. On ROCm without native BF16 Flash computes in FP16 with an
+    # FP32 VAE (flash.py lowers only the decoder); the 4B keeps FP32 there.
+    def resolve(flash=True):
         return kandinsky_sr._resolve_dtypes(
-            "cuda", "cuda:0", "auto", True, cuda_bf16=False, flash=True
+            "cuda", "cuda:0", "auto", True, cuda_bf16=False, flash=flash
         )
 
     assert resolve() == ("fp16", "fp16")
     monkeypatch.setattr(kandinsky_sr, "_is_rocm", lambda: True)
-    assert resolve() == ("fp32", "fp32")
+    assert resolve() == ("fp16", "fp32")
+    assert resolve(flash=False) == ("fp32", "fp32")
+
+
+@pytest.mark.parametrize("arch", ["gfx906", "gfx1030", "gfx1010"])
+def test_flash_runs_fp16_with_an_fp32_vae_on_amd_cards_without_native_bf16(monkeypatch, arch):
+    # Radeon VII (gfx906) and RDNA1/2: never emulated BF16 for Flash (on the T4 it was 2x slower
+    # than FP32 and peaked 1.7x over the BF16 charge), FP16 as measured on the VII instead.
+    import torch
+    from test_kandinsky_sr_turing_fp32 import _patch_fake_gpu
+
+    _patch_fake_gpu(
+        monkeypatch,
+        hip="7.2.0",
+        devices={0: SimpleNamespace(major=9, minor=0, gcnArchName=arch)},
+        emulated_bf16_devices={0},
+    )
+    flash = PHOTO_CATALOG_BY_ID[FLASH_ID]
+    admitted = kandinsky_sr.admit(
+        flash, "cuda:0", "auto", cuda_free=14 * GIB, ram_free=16 * GIB, output_shape=(2048, 2048)
+    )
+    assert (admitted.compute_dtype, admitted.vae_dtype) == (torch.float16, torch.float32)
+    # The setting and the engine's override still choose FP32.
+    fp32 = kandinsky_sr.admit(flash, "cuda:0", "fp32", cuda_free=14 * GIB, ram_free=16 * GIB)
+    assert fp32.compute_dtype == torch.float32
+    monkeypatch.setenv(kandinsky_sr.KANDINSKY_SR_CUDA_DTYPE_ENV, "fp32")
+    forced = kandinsky_sr.admit(flash, "cuda:0", "auto", cuda_free=14 * GIB, ram_free=16 * GIB)
+    assert forced.compute_dtype == torch.float32
 
 
 def test_an_8_gb_turing_card_runs_flash_up_to_2048_px(monkeypatch):
-    # In FP32 the smallest Flash result needs about 10.6 GB, so an 8 GB RTX 2070/2080 was refused
+    # In FP32 the smallest Flash result needs about 10.8 GB, so an 8 GB RTX 2070/2080 was refused
     # whatever the photo; FP16 is charged the BF16 line.
     flash = PHOTO_CATALOG_BY_ID[FLASH_ID]
     card = dict(cuda_free=int(7.5 * GIB), cuda_total=8 * GIB, cuda_bf16=False, ram_free=32 * GIB)
@@ -172,6 +200,42 @@ def test_a_flash_photo_that_overflows_in_fp16_runs_again_in_fp32(monkeypatch):
     assert transformer.q8.compute_dtype == torch.float16
     assert {p.dtype for p in transformer.parameters()} == {torch.float16}
     assert transformer.q8.scales.dtype == torch.float16
+
+
+def test_an_fp16_overflow_with_an_fp32_encoder_retries_with_an_fp32_decoder(monkeypatch):
+    # ROCm without native BF16: FP16 compute, FP32 VAE with an FP16 decoder, Q8 in pieces.
+    import torch
+
+    pipeline, transformer, seen = _overflowing_pipeline(monkeypatch, compute=torch.float16)
+    pipeline.vae.decoder.half()
+    pipeline.decode_dtype = torch.float16
+    transformer.q8.token_chunk = 16
+    decoded = []
+    original = pipeline.vae.decode
+
+    def decode(latent, *args, **kwargs):
+        decoded.append((latent.dtype, next(pipeline.vae.decoder.parameters()).dtype))
+        return original(latent, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline.vae, "decode", decode)
+    seen_chunks = []
+    predict = pipeline._predict
+
+    def chunked(latent, index):
+        seen_chunks.append(transformer.q8.token_chunk)
+        return predict(latent, index)
+
+    monkeypatch.setattr(pipeline, "_predict", chunked)
+    pipeline.run(torch.rand(3, 40, 56), 2, 4, rows=lambda r: None)
+    assert len(seen) == 2 and seen_chunks == [16, None]
+    # The FP16 attempt decodes in FP16 before its result is checked; the retry decodes in FP32.
+    first = decoded.index((torch.float32, torch.float32))
+    assert first > 0 and set(decoded[:first]) == {(torch.float16, torch.float16)}
+    assert set(decoded[first:]) == {(torch.float32, torch.float32)}
+    assert pipeline.decode_dtype == torch.float16 and pipeline.vae_dtype == torch.float32
+    assert transformer.q8.token_chunk == 16
+    assert {p.dtype for p in pipeline.vae.decoder.parameters()} == {torch.float16}
+    assert {p.dtype for p in pipeline.vae.encoder.parameters()} == {torch.float32}
 
 
 def test_other_flash_errors_and_fp32_overflows_are_not_retried(monkeypatch):

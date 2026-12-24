@@ -71,15 +71,18 @@ STREAM_Q8_HOST_RAM_BYTES = int(7.5 * GIB)
 # LocalSR's own real-weight run (lane 491, Radeon VII 16 GB, ROCm 7.2; per-process KFD peaks):
 # - BF16 Q8 at 4096x4096 peaked at 9.11 GiB, under the line's 9.88 GiB charge.
 # - A result of 1024 px or less is decoded in one VAE pass, and that pass, not the transformer,
-#   sets the peak: 6.38 GiB at 1024x1024 against the line's 5.81 GiB. The per-pixel part is
-#   therefore charged at least FLASH_VAE_PASS_BYTES (up to results of about 3.9 MP), so the
-#   smallest result needs about 6.5 GiB and still fits an 8 GB card's usual 7.5 GiB free.
-# - In FP32 (cards without native BF16) only the fixed part doubles: the peaks rise by about
+#   sets the peak: 6.38 GiB at 1024x1024 against the line's 5.81 GiB. FP16 (cards without
+#   native BF16, charged as BF16) peaked at 6.49 GiB there on the VII (FP32 encoder, FP16
+#   decoder) and 6.48 GiB on a T4 (FP16 VAE), 4.93 / 9.18 GiB on the VII at 2048 / 4096 px.
+#   The per-pixel part is therefore charged at least FLASH_VAE_PASS_BYTES (up to results of
+#   about 4.8 MP), so the smallest result needs about 6.8 GiB and still fits an 8 GB card's
+#   usual 7.5 GiB free.
+# - In FP32 (the precision setting) only the fixed part doubles: the peaks rise by about
 #   276 bytes per pixel, as in BF16, from about 6.8 GiB (11.15 GiB at 4096x4096, 7.1 GiB at
-#   1024x1024). Charged 2 x 4.04 GiB fixed, the smallest result needs about 10.6 GiB there.
+#   1024x1024). Charged 2 x 4.04 GiB fixed, the smallest result needs about 10.8 GiB there.
 FLASH_FIXED_BYTES = int(4.04 * GIB)
 FLASH_BYTES_PER_OUTPUT_PIXEL = 278
-FLASH_VAE_PASS_BYTES = int(1.0 * GIB)
+FLASH_VAE_PASS_BYTES = int(1.25 * GIB)
 FLASH_MARGIN_BYTES = int(1.5 * GIB)
 # On a Mac the CPU side shares the memory: the bicubic reference, the decoded result and its
 # wavelet correction (FP32 RGB) and the output buffer, about 64 bytes per result pixel.
@@ -257,11 +260,17 @@ def _resolve_dtypes(
     # T4 (lane 491, 8 GD-0 photos at x2 and x4, results up to 4096 px) FP16 with an FP16 VAE
     # gave 40.6-53 dB against FP32 with the same LPIPS and DISTS, no overflow, 2.4x the speed
     # and peaks under the BF16 charge; an overflow still falls back to FP32 (flash.py).
-    # ROCm without native BF16 keeps its policy: FP16 was not measured there.
+    # On ROCm cards without native BF16 Flash computes in FP16 too, but its VAE stays FP32 and
+    # only the decoder is lowered to FP16 (flash.py): on the Radeon VII (lane 491, 24 Dec 2026)
+    # an FP16 encoder moved the latent enough to give 39 dB against FP32, the FP32 encoder with
+    # the FP16 decoder 60+ dB, 1.4x the speed. Flash never takes emulated BF16 there (RDNA1/2):
+    # on the T4 it was 2x slower than FP32 and peaked 1.7x over the BF16 charge.
     if cuda_bf16 is not None:
         if cuda_bf16:
             return ("bf16", "bf16")
-        return ("fp16", "fp16") if flash and not _is_rocm() else ("fp32", "fp32")
+        if flash:
+            return ("fp16", "fp32" if _is_rocm() else "fp16")
+        return ("fp32", "fp32")
     import torch
 
     from localsr.core.cuda_precision import choose_cuda_bf16_dtype
@@ -269,11 +278,13 @@ def _resolve_dtypes(
     is_rocm = _is_rocm()
     chosen = choose_cuda_bf16_dtype(
         device,
-        fp16_safe=flash and not is_rocm,
-        allow_emulated_bf16=is_rocm,
+        fp16_safe=flash,
+        allow_emulated_bf16=is_rocm and not flash,
         env_var=KANDINSKY_SR_CUDA_DTYPE_ENV,
     )
     name = {torch.bfloat16: "bf16", torch.float16: "fp16"}.get(chosen, "fp32")
+    if name == "fp16" and is_rocm:
+        return ("fp16", "fp32")
     return (name, name)
 
 
@@ -616,7 +627,7 @@ def admit(
 
 # Flash's need grows with the result and it has no lighter plan, while the 4B Q8 works in tiles
 # and streams its blocks, so it runs on cards and Macs Flash is too big for (its floors: 4 GB
-# cards, 16 GB Macs; Flash: 8 GB cards, about 10.6 GiB free without native BF16, 24 GB Macs).
+# cards, 16 GB Macs; Flash: 8 GB cards, about 10.8 GiB free in FP32, 24 GB Macs).
 FLASH_SMALLER_ADVICE = "Choose a smaller scale or Kandinsky ImageSR 2.0 Q8, which works in tiles."
 FLASH_SMALL_CARD_ADVICE = "Choose Kandinsky ImageSR 2.0 Q8, which works in tiles."
 
