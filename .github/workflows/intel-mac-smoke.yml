@@ -338,11 +338,13 @@ jobs:
       # The release venv's Python is uv's managed CPython (python-build-standalone): its
       # stdlib extensions are built into libpython3.11.dylib, the layout the shipped-binaries
       # licence gate knows. setup-python's framework build ships Python.framework and
-      # lib-dynload/*.so instead, which that gate refuses.
+      # lib-dynload/*.so instead, which that gate refuses. uv 0.13.14 is the last uv that
+      # installs the release Mac's build (python-build-standalone 20261201). uv 0.14.0's
+      # 20261215 build ships the stdlib extensions as lib-dynload/*.so, which the gate refuses.
       - name: Create the locked x86_64 build environment (L2 lock)
         run: |
           python -m venv "$RUNNER_TEMP/uv-tool"
-          "$RUNNER_TEMP/uv-tool/bin/python" -m pip install --disable-pip-version-check "uv==0.14.0"
+          "$RUNNER_TEMP/uv-tool/bin/python" -m pip install --disable-pip-version-check "uv==0.13.14"
           UV="$RUNNER_TEMP/uv-tool/bin/uv"
           "$UV" venv --managed-python --python cpython-3.11.18-macos-x86_64-none \
             "$RUNNER_TEMP/venv-x86"
@@ -355,6 +357,8 @@ jobs:
             "dmgbuild==1.6.7" "ds-store==1.3.3" "mac-alias==2.2.3"
           test "$("$VENV_PY" -c 'import platform; print(platform.machine())')" = x86_64
           "$VENV_PY" -c 'import sys, sysconfig; print(sys.version); print(sysconfig.get_platform())'
+          # The build the release Mac has: the stdlib extensions are built into libpython.
+          "$VENV_PY" -c 'import sys; assert "_asyncio" in sys.builtin_module_names, sys.version'
           # install_media_runtime.py installs with uv when the venv has no pip.
           mkdir -p "$RUNNER_TEMP/uv-bin"
           ln -sf "$UV" "$RUNNER_TEMP/uv-bin/uv"
