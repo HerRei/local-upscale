@@ -404,7 +404,7 @@ def _install_fake_coreml(monkeypatch, *, fail_predict: bool = False):
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     preparation._abandoned.clear()
     return ref_net
@@ -469,7 +469,7 @@ def test_coreml_mps_gate_parks_fallback_to_cpu_empties_cache_and_recovers_on_fai
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     preparation._abandoned.clear()
 
