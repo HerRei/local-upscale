@@ -126,3 +126,40 @@ def test_packaged_app_never_loads_a_host_libdeflate(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
     assert png_writer._load_libdeflate() is None
     assert all(path.startswith(str(tmp_path)) for path in tried), tried
+
+
+def test_without_libdeflate_or_pillows_zlib_ng_tiff_strips_go_to_the_zlib_ng_binding(monkeypatch):
+    """Windows and Linux: Pillow keeps its zlib-ng inside its module (no library of its own),
+    so without libdeflate the strips went to classic zlib although the zlib-ng wheel is in
+    every lock. They take the zlib-ng binding first; LOCALSR_ZLIB_NG=0 keeps classic zlib."""
+    zlib_ng = pytest.importorskip("zlib_ng.zlib_ng")
+    monkeypatch.delenv("LOCALSR_ZLIB_NG", raising=False)
+    monkeypatch.delenv("LOCALSR_FAST_EXPORT", raising=False)
+    # _DEFLATE_MODULE comes with the deflate wheel (lane 408); without it the strips skip it.
+    monkeypatch.setattr(png_writer, "_DEFLATE_MODULE", None, raising=False)
+    monkeypatch.setattr(png_writer, "_LIBDEFLATE", None)
+    monkeypatch.setattr(png_writer, "_NATIVE", None)
+    monkeypatch.setattr(png_writer, "_ZLIB_NG", False)
+    calls: list[tuple[str, int]] = []
+    real_ng, real_zlib = zlib_ng.compress, zlib.compress
+
+    def spy_ng(data, level=-1, *args, **kwargs):
+        calls.append(("zlib-ng", level))
+        return real_ng(data, level, *args, **kwargs)
+
+    def spy_zlib(data, level=-1, *args, **kwargs):
+        calls.append(("zlib", level))
+        return real_zlib(data, level, *args, **kwargs)
+
+    monkeypatch.setattr(zlib_ng, "compress", spy_ng)
+    monkeypatch.setattr(png_writer.zlib, "compress", spy_zlib)
+    payload = b"LocalSR TIFF strip " * 8192
+    out = png_writer.zlib_compress(payload, level=6)
+    assert zlib.decompress(out) == payload
+    assert calls == [("zlib-ng", 6)]
+
+    calls.clear()
+    monkeypatch.setenv("LOCALSR_ZLIB_NG", "0")
+    out = png_writer.zlib_compress(payload, level=6)
+    assert zlib.decompress(out) == payload
+    assert calls == [("zlib", 6)]
