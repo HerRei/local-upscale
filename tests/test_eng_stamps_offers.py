@@ -841,6 +841,9 @@ def test_c16_sequence_proxy_irregular_numbering_symlink_fallback_and_cancel_clea
     from localsr.core import sequence_proxy
     from localsr.core.external_ffmpeg import ExternalFFmpeg
 
+    # Symlink staging belongs to the user-FFmpeg route a Mac or Windows build takes; Linux never
+    # takes it (PA-13), so pin that route for both codec inventories.
+    monkeypatch.setattr(sequence_proxy, "_webkitgtk_playback", lambda: False)
     irreg_first = _write_irregular_png_sequence(tmp_path / "irregular")
 
     # 1. Genuinely irregular numbering succeeds end-to-end and leaves no staging artifacts.
