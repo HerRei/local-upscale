@@ -611,6 +611,11 @@ def test_locked_environment_reads_the_running_interpreter() -> None:
     assert installed["pytest"] == version("pytest")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="executes scripts/release_macos_intel.sh, a macOS-only script, as a program; "
+    "Windows has no exec bit and no POSIX shell to run it",
+)
 def test_release_macos_intel_dry_run_checks_the_whole_venv_against_the_lock(
     tmp_path: Path,
 ) -> None:
@@ -720,6 +725,11 @@ def test_release_macos_intel_names_a_missing_venv_before_reading_the_version(
     assert "could not read the version from pyproject.toml" in result.stderr
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="executes scripts/release_macos_intel.sh, a macOS-only script, as a program; "
+    "Windows has no exec bit and no POSIX shell to run it",
+)
 def test_release_macos_intel_dry_run_clears_old_app_packs_before_build_app(
     tmp_path: Path,
 ) -> None:
@@ -806,3 +816,13 @@ def test_intel_mac_arch_sweep_covers_every_benchmark_profile() -> None:
     # The sweep runs every profile by default, so a new catalog shape is covered on Intel.
     assert "--profile" not in workflow
     assert len(profiles) >= 10
+
+
+def test_locked_environment_reads_a_windows_editable_uri(monkeypatch) -> None:
+    """`uv pip freeze` on Windows writes `-e file:///C:/...`; that must name C:\\..., not /C:/..."""
+    import nturl2path
+
+    checker = _lock_checker()
+    monkeypatch.setattr(checker, "url2pathname", nturl2path.url2pathname)
+    path = checker._editable_path("file:///C:/Users/a%20b/checkout")
+    assert str(path).replace("\\", "/") == "C:/Users/a b/checkout"
