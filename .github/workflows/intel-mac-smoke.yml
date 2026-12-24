@@ -394,13 +394,14 @@ jobs:
 
       # The release's licensing-clean FFmpeg/PyAV and OpenCV builds, not PyPI's wheels, so the
       # app has no H.264 encoder of its own and its MP4 export must go through localsr-media.
-      # setup-python's macOS Python is a universal2 build, so extension modules would be
-      # compiled for arm64 too and delocate-wheel then wants arm64 FFmpeg libraries. The
-      # release's x86_64 venv builds for x86_64 only; these keep the build to that slice.
+      # setup-python's macOS Python is a universal2 build: extension modules would be
+      # compiled for arm64 too, and the wheels tagged universal2, so delocate-wheel then
+      # wants arm64 FFmpeg libraries. These keep the compile and the wheel tag to x86_64.
       - name: Replace PyPI media wheels with the licensing-clean runtime
         env:
           ARCHFLAGS: "-arch x86_64"
           CMAKE_OSX_ARCHITECTURES: x86_64
+          _PYTHON_HOST_PLATFORM: macosx-12.0-x86_64
         run: |
           python packaging/ffmpeg/install_media_runtime.py \
             --work-dir "$RUNNER_TEMP/lgpl-media" --jobs 4
