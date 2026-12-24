@@ -1552,6 +1552,18 @@
       "reviewed": "2026-12-21"
     },
     {
+      "id": "amd-rocm-rocblas-gfx906-fedora",
+      "glob": "engine/_internal/rocblas-gfx906/library/{Kernels.so-*-gfx906*.hsaco,TensileLibrary_*gfx906*.{hsaco,co}}",
+      "platforms": ["linux"],
+      "component": "rocBLAS and Tensile AMDGPU device code for gfx906 (Fedora 44 rocblas 7.1.1)",
+      "licence": "MIT",
+      "vendor": "AMD",
+      "basis": "Fedora 44 rocblas-7.1.1-7.fc44.x86_64.rpm, licence field \"MIT AND BSD-3-Clause\", pinned by SHA-256 in packaging/linux/rocblas-gfx906.json; its LICENSE.md ships beside the files (https://kojipkgs.fedoraproject.org/packages/rocblas/7.1.1/7.fc44/x86_64/rocblas-7.1.1-7.fc44.x86_64.rpm; https://github.com/ROCm/rocm-libraries/blob/rocm-7.1.1/projects/rocblas/LICENSE.md).",
+      "notice": "THIRD_PARTY_NOTICES.md#AMD ROCm package",
+      "source": "none",
+      "reviewed": "2026-12-24"
+    },
+    {
       "id": "amd-rocm-hipsparselt-kernels",
       "glob": "engine/_internal/torch/lib/hipsparselt/library/{Kernels.so-*-gfx*.hsaco,TensileLibrary_*.{hsaco,co},extop_gfx*.co,hipblasltTransform.hsaco}",
       "platforms": ["linux"],

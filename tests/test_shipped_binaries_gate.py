@@ -2463,3 +2463,40 @@ def test_a_real_static_library_stays_native(tmp_path: Path, name: str) -> None:
     lib = tmp_path / name
     lib.write_bytes(b"!<arch>\n" + b"\x00" * 60)
     assert vsb.is_native_file(lib, "usr/lib/" + name) == (True, None)
+
+
+def test_linux_rocm_engine_gfx906_rocblas_library_is_reviewed(tmp_path: Path) -> None:
+    """The ROCm engine's own gfx906 rocBLAS files (Fedora 44 rocBLAS 7.1.1) need their entry."""
+    import verify_shipped_binaries as gate
+
+    library = "engine/_internal/rocblas-gfx906/library"
+    natives = [
+        f"{library}/Kernels.so-000-gfx906-xnack-.hsaco",
+        f"{library}/TensileLibrary_Type_SS_Contraction_l_Ailk_Bjlk_Cijk_Dijk_gfx906.co",
+        f"{library}/TensileLibrary_Type_SS_Contraction_l_Ailk_Bjlk_Cijk_Dijk_gfx906-xnack-.hsaco",
+        f"{library}/TensileLibrary_Type_ZZ_Contraction_l_Alik_Bljk_Cijk_Dijk_fallback_gfx906-xnack-.hsaco",
+    ]
+    for name in natives:
+        _write(tmp_path / name, b"\x7fELF" + b"\x02\x01\x01\x00" + b"\x00" * 56)
+    _write(tmp_path / f"{library}/TensileLibrary_lazy_gfx906.dat", b"index")
+    _write(tmp_path / "engine/_internal/rocblas-gfx906/LICENSE.md", b"MIT licence")
+    _write(
+        tmp_path / "engine/_internal/THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    report = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=gate.load_manifest(MANIFEST_PATH),
+        check_notices=True,
+        repo_root=tmp_path,
+    )
+    assert report["passed"], report
+    assert report["native_files_checked"] == len(natives)
+
+    # Only gfx906 code objects belong to that entry.
+    _write(tmp_path / f"{library}/TensileLibrary_Type_SS_gfx1201.co", ELF_MAGIC)
+    report = gate.verify_trees(
+        [tmp_path], platform_name="linux", manifest=gate.load_manifest(MANIFEST_PATH)
+    )
+    assert report["unmatched"] == [f"{library}/TensileLibrary_Type_SS_gfx1201.co"], report
