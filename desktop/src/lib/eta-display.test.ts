@@ -242,11 +242,32 @@ describe('the status bar times', () => {
  * A run of `count` equal photos of two steps each, `length` seconds per photo, as the window
  * sees it once a second. The engine's time left for the running photo is wrong in opposite
  * ways in its two steps (step 1 knows only itself, step 2 the photo). `sleepAt` freezes the
- * computer for `sleepFor` seconds at that moment of the run. Returns, for each look after the
- * run's first photos, the whole-queue time shown against the time truly left awake.
+ * computer for `sleepFor` seconds at that moment of the run. With `hostClock` each snapshot
+ * carries the host's awake clock, which stops during the sleep. From `hiddenFrom` to
+ * `hiddenTo` (awake seconds) the window is hidden and looks in only every `lookEvery` seconds,
+ * as a WebView that stops a hidden page's timers. Returns, for each look after the run's first
+ * photos, the whole-queue time shown against the time truly left awake.
  */
-function runQueue(options: { count: number; length: number; sleepAt?: number; sleepFor?: number }) {
-  const { count, length, sleepAt = -1, sleepFor = 0 } = options;
+function runQueue(options: {
+  count: number;
+  length: number;
+  sleepAt?: number;
+  sleepFor?: number;
+  hostClock?: boolean;
+  hiddenFrom?: number;
+  hiddenTo?: number;
+  lookEvery?: number;
+}) {
+  const {
+    count,
+    length,
+    sleepAt = -1,
+    sleepFor = 0,
+    hostClock = false,
+    hiddenFrom = -1,
+    hiddenTo = -1,
+    lookEvery = 1,
+  } = options;
   const s = demoSnapshot();
   const display = new EtaDisplay();
   const looks: { truth: number; shown: number | null; index: number }[] = [];
@@ -270,7 +291,13 @@ function runQueue(options: { count: number; length: number; sleepAt?: number; sl
         estimated_remaining_seconds: stepOne ? length / 4 : length * 1.5 - second,
         // The host counts the frozen time as time the photo ran.
         elapsed_seconds: second + (slept && index === Math.floor(sleepAt / length) ? sleepFor : 0),
+        awake_seconds: hostClock ? 5000 + awake : undefined,
       });
+      const hidden = awake >= hiddenFrom && awake < hiddenTo;
+      if (hidden && awake % lookEvery !== 0) {
+        clock += 1;
+        continue;
+      }
       const view = etaView(s, display, clock);
       looks.push({
         truth: (count - index) * length - second,
@@ -302,6 +329,41 @@ describe('the whole-queue time of a running queue (A2-07)', () => {
       expect(look.shown).not.toBeNull();
       expect(Math.abs(look.shown! - look.truth)).toBeLessThanOrEqual(look.truth * 0.15 + 10);
     }
+  });
+
+  it('does not count a sleep with the host awake clock either', () => {
+    const looks = runQueue({
+      count: 14,
+      length: 10,
+      sleepAt: 65,
+      sleepFor: 600,
+      hostClock: true,
+    }).filter((look) => look.index >= 6 && look.index < 13);
+    for (const look of looks) {
+      expect(look.shown).not.toBeNull();
+      expect(Math.abs(look.shown! - look.truth)).toBeLessThanOrEqual(look.truth * 0.15 + 10);
+    }
+  });
+
+  // PA-50: a hidden window on Windows or Linux may look in only now and then. The host's awake
+  // clock gives back the time between its looks, so the photos finished meanwhile are timed
+  // in full and the time left does not come out too short once the window shows again.
+  const hiddenRun = { count: 16, length: 20, hiddenFrom: 40, hiddenTo: 220, lookEvery: 60 };
+
+  it('keeps the whole-queue time right after the window was hidden, with the host awake clock', () => {
+    const looks = runQueue({ ...hiddenRun, hostClock: true }).filter(
+      (look) => look.index >= 12 && look.index < 15,
+    );
+    expect(looks.length).toBeGreaterThan(0);
+    for (const look of looks) {
+      expect(look.shown).not.toBeNull();
+      expect(Math.abs(look.shown! - look.truth)).toBeLessThanOrEqual(look.truth * 0.15 + 10);
+    }
+  });
+
+  it('comes out too short after a hidden stretch without the host awake clock', () => {
+    const looks = runQueue(hiddenRun).filter((look) => look.index >= 12 && look.index < 15);
+    expect(looks.some((look) => look.shown !== null && look.shown < look.truth * 0.7)).toBe(true);
   });
 });
 

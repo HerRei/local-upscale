@@ -1365,6 +1365,9 @@ export interface RuntimeStatus {
   queue_summary?: QueueSummary;
   /** How long a cancelled job may take to stop before the engine is restarted. */
   cancel_grace_seconds?: number;
+  /** The host's awake clock when the snapshot was made: seconds that stop while the computer
+   * sleeps (awake_clock.rs); missing from an older host. */
+  awake_seconds?: number;
   /** Queued jobs left from before LocalSR closed that this start-up continues. */
   resumed_queued_jobs?: number;
   /** C32: ids of catalog models that running or waiting jobs name; missing means none. */

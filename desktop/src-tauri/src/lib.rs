@@ -2,6 +2,7 @@ pub mod app_archive_engine;
 #[cfg(target_os = "linux")]
 mod appimage_gstreamer;
 mod autopilot;
+mod awake_clock;
 mod benchmark_speeds;
 mod cache_cleanup;
 mod cancellation;

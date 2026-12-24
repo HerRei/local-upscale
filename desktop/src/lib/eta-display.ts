@@ -235,7 +235,7 @@ export function etaView(snapshot: AppSnapshot, display: EtaDisplay, now: number)
     runtime.elapsed_seconds,
     now,
   );
-  display.throughput.observe(snapshot.jobs, runtime.active_job_id, now);
+  display.throughput.observe(snapshot.jobs, runtime.active_job_id, now, runtime.awake_seconds);
   const live = display.live(now);
   const timing = queueTiming(snapshot, live, undefined, display.throughput);
   const job = display.label('job', live.remaining);
