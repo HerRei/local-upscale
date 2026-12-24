@@ -291,8 +291,8 @@ function runQueue(options: {
         estimated_remaining_seconds: stepOne ? length / 4 : length * 1.5 - second,
         // The host counts the frozen time as time the photo ran.
         elapsed_seconds: second + (slept && index === Math.floor(sleepAt / length) ? sleepFor : 0),
-        awake_seconds: hostClock ? 5000 + awake : undefined,
       });
+      s.host_awake_seconds = hostClock ? 5000 + awake : undefined;
       const hidden = awake >= hiddenFrom && awake < hiddenTo;
       if (hidden && awake % lookEvery !== 0) {
         clock += 1;

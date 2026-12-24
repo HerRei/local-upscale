@@ -56,6 +56,11 @@ pub struct SnapshotChanges {
     pub media: Option<ListChanges>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jobs: Option<ListChanges>,
+    /// The host's awake clock at this answer (`awake_clock.rs`): seconds that stop while the
+    /// computer sleeps, so the window can time a queue run without the sleep even when its own
+    /// timers stopped while hidden. Outside the snapshot, so it never moves the revision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awake_seconds: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -169,6 +174,7 @@ impl SnapshotLedger {
                 removed: Vec::new(),
                 media,
                 jobs,
+                awake_seconds: crate::awake_clock::awake_seconds(),
             });
         };
         let removed = base
@@ -205,6 +211,7 @@ impl SnapshotLedger {
             removed,
             media,
             jobs,
+            awake_seconds: crate::awake_clock::awake_seconds(),
         })
     }
 }
@@ -270,6 +277,31 @@ mod tests {
             );
         }
         Value::Object(next)
+    }
+
+    #[test]
+    fn every_answer_carries_the_awake_clock_without_moving_the_revision() {
+        let (_directory, state) = state_with_photos(2);
+        let mut ledger = SnapshotLedger::default();
+        let first = ledger.changes(&state.snapshot().unwrap(), 0).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let same = ledger
+            .changes(&state.snapshot().unwrap(), first.revision)
+            .unwrap();
+
+        assert_eq!(same.revision, first.revision);
+        assert!(same.sections.is_empty() && same.media.is_none() && same.jobs.is_none());
+        let (Some(before), Some(after)) = (first.awake_seconds, same.awake_seconds) else {
+            panic!("no awake clock on this platform");
+        };
+        assert!(after > before, "{before} then {after}");
+        let answer = serde_json::to_value(&same).unwrap();
+        assert_eq!(answer["awake_seconds"].as_f64(), Some(after));
+        assert!(
+            serde_json::to_value(state.snapshot().unwrap()).unwrap()["runtime"]
+                .get("awake_seconds")
+                .is_none()
+        );
     }
 
     #[test]

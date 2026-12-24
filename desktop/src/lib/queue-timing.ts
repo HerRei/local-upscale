@@ -7,7 +7,7 @@ const positive = (value: number | null | undefined): value is number =>
 /** A longer pause between two looks means the window did not run: the computer slept, the app
  * was frozen, or a hidden window's timers were stopped (Windows and Linux WebViews may do that).
  * While a queue runs and the window shows, it looks at least once a second. The host's awake
- * clock (`runtime.awake_seconds`) then gives back the awake time of such a pause. */
+ * clock (`host_awake_seconds`, from each change answer) then gives back the awake time of such a pause. */
 export const ASLEEP_GAP_SECONDS = 15;
 /** The finished jobs the queue's own speed is taken over, and the fewest that make one. */
 const THROUGHPUT_JOBS = 12;
@@ -32,7 +32,7 @@ export class QueueThroughput {
   private hostReadingAwake = 0;
 
   /** Take the jobs as they are at `now` (seconds on a steady clock). `hostAwake` is the host's
-   * awake clock in the snapshot (`runtime.awake_seconds`), when the host sends one. */
+   * awake clock (`host_awake_seconds`, from each change answer), when the host sends one. */
   observe(jobs: JobRecord[], activeId: string, now: number, hostAwake?: number | null): void {
     if (this.lastLook !== null) {
       const gap = now - this.lastLook;

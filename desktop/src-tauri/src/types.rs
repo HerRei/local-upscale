@@ -1997,11 +1997,6 @@ pub struct RuntimeStatus {
     /// Suggestions for the selected photo (`autopilot.rs`); absent while they are switched off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autopilot: Option<AutopilotPlan>,
-    /// The host's awake clock when this snapshot was made (`awake_clock.rs`): seconds that
-    /// stop while the computer sleeps, so the window times a queue run without the sleep
-    /// even while its own timers were stopped. None where the clock cannot be read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub awake_seconds: Option<f64>,
     /// The plan line's name of each of `job_steps`, for the status title.
     #[serde(skip)]
     pub job_step_names: Vec<String>,
@@ -2359,7 +2354,6 @@ impl Default for RuntimeStatus {
             saving: Vec::new(),
             patches: None,
             autopilot: None,
-            awake_seconds: None,
             job_step_names: Vec::new(),
             step_files_run: None,
         }

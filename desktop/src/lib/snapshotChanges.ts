@@ -18,6 +18,8 @@ export interface SnapshotChanges {
   removed?: string[];
   media?: ListChanges<MediaItem>;
   jobs?: ListChanges<JobRecord>;
+  /** The host's awake clock at this answer, outside the state (it never moves the revision). */
+  awake_seconds?: number;
 }
 
 function mergeList<T extends { id: string }>(

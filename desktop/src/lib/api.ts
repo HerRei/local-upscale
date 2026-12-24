@@ -59,14 +59,19 @@ export const isTauri = (): boolean => '__TAURI_INTERNALS__' in window;
 const hostStates = new SnapshotTracker();
 
 async function hostState(since: number): Promise<AppSnapshot> {
-  const changes = await invoke<SnapshotChanges>('get_snapshot_changes', { since });
+  let changes = await invoke<SnapshotChanges>('get_snapshot_changes', { since });
   // An answer whose base the window no longer holds: ask for the whole state instead.
-  const state =
-    hostStates.accept(changes) ??
-    hostStates.accept(await invoke<SnapshotChanges>('get_snapshot_changes', { since: 0 }));
+  let state = hostStates.accept(changes);
+  if (!state) {
+    changes = await invoke<SnapshotChanges>('get_snapshot_changes', { since: 0 });
+    state = hostStates.accept(changes);
+  }
   if (!state) throw new Error(translate('api.unreadableState'));
-  // A fresh top-level object: the caller may replace parts of it, never the kept state.
-  return { ...state };
+  // A fresh top-level object: the caller may replace parts of it, never the kept state. The
+  // awake clock goes on it alone, so the kept parts keep their objects.
+  const fresh: AppSnapshot = { ...state };
+  if (typeof changes.awake_seconds === 'number') fresh.host_awake_seconds = changes.awake_seconds;
+  return fresh;
 }
 
 export async function bootstrap(): Promise<AppSnapshot> {

@@ -146,6 +146,40 @@ describe('the host state', () => {
     expect(third.runtime).toBe(second.runtime);
   });
 
+  it('hands the host awake clock of each answer to the window without new parts', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const { media, jobs, ...sections } = demoSnapshot();
+    invoke.mockReset();
+    invoke.mockResolvedValueOnce({
+      revision: 7,
+      since: 0,
+      full: true,
+      sections,
+      media: { order: media.map((item) => item.id), items: media },
+      jobs: { order: jobs.map((job) => job.id), items: jobs },
+      awake_seconds: 1000.5,
+    });
+    const first = await bootstrap();
+    expect(first.host_awake_seconds).toBe(1000.5);
+
+    // Nothing changed on the host: the same revision, a newer awake reading.
+    invoke.mockResolvedValueOnce({
+      revision: 7,
+      since: 7,
+      full: false,
+      sections: {},
+      awake_seconds: 1060.25,
+    });
+    const second = await refreshSnapshot();
+    expect(second.host_awake_seconds).toBe(1060.25);
+    expect(second.runtime).toBe(first.runtime);
+    expect(second.jobs).toBe(first.jobs);
+
+    // An older host sends none.
+    invoke.mockResolvedValueOnce({ revision: 7, since: 7, full: false, sections: {} });
+    expect((await refreshSnapshot()).host_awake_seconds).toBeUndefined();
+  });
+
   it('asks for the whole state when an answer does not fit the copy the window holds', async () => {
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     const { media, jobs, ...sections } = demoSnapshot();

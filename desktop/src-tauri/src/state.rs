@@ -507,7 +507,6 @@ impl AppState {
             runtime.patches = Some(crate::types::Patches::default());
         }
         runtime.cancel_grace_seconds = crate::cancellation::CANCEL_GRACE.as_secs();
-        runtime.awake_seconds = crate::awake_clock::awake_seconds();
         // The queue row says which model runs ("Running SwinIR · 2 queued").
         for job in &mut jobs {
             if let Some(label) = crate::results::catalog_label(&catalog, &job.model_id) {
