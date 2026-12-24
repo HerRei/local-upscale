@@ -9,6 +9,9 @@ import subprocess
 
 from release_targets import REGISTRY, ROOT, targets
 
+# AMD's stable TheRock wheel index (ROCm and HIP Torch for Windows).
+AMD_WINDOWS_ROCM_INDEX = "https://stable.repo.amd.com/rocm/whl-next/"
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -67,6 +70,22 @@ def main() -> None:
             # DirectML's build (see tests/test_backend_packaging.py).
             extra_flags.extend(["--no-emit-package", "onnxruntime"])
             backend = "cpu"
+            platform = "x86_64-pc-windows-msvc"
+        elif target["backend"] == "AMD-ROCm" and target["platform"] == "windows":
+            sources = ["backend-rocm-windows.in"]
+            # AMD's index holds the HIP Torch build, its ROCm wheels and copies of a few PyPI
+            # packages; the best match keeps every other pin (NumPy 1.26) on PyPI.
+            extra_flags.extend(
+                [
+                    "--extra-index-url",
+                    AMD_WINDOWS_ROCM_INDEX,
+                    "--index-strategy",
+                    "unsafe-best-match",
+                    "--no-emit-package",
+                    "onnxruntime",
+                ]
+            )
+            backend = None
             platform = "x86_64-pc-windows-msvc"
         elif target["backend"] == "QNN":
             sources = ["backend-qnn.in"]
