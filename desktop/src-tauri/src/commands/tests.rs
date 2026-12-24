@@ -2432,6 +2432,27 @@ fn unsupported_media_errors_name_files_explain_linux_heic_and_summarize_extras()
         mixed_unknown.to_string(),
         "notes.txt and report.pdf are not photo or video formats LocalSR can read."
     );
+
+    // A2-18: EXR, PSD and ICO are read on no system; only the HEIC depends on it.
+    let exr = directory.path().join("exr_half.exr");
+    let heic_one = directory.path().join("heic_8bit.heic");
+    for file in [&exr, &heic_one] {
+        fs::write(file, b"x").unwrap();
+        state.grants.grant_media_file(file);
+    }
+    let mixed_heic = normalize_media_paths_for_os(
+        vec![
+            exr.to_string_lossy().into_owned(),
+            heic_one.to_string_lossy().into_owned(),
+        ],
+        &state.grants,
+        "linux",
+    )
+    .unwrap_err();
+    assert_eq!(
+        mixed_heic.to_string(),
+        "exr_half.exr and heic_8bit.heic are not photo or video formats LocalSR can read. It cannot read HEIC photos on Linux."
+    );
 }
 
 #[test]
@@ -17654,23 +17675,37 @@ fn save_result_as_refuses_unauthorized_missing_sequence_and_self_paths() {
         "That is the result itself. Choose another name or folder."
     );
 
-    // Missing destination folder maps to the write permission / folder sentence.
+    // A missing destination folder is named (A2-13).
     let missing_folder = root.join("no-such-folder").join("copy.png");
     assert_eq!(
         save_result_copy(&state, &source, missing_folder)
             .unwrap_err()
             .to_string(),
-        "LocalSR may not write to that folder."
+        format!(
+            "The folder \"{}\" could not be found (it may have been moved, renamed or ejected).",
+            root.join("no-such-folder").display()
+        )
     );
 
     // Disk-full errors map to the room sentence.
     assert_eq!(
         map_save_copy_io_error(
             std::io::Error::from(std::io::ErrorKind::StorageFull),
-            &source
+            &source,
+            &root
         )
         .to_string(),
         "There is not enough room on that disk."
+    );
+    // A read-only disk says so, with the folder, not "may not write" (A2-13).
+    assert_eq!(
+        map_save_copy_io_error(
+            std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem),
+            &source,
+            Path::new("/media/readonly-out")
+        )
+        .to_string(),
+        "LocalSR cannot write in \"/media/readonly-out\" because that disk is read-only. Choose another folder."
     );
 }
 
@@ -19535,6 +19570,45 @@ fn host_estimate_matches_t1_when_two_runs_exist() {
 }
 
 #[test]
+fn host_estimate_leaves_out_the_photos_start_skips() {
+    // A2-06: the time and its count cover only the photos Start queues. A 20000 x 200 px
+    // panorama at 4x is larger than LocalSR can write, so Start skips it.
+    let (directory, state) = estimate_state();
+    let image = directory.path().join("b.png");
+    lock(&state.database)
+        .unwrap()
+        .update_media_probe(
+            image.to_str().unwrap(),
+            "image",
+            20000,
+            200,
+            1,
+            0.0,
+            0.0,
+            "preview",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    let alone = estimate_start_answer(&state, vec!["a".into()], estimate_input(4))
+        .unwrap()
+        .unwrap();
+    let with_panorama =
+        estimate_start_answer(&state, vec!["a".into(), "b".into()], estimate_input(4))
+            .unwrap()
+            .unwrap();
+    assert_eq!(alone.jobs, Some(1));
+    assert_eq!(with_panorama.jobs, Some(1));
+    assert_eq!(with_panorama.seconds, alone.seconds);
+    let both = estimate_start_answer(&state, vec!["a".into(), "c".into()], estimate_input(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(both.jobs, Some(2));
+}
+
+#[test]
 fn host_estimate_catalog_only_plan_has_a_range() {
     let (_directory, state) = estimate_state();
     let estimate = estimate_start_answer(&state, vec!["c".into()], estimate_input(4))
@@ -20449,4 +20523,28 @@ mod live_video {
         assert!(lock(&state.settings).unwrap().live_video);
         assert!(apply_preference(&state, "live_video", &serde_json::json!("yes")).is_err());
     }
+}
+
+#[test]
+fn a_picked_output_folder_with_little_room_says_how_much_a_job_may_use() {
+    // A2-12: the window warns at the pick, not first at the start.
+    let stick = crate::disk_room::Volume {
+        free: 34_000_000,
+        total: 33_554_432,
+        system: false,
+    };
+    assert_eq!(output_folder_room_on(&stick), Some(18_000_000));
+    let roomy = crate::disk_room::Volume {
+        free: 200_000_000_000,
+        total: 4_000_000_000_000,
+        system: false,
+    };
+    assert_eq!(output_folder_room_on(&roomy), None);
+    let mut system = crate::disk_room::Volume {
+        free: 0,
+        total: 500_000_000_000,
+        system: true,
+    };
+    system.free = crate::disk_room::reserve(&system) + 300_000_000;
+    assert_eq!(output_folder_room_on(&system), Some(300_000_000));
 }

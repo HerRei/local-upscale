@@ -91,6 +91,23 @@ it('lists an upscale and two edits of one input as three rows with their own lab
   expect(tips[2]?.endsWith('…')).toBe(true);
 });
 
+it('names the clean-up steps, so two runs of one preset differ (A2-17)', () => {
+  mount([
+    result('plain', { model_label: 'LocalSR Photo S', elapsed_seconds: 2 }),
+    result('jpeg', {
+      model_label: 'LocalSR Photo S',
+      elapsed_seconds: 9,
+      ui: { quality: 'quick', content: 'photo', recipe_name: '', fixes: ['jpeg'] },
+    }),
+  ]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const lines = [...list.querySelectorAll<HTMLElement>('.media-copy')].map(
+    (row) => row.children[1]?.textContent,
+  );
+  expect(lines).toContain('Quick · 4× · PNG · 2 s');
+  expect(lines).toContain('Quick · JPEG artifacts · 4× · PNG · 9 s');
+});
+
 it('starts an Edit result with its quality, Quick or Best, and says nothing for a model without the choice', () => {
   const quality = (id: string, seconds: number, word: string) =>
     edit(id, seconds, 'x', { quality: word, content: '', recipe_name: '', fixes: [] });

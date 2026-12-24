@@ -4306,33 +4306,7 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         });
         let photo_input = input_for_photo(state, base_input, &item, true)?;
         if photo_has_work(&photo_input) {
-            let refusal = if let Some(target) = photo_input
-                .target_size
-                .as_ref()
-                .filter(|_| photo_input.task == "upscale" && item.width > 0 && item.height > 0)
-            {
-                target
-                    .validate_for_photo(&photo_input.output_format, item.width, item.height)
-                    .err()
-            } else if matches!(photo_input.task.as_str(), "upscale" | "denoise")
-                && item.width > 0
-                && item.height > 0
-            {
-                let scale = if photo_input.task == "denoise" {
-                    1
-                } else {
-                    photo_input.output_scale.max(1)
-                };
-                crate::target_size::validate_scale_for_photo(
-                    &photo_input.output_format,
-                    scale,
-                    item.width,
-                    item.height,
-                )
-                .err()
-            } else {
-                None
-            };
+            let refusal = photo_size_refusal(&photo_input, &item);
             // One photo that cannot be written at this size and format is left out, and the
             // rest start.
             if let Some(reason) = refusal {
@@ -4733,6 +4707,41 @@ fn input_for_photo(
 }
 
 /// Whether anything is left to run on a photo once the steps it has no paint for are gone.
+/// Why Start leaves this photo out at this size and format, or None when it can run. The
+/// estimate asks the same, so a photo Start skips is not counted in the time (A2-06).
+fn photo_size_refusal(
+    photo_input: &StartBatchInput,
+    item: &crate::types::MediaItem,
+) -> Option<String> {
+    if let Some(target) = photo_input
+        .target_size
+        .as_ref()
+        .filter(|_| photo_input.task == "upscale" && item.width > 0 && item.height > 0)
+    {
+        target
+            .validate_for_photo(&photo_input.output_format, item.width, item.height)
+            .err()
+    } else if matches!(photo_input.task.as_str(), "upscale" | "denoise")
+        && item.width > 0
+        && item.height > 0
+    {
+        let scale = if photo_input.task == "denoise" {
+            1
+        } else {
+            photo_input.output_scale.max(1)
+        };
+        crate::target_size::validate_scale_for_photo(
+            &photo_input.output_format,
+            scale,
+            item.width,
+            item.height,
+        )
+        .err()
+    } else {
+        None
+    }
+}
+
 fn photo_has_work(input: &StartBatchInput) -> bool {
     input.task == "video"
         || !((no_restore_model(input) || upscale_skips_sr(input)) && !has_work_at_1x(input))
@@ -6977,7 +6986,8 @@ pub(crate) fn start_estimate_items(
         // As Start queues it: a step that needs paint only on a painted photo, and a photo
         // left with nothing to run is not queued. Reading the paint takes the database lock.
         let mut photo_input = input_for_photo(state, &input, &media, false)?;
-        if !photo_has_work(&photo_input) {
+        // As Start: a photo it leaves out at this size and format is not in the time.
+        if !photo_has_work(&photo_input) || photo_size_refusal(&photo_input, &media).is_some() {
             continue;
         }
         // As the job carries it; a model still to download only means no measured time yet.
@@ -9386,7 +9396,9 @@ fn is_disk_full_io(error: &std::io::Error) -> bool {
     false
 }
 
-fn map_save_copy_io_error(error: std::io::Error, source: &Path) -> AppError {
+/// The sentence for a copy that could not be written in `folder`: it names the folder and
+/// why, as a run's output folder does (A2-13).
+fn map_save_copy_io_error(error: std::io::Error, source: &Path, folder: &Path) -> AppError {
     if is_disk_full_io(&error) {
         return AppError::Validation("There is not enough room on that disk.".into());
     }
@@ -9395,16 +9407,24 @@ fn map_save_copy_io_error(error: std::io::Error, source: &Path) -> AppError {
     {
         return AppError::Validation("The result is no longer where it was saved.".into());
     }
-    if matches!(
-        error.kind(),
-        std::io::ErrorKind::PermissionDenied
-            | std::io::ErrorKind::ReadOnlyFilesystem
-            | std::io::ErrorKind::NotFound
-            | std::io::ErrorKind::IsADirectory
-    ) {
-        return AppError::Validation("LocalSR may not write to that folder.".into());
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied => AppError::Validation(format!(
+            "LocalSR cannot write in \"{}\": permission was denied. Choose another folder.",
+            folder.display()
+        )),
+        std::io::ErrorKind::ReadOnlyFilesystem => AppError::Validation(format!(
+            "LocalSR cannot write in \"{}\" because that disk is read-only. Choose another folder.",
+            folder.display()
+        )),
+        std::io::ErrorKind::NotFound => AppError::Validation(format!(
+            "The folder \"{}\" could not be found (it may have been moved, renamed or ejected).",
+            folder.display()
+        )),
+        std::io::ErrorKind::IsADirectory => {
+            AppError::Validation("That name is a folder. Choose another name.".into())
+        }
+        _ => AppError::Io(error),
     }
-    AppError::Io(error)
 }
 
 fn is_already_exists_io(error: &std::io::Error) -> bool {
@@ -9563,12 +9583,16 @@ pub(crate) fn save_result_copy(
     let parent = destination
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
-        .ok_or_else(|| AppError::Validation("LocalSR may not write to that folder.".into()))?;
+        .ok_or_else(|| {
+            AppError::Validation("LocalSR cannot write there. Choose another folder.".into())
+        })?;
     let name = destination
         .file_name()
         .and_then(|value| value.to_str())
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| AppError::Validation("LocalSR may not write to that folder.".into()))?
+        .ok_or_else(|| {
+            AppError::Validation("LocalSR cannot write there. Choose another folder.".into())
+        })?
         .to_owned();
     let temporary = parent.join(format!(".localsr-copy-{}.tmp", Uuid::new_v4()));
     let result = reflink_copy::reflink_or_copy(source, &temporary)
@@ -9587,7 +9611,7 @@ pub(crate) fn save_result_copy(
             if no_replace && is_already_exists_io(&error) {
                 AppError::Validation(format!("{name} is already there. Choose another name."))
             } else {
-                map_save_copy_io_error(error, source)
+                map_save_copy_io_error(error, source, parent)
             }
         });
     if result.is_err() {
@@ -10053,6 +10077,21 @@ pub async fn choose_output_directory(
         crate::settings::reject_engine_folder(folder, "output folder", &engine_roots)?;
     }
     Ok(accept_output_pick(&state, picked))
+}
+
+/// The free bytes a job may use in a just-picked output folder, when they are under 1 GB:
+/// the window then says that larger results will not fit there (A2-12). None when there is
+/// room, or when the folder's volume cannot be read (the start check says that).
+#[tauri::command]
+pub fn output_folder_room(path: String) -> Option<u64> {
+    output_folder_room_on(&crate::disk_room::volume_of(Path::new(&path)).ok()?)
+}
+
+pub(crate) fn output_folder_room_on(volume: &crate::disk_room::Volume) -> Option<u64> {
+    let room = volume
+        .free
+        .saturating_sub(crate::disk_room::reserve_for_need(volume, 0));
+    (room < 1_000_000_000).then_some(room)
 }
 
 fn accept_output_pick(state: &AppState, picked: Option<PathBuf>) -> Option<String> {
@@ -15847,7 +15886,17 @@ fn unsupported_media_sentence(paths: &[PathBuf], os: &str, names: String) -> Str
         .iter()
         .any(|&reason| reason != UnsupportedMediaReason::Other)
     {
-        format!("{names} are not photo or video formats LocalSR can read on {os_label}.")
+        // Only HEIC and JPEG XL depend on the system; the rest are read on none (A2-18).
+        let heic = reasons.contains(&UnsupportedMediaReason::Heic);
+        let jxl = reasons.contains(&UnsupportedMediaReason::JpegXl);
+        let kinds = match (heic, jxl) {
+            (true, true) => "HEIC and JPEG XL photos",
+            (true, false) => "HEIC photos",
+            _ => "JPEG XL photos",
+        };
+        format!(
+            "{names} are not photo or video formats LocalSR can read. It cannot read {kinds} on {os_label}."
+        )
     } else {
         format!("{names} are not photo or video formats LocalSR can read.")
     }

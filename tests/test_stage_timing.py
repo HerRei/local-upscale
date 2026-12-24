@@ -83,6 +83,20 @@ def test_a_batch_photo_leaves_its_speed_to_the_batch(tmp_path):
     assert all("timing" not in item for item in completed(job))
 
 
+def test_a_batch_photo_reports_its_pixels_at_the_batch_speed(tmp_path):
+    # A2-06: Quick runs most photos as one batch. Its photos must be measured too, or the
+    # time of the next Quick photo is borrowed from another model.
+    job = Job(table_at(tmp_path))
+    job.progress.rate = SimpleNamespace(seconds_per_unit=lambda: 2e-6)
+    job.stage(0, STAGES[0])
+    (item,) = completed(job)
+    timing = item["timing"]
+    assert timing["unit"] == "out_mp"
+    assert timing["units"] == pytest.approx(MEGAPIXELS[0])
+    assert timing["seconds"] == pytest.approx(2e-6 * MEGAPIXELS[0] * 1e6)
+    assert timing["backend"] == BACKEND[0] and timing["precision"] == BACKEND[1]
+
+
 def _run(stage, *, loaded_at_start: bool, tile_core=256, halo=16, fallback_at=None):
     now = [100.0]
     messages: list = []

@@ -758,6 +758,18 @@ const patterns: readonly DetailPattern[] = [
     key: 'backend.format.routeTesting',
     params: (m) => ({ device: m[1] }),
   },
+  // The engine reads a model file before its step. Its own sentence names the file and the
+  // time limit from the first second; it reads as plain progress until it is slow (A2-08).
+  {
+    pattern: /^Reading (?:.+)\. (\d|1[0-4]) s so far; the job stops in \d+ s if it is not ready\.$/,
+    key: 'backend.format.readingModel',
+    params: () => ({}),
+  },
+  {
+    pattern: /^Reading (?:.+)\. (\d+) s so far; the job stops in (\d+) s if it is not ready\.$/,
+    key: 'backend.format.readingModelSlow',
+    params: (m) => ({ elapsed: decimal(m[1]), left: decimal(m[2]) }),
+  },
   {
     pattern: /^(\d+) s so far; the job stops in (\d+) s if the test is not finished\.$/,
     key: 'backend.format.routeTestingTime',

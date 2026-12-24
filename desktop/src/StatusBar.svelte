@@ -115,8 +115,9 @@
                   (view.runtime.active_job_id
                     ? translateRuntimeTitle(view.runtime.status_title, $t)
                     : $t('statusBar.processing')),
+                // Rounded down: 99.6 % of a job whose last tiles still run is not 100 % (R1-06).
                 view.showProgressNumbers && !view.saving && view.runtime.progress > 0
-                  ? formatNumber(view.runtime.progress / 100, {
+                  ? formatNumber(Math.floor(Math.min(100, view.runtime.progress)) / 100, {
                       style: 'percent',
                       maximumFractionDigits: 0,
                     })
@@ -132,9 +133,13 @@
               ? `${view.downloadStatus.title} · ${view.downloadStatus.resuming ? $t('common.resumingEllipsis') : `${Math.round(view.downloadStatus.percent)}%`}`
               : !view.preparing && view.downloadFailureLine
                 ? view.downloadFailureLine.title
-                : showingQueueSummary
-                  ? (view.queueEndSummary ?? '')
-                  : view.effectiveStatusTitle;
+                : // While nothing runs, a refused start names itself, not an earlier job's
+                  // outcome (Complete); line 2 keeps its sentence (A2-12).
+                  view.actionError?.title === $t('app.error.start')
+                  ? view.actionError.title
+                  : showingQueueSummary
+                    ? (view.queueEndSummary ?? '')
+                    : view.effectiveStatusTitle;
 
   $: runningRouteTitle = view.runtime.active_job_id
     ? [

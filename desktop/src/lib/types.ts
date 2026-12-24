@@ -1988,6 +1988,8 @@ export interface Estimate {
   class_name?: string;
   shared_count?: number;
   improve?: { models: number; of: number; seconds: number; blocked?: ImproveEstimateBlock };
+  /** How many jobs the time covers: what Start would queue, without the files it skips. */
+  jobs?: number;
 }
 
 export type ModelTimeAnswer = { model_id: string; estimate: Estimate | null };

@@ -767,3 +767,88 @@ fn recover_reference_work_is_megapixels_not_kandinsky_tiles() {
     );
     assert_eq!((work.unit, work.units, work.factor), ("out_mp", 16.0, 4));
 }
+
+/// One CPU job of `span_photo_x4` measured by the engine: `units` output MP in `seconds`.
+fn record_cpu_stage(state: &AppState, id: &str, seconds: f64, units: f64) {
+    let db = lock(&state.database).unwrap();
+    db.insert_job(id, "photo", &photo_request().to_string())
+        .unwrap();
+    drop(db);
+    speeds::stage_started(
+        state,
+        &json!({"job_id":id,"stage_index":0,"model_id":"span_photo_x4"}),
+    );
+    speeds::stage_completed(
+        state,
+        &json!({"job_id":id,"stage_index":0,"stage_kind":"upscale",
+            "timing":{"seconds":seconds,"units":units,"unit":"out_mp","backend":"cpu",
+                "precision":"float32"}}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a2_06_tiny_photos_do_not_set_the_speed_of_large_ones() {
+    // A2-06 "8 h 10 min" for a 13 s job: a 1 x 1 photo's stage is all fixed cost. Its
+    // seconds per output MP are thousands of times a real photo's, and three of them in a
+    // row replaced the measured window.
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
+    lock(&state.database)
+        .unwrap()
+        .insert_media("photo", "/in.png", "in.png", "image")
+        .unwrap();
+    record_cpu_stage(&state, "big", 8.0, 16.0);
+    for index in 0..4 {
+        // 1 x 1 -> 4 x 4 px in 0.2 s: 12 500 s per output MP.
+        record_cpu_stage(&state, &format!("tiny-{index}"), 0.2, 16.0 / 1e6);
+    }
+    let estimate = for_jobs(&state, &[(photo_request(), &photo())], false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(estimate.source, EstimateSource::Job);
+    assert_eq!(estimate.parts[0].seconds, 8.0, "{estimate:?}");
+}
+
+#[test]
+fn a2_06_whole_job_time_is_not_stretched_far_past_the_runs_it_has_seen() {
+    // Two 64 x 64 px runs are one tile each, mostly fixed cost: their seconds per tile must
+    // not be multiplied by the 16 tiles of a 1000 x 1000 px photo.
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
+    let db = lock(&state.database).unwrap();
+    db.insert_media("small", "/small.png", "small.png", "image")
+        .unwrap();
+    db.update_media_probe(
+        "/small.png",
+        "image",
+        64,
+        64,
+        1,
+        0.0,
+        0.0,
+        "",
+        "",
+        "",
+        false,
+        "",
+    )
+    .unwrap();
+    for (id, seconds) in [("s1", 2.0), ("s2", 2.2)] {
+        db.insert_job(id, "small", &photo_request().to_string())
+            .unwrap();
+        db.finish_job(id, "completed", "out.png", "").unwrap();
+        db.record_job_duration(id, seconds).unwrap();
+    }
+    drop(db);
+    let mut small = photo();
+    (small.width, small.height) = (64, 64);
+    let same_size = for_jobs(&state, &[(photo_request(), &small)], false)
+        .unwrap()
+        .unwrap();
+    assert!(same_size.whole_job, "{same_size:?}");
+    let large = for_jobs(&state, &[(photo_request(), &photo())], false)
+        .unwrap()
+        .unwrap();
+    assert!(!large.whole_job, "{large:?}");
+}

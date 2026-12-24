@@ -1118,6 +1118,20 @@ it('clears preparation notices on progress and hides whole-frame tiles', () => {
     data: { job_id: 'j', frame_index: 11, total_frames: 246, completed_tiles: 2, total_tiles: 8 },
   });
   expect(snapshot.runtime.status_detail).toContain('Tile 2 / 8');
+  // A slow read names its time; the next progress clears it the same way (A2-08).
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'engine_status',
+    data: {
+      job_id: 'j',
+      message: 'Reading fbcnn_color.pth. 30 s so far; the job stops in 150 s if it is not ready.',
+    },
+  });
+  expect(snapshot.runtime.hardware_note).toContain('30 s');
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'video_tile_progress',
+    data: { job_id: 'j', frame_index: 12, total_frames: 246, completed_tiles: 1, total_tiles: 8 },
+  });
+  expect(snapshot.runtime.hardware_note).toBe('');
 });
 
 it('tracks multiple active and queued model downloads independently', () => {

@@ -2375,6 +2375,14 @@ describe('Job activity', () => {
     return snapshot;
   };
 
+  it('rounds the percent down, so unfinished work never reads 100% (R1-06)', async () => {
+    const snapshot = running();
+    snapshot.runtime.progress = 49.7;
+    await mountRunning(snapshot);
+    const bar = document.querySelector('.status-bar')!;
+    expect(bar.querySelector('strong')?.textContent).toBe('Editing · 49%');
+  });
+
   it('has one progress display for a running edit and names the model in the status bar', async () => {
     await mountRunning(running());
     expect(document.querySelector('.model-activity')).toBeNull();
@@ -10651,7 +10659,7 @@ describe('Dialogs and refused host calls', () => {
     );
   });
 
-  it('a failed drop while the Clear question is open reports inline and never clears media', async () => {
+  it('a drop while the Clear question is open cancels the question and never clears media (A2-15)', async () => {
     const user = await mountWith(readySnapshot([image('first', true), image('second')]));
     await user.click(screen.getByRole('button', { name: 'More media actions' }));
     await user.click(screen.getByRole('menuitem', { name: 'Clear' }));
@@ -10662,8 +10670,8 @@ describe('Dialogs and refused host calls', () => {
       expect(screen.getByRole('alert').textContent).toContain('Could not add dropped files'),
     );
     expect(screen.getByRole('alert').textContent).toContain('The file type is not supported.');
-    expect(screen.getByRole('dialog').textContent).toContain('Clear all 2 items');
-    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: 'OK' })).toBeNull();
+    // The question was about the list before the drop: it is gone, not answered with Clear.
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.clearMedia).not.toHaveBeenCalled();
   });
 
@@ -10689,6 +10697,21 @@ describe('Dialogs and refused host calls', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.activeElement).toBe(detailsBtn);
+  });
+
+  it('a start the host refuses names itself on line 1, not the last job (A2-12)', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.runtime.status_title = 'Complete';
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Upscale & restore$/);
+    api.startJobs.mockRejectedValueOnce(
+      'Not enough free disk space in "/stick": about 152 MB is needed, but only 34 MB is free, and 38 MB must stay free so the computer keeps working.',
+    );
+    await user.click(screen.getByRole('button', { name: 'Upscale' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Not enough free disk space');
+    const bar = document.querySelector('.status-bar')!;
+    expect(bar.querySelector('strong')?.textContent).toBe('Could not start');
   });
 
   it('answers the Clear question with Cancel on Escape, and puts Cancel first', async () => {
@@ -25509,7 +25532,8 @@ describe('video3 regressions', () => {
     await waitFor(() => {
       const strong = document.querySelector('.status-copy strong')?.textContent ?? '';
       const detail = document.querySelector('.status-detail')?.textContent ?? '';
-      expect(strong).toContain('10%');
+      // 29 of 300 frames are done: 9.7 %, rounded down (R1-06).
+      expect(strong).toContain('9%');
       expect(detail).toContain('Frame 30 of 300');
       expect(detail).toContain('ETA');
       expect(detail).not.toContain('measuring first tile');
@@ -31776,13 +31800,24 @@ describe('real-app findings (lane 457)', () => {
     return current;
   };
 
+  it('says when a dropped folder holds nothing of its own (A2-11)', async () => {
+    await mountWith(readySnapshot([image('first', true)]));
+    api.addFolder.mockResolvedValueOnce({ media_ids: [], mode: 'photos', results_left_out: 0 });
+    dropFiles(['/home/tester/folder with spaces']);
+    await waitFor(() =>
+      expect(document.querySelector('.status-bar')?.textContent ?? '').toContain(
+        '“folder with spaces” holds no photos or videos of its own. Folders inside it are not added.',
+      ),
+    );
+  });
+
   it('adds the readable files of a drop and names every file it left out (R1-02)', async () => {
     const user = await mountWith(readySnapshot([image('first', true)]));
     const names = ['a.heic', 'b.jxl', 'c.exr', 'd.psd', 'e.ico'];
     const short =
-      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read on Linux.';
+      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read. It cannot read HEIC and JPEG XL photos on Linux.';
     const every =
-      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read on Linux.';
+      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read. It cannot read HEIC and JPEG XL photos on Linux.';
     api.addFolder.mockRejectedValue('selected path is not a directory');
     api.addMedia.mockResolvedValueOnce({
       ids: ['good'],
@@ -31805,9 +31840,9 @@ describe('real-app findings (lane 457)', () => {
   it('lists every file in Details when nothing in a drop can be read (R1-02)', async () => {
     const user = await mountWith(readySnapshot([image('first', true)]));
     const short =
-      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read on Linux.';
+      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read. It cannot read HEIC and JPEG XL photos on Linux.';
     const every =
-      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read on Linux.';
+      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read. It cannot read HEIC and JPEG XL photos on Linux.';
     api.addFolder.mockRejectedValue('selected path is not a directory');
     api.addMedia.mockRejectedValueOnce({ message: short, detail: every });
     dropFiles(['/x/a.heic', '/x/b.jxl', '/x/c.exr', '/x/d.psd', '/x/e.ico']);
@@ -31829,10 +31864,12 @@ describe('real-app findings (lane 457)', () => {
         /^Interrupted/,
       ),
     );
+    // The system ended the engine: most often for memory, which the line says without
+    // claiming it (A2-14).
     expect(document.querySelector('.status-copy')?.textContent ?? '').toContain(
-      'ran out of memory',
+      'The system stopped the engine, most often because memory ran out.',
     );
     const row = document.querySelector('.media-pane .media-row');
-    expect(row?.textContent ?? '').toMatch(/out of memory/i);
+    expect(row?.textContent ?? '').toContain('Stopped by system');
   });
 });
