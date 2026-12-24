@@ -352,10 +352,12 @@ pub fn watch_main_webview(app: &tauri::AppHandle, state: std::sync::Arc<crate::s
                 return Ok(());
             };
             let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            // SAFETY: `args` is the live event argument WebView2 passed in; `kind` outlives the call.
             unsafe { args.ProcessFailedKind(&mut kind)? };
             if let Some(reason) = webview2_termination(kind.0) {
                 respond(&app, &state, reason, || {
                     if let Some(webview) = &webview {
+                        // SAFETY: the web view that raised the event, on its own UI thread.
                         if let Err(error) = unsafe { webview.Reload() } {
                             eprintln!("LocalSR could not reload the window: {error}");
                         }
@@ -365,6 +367,8 @@ pub fn watch_main_webview(app: &tauri::AppHandle, state: std::sync::Arc<crate::s
             Ok(())
         }));
         let mut token = 0_i64;
+        // SAFETY: `core` and `handler` are live COM objects on the UI thread; `token` outlives
+        // the call. The handler stays registered for the window's lifetime.
         if let Err(error) = unsafe { core.add_ProcessFailed(&handler, &mut token) } {
             eprintln!("LocalSR could not watch the window's web view: {error}");
         }
