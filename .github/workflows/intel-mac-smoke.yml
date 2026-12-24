@@ -395,6 +395,8 @@ jobs:
           python scripts/verify_codec_allowlist.py --python-env "$(command -v python)"
           python scripts/verify_opencv_api.py --python-env "$(command -v python)" \
             --output "$OUT/opencv-api.json"
+          # The release's venv comes from uv and has no pip; this one needed pip until here.
+          python -m pip uninstall --yes pip
           python scripts/check_locked_environment.py --lock "$LOCK_FILE" \
             --allow localsr --allow dmgbuild --allow ds-store --allow mac-alias
           python scripts/verify_macos_deployment.py --minimum 14.0 \
