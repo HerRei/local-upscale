@@ -25,7 +25,6 @@ import hashlib
 import json
 import os
 import platform
-import resource
 import sys
 import tempfile
 import threading
@@ -118,6 +117,10 @@ class TreePeak:
 
 def child_max_rss() -> int:
     """The largest peak RSS of any child waited for (the guard or sd-cli), in bytes."""
+    if sys.platform == "win32":
+        return 0  # no getrusage; the psutil sampler still measures the children
+    import resource
+
     value = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     return value if sys.platform == "darwin" else value * 1024
 
