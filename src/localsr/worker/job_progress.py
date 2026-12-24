@@ -479,16 +479,31 @@ class ImageJobProgress:
             timing["cold"] = not self.loaded_at_start
         return timing
 
+    def _batch_timing(self, stage: PipelineStage, fixed: bool) -> dict[str, Any] | None:
+        """A photo of a batch: its lanes work on several photos at once, so its own clock says
+        nothing about its speed. The batch's speed over all its photos does: this photo's
+        pixels at that speed. Without it the photos of a batch (Quick runs most photos in
+        one) were never measured, and the time took another model's speed (A2-06)."""
+        speed = self.rate.seconds_per_unit() if self.rate is not None else None
+        if fixed or _is_photo_bundle(stage) or speed is None or self.done_pixels <= 0:
+            return None
+        seconds = speed * self.done_pixels
+        if not seconds > 0:
+            return None
+        return self._timing(seconds, self.done_pixels / 1e6, "out_mp")
+
     def _learn_speed(self, index: int) -> dict[str, Any] | None:
         """Put the finished stage's measured speed in the speed table, and compare it with
         what was expected of it. A stage that was cut short, restarted at a smaller tile
         size or did no tiled work leaves nothing. Returns the sample, for `stage_completed`."""
         measurable, self.measurable = self.measurable, False
-        if not measurable or self.rate is not None:
+        if not measurable:
             return None
         stage = self.pipeline.stages[index]
         model = CATALOG_BY_ID.get(stage.model_id)
         fixed = _fixed_pass(model)
+        if self.rate is not None:
+            return self._batch_timing(stage, fixed)
         unit = "run" if fixed else "out_mp"
         timing_units: float | None = None
         if self.done_tiles == 0 or stage.model_id in (VOSR_MODEL_ID, RECOVER_MODEL_ID):

@@ -460,6 +460,8 @@ class _Photo:
             self.preview,
             clock=batch.clock,
             rate=batch.rate,
+            # The backend the batch's model settled on, for the batch speed it reports.
+            backend=lambda stage: batch.engine.backend_of(stage.model_path),
         )
         target_pixels = (
             (int(data["target_pixels"][0]), int(data["target_pixels"][1]))
