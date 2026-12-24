@@ -2432,6 +2432,27 @@ fn unsupported_media_errors_name_files_explain_linux_heic_and_summarize_extras()
         mixed_unknown.to_string(),
         "notes.txt and report.pdf are not photo or video formats LocalSR can read."
     );
+
+    // A2-18: EXR, PSD and ICO are read on no system; only the HEIC depends on it.
+    let exr = directory.path().join("exr_half.exr");
+    let heic_one = directory.path().join("heic_8bit.heic");
+    for file in [&exr, &heic_one] {
+        fs::write(file, b"x").unwrap();
+        state.grants.grant_media_file(file);
+    }
+    let mixed_heic = normalize_media_paths_for_os(
+        vec![
+            exr.to_string_lossy().into_owned(),
+            heic_one.to_string_lossy().into_owned(),
+        ],
+        &state.grants,
+        "linux",
+    )
+    .unwrap_err();
+    assert_eq!(
+        mixed_heic.to_string(),
+        "exr_half.exr and heic_8bit.heic are not photo or video formats LocalSR can read. It cannot read HEIC photos on Linux."
+    );
 }
 
 #[test]

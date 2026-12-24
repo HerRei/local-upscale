@@ -15886,7 +15886,17 @@ fn unsupported_media_sentence(paths: &[PathBuf], os: &str, names: String) -> Str
         .iter()
         .any(|&reason| reason != UnsupportedMediaReason::Other)
     {
-        format!("{names} are not photo or video formats LocalSR can read on {os_label}.")
+        // Only HEIC and JPEG XL depend on the system; the rest are read on none (A2-18).
+        let heic = reasons.contains(&UnsupportedMediaReason::Heic);
+        let jxl = reasons.contains(&UnsupportedMediaReason::JpegXl);
+        let kinds = match (heic, jxl) {
+            (true, true) => "HEIC and JPEG XL photos",
+            (true, false) => "HEIC photos",
+            _ => "JPEG XL photos",
+        };
+        format!(
+            "{names} are not photo or video formats LocalSR can read. It cannot read {kinds} on {os_label}."
+        )
     } else {
         format!("{names} are not photo or video formats LocalSR can read.")
     }

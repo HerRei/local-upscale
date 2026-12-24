@@ -31795,9 +31795,9 @@ describe('real-app findings (lane 457)', () => {
     const user = await mountWith(readySnapshot([image('first', true)]));
     const names = ['a.heic', 'b.jxl', 'c.exr', 'd.psd', 'e.ico'];
     const short =
-      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read on Linux.';
+      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read. It cannot read HEIC and JPEG XL photos on Linux.';
     const every =
-      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read on Linux.';
+      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read. It cannot read HEIC and JPEG XL photos on Linux.';
     api.addFolder.mockRejectedValue('selected path is not a directory');
     api.addMedia.mockResolvedValueOnce({
       ids: ['good'],
@@ -31820,9 +31820,9 @@ describe('real-app findings (lane 457)', () => {
   it('lists every file in Details when nothing in a drop can be read (R1-02)', async () => {
     const user = await mountWith(readySnapshot([image('first', true)]));
     const short =
-      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read on Linux.';
+      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read. It cannot read HEIC and JPEG XL photos on Linux.';
     const every =
-      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read on Linux.';
+      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read. It cannot read HEIC and JPEG XL photos on Linux.';
     api.addFolder.mockRejectedValue('selected path is not a directory');
     api.addMedia.mockRejectedValueOnce({ message: short, detail: every });
     dropFiles(['/x/a.heic', '/x/b.jxl', '/x/c.exr', '/x/d.psd', '/x/e.ico']);
