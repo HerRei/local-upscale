@@ -209,7 +209,8 @@
   and OOM step-down on GPUs without native BF16. AMD ROCm gains AOTriton flash attention for
   Kandinsky ImageSR and I2I plus tuned `gfx906` decode plans. Intel AI Boost NPU runs PULSE-64x8
   and PULSE-96x12 and compiles each model once. Linux keeps engine memory allocated between
-  tensors and adapts PyTorch CPU threads to other running work.
+  tensors. On Windows, macOS and Linux the engine runs one CPU thread fewer for each processor
+  core other work keeps busy, and on a Mac in low priority one thread per efficiency core.
 - **Automatic hardware selection.** Hardware now defaults to **Automatic** on supported systems,
   including upgrades whose saved choice matches the engine's default. Windows DirectML and other
   supported ONNX routes use the CPU if the accelerator is measured slower than the CPU, fails

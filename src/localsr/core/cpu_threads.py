@@ -1,4 +1,4 @@
-"""How many threads PyTorch uses for the engine's CPU work on Linux.
+"""How many threads PyTorch uses for the engine's CPU work.
 
 PyTorch starts one OpenMP thread per physical core and splits every operation into
 equal shares, one per thread; the operation ends when the last share does. When some
@@ -16,6 +16,12 @@ nothing else running it keeps the default. A thread count chosen elsewhere is le
 alone: one the user set (``OMP_NUM_THREADS``, ``MKL_NUM_THREADS``), and any count other
 code set that is neither the default nor one this chose (the CPU benchmark's sweep).
 Benchmark v4 switches it off for its scored part, whose thread count is frozen.
+
+Linux reads ``/proc``; Windows and macOS read the same counts through psutil (on Windows
+only the CPUs the process may run on). On a Mac PyTorch's default is the number of
+performance cores. Low priority there puts the engine in background QoS, which runs it
+on the efficiency cores only, so while it is on the engine keeps at most one thread per
+efficiency core.
 """
 
 from __future__ import annotations
@@ -43,12 +49,13 @@ NOISE = 0.2
 
 @dataclass(frozen=True)
 class CpuTimes:
-    """Clock ticks so far: ``busy`` on the usable CPUs from every process, ``own`` from
-    this process, read at ``when`` (monotonic seconds)."""
+    """CPU time so far, in clock ticks (Linux) or seconds (psutil): ``busy`` on the usable
+    CPUs from every process, ``own`` from this process, read at ``when`` (monotonic
+    seconds)."""
 
     when: float
-    busy: int
-    own: int
+    busy: float
+    own: float
 
 
 def parse_cpu_times(cpus: Collection[int], stat: str, self_stat: str, when: float) -> CpuTimes:
@@ -77,6 +84,35 @@ def read_cpu_times(cpus: Collection[int]) -> CpuTimes | None:
         return None
 
 
+def times_from_psutil(per_cpu, own, cpus: Collection[int] | None, when: float) -> CpuTimes:
+    """A :class:`CpuTimes` in seconds from ``psutil.cpu_times(percpu=True)`` and
+    ``psutil.Process().cpu_times()``; ``cpus`` None counts every CPU.
+
+    Busy is user, system and (macOS) nice time. Windows reports interrupt and DPC time
+    as a part of its kernel time, which psutil gives as ``system``, so they are not added.
+    """
+    busy = 0.0
+    for index, times in enumerate(per_cpu):
+        if cpus is None or index in cpus:
+            busy += times.user + times.system + getattr(times, "nice", 0.0)
+    return CpuTimes(when, busy, own.user + own.system)
+
+
+def psutil_reader(psutil_module, cpus: Collection[int] | None) -> Callable[[], CpuTimes | None]:
+    """Reads :class:`CpuTimes` through psutil (Windows and macOS)."""
+    process = psutil_module.Process()
+
+    def read() -> CpuTimes | None:
+        try:
+            per_cpu = psutil_module.cpu_times(percpu=True)
+            own = process.cpu_times()
+        except (psutil_module.Error, OSError, AttributeError):
+            return None
+        return times_from_psutil(per_cpu, own, cpus, time.monotonic())
+
+    return read
+
+
 def other_load(before: CpuTimes, after: CpuTimes, ticks_per_second: float) -> float | None:
     """How many of the usable CPUs other work kept busy between two readings, on
     average; None when the readings are too close together to tell."""
@@ -92,6 +128,10 @@ def threads_for(default: int, others: float) -> int:
     return max(max(1, default // 4), default - max(0, math.ceil(others - NOISE)))
 
 
+def _no_ceiling() -> int | None:
+    return None
+
+
 class CpuThreads:
     """Keeps PyTorch's thread count in step with the other work on the CPUs."""
 
@@ -100,19 +140,25 @@ class CpuThreads:
         torch_module,
         read: Callable[[], CpuTimes | None],
         ticks_per_second: float,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] | None = None,
+        ceiling: Callable[[], int | None] | None = None,
     ) -> None:
         self._torch = torch_module
         self._read = read
         self._ticks = ticks_per_second
-        self._clock = clock
+        self._clock = time.monotonic if clock is None else clock
+        # The most threads the CPUs this process may run on right now can take, or None.
+        self._ceiling = ceiling or _no_ceiling
         self._lock = threading.Lock()
         self.default = torch_module.get_num_threads()
         self.chosen = self.default
+        # The count from the other work alone, before the ceiling.
+        self._choice = self.default
+        self._others = 0.0
         # Every count this chose: a thread that still runs an earlier one is ours to update.
         self._ours = {self.default}
         self._last = read()
-        self._due = clock()
+        self._due = self._clock()
 
     def refresh(self) -> int:
         """Call on the thread that runs the CPU work, before a tile. Returns the thread
@@ -131,30 +177,96 @@ class CpuThreads:
                     if others is not None or self._last is None:
                         self._last = reading
                     if others is not None:
-                        chosen = threads_for(self.default, others)
-                        if chosen != self.chosen:
-                            logger.debug(
-                                "CPU threads %d -> %d (other work: %.1f CPUs)",
-                                self.chosen,
-                                chosen,
-                                others,
-                            )
-                        self.chosen = chosen
-                        self._ours.add(chosen)
+                        self._choice = threads_for(self.default, others)
+                        self._others = others
                         self._due = now + REFRESH_SECONDS
+                limit = self._ceiling()
+                chosen = self._choice if not limit or limit <= 0 else min(self._choice, limit)
+                if chosen != self.chosen:
+                    logger.debug(
+                        "CPU threads %d -> %d (other work: %.1f CPUs, at most %s)",
+                        self.chosen,
+                        chosen,
+                        self._others,
+                        limit,
+                    )
+                self.chosen = chosen
+                self._ours.add(chosen)
             chosen = self.chosen
         if current != chosen:
             self._torch.set_num_threads(chosen)
         return chosen
 
 
-def for_engine(environment: Mapping[str, str] = os.environ) -> CpuThreads | None:
-    """The engine's :class:`CpuThreads`; None when the user chose the thread count."""
+_PRIO_DARWIN_PROCESS = 4
+
+
+def _darwin_sysctl_int(name: str) -> int | None:
+    import ctypes
+
+    try:
+        libc = ctypes.CDLL("libc.dylib")
+        value = ctypes.c_int64(0)
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        if libc.sysctlbyname(name.encode(), ctypes.byref(value), ctypes.byref(size), None, 0):
+            return None
+    except (OSError, AttributeError):
+        return None
+    return int(value.value) if value.value > 0 else None
+
+
+def _darwin_in_background() -> bool:
+    """Whether this process runs in background QoS (low priority, set by the app or by
+    the worker itself through ``setpriority(PRIO_DARWIN_PROCESS)``)."""
+    import ctypes
+
+    try:
+        libc = ctypes.CDLL("libc.dylib")
+        libc.getpriority.restype = ctypes.c_int
+        libc.getpriority.argtypes = [ctypes.c_int, ctypes.c_uint]
+        return libc.getpriority(_PRIO_DARWIN_PROCESS, 0) > 0
+    except (OSError, AttributeError):
+        return False
+
+
+def background_ceiling(
+    efficiency_cores: int | None, in_background: Callable[[], bool]
+) -> Callable[[], int | None]:
+    """At most one thread per efficiency core while the process runs in background QoS,
+    which macOS keeps on those cores; no limit on a Mac without them."""
+
+    def ceiling() -> int | None:
+        return efficiency_cores if efficiency_cores and in_background() else None
+
+    return ceiling
+
+
+def for_engine(
+    environment: Mapping[str, str] = os.environ, platform: str = sys.platform
+) -> CpuThreads | None:
+    """The engine's :class:`CpuThreads`; None when the user chose the thread count or the
+    CPU times cannot be read."""
     if any(environment.get(name) for name in USER_SETTINGS):
         return None
-    if sys.platform.startswith("linux"):
+    if platform.startswith("linux"):
         import torch
 
         cpus = frozenset(os.sched_getaffinity(0))
         return CpuThreads(torch, lambda: read_cpu_times(cpus), os.sysconf("SC_CLK_TCK"))
-    return None
+    if platform not in {"win32", "darwin"}:
+        return None
+    try:
+        import psutil
+        import torch
+    except ImportError:
+        return None
+    try:
+        usable = psutil.Process().cpu_affinity() if platform == "win32" else None
+    except (psutil.Error, OSError, AttributeError):
+        usable = None
+    cpus = frozenset(usable) if usable else None
+    efficiency_cores = None
+    if platform == "darwin" and (_darwin_sysctl_int("hw.nperflevels") or 0) >= 2:
+        efficiency_cores = _darwin_sysctl_int("hw.perflevel1.physicalcpu")
+    ceiling = background_ceiling(efficiency_cores, _darwin_in_background)
+    return CpuThreads(torch, psutil_reader(psutil, cpus), 1.0, ceiling=ceiling)

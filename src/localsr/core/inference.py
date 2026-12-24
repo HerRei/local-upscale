@@ -6,7 +6,6 @@ import logging
 import math
 import os
 import platform
-import sys
 import threading
 import time
 import types
@@ -1557,7 +1556,7 @@ class InferenceEngine:
     def __init__(self, model_adapter):
         self.model_adapter = model_adapter
         # Fewer CPU threads while other work keeps CPUs busy: see cpu_threads.
-        self._cpu_threads = cpu_threads.for_engine() if sys.platform.startswith("linux") else None
+        self._cpu_threads = cpu_threads.for_engine()
         # Multi-model cache: path -> (model, device, precision).
         # The active model is the one used by process_frame / process_image.
         # Switching between cached models is instant (no torch reload).
