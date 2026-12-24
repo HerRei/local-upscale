@@ -11367,6 +11367,9 @@ describe('first-launch setup screen', () => {
     await waitFor(() =>
       expect(screen.queryByRole('dialog', { name: 'Welcome to LocalSR' })).toBeNull(),
     );
+    // Focus lands on the main window's first control, not on the page (D2-17).
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(document.querySelector('.app-shell')?.contains(document.activeElement)).toBe(true);
   });
 
   it('saves the tray choice in the atomic setup command', async () => {

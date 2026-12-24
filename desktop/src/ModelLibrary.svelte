@@ -1980,9 +1980,22 @@
       await remove(model);
       confirmingRemoveId = '';
       removeTriggerEl = null;
+      await tick();
+      focusDetailsAfterRemove();
     } finally {
       removing = false;
     }
+  }
+
+  // The Remove buttons are gone once the model is: keep focus in the details, on Download where
+  // the model offers it again, instead of letting it drop to the page (GUI round 2, D2-17).
+  function focusDetailsAfterRemove(): void {
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const target =
+      detailEl?.querySelector<HTMLElement>('.pinned button:not(:disabled)') ??
+      detailEl?.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled)');
+    target?.focus({ focusVisible: true } as FocusOptions);
   }
 
   function handleEscape(): void {

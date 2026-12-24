@@ -1148,6 +1148,20 @@
     });
   }
 
+  // The setup screen closes with focus on its Done button, which is gone: move focus to the main
+  // window's first control instead of the page (GUI round 2, D2-17).
+  function focusMainAfterSetup(): void {
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const candidates = document.querySelectorAll<HTMLElement>(
+      '.app-shell :is(a[href], button, input, select, textarea, [tabindex]):not(:disabled):not([tabindex="-1"])',
+    );
+    for (const candidate of candidates) {
+      candidate.focus();
+      if (document.activeElement === candidate) return;
+    }
+  }
+
   async function finishSetup(choices: {
     appearance: UiSettings['appearance'];
     colourBlind: boolean;
@@ -1189,6 +1203,7 @@
       };
       setupFinishedInSession = true;
       themeForRefresh(snapshot.settings);
+      void tick().then(focusMainAfterSetup);
       if (choices.checkAtLaunch) {
         void (async () => {
           try {

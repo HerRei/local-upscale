@@ -293,6 +293,40 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     );
   });
 
+  it('keeps focus in the details after Remove, on the Download that replaces it (D2-17)', async () => {
+    const user = userEvent.setup();
+    let update: (snapshot: AppSnapshot) => void = () => {};
+    const remove = vi.fn(async () => {
+      const next = structuredClone(view.snapshot);
+      for (const model of next.catalog.models) {
+        if (model.model_id === 'span_photo_x4') model.installed = false;
+      }
+      update(next);
+    });
+    const view = renderLibrary(
+      (snapshot) => {
+        for (const model of snapshot.catalog.models) {
+          if (model.model_id === 'span_photo_x4') model.installed = true;
+        }
+      },
+      {},
+      { remove },
+    );
+    update = (snapshot) => void view.rerender({ snapshot, settings: snapshot.settings });
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    await user.click(screen.getByRole('button', { name: /^SPAN ×4 NomosUni/ }));
+    const detail = screen.getByLabelText('Model details');
+    await user.click(within(detail).getByRole('button', { name: 'Remove from this computer' }));
+    await user.click(within(detail).getByRole('button', { name: 'Remove' }));
+    expect(remove).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect((document.activeElement as HTMLElement | null)?.textContent ?? '').toMatch(
+        /^\s*Download/,
+      ),
+    );
+    expect(detail.contains(document.activeElement)).toBe(true);
+  });
+
   it('shows filename and "Your own file" without invented license for user custom files', async () => {
     const user = userEvent.setup();
     const { openLicense, openSource } = renderLibrary((snapshot) => {
