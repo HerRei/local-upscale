@@ -84,6 +84,13 @@ pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<Strin
         settings.privacy_choice_made = true;
         settings.automatic_device = false;
     }
+    if effective_document_path(paths).is_some() {
+        // The settings file exists but cannot be read (or a newer LocalSR wrote it). Its user
+        // made the privacy choices and the setup is skipped, so the count and crash reports
+        // stay off rather than coming back on with the defaults (bug hunt F10).
+        settings.anonymous_update_count = false;
+        settings.crash_reports = false;
+    }
     if !is_future_schema(paths) {
         if let Ok(contents) = fs::read_to_string(&paths.legacy_settings) {
             if let Ok(value) = serde_json::from_str::<Value>(&contents) {
@@ -1322,6 +1329,25 @@ mod tests {
         assert!(!saved.anonymous_update_count);
         // A settings file from before crash reports existed: its user never saw the choice.
         assert!(!saved.crash_reports);
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_keeps_the_count_and_crash_reports_off() {
+        for contents in [
+            "{ not json".to_owned(),
+            r#"{"schema_version":99,"ui":{},"recipes":[]}"#.to_owned(),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let paths = AppPaths::under(directory.path());
+            fs::create_dir_all(&paths.next_root).unwrap();
+            fs::write(&paths.settings, &contents).unwrap();
+            let (settings, _) = load(&paths);
+            assert!(settings.privacy_choice_made, "{contents}");
+            assert!(!settings.anonymous_update_count, "{contents}");
+            assert!(!settings.crash_reports, "{contents}");
+            // The file itself is left as it was.
+            assert_eq!(fs::read_to_string(&paths.settings).unwrap(), contents);
+        }
     }
 
     #[test]
