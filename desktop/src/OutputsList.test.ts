@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, expect, describe, it, vi } from 'vitest';
 import OutputsList from './OutputsList.svelte';
 import { outputGroups } from './lib/compareOutputs';
@@ -846,5 +848,23 @@ describe('#248 Move to Trash in OutputsList', () => {
     const moveAll = within(menu).getByRole('menuitem', { name: 'Move 2 to Trash…' });
     await fireEvent.click(moveAll);
     expect(trashAllOutputs).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('room for the row buttons', () => {
+  it('the room the Inputs ✕ needs is not taken again from an Outputs row', () => {
+    // An Outputs row already ends its text before its trash button; the Inputs rule as well cut
+    // the duration ("Best · 4× · PNG · 1:04") down to "…" on a selected or hovered row.
+    const css = readFileSync(join(process.cwd(), 'src/styles.css'), 'utf8');
+    const rule = css.match(/([^{}]*)\{\s*padding-right:\s*calc\(24px \+ var\(--space-2\)\);\s*\}/);
+    const selectors = (rule?.[1] ?? '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .split(',')
+      .map((selector) => selector.trim())
+      .filter(Boolean);
+    expect(selectors.length).toBeGreaterThan(0);
+    for (const selector of selectors) {
+      expect(selector).toMatch(/^\.media-row:has\(> \.(remove|row-retry)\b/);
+    }
   });
 });

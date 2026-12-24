@@ -1040,6 +1040,17 @@ test.describe('screens @visual', () => {
     await expect(page.locator('#edit-steps')).toBeDisabled();
     await expect(page.locator('#edit-size option:checked')).toHaveText('Automatic · 512 px');
     await page.locator('#edit-steps').scrollIntoViewIfNeeded();
+    // At 1440 the panel's lower edge would cut through the Name row's file name: scroll the panel
+    // to its end, so the Advanced controls and the whole output box show. Where the row lies wholly
+    // below the edge (1024), the picture stays as it is.
+    await page
+      .locator('.inspector-scroll .directory-field:has(.directory-path.name)')
+      .evaluate((row) => {
+        const panel = row.closest('.inspector-scroll')!;
+        const edge = panel.getBoundingClientRect().bottom;
+        const box = row.getBoundingClientRect();
+        if (box.top < edge && box.bottom > edge) panel.scrollTop = panel.scrollHeight;
+      });
     await shoot(page, 'edit-quality-advanced');
   });
 

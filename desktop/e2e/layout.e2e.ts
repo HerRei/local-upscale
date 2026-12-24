@@ -559,6 +559,11 @@ test.describe('overflow and alignment', () => {
         await page.setViewportSize({ width: 1380, height: 900 });
         await lockedPane(page, scenario, name !== 'edit');
         const found = await page.evaluate(() => {
+          // The lock is set by hand: a queue that only runs leaves `settingsLocked` false, so the
+          // panel's next render (any snapshot change, often late on WebKit) sets the fieldset back
+          // to enabled. Lock it again in the same task as the reading, so no render comes between.
+          (document.querySelector('fieldset.processing-settings') as HTMLFieldSetElement).disabled =
+            true;
           const effective = (element: Element) => {
             let opacity = 1;
             for (let node: Element | null = element; node; node = node.parentElement)
