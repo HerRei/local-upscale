@@ -31844,10 +31844,12 @@ describe('real-app findings (lane 457)', () => {
         /^Interrupted/,
       ),
     );
+    // The system ended the engine: most often for memory, which the line says without
+    // claiming it (A2-14).
     expect(document.querySelector('.status-copy')?.textContent ?? '').toContain(
-      'ran out of memory',
+      'The system stopped the engine, most often because memory ran out.',
     );
     const row = document.querySelector('.media-pane .media-row');
-    expect(row?.textContent ?? '').toMatch(/out of memory/i);
+    expect(row?.textContent ?? '').toContain('Stopped by system');
   });
 });

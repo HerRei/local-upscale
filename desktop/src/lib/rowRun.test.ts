@@ -694,13 +694,13 @@ describe('an interrupted job the engine ran out of memory on (lane 457, R2-02)',
     translate(key, params, 'de');
 
   it('names the memory on the badge and translates the advice', () => {
-    expect(interruptedLabel(ENGINE_MEMORY_REASON)).toBe('Out of memory');
+    expect(interruptedLabel(ENGINE_MEMORY_REASON)).toBe('Stopped by system');
     expect(interruptedLabel('The desktop host stopped before the job finished.')).toBe(
       'Interrupted',
     );
-    expect(interruptedLabel(ENGINE_MEMORY_REASON, de)).toBe('Zu wenig Speicher');
+    expect(interruptedLabel(ENGINE_MEMORY_REASON, de)).toBe('Vom System beendet');
     expect(interruptedReason(ENGINE_MEMORY_REASON, de)).toBe(
-      'Speicher erschöpft, versuche den Modus „Speicherschonend“ oder eine kleinere Kachel',
+      'Das System hat die Engine beendet, meist weil der Speicher nicht reichte. Versuche den Modus „Speicherschonend“ oder eine kleinere Kachel.',
     );
   });
 });
