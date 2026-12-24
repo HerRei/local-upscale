@@ -505,7 +505,7 @@ def test_windows_release_overlay_configures_authenticode(monkeypatch, tmp_path: 
     config = _isolated_bundle_paths(monkeypatch, tmp_path)
     _write_engine_history(tmp_path, [])
     monkeypatch.setattr(build.sys, "platform", "win32")
-    monkeypatch.setattr(build, "windows_host", lambda: True)
+    monkeypatch.setattr(build, "windows_host", lambda: False)
     monkeypatch.setenv("WINDOWS_CERTIFICATE_THUMBPRINT", "A1B2C3")
     monkeypatch.setenv("WINDOWS_TIMESTAMP_URL", "https://timestamp.example.test")
 
@@ -1396,6 +1396,8 @@ def test_linux_appimage_overlay_omits_engine_while_deb_keeps_it(
 ) -> None:
     config = _isolated_bundle_paths(monkeypatch, tmp_path)
     monkeypatch.setattr(build.sys, "platform", "linux")
+    # The Windows licence page follows windows_host() (os.name), not sys.platform.
+    monkeypatch.setattr(build, "windows_host", lambda: False)
 
     build.write_bundle_overlay(include_engine=False)
     appimage_resources = json.loads(config.read_text(encoding="utf-8"))["bundle"]["resources"]
