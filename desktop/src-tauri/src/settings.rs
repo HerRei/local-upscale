@@ -52,6 +52,7 @@ pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<Strin
     let loaded = effective_document_path(paths).and_then(|path| read_document_with_notice(&path));
     if let Some((mut document, faces_notice)) = loaded {
         adopt_automatic_video_format(&mut document.ui);
+        adopt_legacy_photo_bit_depth(&mut document.ui);
         let catalog = crate::catalog::bundled_catalog().unwrap_or_else(|_| CatalogManifest {
             schema_version: 0,
             catalog_revision: String::new(),
@@ -101,6 +102,20 @@ fn adopt_automatic_video_format(settings: &mut UiSettings) {
             settings.video_codec = "auto".into();
         }
         settings.automatic_video_format = true;
+    }
+}
+
+/// A 0.7 settings file has only `output_bit_depth`, and it loads with `photo_bit_depth`
+/// Automatic. `job_plan::resolve_photo_bit_depth` saves such a PNG or TIFF at 16 bits whatever
+/// the photo, while the Bit depth row reads Automatic and promises 8 for an 8-bit photo
+/// (bug hunt F2). Naming the 16 bits the file already saves at keeps every output the same and
+/// makes the row say so.
+fn adopt_legacy_photo_bit_depth(settings: &mut UiSettings) {
+    if settings.photo_bit_depth == "auto"
+        && settings.output_bit_depth == 16
+        && matches!(settings.output_format.as_str(), "png" | "tif")
+    {
+        settings.photo_bit_depth = "16".into();
     }
 }
 
@@ -1729,6 +1744,50 @@ mod tests {
         adopt_automatic_video_format(&mut vp9);
         assert_eq!(vp9.video_codec, "vp9");
         assert_eq!(UiSettings::default().video_codec, "auto");
+    }
+
+    #[test]
+    fn a_legacy_16_bit_png_or_tiff_reads_16_bit_not_automatic() {
+        let mut legacy: UiSettings = serde_json::from_value(serde_json::json!({
+            "output_format": "png",
+            "output_bit_depth": 16
+        }))
+        .unwrap();
+        assert_eq!(legacy.photo_bit_depth, "auto");
+        let before =
+            crate::job_plan::resolve_photo_bit_depth("png", Some("auto"), 16, Some(8));
+        adopt_legacy_photo_bit_depth(&mut legacy);
+        assert_eq!(legacy.photo_bit_depth, "16");
+        assert_eq!(
+            crate::job_plan::resolve_photo_bit_depth("png", Some("16"), 16, Some(8)),
+            before
+        );
+
+        for (format, depth, photo) in [
+            ("tif", 8, "auto"),
+            ("jpg", 8, "auto"),
+            ("png", 16, "8"),
+            ("dng", 16, "auto"),
+        ] {
+            let mut settings: UiSettings = serde_json::from_value(serde_json::json!({
+                "output_format": format,
+                "output_bit_depth": depth,
+                "photo_bit_depth": photo
+            }))
+            .unwrap();
+            adopt_legacy_photo_bit_depth(&mut settings);
+            assert_eq!(settings.photo_bit_depth, photo, "{format} {depth} {photo}");
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        fs::create_dir_all(paths.settings.parent().unwrap()).unwrap();
+        fs::write(
+            &paths.settings,
+            r#"{"schema_version":2,"ui":{"output_format":"tif","output_bit_depth":16},"recipes":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&paths).0.photo_bit_depth, "16");
     }
 
     #[test]

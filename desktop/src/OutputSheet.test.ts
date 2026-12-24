@@ -7,7 +7,10 @@ import OutputSheet from './OutputSheet.svelte';
 import { demoSnapshot } from './lib/demo';
 import { outputSummary, outputTitle } from './lib/enhancePanel';
 import { radioGroupKeydown } from './lib/keyboard';
-import type { CapabilityInfo, UiSettings } from './lib/types';
+import { photoDepthRow } from './lib/outputFormats';
+import { recipeSettingsPatch } from './lib/recipes';
+import { buildStartInput } from './lib/startInput';
+import type { CapabilityInfo, Recipe, UiSettings } from './lib/types';
 
 vi.mock('./lib/api', () => ({}));
 
@@ -1113,9 +1116,9 @@ describe('photo Bit depth row (W-07)', () => {
     );
 
     await fireEvent.click(segment('8-bit'));
-    expect(update).toHaveBeenLastCalledWith({ photo_bit_depth: '8' });
+    expect(update).toHaveBeenLastCalledWith({ photo_bit_depth: '8', output_bit_depth: 8 });
     await fireEvent.click(segment('16-bit'));
-    expect(update).toHaveBeenLastCalledWith({ photo_bit_depth: '16' });
+    expect(update).toHaveBeenLastCalledWith({ photo_bit_depth: '16', output_bit_depth: 16 });
 
     cleanup();
     const back = renderSheet({
@@ -1127,7 +1130,7 @@ describe('photo Bit depth row (W-07)', () => {
     expect(segment('16-bit').tabIndex).toBe(0);
     expect(segment('Automatic').tabIndex).toBe(-1);
     await fireEvent.click(segment('Automatic'));
-    expect(back).toHaveBeenLastCalledWith({ photo_bit_depth: 'auto' });
+    expect(back).toHaveBeenLastCalledWith({ photo_bit_depth: 'auto', output_bit_depth: 8 });
 
     for (const output_format of ['jpg', 'webp', 'heic', 'dng', 'fits'] as const) {
       cleanup();
@@ -1155,7 +1158,72 @@ describe('photo Bit depth row (W-07)', () => {
     segment('Automatic').focus();
     await fireEvent.keyDown(segment('Automatic'), { key: 'ArrowRight' });
     expect(document.activeElement).toBe(segment('8-bit'));
-    expect(keyUpdate).toHaveBeenLastCalledWith({ photo_bit_depth: '8' });
+    expect(keyUpdate).toHaveBeenLastCalledWith({ photo_bit_depth: '8', output_bit_depth: 8 });
+  });
+
+  // Mirrors job_plan.rs resolve_photo_bit_depth, the host side of every photo job.
+  function hostResolve(format: string, photo: string | undefined, legacy: number, bits: number) {
+    if (format === 'dng' || format === 'fits') return 16;
+    if (format !== 'png' && format !== 'tif') return 8;
+    if (photo === '16') return 16;
+    if (photo === '8') return 8;
+    return legacy === 16 || bits > 8 ? 16 : 8;
+  }
+
+  it('Automatic after a 16-bit preset saves what the row says (bug hunt F2)', async () => {
+    const snap = demoSnapshot();
+    const start: UiSettings = {
+      ...snap.settings,
+      task: 'upscale',
+      output_format: 'png',
+      output_bit_depth: 8,
+      photo_bit_depth: 'auto',
+    };
+    const preset = {
+      id: 'p16',
+      name: '16-bit PNG',
+      task: 'upscale',
+      model_id: start.selected_model_id,
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'auto',
+      safe_memory: false,
+      video_model_id: 'frame_by_frame',
+      output_format: 'png',
+      output_bit_depth: 16,
+      photo_bit_depth: '16',
+      stages: [],
+    } as unknown as Recipe;
+    const applied: UiSettings = { ...start, ...recipeSettingsPatch(preset, snap, start) };
+    expect(applied.output_bit_depth).toBe(16);
+
+    const update = renderSheet(applied);
+    await fireEvent.click(segment('Automatic'));
+    const automatic: UiSettings = { ...applied, ...vi.mocked(update).mock.lastCall![0] };
+    const shown = photoDepthRow(automatic, { bits: 8, kind: 'image' });
+    const input = buildStartInput(automatic, {
+      mediaIds: ['m'],
+      task: 'upscale',
+      batchMode: false,
+    });
+    expect(shown.value).toBe('auto');
+    expect(
+      hostResolve(input.output_format, input.photo_bit_depth, input.output_bit_depth ?? 8, 8),
+    ).toBe(shown.resolved);
+  });
+
+  it('a format without 16 bits drops a 16-bit output_bit_depth the host would refuse', async () => {
+    const update = renderSheet({
+      task: 'upscale',
+      output_format: 'png',
+      output_bit_depth: 16,
+      photo_bit_depth: '16',
+    });
+    await fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'jpg' } });
+    expect(update).toHaveBeenLastCalledWith({ output_format: 'jpg', output_bit_depth: 8 });
+    await fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'tif' } });
+    expect(update).toHaveBeenLastCalledWith({ output_format: 'tif' });
   });
 
   it('FITS is listed for a FITS photo and disabled without one', () => {
