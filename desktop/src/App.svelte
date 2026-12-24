@@ -1886,6 +1886,9 @@
       previews?.find((entry) => entry.reason === 'mac_minimum') ??
       previews?.[0];
     if (alternative && first?.smaller_size) return backendDetail(first.message, $t);
+    // The device, not the memory, rules this model out: no "won't fit right now" before it.
+    if (first?.reason === 'unsupported_device' && first.model_id === model?.model_id)
+      return backendDetail(first.message, $t);
     if (alternative && model)
       return $t('app.edit.blockWontFit', {
         model: model.name,
@@ -1928,9 +1931,10 @@
         backendDetail(first.message.replace(/ About [^.]+(?:\.\d+)? GB is free now\.$/, ''), $t) +
         ` ${$t('app.edit.useFix')}`
       );
-    return [backendDetail(first?.message ?? '', $t), $t('app.edit.blockCloseOtherApps')]
-      .filter(Boolean)
-      .join(' ');
+    // A message that already says what to do ("… check again, or use …") stands alone.
+    const detail = backendDetail(first?.message ?? '', $t);
+    if (/check again/i.test(first?.message ?? '')) return detail;
+    return [detail, $t('app.edit.blockCloseOtherApps')].filter(Boolean).join(' ');
   }
 
   $: editPlanNote =
@@ -1999,8 +2003,17 @@
       kleins[0]
     );
   })();
-  $: expandNeedsModel =
-    expandModelBlocked && expandModelChoice
+  // FLUX.2 klein runs on an Apple, NVIDIA or AMD GPU only (`image_edit.edit_device_supports`):
+  // on a computer without one, Expand says so once instead of offering a model that can't run.
+  $: expandDeviceBlocked = Boolean(
+    expandModeNow &&
+    expandModelChoice &&
+    !expandModelChoice.cpu_only &&
+    !(editProbeDevice && editGpuDevice(editProbeDevice)),
+  );
+  $: expandNeedsModel = expandDeviceBlocked
+    ? { text: $t('startReasons.expandNeedsGpu'), action: '', use: () => {} }
+    : expandModelBlocked && expandModelChoice
       ? {
           text: $t('startReasons.expandNeedsModel', {
             family: editFamilyLabel(expandModelChoice.family),
@@ -2013,9 +2026,11 @@
           use: () => useEditModel(expandModelChoice!),
         }
       : null;
+  // Without a GPU for Expand its one line stands alone: no model's memory note or alternative.
+  $: editBlockShown = expandDeviceBlocked ? '' : editBlockReason;
   // References stay for Change and are not sent with an expand: they block nothing there.
   $: editReferenceReason = expandModeNow
-    ? (expandModelBlocked ? (expandNeedsModel?.text ?? '') : '') ||
+    ? (expandModelBlocked || expandDeviceBlocked ? (expandNeedsModel?.text ?? '') : '') ||
       (expandMaskBlock ? $t('expand.panel.maskBlocks') : '')
     : editReferenceReasonBase;
   $: editInstructionReady = expandModeNow
@@ -3073,7 +3088,7 @@
   $: addNeeds =
     queueReady || cancelling
       ? ''
-      : editBlockReason ||
+      : editBlockShown ||
         editReferenceReason ||
         videoFormatBlockReason ||
         (!modelReady && modelBlockReason
@@ -3966,14 +3981,23 @@
         ? $t('app.patch.stabiliseCompareNote')
         : '';
   $: videoResultId = completedVideoOutput ? videoChoice.showing : '';
+  // An edit's result: the expanded or edited size, times the scale of Upscale the result.
+  $: editResultScale = settings.then_upscale ? thenScaleFor(settings.then_scale) : 1;
   $: outputDimensions = selectedMedia
     ? settings.task === 'edit'
-      ? $t('app.output.edited', {
-          dims: (editMasked
-            ? [selectedMedia.width, selectedMedia.height]
-            : editDimensions(selectedMedia.width, selectedMedia.height, editSizeShown)
-          ).join(' × '),
-        })
+      ? editExpandNow
+        ? (({ newWidth, newHeight }) =>
+            `${formatNumber(newWidth * editResultScale)} × ${formatNumber(newHeight * editResultScale)}`)(
+            expandSizeLine(selectedMedia, editExpandNow),
+          )
+        : $t('app.output.edited', {
+            dims: (editMasked
+              ? [selectedMedia.width, selectedMedia.height]
+              : editDimensions(selectedMedia.width, selectedMedia.height, editSizeShown)
+            )
+              .map((side) => side * editResultScale)
+              .join(' × '),
+          })
       : restoring
         ? $t('app.output.originalSize', {
             dims: `${selectedMedia.width} × ${selectedMedia.height}`,
@@ -4054,7 +4078,10 @@
     hasEditPreview && settings.task === 'edit'
       ? {
           ...settings,
-          edit_model_id: editModel?.model_id ?? '',
+          // A refused choice keeps its row, so the block names a model the row shows and the
+          // menu can change (GUI R2 C2-04); Start stays held by the block.
+          edit_model_id:
+            (editModel ?? (editBlockReason ? editPreferredModel : undefined))?.model_id ?? '',
           edit_max_dimension: editSizeShown,
         }
       : !plansRaw && settings.step_stages?.some((stage) => stage.step === 'raw_denoise')
@@ -4485,7 +4512,10 @@
     !videoFormatBlockReason &&
     (!usingTemporalVideo || !temporalUnavailableReason) &&
     !photoModelReason &&
-    (settings.task !== 'edit' || !editBlockReason);
+    // "Download …, then edit/expand" only while the edit could start once the files are in. A
+    // Change prompt may still be typed during the download; an expand needs its size first.
+    (settings.task !== 'edit' ||
+      (!editBlockReason && !editReferenceReason && (!expandModeNow || editInstructionReady)));
   $: canPrepare =
     prepareReady && !sizeProblemQueue && !removeProblemQueue && allReady(queueSelection);
   $: canPrepareOne = prepareReady && !sizeProblemOne && !removeProblemOne && allReady(selectedOnly);
@@ -4955,6 +4985,8 @@
     $t,
   );
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
+  // The download line's "then …": an expand says expand, not edit (GUI R2 C2-16).
+  $: prepareVerb = expandModeNow ? $t('startReasons.verbExpand') : startVerb;
   $: allPhrase = startReasons.allPhrase({ startVerb, queueableMedia, settings }, $t);
   $: lockReason = startReasons.lockReason({ cancelling }, $t);
   $: headBlockReason = startReasons.headBlockReason(
@@ -4969,7 +5001,7 @@
   );
   $: tailBlockReason = startReasons.tailBlockReason(
     {
-      editBlockReason,
+      editBlockReason: editBlockShown,
       editReferenceReason,
       videoFormatBlockReason,
       settings,
@@ -6287,6 +6319,10 @@
     fix = settings.fix_stages.at(-1)?.fix,
     select?: string,
   ): void {
+    // From Expand with a model that cannot expand, the library opens on the one that can
+    // (GUI R2 C2-10).
+    if (slot === 'edit' && !select && expandModelBlocked && expandModelChoice)
+      select = expandModelChoice.model_id;
     // Restore's model is the fix itself, so with a chip on it is chosen like one.
     libraryContext =
       slot === 'fix' || ((slot === 'primary' || slot === 'try') && restoring && fix)
@@ -6401,7 +6437,7 @@
 
   function downloadModels(
     models: (CatalogModel | CatalogVideoModel | EditModel | undefined)[],
-    thenText = startVerb,
+    thenText = prepareVerb,
   ): Promise<boolean> {
     return modelDownloads.downloadModels(models, thenText);
   }
@@ -6436,7 +6472,7 @@
     if (chosen === null) return;
     const targetStages = forBatch ? allDownloads.stages : downloads.stages;
     const targets = targetStages.flatMap((stage) => stageTargets(stage));
-    const label = thenText ?? (scopeChoice && settings.batch_mode ? allPhrase : startVerb);
+    const label = thenText ?? (scopeChoice && settings.batch_mode ? allPhrase : prepareVerb);
     // What the click was for. The panel stays open during the download (another model may be
     // chosen), so the start afterwards runs only if the task, the scope and the pictures are
     // still these; otherwise the status line asks for Start.
@@ -6558,7 +6594,7 @@
       }
       if (batch ? canPrepareAll : canPrepareOne) {
         finishStartAttempt(attempt);
-        await prepareAndStart(batch ? allPhrase : startVerb, pressedAt, batch);
+        await prepareAndStart(batch ? allPhrase : prepareVerb, pressedAt, batch);
       } else {
         handedOffToStart = true;
         await start(undefined, [], undefined, undefined, false, undefined, pressedAt, {
@@ -7309,6 +7345,15 @@
     pairChoices = { ...pairChoices, [selectedImage.id]: chooseTarget(choice, side, target) };
   }
 
+  // Entering Expand with two saved results in view shows the Original once, framed (C2-07).
+  let expandOriginalFor = '';
+  $: {
+    const key = expandModeNow && selectedImage && pairMode ? selectedImage.id : '';
+    if (key !== expandOriginalFor) {
+      expandOriginalFor = key;
+      if (key) showExpandOriginal();
+    }
+  }
   /** Expand's shape or size changed while a result is in view: the Original comes back, framed. */
   function showExpandOriginal(): void {
     if (!selectedImage || !pairMode || choice.showing === ORIGINAL) return;
@@ -11703,9 +11748,9 @@
     editRuntime,
     editingDevice,
     editSupported,
-    editBlockReason,
-    editPlanNote,
-    editAlternativeText,
+    editBlockReason: editBlockShown,
+    editPlanNote: expandDeviceBlocked ? '' : editPlanNote,
+    editAlternativeText: expandDeviceBlocked ? '' : editAlternativeText,
     expandNeedsModel,
     editPreviews: visibleEditPreviews,
     editMemoryPreview: hasEditPreview
@@ -11933,7 +11978,11 @@
     expand:
       editExpandNow && selectedMedia
         ? {
-            ...expandSizeLine(selectedMedia, editExpandNow),
+            ...((line) => ({
+              ...line,
+              newWidth: line.newWidth * editResultScale,
+              newHeight: line.newHeight * editResultScale,
+            }))(expandSizeLine(selectedMedia, editExpandNow)),
             tryAnotherSeed: expandTryAnother ? expandNextSeed : null,
           }
         : null,

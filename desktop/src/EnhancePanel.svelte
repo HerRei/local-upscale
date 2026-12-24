@@ -3690,9 +3690,13 @@
       {/if}{#if expandNeedsModel}
         <InlineMessage tone="warning" class="inline-warning">
           {expandNeedsModel.text}
-          <button class="link-button" type="button" on:click={expandNeedsModel.use}>
-            {expandNeedsModel.action}
-          </button>
+          {#if expandNeedsModel.action}<button
+              class="link-button"
+              type="button"
+              on:click={expandNeedsModel.use}
+            >
+              {expandNeedsModel.action}
+            </button>{/if}
         </InlineMessage>
       {/if}{#if editMaskSofter}
         <InlineMessage

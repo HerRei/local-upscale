@@ -5703,14 +5703,21 @@ describe('Expand mode gives the photo room', () => {
     expect(screen.queryAllByRole('slider')).toHaveLength(0);
     expect(screen.queryByText(/Drag an edge outward/)).toBeNull();
   });
-  it('hides the frame while a result is in view and brings it back on Original', async () => {
+  it('shows the Original on entering Expand with a result, hides the frame on Split and brings it back on Original (GUI R2 C2-07)', async () => {
     const { view } = await mountExpand({
       expandActive: true,
       resultPreview: 'data:image/png;base64,result',
       showingLabel: 'FLUX.2 klein 4B',
     });
     await tick();
-    expect(view.container.querySelector('.expand-stage')).toBeNull();
+    await waitFor(() => expect(view.container.querySelector('.expand-stage')).not.toBeNull());
+    expect(
+      (screen.getByRole('radio', { name: 'Original' }) as HTMLInputElement).getAttribute(
+        'aria-checked',
+      ),
+    ).toBe('true');
+    await fireEvent.click(screen.getByRole('radio', { name: 'Split' }));
+    await waitFor(() => expect(view.container.querySelector('.expand-stage')).toBeNull());
     await fireEvent.click(screen.getByRole('radio', { name: 'Original' }));
     await waitFor(() => expect(view.container.querySelector('.expand-stage')).not.toBeNull());
     expect(screen.getAllByRole('slider')).toHaveLength(4);

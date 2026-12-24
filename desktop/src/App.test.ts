@@ -31617,6 +31617,132 @@ describe('Expand (Labs) from the window', () => {
       /^Expanding/,
     );
   });
+  it('offers no Download, then expand while the chosen model cannot expand (GUI R2 C2-01)', async () => {
+    const snapshot = expandSnapshot({ model: false, addon: false }, 'qwen_edit_2511_q2_k');
+    await withExpand(snapshot);
+    expect(await screen.findByText('Expand needs FLUX.2 klein 4B.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /then expand/ })).toBeNull();
+    expect((screen.getByRole('button', { name: 'Expand' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(api.downloadModel).not.toHaveBeenCalled();
+  });
+  it('opens the Model library on FLUX.2 klein from Expand with a model that cannot expand (GUI R2 C2-10)', async () => {
+    const snapshot = expandSnapshot({ model: true, addon: true }, 'qwen_edit_2511_q2_k');
+    const user = await withExpand(snapshot);
+    const library = await openEditLibrary(user);
+    const selected = library.querySelector('.row.selected');
+    expect(selected?.textContent).toMatch(/FLUX\.2 klein 4B/);
+  });
+  it('offers no Download, then expand before a new size is set (GUI R2 C2-01)', async () => {
+    await withExpand(expandSnapshot({ model: false, addon: false }), true, false);
+    const start = (await screen.findByRole('button', { name: 'Expand' })) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: /then expand/ })).toBeNull();
+  });
+  it('says once that Expand needs a GPU on a CPU-only computer, without a Use it loop (GUI R2 C2-02)', async () => {
+    const snapshot = expandSnapshot({ model: false, addon: false }, 'mage_flow_edit_turbo_q6_k');
+    snapshot.engine!.features.push('edit_memory_preview');
+    const cpu = snapshot.capabilities.devices.find((device) => device.id === 'cpu')!;
+    snapshot.capabilities.devices = [cpu];
+    snapshot.settings.device_id = 'cpu';
+    api.previewEditMemory.mockImplementation(async (device, candidates) => ({
+      device,
+      busy: false,
+      results: candidates.map((candidate) => {
+        const mage = candidate.model_id === 'mage_flow_edit_turbo_q6_k';
+        return {
+          model_id: candidate.model_id,
+          device,
+          plan: mage
+            ? {
+                max_dimension: 1024,
+                required_ram: 8 * 1024 ** 3,
+                reserve_ram: 4 * 1024 ** 3,
+                gpu_budget: 0,
+                text_encoder: 'cpu' as const,
+                vae: 'cpu' as const,
+                offload: false,
+              }
+            : null,
+          automatic: mage,
+          reason: mage ? '' : 'unsupported_device',
+          message: mage ? '' : 'This model needs an Apple or NVIDIA/AMD GPU.',
+          required_bytes: 0,
+          available_ram: 0,
+          available_gpu: 0,
+          missing_bytes: 0,
+          ceiling: mage ? 1024 : 0,
+          smaller_size: null,
+          sizes: mage ? [512, 1024] : [],
+        };
+      }),
+    }));
+    await withExpand(snapshot);
+    const gpuLine = 'Expand needs an Apple, NVIDIA or AMD GPU, and none can be used here.';
+    expect(await screen.findAllByText(gpuLine)).not.toHaveLength(0);
+    expect(screen.queryByText('Expand needs FLUX.2 klein 4B.')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Use it/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /then expand/ })).toBeNull();
+    expect((screen.getByRole('button', { name: 'Expand' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+  it('counts Upscale the result in the size line of an expand (GUI R2 C2-03)', async () => {
+    const snapshot = expandSnapshot();
+    snapshot.settings.then_upscale = true;
+    snapshot.settings.then_scale = 2;
+    await withExpand(snapshot);
+    await screen.findByRole('button', { name: 'Expand' });
+    await waitFor(() =>
+      expect(document.querySelector('.status-line-2')?.textContent).toContain(
+        '640 × 480 → 1,600 × 960',
+      ),
+    );
+  });
+  it('keeps the expanded size on the size line after a stopped download (GUI R2 C2-03)', async () => {
+    const snapshot = expandSnapshot();
+    snapshot.runtime.status_title = 'Download stopped';
+    const { setExpand, expandSides, expandMode } = await import('./lib/expandStore');
+    expandSides.set({});
+    expandMode.set(true);
+    setExpand('photo', sides);
+    api.bootstrap.mockResolvedValue(structuredClone(snapshot));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toMatch(
+        /^Download stopped/,
+      ),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('.status-line-2')?.textContent).toContain(
+        '640 × 480 → 800 × 480',
+      ),
+    );
+  });
+  it('counts Upscale the result in the size line of a Change edit (GUI R2 C2-03)', async () => {
+    const readLine = async (thenUpscale: boolean): Promise<[number, number]> => {
+      const snapshot = expandSnapshot();
+      snapshot.settings.then_upscale = thenUpscale;
+      snapshot.settings.then_scale = 2;
+      const user = await withExpand(snapshot, false, false);
+      await user.type(screen.getByLabelText('What to change'), 'Warm sky');
+      await screen.findByRole('button', { name: 'Edit' });
+      let dims: [number, number] = [0, 0];
+      await waitFor(() => {
+        const match = (document.querySelector('.status-line-2')?.textContent ?? '').match(
+          /640 × 480 → ([\d,]+) × ([\d,]+)/,
+        );
+        expect(match).toBeTruthy();
+        dims = [Number(match![1].replace(/,/g, '')), Number(match![2].replace(/,/g, ''))];
+      });
+      cleanup();
+      return dims;
+    };
+    const edited = await readLine(false);
+    expect(await readLine(true)).toEqual([edited[0] * 2, edited[1] * 2]);
+  });
   it('asks for the new size first in Expand mode, on a Start named Expand', async () => {
     await withExpand(expandSnapshot(), true, false);
     const start = (await screen.findByRole('button', { name: 'Expand' })) as HTMLButtonElement;
