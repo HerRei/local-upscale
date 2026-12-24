@@ -421,9 +421,21 @@ pub fn edit_output_dimensions(
     (round32(width), round32(height))
 }
 
-/// Output dimensions of an `edit_job_request` for `media`.
+/// The expanded canvas of an Expand `edit_job_request` for a `width` x `height` photo; None
+/// for an ordinary edit.
+fn expand_canvas(data: &Value, width: u32, height: u32) -> Option<(u32, u32)> {
+    serde_json::from_value::<crate::editing::ExpandInput>(data["expand"].clone())
+        .ok()
+        .map(|expand| expand.canvas(width, height))
+}
+
+/// Output dimensions of an `edit_job_request` for `media`. Expand returns the photo at its
+/// own size with the new area around it, not a picture reduced to `max_dimension`.
 pub fn edit_request_output_dimensions(edit_request: &Value, media: &MediaItem) -> (u32, u32) {
     let data = &edit_request["data"];
+    if let Some(canvas) = expand_canvas(data, media.width, media.height) {
+        return canvas;
+    }
     let masked = data["mask_path"].is_string();
     let max_dimension = u32::try_from(data["max_dimension"].as_u64().unwrap_or(0)).unwrap_or(0);
     edit_output_dimensions(media.width, media.height, max_dimension, masked)
@@ -534,6 +546,17 @@ pub fn request_need(
                 need.max(encoded_bound("png", width, height, false, 8))
             } else {
                 need
+            };
+            // Expand writes the whole expanded canvas.
+            let need = match expand_canvas(data, media.width, media.height) {
+                Some((canvas_width, canvas_height)) => need.max(encoded_bound(
+                    "png",
+                    u64::from(canvas_width),
+                    u64::from(canvas_height),
+                    false,
+                    8,
+                )),
+                None => need,
             };
             Some((folder.to_path_buf(), need))
         }
@@ -805,5 +828,61 @@ mod tests {
         // Missing dimensions stay unchanged.
         assert_eq!(edit_output_dimensions(0, 0, 512, false), (0, 0));
         assert_eq!(edit_output_dimensions(6000, 4000, 0, false), (6000, 4000));
+    }
+
+    fn expand_request(expand: Value) -> Value {
+        json!({"type": "edit_job_request", "data": {
+            "output_path": "/out/a_expanded.png", "max_dimension": 1024, "expand": expand}})
+    }
+
+    #[test]
+    fn an_expand_edit_is_sized_at_its_expanded_canvas() {
+        // A 4000 x 3000 photo expanded to 8000 x 6000: the chained upscale gets that size, not
+        // the ~1 MP picture an ordinary edit is reduced to.
+        let sides = json!({"left": 2000, "top": 1500, "right": 2000, "bottom": 1500});
+        let request = expand_request(sides);
+        let photo = media(4000, 3000);
+        assert_eq!(
+            edit_request_output_dimensions(&request, &photo),
+            (8000, 6000)
+        );
+        let plain = json!({"type": "edit_job_request", "data": {
+            "output_path": "/out/a_edited.png", "max_dimension": 1024}});
+        assert_eq!(edit_request_output_dimensions(&plain, &photo), (1024, 768));
+        let one_side = expand_request(json!({"left": 0, "top": 0, "right": 1000, "bottom": 0}));
+        assert_eq!(
+            edit_request_output_dimensions(&one_side, &photo),
+            (5000, 3000)
+        );
+    }
+
+    #[test]
+    fn an_expand_edit_needs_room_for_its_expanded_canvas() {
+        let sides = json!({"left": 2000, "top": 1500, "right": 2000, "bottom": 1500});
+        let (folder, bytes) =
+            request_need(&expand_request(sides), Some(&media(4000, 3000)), 4).unwrap();
+        assert_eq!(folder, Path::new("/out"));
+        assert_eq!(bytes, encoded_bound("png", 8000, 6000, false, 8));
+        assert!(bytes > 2 * encoded_bound("png", 1024, 1024, false, 8));
+        let plain = json!({"type": "edit_job_request", "data": {
+            "output_path": "/out/a_edited.png", "max_dimension": 1024}});
+        assert_eq!(
+            request_need(&plain, Some(&media(4000, 3000)), 4).unwrap().1,
+            2 * encoded_bound("png", 1024, 1024, false, 8)
+        );
+        // The chained upscale is checked at the canvas too: 8000 x 6000 at x2.
+        let child = json!({"type": "job_request", "data": {
+            "output_path": "/out/a_expanded_upscaled.png", "output_format": "png",
+            "output_scale": 2}});
+        let mut edited = media(4000, 3000);
+        let (width, height) = edit_request_output_dimensions(
+            &expand_request(json!({"left": 2000, "top": 1500, "right": 2000, "bottom": 1500})),
+            &edited,
+        );
+        (edited.width, edited.height) = (width, height);
+        assert_eq!(
+            request_need(&child, Some(&edited), 2).unwrap().1,
+            image_need(8000, 6000, 2, 2, "png", false, 8).total()
+        );
     }
 }

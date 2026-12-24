@@ -660,7 +660,40 @@ fn partial_extension_with_dot(path: &Path) -> String {
     }
 }
 
+/// Whether `head` is the stem the engine gives a kept part of `stem` that ends in `ending`
+/// beside `requested` (`output_publish.fit_output_stem`): cut to the file-name limit, then,
+/// where Windows' classic `path_limit` applies, to the room the folder leaves in the path
+/// (`commands::path_room`, the rule the host's own result name follows). The engine makes
+/// no path cut where Windows long paths are on, so the name cut only to the file-name limit
+/// is the engine's as well.
+fn is_engine_partial_stem(
+    requested: &Path,
+    stem: &str,
+    ending: &str,
+    head: &str,
+    path_limit: Option<usize>,
+) -> bool {
+    let named = fit_partial_stem(stem, ending);
+    if head == named {
+        return true;
+    }
+    let (Some(limit), Some(folder)) = (path_limit, requested.parent()) else {
+        return false;
+    };
+    let room =
+        crate::commands::path_room(folder, limit).saturating_sub(ending.encode_utf16().count());
+    head == crate::commands::fit_stem_units(named, room)
+}
+
 pub(crate) fn partial_output_seconds(requested: &Path, reported: &Path) -> Option<u64> {
+    partial_output_seconds_within(requested, reported, crate::commands::platform_path_limit())
+}
+
+fn partial_output_seconds_within(
+    requested: &Path,
+    reported: &Path,
+    path_limit: Option<usize>,
+) -> Option<u64> {
     if requested.parent() != reported.parent() || requested.extension() != reported.extension() {
         return None;
     }
@@ -673,7 +706,7 @@ pub(crate) fn partial_output_seconds(requested: &Path, reported: &Path) -> Optio
     let (head, duration) = name.rsplit_once("_partial_")?;
     let suffix = partial_extension_with_dot(requested);
     let ending = format!("_partial_{duration}{suffix}");
-    if head != fit_partial_stem(stem, &ending) {
+    if !is_engine_partial_stem(requested, stem, &ending, head, path_limit) {
         return None;
     }
     parse_minutes_seconds(without_copy_number(duration), 'm', 's')
@@ -682,6 +715,14 @@ pub(crate) fn partial_output_seconds(requested: &Path, reported: &Path) -> Optio
 /// `<name>_partial.<ext>` or `<name>_partial-N.<ext>` beside the requested photo: where the
 /// engine saves the finished tiles of a stopped photo (`partial_image.partial_output_path`).
 pub(crate) fn is_partial_photo_output(requested: &Path, reported: &Path) -> bool {
+    is_partial_photo_output_within(requested, reported, crate::commands::platform_path_limit())
+}
+
+fn is_partial_photo_output_within(
+    requested: &Path,
+    reported: &Path,
+    path_limit: Option<usize>,
+) -> bool {
     if requested.parent() != reported.parent() || requested.extension() != reported.extension() {
         return false;
     }
@@ -699,7 +740,7 @@ pub(crate) fn is_partial_photo_output(requested: &Path, reported: &Path) -> bool
     }
     let suffix = partial_extension_with_dot(requested);
     let ending = format!("_partial{rest}{suffix}");
-    head == fit_partial_stem(stem, &ending)
+    is_engine_partial_stem(requested, stem, &ending, head, path_limit)
 }
 
 /// Drops the `-N` the engine appends when a kept part's name is already taken.
@@ -885,6 +926,51 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
 
 #[cfg(test)]
 mod tests {
+    /// The kept-part names the engine makes on Windows (`tests/test_partial_names_windows.py`
+    /// checks the engine against the same file): the host accepts each, also when the name
+    /// fills the 260-character path, and refuses a stem cut one character further.
+    #[test]
+    fn kept_parts_named_by_the_engines_windows_path_rule_are_recognised() {
+        use super::{is_partial_photo_output_within, partial_output_seconds_within};
+        use std::path::PathBuf;
+
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/partial_name_cases.json"
+        ))
+        .unwrap();
+        let limit = Some(cases["path_limit"].as_u64().unwrap() as usize);
+        let on_this_system = |folder: &str, name: &str| {
+            PathBuf::from(folder.replace('\\', std::path::MAIN_SEPARATOR_STR)).join(name)
+        };
+        for case in cases["cases"].as_array().unwrap() {
+            let text = |key: &str| case[key].as_str().unwrap();
+            let requested = on_this_system(text("folder"), text("requested"));
+            let partial = text("partial");
+            let reported = on_this_system(text("folder"), partial);
+            let (head, ending) = partial.split_at(partial.rfind("_partial").unwrap());
+            let mut shorter = head.to_owned();
+            shorter.pop();
+            let cut = on_this_system(text("folder"), &format!("{shorter}{ending}"));
+            if case["kind"] == "photo" {
+                assert!(
+                    is_partial_photo_output_within(&requested, &reported, limit),
+                    "{}",
+                    case["name"]
+                );
+                assert!(!is_partial_photo_output_within(&requested, &cut, limit));
+            } else {
+                let seconds = case["seconds"].as_f64().unwrap() as u64;
+                assert_eq!(
+                    partial_output_seconds_within(&requested, &reported, limit),
+                    Some(seconds),
+                    "{}",
+                    case["name"]
+                );
+                assert_eq!(partial_output_seconds_within(&requested, &cut, limit), None);
+            }
+        }
+    }
+
     #[test]
     fn kept_parts_with_a_copy_number_are_recognised() {
         use crate::results::{is_partial_photo_output, partial_output_seconds};

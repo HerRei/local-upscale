@@ -15538,7 +15538,7 @@ pub(crate) fn fit_stem_units(stem: &str, limit: usize) -> &str {
 /// form that lifts it.
 const WINDOWS_PATH_LIMIT: usize = 260;
 
-fn platform_path_limit() -> Option<usize> {
+pub(crate) fn platform_path_limit() -> Option<usize> {
     cfg!(windows).then_some(WINDOWS_PATH_LIMIT)
 }
 
