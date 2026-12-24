@@ -2444,3 +2444,22 @@ def test_no_dbghelp_manifest_entry_or_notice_section() -> None:
     assert not [e for e in manifest["entries"] if e["id"] == "microsoft-dbghelp"]
     notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
     assert "dbghelp" not in notices.lower()
+
+
+def test_a_licence_text_named_copying_lib_is_not_a_native_file(tmp_path: Path) -> None:
+    """WebKitGTK ships Source/JavaScriptCore/COPYING.LIB, a plain LGPL text: the .lib suffix alone
+    must not make the licence gate treat it as an unlisted static library."""
+    import verify_shipped_binaries as vsb
+
+    text = tmp_path / "Source_JavaScriptCore_COPYING.LIB"
+    text.write_text("GNU LIBRARY GENERAL PUBLIC LICENSE\n", encoding="utf-8")
+    assert vsb.is_native_file(text, "usr/share/doc/webkitgtk-localsr/" + text.name) == (False, None)
+
+
+@pytest.mark.parametrize("name", ["libfoo.a", "foo.lib"])
+def test_a_real_static_library_stays_native(tmp_path: Path, name: str) -> None:
+    import verify_shipped_binaries as vsb
+
+    lib = tmp_path / name
+    lib.write_bytes(b"!<arch>\n" + b"\x00" * 60)
+    assert vsb.is_native_file(lib, "usr/lib/" + name) == (True, None)
