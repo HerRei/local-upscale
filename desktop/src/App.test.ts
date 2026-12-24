@@ -8,7 +8,7 @@ import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import App from './App.svelte';
-import { resetLocaleForTests } from './lib/i18n';
+import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
 import {
   LIBRARY_LINK as LIBRARY_LINK_NOW,
   chooseContent,
@@ -9277,6 +9277,29 @@ describe('Comparing saved results', () => {
       await user.click(await screen.findByRole('button', { name: 'More actions' }));
     };
 
+    it('re-translates Show in folder, Open and the Content reason on a live language switch (D2-01)', async () => {
+      onTestFinished(resetLocaleForTests);
+      const finished = pairHost(readySnapshot([image('photo', true)]));
+      finished.settings.task = 'upscale';
+      finished.jobs = [completedJob('a1')];
+      api.listMediaResults.mockResolvedValue(historyOf('photo', [row('a1')]));
+      await mountWith(finished);
+      const directLabels = () =>
+        [...document.querySelectorAll('.status-actions > button')].map((node) =>
+          node.textContent?.trim(),
+        );
+      const contentTitle = () =>
+        document.querySelector('#content-label')?.closest('.panel-row')?.getAttribute('title');
+      await waitFor(() => expect(directLabels().slice(0, 2)).toEqual(['Show in folder', 'Open']));
+      await waitFor(() => expect(contentTitle()).toBe('Auto-detected: Default for camera media'));
+      setLocalePreference('de');
+      await tick();
+      await waitFor(() =>
+        expect(directLabels().slice(0, 2)).toEqual(['Im Ordner zeigen', 'Öffnen']),
+      );
+      expect(contentTitle()).toBe('Automatisch erkannt: Standard für Kameramedien');
+    });
+
     it('is offered in More for a file result and absent for a .frames sequence', async () => {
       const snapshot = pairHost(readySnapshot([image('photo', true)]));
       await mountWith(snapshot);
@@ -11344,6 +11367,9 @@ describe('first-launch setup screen', () => {
     await waitFor(() =>
       expect(screen.queryByRole('dialog', { name: 'Welcome to LocalSR' })).toBeNull(),
     );
+    // Focus lands on the main window's first control, not on the page (D2-17).
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(document.querySelector('.app-shell')?.contains(document.activeElement)).toBe(true);
   });
 
   it('saves the tray choice in the atomic setup command', async () => {
@@ -21969,6 +21995,39 @@ describe('Kandinsky ImageSR', () => {
     expect(buttons[1].getAttribute('aria-label')).toMatch(/^Full detail, BF16/);
   });
 
+  it('shows no time beside Not on the CPU, even when the host has one (GUI R2 C2-11)', async () => {
+    const snapshot = kandinskySnapshot();
+    snapshot.capabilities.devices = snapshot.capabilities.devices.filter(
+      (device) => device.id === 'cpu',
+    );
+    snapshot.settings.device_id = 'cpu';
+    const estimate = {
+      seconds: 1800,
+      low: 1260,
+      high: 5400,
+      source: 'arch' as const,
+      measured_at: null,
+      parts: [],
+    };
+    // The shared mock is typed by its default answer, `[]`.
+    api.modelTimes.mockImplementation(
+      async () =>
+        (snapshot.catalog.photo_models ?? []).map((model) => ({
+          model_id: model.model_id,
+          estimate,
+        })) as never[],
+    );
+    try {
+      const user = await mountWith(snapshot);
+      const library = await openGreen2UpscalerLibrary(user);
+      const row = within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+      await waitFor(() => expect(row.textContent).toContain('Not on the CPU'));
+      expect(row.querySelector('.time')?.textContent?.trim()).toBe('');
+    } finally {
+      api.modelTimes.mockImplementation(async () => []);
+    }
+  });
+
   it('lists no such rows without the engine feature, for a video or for a fix', async () => {
     const user = await mountWith(kandinskySnapshot({ features: false }));
     let library = await openGreen2UpscalerLibrary(user);
@@ -23377,6 +23436,52 @@ describe('Remove objects', () => {
     expect(req.region).toEqual({ x: 304, y: 208, width: 384, height: 384 });
   });
 
+  it("the paint bar's Preview downloads what the preview needs, as the status bar does (GUI R2 C2-06)", async () => {
+    const strokes: RepairStroke[] = [{ mode: 'paint', size: 40, points: [400, 300, 600, 500] }];
+    api.getStepStrokes.mockImplementation(async (_id: string, step: string) =>
+      step === 'remove' ? strokes : [],
+    );
+    api.setStepStrokes.mockResolvedValue(undefined);
+    api.requestPatchPreview.mockResolvedValue(undefined);
+    api.downloadModel.mockReset().mockResolvedValue(undefined);
+    const snapshot = tickedRemove(
+      objectsSnapshot({ remove_marks: 1, remove_rev: 1, width: 1600, height: 1200 }, [
+        ...FEATURES,
+        'image_remove_objects_model',
+        'patch_preview',
+        'patch_remove',
+      ]),
+    );
+    snapshot.catalog.models.find((model) => model.model_id === 'migan')!.installed = false;
+    snapshot.settings.step_stages = [{ step: 'remove', params: { remove_method: 'gan' } }];
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const user = await mountWith(snapshot);
+    const picture = await waitFor(() => {
+      const element = document.querySelector<HTMLImageElement>('.source-image');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    Object.defineProperty(picture, 'naturalWidth', { value: 1600, configurable: true });
+    Object.defineProperty(picture, 'naturalHeight', { value: 1200, configurable: true });
+    await fireEvent.load(picture);
+    await user.click(value()!);
+    const bar = await screen.findByRole('toolbar', { name: 'Remove objects' });
+    await user.click(within(bar).getByRole('button', { name: 'Preview' }));
+    await waitFor(() =>
+      expect(api.downloadModel.mock.calls.map((call) => call[0])).toContain('migan'),
+    );
+  });
+
   it('a stored Generative with too much paint blocks Start and offers MI-GAN', async () => {
     const snapshot = objectsSnapshot(
       {
@@ -23428,6 +23533,28 @@ describe('Remove objects', () => {
       ).toBeNull(),
     );
     expect(start.disabled).toBe(false);
+  });
+
+  it('refuses a mask over the whole photo before the start, in words (GUI R2 C2-05)', async () => {
+    const snapshot = objectsSnapshot(
+      {
+        remove_marks: 1,
+        remove_rev: 1,
+        remove_generative: { share: 1, limit: 0.15 },
+      },
+      [...FEATURES, 'image_remove_objects_model'],
+    );
+    snapshot.settings.step_stages = [{ step: 'remove', params: { remove_method: 'auto' } }];
+    await mountWith(snapshot);
+    const sentence =
+      'Leave part of the photo unpainted: Remove objects fills the painted area from the rest of the photo.';
+    expect(within(foot()).getByText(sentence)).toBeTruthy();
+    const start = document.querySelector<HTMLButtonElement>(
+      '.status-actions button.primary.start',
+    )!;
+    expect(start.disabled).toBe(true);
+    expect(start.title).toBe(sentence);
+    expect(within(foot()).queryByText(/too large for Generative/)).toBeNull();
   });
 
   it('in a batch the Generative size-limit note names the first affected photo', async () => {
@@ -31584,9 +31711,7 @@ describe('Expand (Labs) from the window', () => {
     const card = library.querySelector('.expand-addon-card') as HTMLElement;
     expect(card).toBeTruthy();
     expect(within(card).getByText('Labs')).toBeTruthy();
-    expect(
-      within(card).getByText('Fills the new area when a photo is expanded (Labs)'),
-    ).toBeTruthy();
+    expect(within(card).getByText('Fills the new area when a photo is expanded')).toBeTruthy();
     expect(within(card).getByText('76 MB')).toBeTruthy();
     await user.click(within(card).getByRole('button', { name: 'Download 76 MB' }));
     expect(api.downloadModel).toHaveBeenCalledWith('flux2_klein_4b_expand', false);
@@ -31614,6 +31739,132 @@ describe('Expand (Labs) from the window', () => {
     expect(document.querySelector('.status-copy strong')?.textContent ?? '').not.toMatch(
       /^Expanding/,
     );
+  });
+  it('offers no Download, then expand while the chosen model cannot expand (GUI R2 C2-01)', async () => {
+    const snapshot = expandSnapshot({ model: false, addon: false }, 'qwen_edit_2511_q2_k');
+    await withExpand(snapshot);
+    expect(await screen.findByText('Expand needs FLUX.2 klein 4B.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /then expand/ })).toBeNull();
+    expect((screen.getByRole('button', { name: 'Expand' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(api.downloadModel).not.toHaveBeenCalled();
+  });
+  it('opens the Model library on FLUX.2 klein from Expand with a model that cannot expand (GUI R2 C2-10)', async () => {
+    const snapshot = expandSnapshot({ model: true, addon: true }, 'qwen_edit_2511_q2_k');
+    const user = await withExpand(snapshot);
+    const library = await openEditLibrary(user);
+    const selected = library.querySelector('.row.selected');
+    expect(selected?.textContent).toMatch(/FLUX\.2 klein 4B/);
+  });
+  it('offers no Download, then expand before a new size is set (GUI R2 C2-01)', async () => {
+    await withExpand(expandSnapshot({ model: false, addon: false }), true, false);
+    const start = (await screen.findByRole('button', { name: 'Expand' })) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: /then expand/ })).toBeNull();
+  });
+  it('says once that Expand needs a GPU on a CPU-only computer, without a Use it loop (GUI R2 C2-02)', async () => {
+    const snapshot = expandSnapshot({ model: false, addon: false }, 'mage_flow_edit_turbo_q6_k');
+    snapshot.engine!.features.push('edit_memory_preview');
+    const cpu = snapshot.capabilities.devices.find((device) => device.id === 'cpu')!;
+    snapshot.capabilities.devices = [cpu];
+    snapshot.settings.device_id = 'cpu';
+    api.previewEditMemory.mockImplementation(async (device, candidates) => ({
+      device,
+      busy: false,
+      results: candidates.map((candidate) => {
+        const mage = candidate.model_id === 'mage_flow_edit_turbo_q6_k';
+        return {
+          model_id: candidate.model_id,
+          device,
+          plan: mage
+            ? {
+                max_dimension: 1024,
+                required_ram: 8 * 1024 ** 3,
+                reserve_ram: 4 * 1024 ** 3,
+                gpu_budget: 0,
+                text_encoder: 'cpu' as const,
+                vae: 'cpu' as const,
+                offload: false,
+              }
+            : null,
+          automatic: mage,
+          reason: mage ? '' : 'unsupported_device',
+          message: mage ? '' : 'This model needs an Apple or NVIDIA/AMD GPU.',
+          required_bytes: 0,
+          available_ram: 0,
+          available_gpu: 0,
+          missing_bytes: 0,
+          ceiling: mage ? 1024 : 0,
+          smaller_size: null,
+          sizes: mage ? [512, 1024] : [],
+        };
+      }),
+    }));
+    await withExpand(snapshot);
+    const gpuLine = 'Expand needs an Apple, NVIDIA or AMD GPU, and none can be used here.';
+    expect(await screen.findAllByText(gpuLine)).not.toHaveLength(0);
+    expect(screen.queryByText('Expand needs FLUX.2 klein 4B.')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Use it/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /then expand/ })).toBeNull();
+    expect((screen.getByRole('button', { name: 'Expand' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+  it('counts Upscale the result in the size line of an expand (GUI R2 C2-03)', async () => {
+    const snapshot = expandSnapshot();
+    snapshot.settings.then_upscale = true;
+    snapshot.settings.then_scale = 2;
+    await withExpand(snapshot);
+    await screen.findByRole('button', { name: 'Expand' });
+    await waitFor(() =>
+      expect(document.querySelector('.status-line-2')?.textContent).toContain(
+        '640 × 480 → 1,600 × 960',
+      ),
+    );
+  });
+  it('keeps the expanded size on the size line after a stopped download (GUI R2 C2-03)', async () => {
+    const snapshot = expandSnapshot();
+    snapshot.runtime.status_title = 'Download stopped';
+    const { setExpand, expandSides, expandMode } = await import('./lib/expandStore');
+    expandSides.set({});
+    expandMode.set(true);
+    setExpand('photo', sides);
+    api.bootstrap.mockResolvedValue(structuredClone(snapshot));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toMatch(
+        /^Download stopped/,
+      ),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('.status-line-2')?.textContent).toContain(
+        '640 × 480 → 800 × 480',
+      ),
+    );
+  });
+  it('counts Upscale the result in the size line of a Change edit (GUI R2 C2-03)', async () => {
+    const readLine = async (thenUpscale: boolean): Promise<[number, number]> => {
+      const snapshot = expandSnapshot();
+      snapshot.settings.then_upscale = thenUpscale;
+      snapshot.settings.then_scale = 2;
+      const user = await withExpand(snapshot, false, false);
+      await user.type(screen.getByLabelText('What to change'), 'Warm sky');
+      await screen.findByRole('button', { name: 'Edit' });
+      let dims: [number, number] = [0, 0];
+      await waitFor(() => {
+        const match = (document.querySelector('.status-line-2')?.textContent ?? '').match(
+          /640 × 480 → ([\d,]+) × ([\d,]+)/,
+        );
+        expect(match).toBeTruthy();
+        dims = [Number(match![1].replace(/,/g, '')), Number(match![2].replace(/,/g, ''))];
+      });
+      cleanup();
+      return dims;
+    };
+    const edited = await readLine(false);
+    expect(await readLine(true)).toEqual([edited[0] * 2, edited[1] * 2]);
   });
   it('asks for the new size first in Expand mode, on a Start named Expand', async () => {
     await withExpand(expandSnapshot(), true, false);

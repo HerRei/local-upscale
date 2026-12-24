@@ -383,7 +383,18 @@ fn apple_m1_pro_chip_matches_pro_tier_and_vosr_has_calibrated_tile_rate() {
         None,
         Some(false),
     );
-    let (_, m1_ratio) = estimator.hardware(&mps_work);
+    let (m1_class, m1_ratio) = estimator.hardware(&mps_work);
+    // A class id, not English: the window translates it (GUI round 2, D2-07).
+    assert_eq!(m1_class, "apple_m1_pro");
+    let cpu_work = reference_work(
+        &catalog,
+        &settings,
+        "kandinsky_imagesr_2_q8",
+        "cpu",
+        None,
+        Some(false),
+    );
+    assert_eq!(estimator.hardware(&cpu_work).0, "cpu");
     assert!(
         (m1_ratio - 1.0).abs() < 1e-6,
         "expected Apple M1 Pro ratio 1.0, got {m1_ratio}"

@@ -109,7 +109,7 @@ function photoTypeFromName(name: string): string {
 }
 
 /** One-line facts for the Enhance pane header (dimensions live in the viewer header). */
-export function mediaFacts(media: MediaItem | undefined): string {
+export function mediaFacts(media: MediaItem | undefined, tr: Translator = translate): string {
   if (!media || media.probe_status !== 'ready' || media.width <= 0 || media.height <= 0) {
     return '';
   }
@@ -119,7 +119,7 @@ export function mediaFacts(media: MediaItem | undefined): string {
     const hdr = media.hdr_format || '';
     return [fps, duration, hdr].filter(Boolean).join(' · ');
   }
-  const bits = media.bits ? `${media.bits}-bit` : '';
+  const bits = media.bits ? tr('output.bitDepth.bits', { bits: media.bits }) : '';
   if (media.source_format === 'fits' || isFitsName(media.name)) {
     const mono = media.fits?.mono ? 'mono' : '';
     return ['FITS', bits, mono].filter(Boolean).join(' · ');
@@ -181,7 +181,7 @@ export function outputSummary(
 ): string {
   const folder = outputFolder(settings, options, tr);
   if (settings.task === 'video') {
-    const container = containerLabel(settings.video_container);
+    const container = containerLabel(settings.video_container, tr);
     const codec = settings.video_codec ?? 'auto';
     const codecName =
       codec === 'auto'
@@ -206,7 +206,8 @@ export function outputSummary(
       : options.slowMotion
         ? tr('enhance.outputSummary.noSound')
         : '';
-    const depth = options.highDepth && !options.preservingHdr ? '10-bit' : '';
+    const depth =
+      options.highDepth && !options.preservingHdr ? tr('output.bitDepth.bits', { bits: 10 }) : '';
     return [container, codecName, depth, hdr, crf, audio, folder].filter(Boolean).join(' · ');
   }
   // A step that sets the alpha saves in a format that keeps it, as the start input does.
@@ -215,7 +216,7 @@ export function outputSummary(
   const format =
     savesAsTiff(saved, options.photoName) ||
     savesFitsAsTiff(saved, options.photoName, options.sourceFormat)
-      ? `${PHOTO_FORMAT_NAMES[NOT_RAW_FORMAT]} 16-bit`
+      ? `${PHOTO_FORMAT_NAMES[NOT_RAW_FORMAT]} ${tr('output.bitDepth.bits', { bits: 16 })}`
       : (PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase());
   const chosenName =
     PHOTO_FORMAT_NAMES[settings.output_format] ?? settings.output_format.toUpperCase();
@@ -229,7 +230,13 @@ export function outputSummary(
     options.photoBits !== undefined ? { bits: options.photoBits } : undefined,
     options.steps,
   );
-  const depth = photoDepth.shown && photoDepth.resolved === 16 ? '16-bit' : '';
+  // 16-bit is named; so is 8-bit when it lowers a deeper photo, so the line does not read as if
+  // the header's source depth were kept (GUI round 2, D2-09).
+  const depth =
+    photoDepth.shown &&
+    (photoDepth.resolved === 16 || (options.photoBits !== undefined && options.photoBits > 8))
+      ? tr('output.bitDepth.bits', { bits: photoDepth.resolved })
+      : '';
   const transparent = setsAlpha(settings, options.steps)
     ? tr('enhance.outputSummary.transparent')
     : '';
@@ -357,7 +364,8 @@ export interface EnhancePanelView {
   editBlockReason: string;
   editPlanNote?: string;
   editAlternativeText?: string;
-  /** Expand (Labs) is set but the chosen model cannot expand: the foot line and its one action. */
+  /** Expand (Labs) is set but the chosen model cannot expand: the foot line and its one action
+   * (none when no model can: no GPU for Expand here). */
   expandNeedsModel?: { text: string; action: string; use: () => void } | null;
   editPreviews?: import('./editing').EditMemoryPreview[];
   editMemoryPreview?: import('./editing').EditMemoryPreview | null;
@@ -401,6 +409,8 @@ export interface EnhancePanelView {
   temporalUnavailableReason: string;
   /** Note above Start when stored Generative Remove objects paint crosses the size limit (W-15). */
   removeGenerativeNote?: string;
+  /** Note above Start when the Remove objects paint covers the whole photo (GUI R2 C2-05). */
+  removeWholeNote?: string;
   /** The photo bundle chosen in Upscale (Kandinsky ImageSR) and why it cannot run here ('' when it can). */
   chosenPhotoModel: CatalogVideoModel | undefined;
   photoModelReason: string;

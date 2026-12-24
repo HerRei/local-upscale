@@ -44,6 +44,7 @@
   import { plainError } from './lib/plainError';
   import { hardwareChoices, hardwarePreferencePatch, selectedHardware } from './lib/neuralEngine';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
+  import { editGpuDevice } from './lib/editing';
   import { trashName } from './lib/outputFormats';
   import { privacyCopy } from './lib/privacyCopy';
   import type {
@@ -248,6 +249,12 @@
     snapshot?.engine?.features.includes('video_live_ane_labs') || settings.live_video,
   );
   $: expandShown = Boolean(snapshot?.engine?.features.includes('edit_expand') || settings.expand);
+  // Recover and Expand run on an Apple, NVIDIA or AMD GPU only: without one their switch says
+  // so (GUI R2 C2-12). The hardware sentence names what this platform has.
+  $: labsGpuHere = (capabilities?.devices ?? []).some(editGpuDevice);
+  $: photoRecoverNeeds = isMac
+    ? $t('settings.labs.photoRecover.needsMac')
+    : $t('settings.labs.photoRecover.needsGpu');
   $: if (
     section === 'labs' &&
     (suggestionsAvailable ||
@@ -1843,6 +1850,8 @@
               </label>
               <p class="setting-desc" id="settings-photo-recover-desc">
                 {$t('settings.labs.photoRecover.desc')}
+                {photoRecoverNeeds}{#if !labsGpuHere}
+                  {$t('settings.labs.noGpuHere')}{/if}
               </p>
             </div>
             <input
@@ -1932,7 +1941,8 @@
                 {$t('settings.labs.expand.label')}
               </label>
               <p class="setting-desc" id="settings-expand-desc">
-                {$t('settings.labs.expand.desc')}
+                {$t('settings.labs.expand.desc')}{#if !labsGpuHere}
+                  {$t('settings.labs.noGpuHere')}{/if}
               </p>
             </div>
             <input

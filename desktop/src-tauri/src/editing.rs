@@ -1867,7 +1867,7 @@ mod tests {
             assert!(model.source_url.starts_with("https://"));
             assert!(model.license_url.starts_with("https://"));
             if model.family == "flux-3-image-klein" {
-                assert_eq!(model.license_name, "FLUX Kommunity v1.0");
+                assert_eq!(model.license_name, "FLUX Kommunity License v1.0");
                 assert_eq!(model.commercial_use_allowed, Some(false));
                 assert!(model.attribution_required);
                 assert!(model.terms_acceptance_required);

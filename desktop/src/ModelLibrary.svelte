@@ -456,6 +456,10 @@
       ),
     ]),
   );
+  // The device rules the model out (not its memory): a time for it would be for nowhere.
+  $: notOnThisDevice = (unavailable: { tag?: string } | undefined): boolean =>
+    unavailable?.tag === $t('modelLibrary.photoBundle.req.notOnCpu') ||
+    unavailable?.tag === $t('modelLibrary.photoBundle.req.notOnDevice');
   $: chosenPhotoId =
     settings.task === 'upscale' &&
     photoBundles.some((model) => model.model_id === settings.selected_model_id)
@@ -1552,7 +1556,7 @@
         ? $t('modelLibrary.alternative.faithfulWith', { model: displayName(fallback) })
         : $t('modelLibrary.alternative.faithful');
     }
-    if (kind === 'edit') return $t('recipes.plan.fix');
+    // An edit model has no other size to name here: Fix is a plan-line button, not in the library.
     return '';
   })();
   $: selectedSizeMissingBytes = (modelId: string, totalBytes: number): number => {
@@ -1980,9 +1984,22 @@
       await remove(model);
       confirmingRemoveId = '';
       removeTriggerEl = null;
+      await tick();
+      focusDetailsAfterRemove();
     } finally {
       removing = false;
     }
+  }
+
+  // The Remove buttons are gone once the model is: keep focus in the details, on Download where
+  // the model offers it again, instead of letting it drop to the page (GUI round 2, D2-17).
+  function focusDetailsAfterRemove(): void {
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const target =
+      detailEl?.querySelector<HTMLElement>('.pinned button:not(:disabled)') ??
+      detailEl?.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled)');
+    target?.focus({ focusVisible: true } as FocusOptions);
   }
 
   function handleEscape(): void {
@@ -2289,7 +2306,10 @@
                 </span>{/if}{#if unavailable}<span class="pill bad">{unavailable.tag}</span>{/if}
             </div>
           </div>
-          {@render timeCellView(bundleOrVideoEstimate(model)?.cell)}
+          <!-- No time beside "Not on the CPU": it will not run here (GUI R2 C2-11). -->
+          {@render timeCellView(
+            notOnThisDevice(unavailable) ? undefined : bundleOrVideoEstimate(model)?.cell,
+          )}
           <div class="right">
             <b>{fmtBytes(model.total_size_bytes)}</b>{#if dl}<span
                 class:downloading={dl.status === 'downloading'}
@@ -2357,7 +2377,11 @@
                   </span>{/if}
               </div>
             </div>
-            {@render timeCellView(bundleOrVideoEstimate(activeMember)?.cell)}
+            {@render timeCellView(
+              notOnThisDevice(unavailMap[activeMember.model_id])
+                ? undefined
+                : bundleOrVideoEstimate(activeMember)?.cell,
+            )}
             <div class="right">
               <b>{fmtBytes(activeMember.total_size_bytes)}</b>{#if activeDl}<span
                   class:downloading={activeDl.status === 'downloading'}
@@ -4506,7 +4530,6 @@
                   type="button"
                   disabled={busy ||
                     Boolean(dl) ||
-                    (Boolean(editPreviews) && !isAddon && !isReflection && !memory?.plan) ||
                     (selectedEdit.terms_acceptance_required && !termsAccepted)}
                   title={editTooHeavy ? tooHeavyDownloadTitle : undefined}
                   on:click={() => void download(selectedEdit, termsAccepted)}

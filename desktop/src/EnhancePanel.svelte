@@ -347,6 +347,7 @@
     disabledStartReason = '',
     temporalUnavailableReason,
     removeGenerativeNote = '',
+    removeWholeNote = '',
     chosenPhotoModel,
     photoModelReason,
     photoPlans = {},
@@ -672,7 +673,7 @@
           $t,
         )
       : null;
-  $: facts = mediaFacts(selectedMedia);
+  $: facts = mediaFacts(selectedMedia, $t);
   $: hasEditMask = engineFeatures.includes('edit_mask');
   $: hasEditRefs = engineFeatures.includes('edit_references');
   $: editRefModelLimit =
@@ -2555,7 +2556,7 @@
                       bind:open={customOpen}
                     >
                       <svelte:fragment slot="trigger">
-                        {$t('modelLibrary.context.custom')}
+                        {$t('enhance.panel.size.custom')}
                       </svelte:fragment>
                       {#if settings.target_size}
                         <TargetSize
@@ -3616,6 +3617,8 @@
         <InlineMessage tone="warning" class="inline-warning" message={nothingToRunReason} />
       {:else if unpaintedNote}
         <InlineMessage tone="warning" class="inline-warning" message={unpaintedNote} />
+      {/if}{#if removeWholeNote}
+        <InlineMessage tone="warning" class="inline-warning" message={removeWholeNote} />
       {/if}{#if removeGenerativeNote}
         <InlineMessage
           tone="warning"
@@ -3687,9 +3690,13 @@
       {/if}{#if expandNeedsModel}
         <InlineMessage tone="warning" class="inline-warning">
           {expandNeedsModel.text}
-          <button class="link-button" type="button" on:click={expandNeedsModel.use}>
-            {expandNeedsModel.action}
-          </button>
+          {#if expandNeedsModel.action}<button
+              class="link-button"
+              type="button"
+              on:click={expandNeedsModel.use}
+            >
+              {expandNeedsModel.action}
+            </button>{/if}
         </InlineMessage>
       {/if}{#if editMaskSofter}
         <InlineMessage
@@ -3705,7 +3712,7 @@
           message={$t('enhance.panel.plan.errorMessage')}
           onTryAgain={retryPlan}
         />
-      {:else if disabledStartReason && !hasNothingToRun && !removeGenerativeNote && !formatWarning && !(usingTemporalVideo && temporalUnavailableReason) && !photoModelReason && !(settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible) && !(!fixPlanSupported && snapshot.engine) && !editNote && !expandNeedsModel}
+      {:else if disabledStartReason && !hasNothingToRun && !removeGenerativeNote && !removeWholeNote && !formatWarning && !(usingTemporalVideo && temporalUnavailableReason) && !photoModelReason && !(settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible) && !(!fixPlanSupported && snapshot.engine) && !editNote && !expandNeedsModel}
         <InlineMessage tone="warning" class="inline-warning" message={disabledStartReason} />
       {/if}{#if settings.task !== 'edit' && planState.status !== 'error'}
         <Popover
@@ -4221,6 +4228,8 @@
   }
   .upscale-model-row .try-others {
     margin-top: var(--space-1);
+    /* One link, nothing to clamp: hidden overflow cut its focus ring to two bars (D2-21). */
+    overflow: visible;
   }
   .upscale-model-row .try-others .link-button {
     padding-block: 0;

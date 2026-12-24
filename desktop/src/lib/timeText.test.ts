@@ -30,6 +30,23 @@ describe('timeText', () => {
     expect(text.spoken).toBe('about 2 to 8 minutes, estimate');
   });
   it.each([
+    ['en', 'cpu', 'A rough estimate for CPU class.'],
+    ['de', 'cpu', 'Grobe Schätzung für die CPU-Klasse.'],
+    ['zh-CN', 'cpu', '适用于CPU 级别的粗略预估。'],
+    ['de', 'apple_m1_pro', 'Grobe Schätzung für die Klasse Apple M1 Pro.'],
+    ['de', 'Apple M1 Pro class', 'Grobe Schätzung für die Klasse Apple M1 Pro.'],
+    ['de', 'discrete_gpu', 'Grobe Schätzung für die Klasse dedizierte GPU.'],
+  ] as const)('names the hardware class in %s for %s (D2-07)', (locale, className, title) => {
+    setLocalePreference(locale);
+    try {
+      expect(timeText(estimate({ class_name: className }), { form: 'line' }).title).toContain(
+        title,
+      );
+    } finally {
+      resetLocaleForTests();
+    }
+  });
+  it.each([
     ['en', 'up to 3 s', 'up to 3 seconds', 'estimate', 'about under'],
     ['de', 'bis 3 s', 'bis 3 Sekunden', 'Schätzung', 'etwa unter'],
   ] as const)(

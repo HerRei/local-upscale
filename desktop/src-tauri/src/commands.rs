@@ -10395,9 +10395,14 @@ const LEGACY_PYTORCH_PREFIXES: &[&[u8]] = &[
     b"\x80\x05\x8a\nl\xfc\x9cF\xf9 j\xa8P\x19.\x80\x05M\xe9\x03.",
 ];
 
-fn unreadable_checkpoint_message(path: &Path) -> String {
+/// A refused checkpoint, coded so the window says it in the user's language (GUI round 2, D2-12).
+fn unreadable_checkpoint_error(path: &Path) -> AppError {
     let name = file_display_name(path);
-    format!("{name} is not a model file LocalSR can read.")
+    AppError::coded_with(
+        "errors.host.unreadableCheckpoint",
+        serde_json::json!({ "name": name }),
+        format!("{name} is not a model file LocalSR can read."),
+    )
 }
 
 fn safetensors_dtype_bits(dtype: &str) -> Option<u64> {
@@ -10785,7 +10790,7 @@ fn is_readable_pytorch_checkpoint(file: &mut fs::File, file_len: u64) -> bool {
 }
 
 fn validate_custom_checkpoint_file(path: &Path) -> AppResult<()> {
-    let err = || AppError::Validation(unreadable_checkpoint_message(path));
+    let err = || unreadable_checkpoint_error(path);
     let meta = fs::metadata(path).map_err(|_| err())?;
     if !meta.is_file() || meta.len() == 0 {
         return Err(err());

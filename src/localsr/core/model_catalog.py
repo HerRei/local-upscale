@@ -704,7 +704,7 @@ MODEL_CATALOG = (
         name="RealPLKSR 4x NomosWebPhoto — Best",
         filename="4xNomosWebPhoto_RealPLKSR.pth",
         description=(
-            "High-fidelity RealPLKSR photo upscaler. Best uses it on graphics cards and Macs."
+            "High-fidelity RealPLKSR photo upscaler. The Best preset uses it on graphics cards and Macs."
         ),
         size_bytes=29_683_482,
         sha256="a9db66c9b674c6a5025b6ef3bee71a57c33b8605d8a2de0980470f89002efbbe",

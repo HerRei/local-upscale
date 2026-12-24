@@ -1,5 +1,5 @@
 import { available } from './comingSoon';
-import { translate, type Translator } from './i18n';
+import { translate, type MessageKey, type Translator } from './i18n';
 import { isFitsMedia } from './outputFormats';
 import type { AutopilotPlan, CatalogModel, MediaItem, MediaKind, UiSettings } from './types';
 
@@ -8,7 +8,18 @@ export type AutoContentKind = 'photo' | 'illustration' | 'film' | 'old_video' | 
 export interface ContentGuess {
   content: AutoContentKind;
   confidence: 'high' | 'medium' | 'default';
+  /** Why, as a key: the app stores it and translates it when shown, so it follows a language switch. */
+  reasonKey: MessageKey | '';
   reason: string;
+}
+
+function guess(
+  content: AutoContentKind,
+  confidence: ContentGuess['confidence'],
+  reasonKey: MessageKey,
+  tr: Translator,
+): ContentGuess {
+  return { content, confidence, reasonKey, reason: tr(reasonKey) };
 }
 
 const OLD_VIDEO_NAME_RE =
@@ -68,7 +79,7 @@ export function guessContentFromMetadata(
   },
   tr: Translator = translate,
 ): ContentGuess {
-  if (!media) return { content: 'photo', confidence: 'default', reason: '' };
+  if (!media) return { content: 'photo', confidence: 'default', reasonKey: '', reason: '' };
 
   if (media.kind === 'image' && isFitsMedia(media)) {
     const astroOk =
@@ -76,39 +87,39 @@ export function guessContentFromMetadata(
         ? options.astroAvailable
         : hasAvailableAstroModel(options?.models);
     return astroOk
-      ? { content: 'astro', confidence: 'high', reason: tr('contentGuess.fitsAstro') }
-      : { content: 'photo', confidence: 'high', reason: tr('contentGuess.fitsFile') };
+      ? guess('astro', 'high', 'contentGuess.fitsAstro', tr)
+      : guess('photo', 'high', 'contentGuess.fitsFile', tr);
   }
 
   if (media.kind === 'video' && (media.field_order === 'tff' || media.field_order === 'bff')) {
-    return { content: 'old_video', confidence: 'high', reason: tr('contentGuess.interlacedVideo') };
+    return guess('old_video', 'high', 'contentGuess.interlacedVideo', tr);
   }
 
   const label = nameAndParent(media);
 
   if (ILLUSTRATION_NAME_RE.test(label)) {
-    return { content: 'illustration', confidence: 'high', reason: tr('contentGuess.artworkName') };
+    return guess('illustration', 'high', 'contentGuess.artworkName', tr);
   }
   if (OLD_VIDEO_NAME_RE.test(label)) {
-    return { content: 'old_video', confidence: 'high', reason: tr('contentGuess.analogName') };
+    return guess('old_video', 'high', 'contentGuess.analogName', tr);
   }
   if (FILM_NAME_RE.test(label)) {
-    return { content: 'film', confidence: 'high', reason: tr('contentGuess.filmName') };
+    return guess('film', 'high', 'contentGuess.filmName', tr);
   }
 
   if (media.kind === 'video') {
     if (media.fps >= 15.5 && media.fps <= 18.5) {
-      return { content: 'film', confidence: 'medium', reason: tr('contentGuess.classicFilmFps') };
+      return guess('film', 'medium', 'contentGuess.classicFilmFps', tr);
     }
     if (media.width > 0 && media.height > 0) {
       const dims = `${media.width}x${media.height}`;
       if (SD_BROADCAST_SIZES.has(dims)) {
-        return { content: 'old_video', confidence: 'medium', reason: tr('contentGuess.sdVideo') };
+        return guess('old_video', 'medium', 'contentGuess.sdVideo', tr);
       }
     }
   }
 
-  return { content: 'photo', confidence: 'default', reason: tr('contentGuess.defaultCamera') };
+  return guess('photo', 'default', 'contentGuess.defaultCamera', tr);
 }
 
 /**
@@ -224,11 +235,7 @@ export function guessContentFromPixels(
     (flatRatio >= 0.62 && edgeRatio >= 0.05 && top8Coverage >= 0.52) ||
     (flatRatio >= 0.72 && edgeRatio >= 0.035 && uniqueBins <= 64)
   ) {
-    return {
-      content: 'illustration',
-      confidence: 'medium',
-      reason: tr('contentGuess.flatRegions'),
-    };
+    return guess('illustration', 'medium', 'contentGuess.flatRegions', tr);
   }
 
   // Monochrome/sepia film scans with fine midtone-peaked grain texture.
@@ -241,11 +248,7 @@ export function guessContentFromPixels(
     (shadowCount < 16 || midtoneLap >= shadowLap * 1.1) &&
     flatRatio < 0.35
   ) {
-    return {
-      content: 'film',
-      confidence: 'medium',
-      reason: tr('contentGuess.monoGrain'),
-    };
+    return guess('film', 'medium', 'contentGuess.monoGrain', tr);
   }
 
   return null;

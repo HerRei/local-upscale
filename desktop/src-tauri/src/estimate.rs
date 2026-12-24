@@ -68,6 +68,7 @@ pub struct Estimate {
     pub zero_extra: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+    /// A hardware class id from `Estimator::hardware`; the window shows it in the user's language.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -614,12 +615,14 @@ impl<'a> Estimator<'a> {
             .or_else(|| (!work.device.is_empty()).then(|| work.device.clone()))
     }
 
+    /// The hardware class a rough estimate scales from, as a stable id the window translates
+    /// (`cpu`, `apple_m1_pro`, `integrated_gpu`, `discrete_gpu`), and its speed ratio.
     fn hardware(&self, work: &Work) -> (String, f64) {
         let class = classes();
         let dev = self.device(work);
         let kind = dev.map_or(work.device.as_str(), |d| d.device_type.as_str());
         if kind == "cpu" {
-            return ("CPU class".into(), class.cpu);
+            return ("cpu".into(), class.cpu);
         }
         if matches!(kind, "mps" | "neural-engine") {
             let name = dev
@@ -642,10 +645,10 @@ impl<'a> Estimator<'a> {
                 } else {
                     1.0
                 });
-            return ("Apple M1 Pro class".into(), generation * tier);
+            return ("apple_m1_pro".into(), generation * tier);
         }
         if dev.is_some_and(|d| d.is_integrated) {
-            return ("integrated GPU class".into(), class.integrated_gpu);
+            return ("integrated_gpu".into(), class.integrated_gpu);
         }
         let gb = dev.map_or(0, |d| d.total_memory >> 30);
         let ratio = class
@@ -653,7 +656,7 @@ impl<'a> Estimator<'a> {
             .iter()
             .find(|(minimum, _)| gb >= *minimum)
             .map_or(class.unknown_gpu, |(_, ratio)| *ratio);
-        ("discrete GPU class".into(), ratio)
+        ("discrete_gpu".into(), ratio)
     }
 
     fn relative(&self, id: &str) -> Option<f64> {

@@ -857,7 +857,7 @@ def main():
                 "default_steps": 16,
                 "cfg_scale": 1.0,
                 "author": "Black Forest Labs (GGUF by Unsloth)",
-                "license_name": "FLUX Kommunity v1.0",
+                "license_name": "FLUX Kommunity License v1.0",
                 "license_url": "https://huggingface.co/unsloth/flux-3-image-klein-GGUF/blob/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md",
                 "source_url": "https://huggingface.co/black-forest-labs/flux-3-image-klein",
                 "commercial_use_allowed": False,
