@@ -329,6 +329,7 @@ def download_table(release_version: str) -> str:
     listed = version_tuple >= (0, 7, 0)
     has_win_arm64 = version_tuple >= (0, 8, 0) and "windows-arm64-qnn" in entries
     has_linux_xpu = version_tuple >= (0, 8, 0) and "linux-x86_64-xpu" in entries
+    has_linux_cuda12 = version_tuple >= (0, 8, 0) and "linux-x86_64-cuda12-legacy" in entries
     has_macos_intel = version_tuple >= (0, 8, 0) and "macos-x86_64-cpu" in entries
     main_rows = [
         ("Mac (M1 or newer)", f"`{package('macos-arm64-mps')}`"),
@@ -356,6 +357,16 @@ def download_table(release_version: str) -> str:
         ),
         ("Linux, AMD", f"all `{package('linux-x86_64-rocm')}.part-*` files, joined"),
         ("Linux, NVIDIA", f"all `{package('linux-x86_64-cuda')}.part-*` files, joined"),
+        *(
+            [
+                (
+                    "Linux, NVIDIA GTX 10 series, Tesla P100, V100 or Titan V (Pascal and Volta, Labs)",
+                    f"`{package('linux-x86_64-cuda12-legacy')}` (or all `.part-*` files, joined)",
+                )
+            ]
+            if has_linux_cuda12
+            else []
+        ),
         *(
             [
                 (

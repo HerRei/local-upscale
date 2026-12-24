@@ -144,6 +144,22 @@
       }
     },
     {
+      "id": "linux-x86_64-cuda12-legacy",
+      "tier": "B",
+      "labs": true,
+      "platform": "linux",
+      "architecture": "x86_64",
+      "backend": "CUDA",
+      "index": "cu126",
+      "suffix": "Linux-CUDA12-Legacy-x86_64.AppImage",
+      "signing": "sha256",
+      "scratch_peak_gib": 45,
+      "update": {
+        "backend": "cuda12",
+        "kind": "native"
+      }
+    },
+    {
       "id": "macos-x86_64-cpu",
       "tier": "B",
       "labs": true,

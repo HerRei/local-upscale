@@ -579,6 +579,19 @@
       ]
     },
     {
+      "id": "nvidia-cuda12-attachment-a-linux",
+      "glob": "engine/_internal/nvidia/{cublas/lib/libcublas.so.*,cublas/lib/libcublasLt.so.*,cuda_cupti/lib/libcupti.so.*,cuda_nvrtc/lib/libnvrtc.so.*,cuda_nvrtc/lib/libnvrtc-builtins.so.*,cuda_runtime/lib/libcudart.so.*,cufft/lib/libcufft.so.*,cufft/lib/libcufftw.so.*,cufile/lib/libcufile.so.*,cufile/lib/libcufile_rdma.so.*,curand/lib/libcurand.so.*,cusolver/lib/libcusolver.so.*,cusparse/lib/libcusparse.so.*,nvjitlink/lib/libnvJitLink.so.*,nvtx/lib/libnvToolsExt.so.*}",
+      "platforms": ["linux"],
+      "component": "NVIDIA CUDA 12 Toolkit Redistributables (Attachment A)",
+      "licence": "LicenseRef-NVIDIA-CUDA-EULA",
+      "vendor": "NVIDIA",
+      "basis": "Linux CUDA 12 (Legacy) edition: the CUDA 12.6 wheels PyTorch 2.14.1+cu126 installs keep each library in nvidia/<component>/lib (requirements/locks/linux-x86_64-cuda12-legacy.txt: nvidia-cublas-cu12 12.6.4.1, nvidia-cuda-cupti-cu12 12.6.80, nvidia-cuda-nvrtc-cu12 12.6.85, nvidia-cuda-runtime-cu12 12.6.77, nvidia-cufft-cu12 11.3.0.4, nvidia-cufile-cu12 1.11.1.6, nvidia-curand-cu12 10.3.7.77, nvidia-cusolver-cu12 11.7.1.2, nvidia-cusparse-cu12 12.5.4.2, nvidia-nvjitlink-cu12 12.6.85, nvidia-nvtx-cu12 12.6.77). CUDA Toolkit EULA Attachment A (https://docs.nvidia.com/cuda/eula/index.html), as for nvidia-cuda-attachment-a-linux: CUDA Runtime libcudart.so, cuBLAS libcublas.so and libcublasLt.so, cuFFT libcufft.so and libcufftw.so, cuRAND libcurand.so, cuSOLVER libcusolver.so, cuSPARSE libcusparse.so, NVRTC libnvrtc.so and libnvrtc-builtins.so, nvJitLink libnvJitLink.so, CUPTI libcupti.so, NVTX libnvToolsExt.so, cuFile libcufile.so and libcufile_rdma.so, \"including certain variations of these files that have version number or architecture specific information embedded in the file name\"; section 2.3: unmodified object code. NVBLAS, cusolverMg and the CUPTI profiling extras stay out (packaging/tauri_worker.spec).",
+      "notice": "THIRD_PARTY_NOTICES.md#NVIDIA CUDA packages",
+      "source": "none",
+      "reviewed": "2026-12-24",
+      "review_on_new": true
+    },
+    {
       "id": "nvidia-cudnn-linux",
       "glob": "engine/_internal/nvidia/cudnn/lib/{libcudnn.so.*,libcudnn_adv.so.*,libcudnn_cnn.so.*,libcudnn_engines_precompiled.so.*,libcudnn_engines_runtime_compiled.so.*,libcudnn_engines_tensor_ir.so.*,libcudnn_ext.so.*,libcudnn_graph.so.*,libcudnn_heuristic.so.*,libcudnn_ops.so.*}",
       "platforms": ["linux"],
@@ -586,7 +599,7 @@
       "licence": "LicenseRef-NVIDIA-cuDNN-EULA",
       "vendor": "NVIDIA",
       "basis": "cuDNN Software License Agreement supplement section 2 and the nvidia-cudnn-cu13 9.26.0.51 wheel License.txt identify runtime .so files as distributable (https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html). Supplement section 2 (v. February 22, 2022; https://docs.nvidia.com/deeplearning/cudnn/backend/latest/reference/eula.html, updated 2026-12-02): \"Distribution. The following portions of the SDK are distributable under the Agreement: the runtime files .so and .dll.\" libcudnn_engines_tensor_ir.so.9 and libcudnn_ext.so.9 are byte-identical to the nvidia-cudnn-cu13 9.26.0.51 wheel (sha256 30f23095..., 1f438cb2...), reviewed 2026-12-23.",
-      "notice": "engine/_internal/nvidia_cudnn_cu13-*.dist-info/licenses/License.txt",
+      "notice": "engine/_internal/nvidia_cudnn_cu{12,13}-*.dist-info/licenses/License.txt",
       "source": "none",
       "reviewed": "2026-12-23",
       "review_on_new": true,

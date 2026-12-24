@@ -229,6 +229,10 @@ def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
         elif target["backend"] == "QNN":
             assert "\ntorch==2.13.0+cpu " in lock
             assert "\ntorchvision==0.28.0+8fb8771 " in lock
+        elif target["id"] == "linux-x86_64-cuda12-legacy":
+            # The newest PyTorch with CUDA 12 kernels for Pascal and Volta (sm_60, sm_70).
+            assert "\ntorch==2.14.1+cu126 " in lock
+            assert "\ntorchvision==0.29.1+cu126 " in lock
         else:
             assert f"\ntorch==2.15.0+{flavor} " in lock
             assert f"\ntorchvision==0.29.2+{flavor} " in lock

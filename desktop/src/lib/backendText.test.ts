@@ -179,6 +179,16 @@ describe('backend text in German', () => {
       true,
       'Deine NVIDIA GeForce 8800 GT kann DirectML nicht ausführen (Direct3D 12 wird benötigt). LocalSR verwendet auf diesem Computer die CPU-Engine (langsamer als eine Grafikkarte).',
     ],
+    [
+      "Your NVIDIA GeForce GTX 1080 is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer); LocalSR's CUDA 12 (Legacy) AppImage runs it. Use the CPU engine (slower than a graphics card) on this computer.",
+      false,
+      'Deine NVIDIA GeForce GTX 1080 liegt unter Compute Capability 7.5, die LocalSRs CUDA-Engine benötigt (Turing einschließlich der RTX-20-Serie oder neuer); LocalSRs CUDA-12-AppImage (Legacy) unterstützt sie. Verwende auf diesem Computer die CPU-Engine (langsamer als eine Grafikkarte).',
+    ],
+    [
+      "Your NVIDIA Tesla P100-PCIE-16GB is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the NVIDIA CUDA 12 engine on this computer.",
+      true,
+      'Deine NVIDIA Tesla P100-PCIE-16GB liegt unter Compute Capability 7.5, die LocalSRs CUDA-Engine benötigt (Turing einschließlich der RTX-20-Serie oder neuer). LocalSR verwendet auf diesem Computer die NVIDIA-CUDA-12-Engine.',
+    ],
   ])('formats CUDA unavailability in German (active=%s)', (raw, active, expected) => {
     expect(cudaUnavailableText(raw, active)).toBe(expected);
   });

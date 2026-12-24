@@ -428,6 +428,14 @@
   processor with PyTorch 2.2.2, without the Neural Engine, the Apple GPU, MLX or the editing
   runtime, refuses unverified `.pth`, `.pt` and `.ckpt` checkpoints and updates itself; and the
   Linux Intel XPU AppImage for Intel Arc and Core Ultra GPUs, withheld in 0.7.x.
+- **Linux CUDA 12 (Legacy) Labs edition for Pascal and Volta.** A third Tier B AppImage
+  (`Linux-CUDA12-Legacy-x86_64.AppImage`) runs on NVIDIA GTX 10 series, Tesla P100, V100 and
+  Titan V cards (`sm_60`–`sm_70`), which CUDA 13.2 no longer covers, with PyTorch 2.14.1 and
+  TorchVision 0.29.1 for CUDA 12.6 and NVIDIA driver 525 or newer. The main CUDA and CPU AppImages
+  now name it when they find such a card, and the Legacy edition points Turing and newer cards
+  to the main CUDA engine. GTX 10 cards other than the P100 run FP16 at 1/64 of their FP32 rate,
+  so LocalSR computes in FP32 on them; no Pascal or Volta card has BF16. Its NVSHMEM host library
+  is built from the same Apache-2.0 source with CUDA 12.6.
 - **Groundwork for a separate macOS MLX runtime.** The macOS app still bundles MLX. The build can
   also package MLX as a separate signed component, and the app and engine can install and load it
   and fall back to MPS without it; releases do not use this yet.

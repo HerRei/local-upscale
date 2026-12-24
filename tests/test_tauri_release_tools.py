@@ -183,6 +183,7 @@ UPDATE_TARGETS = {
     "linux-x86_64-cuda": "linux-x86_64-cuda-native",
     "linux-x86_64-rocm": "linux-x86_64-rocm-native",
     "linux-x86_64-xpu": "linux-x86_64-xpu-native",
+    "linux-x86_64-cuda12-legacy": "linux-x86_64-cuda12-native",
     "macos-x86_64-cpu": "darwin-x86_64-cpu-native",
 }
 
@@ -235,6 +236,10 @@ def test_ci_build_identity_uses_the_production_key_and_a_content_engine_id() -> 
     assert xpu_env["LOCALSR_UPDATE_KIND"] == "native"
     assert xpu_env["LOCALSR_BUILD_LABS"] == "1"
     assert xpu_env["LOCALSR_ENGINE_ID"].startswith("linux-x86_64-xpu-")
+    legacy_env = release_targets.update_environment("linux-x86_64-cuda12-legacy", COMMIT)
+    assert legacy_env["LOCALSR_UPDATE_BACKEND"] == "cuda12"
+    assert legacy_env["LOCALSR_BUILD_LABS"] == "1"
+    assert legacy_env["LOCALSR_ENGINE_ID"].startswith("linux-x86_64-cuda12-legacy-")
     with pytest.raises(ValueError, match="unknown release target"):
         release_targets.update_environment("windows-arm64-qnn", COMMIT)
 
@@ -3298,16 +3303,19 @@ def _registry_with_btier_target(tmp_path: Path, monkeypatch) -> Path:
 def test_btier_registry_tier_validation_required_targets_and_artifact_entries(
     tmp_path: Path, monkeypatch
 ) -> None:
-    # Default registry has Tier A targets plus linux-x86_64-xpu and macos-x86_64-cpu as Tier B (Labs).
+    # Default registry has Tier A targets plus linux-x86_64-xpu, linux-x86_64-cuda12-legacy and
+    # macos-x86_64-cpu as Tier B (Labs).
     assert [t["id"] for t in release_targets.optional_targets()] == [
         "linux-x86_64-xpu",
+        "linux-x86_64-cuda12-legacy",
         "macos-x86_64-cpu",
     ]
     assert "linux-x86_64-xpu" not in [t["id"] for t in release_targets.required_targets()]
+    assert "linux-x86_64-cuda12-legacy" not in [t["id"] for t in release_targets.required_targets()]
     assert "macos-x86_64-cpu" not in [t["id"] for t in release_targets.required_targets()]
     assert [
         t["id"] for t in release_targets.matrix("linux", "1.2.3-beta", tier="B")["include"]
-    ] == ["linux-x86_64-xpu"]
+    ] == ["linux-x86_64-xpu", "linux-x86_64-cuda12-legacy"]
     assert "linux-x86_64-xpu" not in [
         t["id"] for t in release_targets.matrix("linux", "1.2.3-beta", tier="A")["include"]
     ]

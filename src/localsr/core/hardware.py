@@ -14,6 +14,7 @@ from typing import Any
 import torch
 
 from .coreml_runtime import coreml_available
+from .cuda_policy import fp16_is_fast
 from .edition import is_intel_mac_edition
 
 logger = logging.getLogger(__name__)
@@ -754,7 +755,10 @@ def get_capability_report() -> dict:
                     "name": f"{raw_name} ({backend_name})",
                     "total_memory": int(total),
                     "free_memory": int(free),
-                    "supports_fp16": (major, minor) >= (5, 3),
+                    # ROCm reports gfx arches as 9.x/10.x/11.x/12.x, all with fast FP16.
+                    "supports_fp16": (major, minor) >= (5, 3)
+                    if is_rocm
+                    else fp16_is_fast((major, minor)),
                     "recommended_tile_sizes": _recommended_tiles(int(free)),
                     "is_integrated": integrated,
                 }

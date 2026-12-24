@@ -13,6 +13,20 @@ const MIN_CUDA_COMPUTE_CAPABILITY: (u32, u32) = (7, 5);
 #[cfg(any(windows, target_os = "linux", test))]
 const MIN_CUDA_DRIVER_MAJOR: u32 = 580;
 
+// The Linux CUDA 12 (Legacy) edition pins PyTorch 2.14.1 +cu126, whose kernels start at
+// sm_50 and include sm_60 and sm_70 (requirements/backend-cuda12-legacy.in); LocalSR
+// offers it from Pascal (sm_60) on, and the main CUDA edition from Turing (sm_75) on.
+#[cfg(any(target_os = "linux", test))]
+const MIN_CUDA12_COMPUTE_CAPABILITY: (u32, u32) = (6, 0);
+
+/// CUDA 12.x minor version compatibility starts at driver branch 525.
+/// https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html
+#[cfg(any(target_os = "linux", test))]
+const MIN_CUDA12_DRIVER_MAJOR: u32 = 525;
+
+/// The engine backend of the Linux CUDA 12 (Legacy) edition (`ci/tauri-targets.json`).
+pub(crate) const CUDA12_BACKEND: &str = "cuda12";
+
 /// One line of `nvidia-smi --query-gpu=...`.
 #[cfg(any(windows, target_os = "linux", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,8 +97,12 @@ impl NvidiaProbe {
 enum CudaBlock {
     /// Every NVIDIA card is below compute capability 7.5.
     OldCards(Vec<String>),
-    /// The driver is older than CUDA 13's minimum.
-    OldDriver { driver: String, card: String },
+    /// The driver is older than `minimum`, CUDA 13's (or, for the CUDA 12 engine, CUDA 12's).
+    OldDriver {
+        driver: String,
+        card: String,
+        minimum: u32,
+    },
 }
 
 /// What the last successful `nvidia-smi` said, kept so that a probe that times out or
@@ -140,6 +158,7 @@ fn judge_nvidia(
         Some(CudaBlock::OldDriver {
             driver: card.driver.clone()?,
             card: card.name.clone(),
+            minimum: MIN_CUDA_DRIVER_MAJOR,
         })
     };
     if known {
@@ -189,8 +208,17 @@ fn blocked_recommendation(
     block: &CudaBlock,
     backend: &str,
     adapter_name: Option<String>,
+    legacy_clause: &str,
 ) -> EngineRecommendation {
-    blocked_recommendation_with_note(block, backend, adapter_name, false)
+    let mut recommendation = blocked_recommendation_with_note(block, backend, adapter_name, false);
+    if let (CudaBlock::OldCards(_), Some(reason)) =
+        (block, recommendation.cuda_unavailable_reason.as_mut())
+    {
+        if let Some(at) = reason.find(". Use the ") {
+            reason.insert_str(at, legacy_clause);
+        }
+    }
+    recommendation
 }
 
 #[cfg(any(windows, target_os = "linux", test))]
@@ -203,6 +231,7 @@ fn blocked_recommendation_with_note(
     let engine = match backend {
         "directml" => "DirectML engine",
         "rocm" => "ROCm engine",
+        "cuda12" => "NVIDIA CUDA 12 engine",
         _ => "CPU engine (slower than a graphics card)",
     };
     let reason = match block {
@@ -221,14 +250,18 @@ fn blocked_recommendation_with_note(
                 if names.len() == 1 { "is" } else { "are" },
             )
         }
-        CudaBlock::OldDriver { driver, card } => {
+        CudaBlock::OldDriver {
+            driver,
+            card,
+            minimum,
+        } => {
             let clause = if no_directml {
                 ", and DirectML cannot run (it needs Direct3D 12)"
             } else {
                 ""
             };
             format!(
-                "Your NVIDIA driver ({driver}) is older than {MIN_CUDA_DRIVER_MAJOR}, which \
+                "Your NVIDIA driver ({driver}) is older than {minimum}, which \
                  LocalSR's CUDA engine needs for your {}{clause}. Update your NVIDIA driver, or \
                  use the {engine} on this computer.",
                 join_names(std::slice::from_ref(card)),
@@ -566,10 +599,48 @@ fn linux_nvidia_seen(gpus: &[LinuxGpu]) -> Vec<String> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn linux_blocked_recommendation(block: &CudaBlock, gpus: &[LinuxGpu]) -> EngineRecommendation {
+fn linux_blocked_recommendation(
+    block: &CudaBlock,
+    gpus: &[LinuxGpu],
+    legacy_clause: &str,
+) -> EngineRecommendation {
     match gpus.iter().find(|gpu| gpu.vendor == GpuVendor::Amd) {
-        Some(amd) => blocked_recommendation(block, "rocm", Some(amd.name.clone())),
-        None => blocked_recommendation(block, "cpu", None),
+        Some(amd) => blocked_recommendation(block, "rocm", Some(amd.name.clone()), legacy_clause),
+        None => blocked_recommendation(block, "cpu", None, legacy_clause),
+    }
+}
+
+/// Whether the CUDA 12 (Legacy) engine runs on these cards where the main CUDA engine is
+/// ruled out: `nvidia-smi` answered for every card, one of them is Pascal (sm_60) or newer, and the
+/// driver is 525 or newer. A verdict replayed from the cache knows no capabilities: no.
+#[cfg(any(target_os = "linux", test))]
+fn cuda12_runs(probe: Option<&NvidiaProbe>) -> bool {
+    let Some(probe) = probe else {
+        return false;
+    };
+    let driver_ok = probe
+        .driver_major()
+        .is_some_and(|major| major >= MIN_CUDA12_DRIVER_MAJOR);
+    let card_ok = probe.cards.iter().all(|card| card.capability.is_some())
+        && probe.cards.iter().any(|card| {
+            card.capability
+                .is_some_and(|cap| cap >= MIN_CUDA12_COMPUTE_CAPABILITY)
+        });
+    driver_ok && card_ok
+}
+
+/// The clause the main and CPU editions add for cards the CUDA 12 (Legacy) AppImage runs.
+#[cfg(any(target_os = "linux", test))]
+fn legacy_appimage_clause(block: &CudaBlock, probe: Option<&NvidiaProbe>) -> &'static str {
+    match block {
+        CudaBlock::OldCards(names) if cuda12_runs(probe) => {
+            if names.len() == 1 {
+                "; LocalSR's CUDA 12 (Legacy) AppImage runs it"
+            } else {
+                "; LocalSR's CUDA 12 (Legacy) AppImage runs them"
+            }
+        }
+        _ => "",
     }
 }
 
@@ -586,7 +657,8 @@ fn recommend_for_linux_outputs(
     let amd = gpus.iter().find(|gpu| gpu.vendor == GpuVendor::Amd);
     let (block, store) = judge_nvidia(&linux_nvidia_seen(&gpus), probe, cached);
     if let Some(block) = block {
-        return (linux_blocked_recommendation(&block, &gpus), store);
+        let clause = legacy_appimage_clause(&block, probe);
+        return (linux_blocked_recommendation(&block, &gpus, clause), store);
     }
     let nvidia_name = probe
         .and_then(|probe| probe.cards.first().map(|card| card.name.clone()))
@@ -615,6 +687,69 @@ fn recommend_for_linux_outputs(
         }
     };
     (recommendation, store)
+}
+
+/// The recommendation for this Linux build. The CUDA 12 (Legacy) edition (`legacy_host`)
+/// runs its own engine where the main CUDA engine is ruled out and the CUDA 12 one runs:
+/// that engine is the recommendation, with the reason the main one is not. Elsewhere, and
+/// in every other edition, it is the main judgement.
+#[cfg(any(target_os = "linux", test))]
+fn recommend_for_linux_host(
+    lspci_output: Option<&str>,
+    probe: Option<&NvidiaProbe>,
+    cached: Option<&StoredVerdict>,
+    legacy_host: bool,
+) -> (EngineRecommendation, Option<StoredVerdict>) {
+    if legacy_host {
+        let gpus = lspci_output.map(parse_lspci_gpus).unwrap_or_default();
+        let (block, store) = judge_nvidia(&linux_nvidia_seen(&gpus), probe, cached);
+        // Cards the CUDA 12 engine runs, on a driver too old for it: the driver is the block.
+        let driver_block = probe.and_then(|probe| {
+            let card = probe.cards.iter().find(|card| {
+                card.capability
+                    .is_some_and(|cap| cap >= MIN_CUDA12_COMPUTE_CAPABILITY)
+            })?;
+            probe
+                .driver_major()
+                .filter(|major| *major < MIN_CUDA12_DRIVER_MAJOR)?;
+            Some(CudaBlock::OldDriver {
+                driver: card.driver.clone()?,
+                card: card.name.clone(),
+                minimum: MIN_CUDA12_DRIVER_MAJOR,
+            })
+        });
+        if let (Some(_), Some(driver_block)) = (&block, driver_block) {
+            return (
+                linux_blocked_recommendation(&driver_block, &gpus, ""),
+                store,
+            );
+        }
+        if let Some(block) = block.filter(|_| cuda12_runs(probe)) {
+            let card = probe
+                .and_then(|probe| {
+                    probe
+                        .cards
+                        .iter()
+                        .filter(|card| {
+                            card.capability
+                                .is_some_and(|cap| cap >= MIN_CUDA12_COMPUTE_CAPABILITY)
+                        })
+                        .max_by_key(|card| card.capability)
+                })
+                .map(|card| card.name.clone());
+            return (
+                blocked_recommendation_with_note(&block, CUDA12_BACKEND, card, false),
+                store,
+            );
+        }
+    }
+    recommend_for_linux_outputs(lspci_output, probe, cached)
+}
+
+/// Whether this build is the Linux CUDA 12 (Legacy) edition.
+#[cfg(any(target_os = "linux", test))]
+fn legacy_host() -> bool {
+    option_env!("LOCALSR_UPDATE_BACKEND") == Some(CUDA12_BACKEND)
 }
 
 #[cfg(any(windows, target_os = "linux", test))]
@@ -831,8 +966,9 @@ pub(crate) fn engine_recommendation() -> &'static EngineRecommendation {
 }
 
 pub(crate) fn ensure_engine_supported(backend: &str) -> crate::error::AppResult<()> {
-    if backend == "cuda" {
-        if let Some(reason) = &engine_recommendation().cuda_unavailable_reason {
+    let recommendation = engine_recommendation();
+    if crate::types::nvidia_backend_blocked(backend, recommendation.cuda_fallback()) {
+        if let Some(reason) = &recommendation.cuda_unavailable_reason {
             return Err(crate::error::AppError::Validation(reason.clone()));
         }
     }
@@ -864,8 +1000,13 @@ fn detect_linux(
     let lspci = run_tool_with_timeout("lspci", &["-nn"], LSPCI_TIMEOUT);
     let gpus = lspci.as_deref().map(parse_lspci_gpus).unwrap_or_default();
     let cached = load_verdict(cache);
-    if let Some(block) = cached_old_cards(&linux_nvidia_seen(&gpus), cached.as_ref()) {
-        provisional(linux_blocked_recommendation(&block, &gpus));
+    // A kept verdict knows no capabilities, so it cannot tell the cards the CUDA 12 engine runs:
+    // the CUDA 12 (Legacy) edition waits for `nvidia-smi` instead of starting on the CPU.
+    let legacy = legacy_host();
+    if let Some(block) =
+        cached_old_cards(&linux_nvidia_seen(&gpus), cached.as_ref()).filter(|_| !legacy)
+    {
+        provisional(linux_blocked_recommendation(&block, &gpus, ""));
     }
     // Without lspci, ask nvidia-smi anyway.
     let has_nvidia = lspci.is_none() || gpus.iter().any(|gpu| gpu.vendor == GpuVendor::Nvidia);
@@ -873,7 +1014,7 @@ fn detect_linux(
         .then(|| probe_nvidia(NVIDIA_SMI_TIMEOUT))
         .flatten();
     let (recommendation, verdict) =
-        recommend_for_linux_outputs(lspci.as_deref(), probe.as_ref(), cached.as_ref());
+        recommend_for_linux_host(lspci.as_deref(), probe.as_ref(), cached.as_ref(), legacy);
     keep_verdict(cache, cached.as_ref(), verdict);
     recommendation
 }
@@ -1968,6 +2109,101 @@ mod tests {
         if probe_nvidia(NVIDIA_SMI_TIMEOUT).is_none() {
             assert!(!file.exists(), "a verdict was kept without a working probe");
         }
+    }
+
+    fn legacy(lspci: Option<&str>, output: Option<&str>) -> EngineRecommendation {
+        recommend_for_linux_host(lspci, output.and_then(smi).as_ref(), None, true).0
+    }
+
+    #[test]
+    fn linux_pascal_and_volta_are_pointed_to_the_cuda_12_legacy_appimage() {
+        // Main CUDA and CPU editions: the engine to use here stays the CPU (or ROCm) one, and
+        // the reason names the AppImage that runs these cards on the graphics card.
+        for (output, cards) in [
+            ("NVIDIA GeForce GTX 1080, 6.1, 580.105.08\n", "it"),
+            ("Tesla P100-PCIE-16GB, 6.0, 535.247.01\n", "it"),
+            ("Tesla V100-SXM2-16GB, 7.0, 570.86.15\n", "it"),
+            (
+                "NVIDIA GeForce GTX 1080, 6.1, 580.105.08\nNVIDIA TITAN V, 7.0, 580.105.08\n",
+                "them",
+            ),
+        ] {
+            let recommendation = linux(None, Some(output));
+            assert_eq!(recommendation.backend, "cpu", "{output}");
+            let reason = recommendation.cuda_unavailable_reason.unwrap();
+            assert!(reason.contains("below compute capability 7.5"), "{reason}");
+            assert!(
+                reason.contains(&format!(
+                    "; LocalSR's CUDA 12 (Legacy) AppImage runs {cards}. Use the CPU engine"
+                )),
+                "{reason}"
+            );
+        }
+        // Not for cards the CUDA 12 build cannot run either, nor below its driver floor (525).
+        for output in [
+            "Tesla K80, 3.7, 470.256.02\n",
+            "NVIDIA GeForce GTX 960, 5.2, 580.105.08\n",
+            "NVIDIA GeForce GTX 1080, 6.1, 470.256.02\n",
+        ] {
+            let reason = linux(None, Some(output)).cuda_unavailable_reason.unwrap();
+            assert!(!reason.contains("CUDA 12"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn the_cuda_12_legacy_appimage_runs_pascal_and_volta_and_points_newer_cards_to_cuda() {
+        // Pascal and Volta: its own engine, explained against the main CUDA engine's floor.
+        for output in [
+            "NVIDIA GeForce GTX 1080 Ti, 6.1, 580.105.08\n",
+            "Tesla P100-PCIE-16GB, 6.0, 535.247.01\n",
+            "Tesla V100-SXM2-16GB, 7.0, 525.60.13\n",
+        ] {
+            let recommendation = legacy(None, Some(output));
+            assert_eq!(recommendation.backend, "cuda12", "{output}");
+            let reason = recommendation.cuda_unavailable_reason.unwrap();
+            assert!(reason.contains("below compute capability 7.5"), "{reason}");
+            assert!(
+                reason.ends_with("Use the NVIDIA CUDA 12 engine on this computer."),
+                "{reason}"
+            );
+            assert!(!reason.contains("AppImage"), "{reason}");
+        }
+        // Turing and newer: the main CUDA engine is the one for them.
+        let rtx = legacy(None, Some("NVIDIA GeForce RTX 3080, 8.6, 580.105.08\n"));
+        assert_eq!(rtx.backend, "cuda");
+        assert!(rtx.cuda_unavailable_reason.is_none());
+        // ... unless their driver is too old for CUDA 13 but new enough for CUDA 12.
+        let old_driver = legacy(None, Some("NVIDIA GeForce RTX 3080, 8.6, 550.144.03\n"));
+        assert_eq!(old_driver.backend, "cuda12");
+        let reason = old_driver.cuda_unavailable_reason.unwrap();
+        assert!(reason.contains("older than 580"), "{reason}");
+        assert!(
+            reason.ends_with("or use the NVIDIA CUDA 12 engine on this computer."),
+            "{reason}"
+        );
+        // Below what CUDA 12 runs (Maxwell, Kepler) or its driver floor: the CPU engine.
+        let kepler = legacy(None, Some("Tesla K80, 3.7, 535.247.01\n"));
+        assert_eq!(kepler.backend, "cpu");
+        assert!(kepler
+            .cuda_unavailable_reason
+            .unwrap()
+            .contains("CPU engine"));
+        let driver = legacy(None, Some("NVIDIA GeForce GTX 1080, 6.1, 470.256.02\n"));
+        assert_eq!(driver.backend, "cpu");
+        let reason = driver.cuda_unavailable_reason.unwrap();
+        assert!(
+            reason.contains("(470.256.02) is older than 525"),
+            "{reason}"
+        );
+        // With an AMD card beside a Kepler card, ROCm as before.
+        let lspci = "\
+01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GK210GL [Tesla K80] [10de:102d] (rev a1)
+03:00.0 Display controller [0380]: Advanced Micro Devices, Inc. [AMD/ATI] Navi 44 [Radeon RX 9060 XT] [1002:7590] (rev c0)
+";
+        assert_eq!(
+            legacy(Some(lspci), Some("Tesla K80, 3.7, 535.247.01\n")).backend,
+            "rocm"
+        );
     }
 
     #[test]

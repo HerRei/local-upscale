@@ -93,6 +93,18 @@
       "labs": true
     },
     {
+      "id": "linux-x86_64-cuda12-legacy",
+      "filename": "LocalSR-v0.8.0-beta-Linux-CUDA12-Legacy-x86_64.AppImage",
+      "platform": "linux",
+      "architecture": "x86_64",
+      "backend": "CUDA",
+      "signing": "sha256",
+      "update_target": "linux-x86_64-cuda12-native",
+      "tier": "B",
+      "optional": true,
+      "labs": true
+    },
+    {
       "id": "macos-x86_64-cpu",
       "filename": "LocalSR-v0.8.0-beta-macOS-x86_64-Labs.dmg",
       "platform": "macos",

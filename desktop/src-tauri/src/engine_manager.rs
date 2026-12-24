@@ -119,13 +119,14 @@ pub(crate) fn default_bundled_backend(os: &str, arch: &str) -> &'static str {
 fn backend_sort_rank(backend: &str) -> (u8, &str) {
     let rank = match backend {
         "cuda" => 0,
-        "rocm" => 1,
-        "xpu" => 2,
-        "directml" => 3,
-        "qnn" => 4,
-        "mps" => 5,
-        "cpu" => 6,
-        _ => 7,
+        "cuda12" => 1,
+        "rocm" => 2,
+        "xpu" => 3,
+        "directml" => 4,
+        "qnn" => 5,
+        "mps" => 6,
+        "cpu" => 7,
+        _ => 8,
     };
     (rank, backend)
 }
@@ -133,7 +134,7 @@ fn backend_sort_rank(backend: &str) -> (u8, &str) {
 pub(crate) fn backend_supported_on_os(os: &str, backend: &str) -> bool {
     match os {
         "windows" => matches!(backend, "cpu" | "directml" | "cuda" | "qnn"),
-        "linux" => matches!(backend, "cpu" | "cuda" | "rocm" | "xpu"),
+        "linux" => matches!(backend, "cpu" | "cuda" | "cuda12" | "rocm" | "xpu"),
         "macos" => matches!(backend, "mps"),
         _ => backend == "cpu",
     }
@@ -142,6 +143,7 @@ pub(crate) fn backend_supported_on_os(os: &str, backend: &str) -> bool {
 fn normalized_manifest_backend(value: &str) -> AppResult<String> {
     match value {
         "CUDA" => Ok("cuda".into()),
+        "CUDA12" => Ok("cuda12".into()),
         "ROCM" => Ok("rocm".into()),
         "XPU" => Ok("xpu".into()),
         "DIRECTML" => Ok("directml".into()),
@@ -153,7 +155,9 @@ fn normalized_manifest_backend(value: &str) -> AppResult<String> {
 }
 
 fn infer_backend_from_id(id: &str) -> Option<String> {
-    for backend in ["cuda", "rocm", "xpu", "directml", "qnn", "mps", "cpu"] {
+    for backend in [
+        "cuda", "cuda12", "rocm", "xpu", "directml", "qnn", "mps", "cpu",
+    ] {
         if id.contains(&format!("-{backend}-")) {
             return Some(backend.into());
         }
@@ -579,7 +583,10 @@ pub(crate) fn snapshot_for(
     });
     if cuda_blocked {
         // Keep installed CUDA visible for removal, with no active badge or repair offer.
-        for engine in installed.iter_mut().filter(|item| item.backend == "cuda") {
+        for engine in installed
+            .iter_mut()
+            .filter(|item| !host.allows_backend(&item.backend))
+        {
             engine.active = false;
             engine.selected = false;
         }
@@ -593,7 +600,7 @@ pub(crate) fn snapshot_for(
     let bundled_backend = effective_bundled_backend(config);
     let use_bundled = state.worker.use_bundled_fallback.load(Ordering::SeqCst)
         || matches!(worker_choice, Some((_, None)));
-    if use_bundled && (!cuda_blocked || bundled_backend != "cuda") {
+    if use_bundled && host.allows_backend(&bundled_backend) {
         for engine in &mut installed {
             engine.active = engine.bundled;
         }
@@ -638,7 +645,7 @@ pub(crate) fn snapshot_for(
         .map(|guard| {
             guard
                 .iter()
-                .filter(|entry| !cuda_blocked || entry.backend != "cuda")
+                .filter(|entry| host.allows_backend(&entry.backend))
                 .map(|entry| EngineCatalogEntry {
                     backend: entry.backend.clone(),
                     engine_id: entry.engine_id.clone(),
@@ -662,6 +669,8 @@ pub(crate) fn snapshot_for(
         .and_then(|guard| guard.clone());
     let mlx_component =
         mlx_component_snapshot_for(state, config, std::env::consts::OS, std::env::consts::ARCH);
+    let offer_after_move =
+        engine_after_move(&state.paths.next_root).filter(|backend| host.allows_backend(backend));
     EngineManagerSnapshot {
         supported: !managed_by_store && !cfg!(target_os = "macos"),
         managed_by_store,
@@ -674,8 +683,7 @@ pub(crate) fn snapshot_for(
         catalog: catalog_entries,
         catalog_error,
         download: state.engines.snapshot_status(),
-        offer_after_move: engine_after_move(&state.paths.next_root)
-            .filter(|backend| !cuda_blocked || backend != "cuda"),
+        offer_after_move,
         mlx_component,
     }
 }
@@ -685,7 +693,7 @@ pub(crate) fn snapshot_for(
 const ENGINE_AFTER_MOVE: &str = "engine-after-move.txt";
 
 fn graphics_backend(backend: &str) -> bool {
-    matches!(backend, "cuda" | "rocm" | "xpu" | "directml")
+    matches!(backend, "cuda" | "cuda12" | "rocm" | "xpu" | "directml")
 }
 
 /// The first start of this version on a portable copy's data folder that another version
@@ -2633,17 +2641,15 @@ fn hardware_fallback_is_running(state: &AppState, id: &str) -> bool {
 }
 
 fn engine_id_blocked_for_hardware(next_root: &Path, id: &str, config: &UpdateConfig) -> bool {
-    if gpu_notice::engine_recommendation()
-        .cuda_fallback()
-        .is_none()
-    {
+    let fallback = gpu_notice::engine_recommendation().cuda_fallback();
+    if fallback.is_none() {
         return false;
     }
     let backend = read_engine_meta(next_root, id)
         .map(|meta| meta.backend)
         .or_else(|| (id == config.engine_id).then(|| config.backend.clone()))
         .or_else(|| infer_backend_from_id(id));
-    backend.as_deref() == Some("cuda")
+    backend.is_some_and(|backend| crate::types::nvidia_backend_blocked(&backend, fallback))
 }
 
 /// The installed engines a start would check against the signed lists the update feed
@@ -3856,6 +3862,19 @@ fn check_nvidia_pack_output(output: std::process::Output) -> AppResult<Vec<u8>> 
     Ok(output.stdout)
 }
 
+/// A CUDA card with fast FP16 that the TensorRT pack's CUDA 13 wheels can run with this
+/// build's engine: never in the CUDA 12 (Legacy) edition, whose PyTorch is built for CUDA 12.
+fn nvidia_pack_hardware(devices: &[crate::types::DeviceInfo]) -> bool {
+    nvidia_pack_hardware_for(devices, option_env!("LOCALSR_UPDATE_BACKEND").unwrap_or(""))
+}
+
+fn nvidia_pack_hardware_for(devices: &[crate::types::DeviceInfo], edition_backend: &str) -> bool {
+    edition_backend != gpu_notice::CUDA12_BACKEND
+        && devices
+            .iter()
+            .any(|device| device.device_type == "cuda" && device.supports_fp16)
+}
+
 #[tauri::command]
 pub async fn nvidia_pack_status(
     state: State<'_, Arc<AppState>>,
@@ -3864,10 +3883,7 @@ pub async fn nvidia_pack_status(
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let present = state.paths.next_root.join("nvidia-pack").exists();
-        let cuda = lock(&state.capabilities)?
-            .devices
-            .iter()
-            .any(|device| device.device_type == "cuda" && device.supports_fp16);
+        let cuda = nvidia_pack_hardware(&lock(&state.capabilities)?.devices);
         if !present && !cuda {
             return Ok(serde_json::json!({
                 "supported": false, "present": false, "installed": false,
@@ -4022,11 +4038,7 @@ pub async fn change_nvidia_pack(
         state.engines.cancel.store(false, Ordering::SeqCst);
         if action == "install" {
             ensure_no_running_jobs(&state)?;
-            if !lock(&state.capabilities)?
-                .devices
-                .iter()
-                .any(|device| device.device_type == "cuda" && device.supports_fp16)
-            {
+            if !nvidia_pack_hardware(&lock(&state.capabilities)?.devices) {
                 return Err(invalid("NVIDIA CUDA hardware is required"));
             }
             let mut last_emit: Option<std::time::Instant> = None;

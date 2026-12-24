@@ -12,13 +12,27 @@ import type {
 
 const BACKEND_RANK: Record<string, number> = {
   cuda: 0,
-  rocm: 1,
-  xpu: 2,
-  directml: 3,
-  qnn: 4,
-  mps: 5,
-  cpu: 6,
+  cuda12: 1,
+  rocm: 2,
+  xpu: 3,
+  directml: 4,
+  qnn: 5,
+  mps: 6,
+  cpu: 7,
 };
+
+/**
+ * Whether an NVIDIA engine may not run on this computer (the host's `nvidia_backend_blocked`):
+ * with the main CUDA engine ruled out, only the engine recommended instead runs, which is the
+ * CUDA 12 (Legacy) engine on the Pascal and Volta cards its edition runs.
+ */
+export function nvidiaEngineBlocked(engines: EngineManagerSnapshot, backend: string): boolean {
+  return (
+    (backend === 'cuda' || backend === 'cuda12') &&
+    Boolean(engines.recommendation.cuda_unavailable_reason) &&
+    engines.recommendation.backend !== backend
+  );
+}
 
 export interface EngineOffer {
   backend: string;
@@ -57,6 +71,8 @@ export function engineDisplayName(backend: string): string {
       return 'DirectML';
     case 'cuda':
       return 'NVIDIA CUDA';
+    case 'cuda12':
+      return 'NVIDIA CUDA 12';
     case 'rocm':
       return 'AMD ROCm';
     case 'xpu':
@@ -74,6 +90,8 @@ export function engineShortName(backend: string): string {
   switch (backend) {
     case 'cuda':
       return 'NVIDIA';
+    case 'cuda12':
+      return 'NVIDIA CUDA 12';
     case 'rocm':
       return 'AMD';
     case 'directml':
@@ -86,7 +104,13 @@ export function engineShortName(backend: string): string {
 }
 
 export function isGpuBackend(backend: string): boolean {
-  return backend === 'cuda' || backend === 'rocm' || backend === 'xpu' || backend === 'directml';
+  return (
+    backend === 'cuda' ||
+    backend === 'cuda12' ||
+    backend === 'rocm' ||
+    backend === 'xpu' ||
+    backend === 'directml'
+  );
 }
 
 /**
@@ -115,7 +139,7 @@ export function recommendedEngineOffer(
   const moved = engines.offer_after_move ?? '';
   if (
     isGpuBackend(moved) &&
-    !(moved === 'cuda' && unavailableReason) &&
+    !nvidiaEngineBlocked(engines, moved) &&
     !engines.catalog.some((entry) => entry.backend === moved && entry.installed)
   ) {
     return engineOffer(
@@ -131,9 +155,12 @@ export function recommendedEngineOffer(
   if (settings.gpu_download_notice_dismissed) return null;
   if (unavailableReason) {
     const backend = engines.recommendation.backend;
-    const installed = engines.installed.some(
-      (item) => item.backend === backend && (engineUsable(item) || item.awaiting_file_list),
-    );
+    // The CUDA 12 (Legacy) edition recommends the engine it comes with.
+    const installed =
+      engines.bundled_backend === backend ||
+      engines.installed.some(
+        (item) => item.backend === backend && (engineUsable(item) || item.awaiting_file_list),
+      );
     return installed
       ? null
       : engineOffer(engines, backend, () => backendDetail(unavailableReason, tr), tr);
@@ -198,8 +225,13 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
   for (const item of engines.installed) backends.add(item.backend);
   for (const entry of engines.catalog) backends.add(entry.backend);
   const cudaBlocked = Boolean(engines.recommendation.cuda_unavailable_reason);
-  if (cudaBlocked && !engines.installed.some((item) => item.backend === 'cuda')) {
-    backends.delete('cuda');
+  for (const nvidia of ['cuda', 'cuda12']) {
+    if (
+      nvidiaEngineBlocked(engines, nvidia) &&
+      !engines.installed.some((item) => item.backend === nvidia)
+    ) {
+      backends.delete(nvidia);
+    }
   }
   if (cudaBlocked || isGpuBackend(engines.recommendation.backend)) {
     backends.add(engines.recommendation.backend);
@@ -210,7 +242,7 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
   });
 
   return sorted.map((backend) => {
-    const unavailable = cudaBlocked && backend === 'cuda';
+    const unavailable = nvidiaEngineBlocked(engines, backend);
     const installedEntry =
       engines.installed.find(
         (item) => item.backend === backend && !item.bundled && engineUsable(item),

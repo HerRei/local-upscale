@@ -19,6 +19,7 @@ from typing import Any
 
 import torch
 
+from .cuda_policy import fp16_is_fast
 from .triton_runtime import log_cuda_path
 
 logger = logging.getLogger(__name__)
@@ -584,18 +585,30 @@ def select_cuda_seedvr2_resident(
     return True
 
 
+def _older_capability(info: CudaDeviceInfo | None) -> tuple[int, int] | None:
+    """The compute capability of a card older than Turing (Pascal, Volta), else None."""
+    if info is None or info.capability is None or info.arch_class != "older":
+        return None
+    return (int(info.capability[0]), int(info.capability[1]))
+
+
 def select_cuda_flashvsr_dtype(
     device: torch.device | str | None = None,
     *,
     info: CudaDeviceInfo | None = None,
 ) -> torch.dtype:
-    """Select FlashVSR v1.1 CUDA dtype: FP16 on Turing (sm_75, +80%), BF16 on sm_80+."""
+    """Select FlashVSR v1.1 CUDA dtype: FP16 on Turing (sm_75, +80%), BF16 on sm_80+.
+
+    Pascal and Volta (the CUDA 12 edition) have no BF16: FP16 where it is fast (Tesla P100
+    sm_60, Volta sm_70) and FP32 on a GeForce GTX 10xx (sm_61), whose FP16 rate is 1/64."""
     rule = _find_rule("flashvsr_v11", "precision")
     resolved = _resolve_info(device, info)
     if _rule_matches(rule, resolved):
         assert resolved is not None
         _log_rule(rule, resolved)
         return torch.float16
+    if _older_capability(resolved) is not None:
+        return torch.float16 if fp16_is_fast(_older_capability(resolved)) else torch.float32
     return torch.bfloat16
 
 
@@ -637,14 +650,17 @@ def select_cuda_rife_half(
     *,
     info: CudaDeviceInfo | None = None,
 ) -> bool:
-    """Return ``False`` (FP32) for RIFE 4.26 on CUDA sm_80+ (+16.3% on L4 2.15), ``True`` else."""
+    """Return ``False`` (FP32) for RIFE 4.26 on CUDA sm_80+ (+16.3% on L4 2.15), ``True`` else.
+
+    A GeForce GTX 10xx (Pascal sm_61, FP16 at 1/64 of FP32) also runs FP32."""
     rule = _find_rule("rife_4_26", "precision")
     resolved = _resolve_info(device, info)
     if _rule_matches(rule, resolved):
         assert resolved is not None
         _log_rule(rule, resolved)
         return False
-    return True
+    older = _older_capability(resolved)
+    return older is None or fp16_is_fast(older)
 
 
 def select_cuda_face_batch(

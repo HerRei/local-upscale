@@ -7,6 +7,7 @@ import {
   engineShortName,
   engineUsable,
   isGpuBackend,
+  nvidiaEngineBlocked,
   plainEngineError,
   recommendedEngineOffer,
 } from './engines';
@@ -23,6 +24,59 @@ describe('engine helpers', () => {
     expect(engineShortName('xpu')).toBe('Intel XPU');
     expect(engineShortName('directml')).toBe('DirectML');
     expect(isGpuBackend('xpu')).toBe(true);
+    expect(engineDisplayName('cuda12')).toBe('NVIDIA CUDA 12');
+    expect(engineShortName('cuda12')).toBe('NVIDIA CUDA 12');
+    expect(isGpuBackend('cuda12')).toBe(true);
+  });
+
+  it('keeps the CUDA 12 engine of the Legacy edition on Pascal and Volta, and rules out the main one', () => {
+    const snapshot = demoSnapshot();
+    const reason =
+      "Your NVIDIA Tesla V100-SXM2-16GB is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the NVIDIA CUDA 12 engine on this computer.";
+    const engines = {
+      ...snapshot.engines!,
+      bundled_backend: 'cuda12',
+      active_backend: 'cuda12',
+      recommendation: {
+        backend: 'cuda12',
+        adapter_name: 'Tesla V100-SXM2-16GB',
+        cuda_unavailable_reason: reason,
+      },
+      installed: [
+        {
+          id: 'bundled',
+          backend: 'cuda12',
+          bundled: true,
+          active: true,
+          path: '/engine',
+        },
+      ],
+    };
+    expect(nvidiaEngineBlocked(engines, 'cuda')).toBe(true);
+    expect(nvidiaEngineBlocked(engines, 'cuda12')).toBe(false);
+    // Its own engine is what it recommends: nothing to download.
+    expect(recommendedEngineOffer(engines, snapshot.settings)).toBeNull();
+    const rows = engineListRows(engines);
+    expect(rows.find((row) => row.backend === 'cuda')).toBeUndefined();
+    const legacy = rows.find((row) => row.backend === 'cuda12');
+    expect(legacy?.active).toBe(true);
+    expect(legacy?.unavailable).toBe(false);
+
+    // Kepler in the Legacy edition, or Pascal in the main one: neither NVIDIA engine runs.
+    const cpu = {
+      ...engines,
+      recommendation: { ...engines.recommendation, backend: 'cpu' },
+    };
+    expect(nvidiaEngineBlocked(cpu, 'cuda')).toBe(true);
+    expect(nvidiaEngineBlocked(cpu, 'cuda12')).toBe(true);
+    expect(engineListRows(cpu).find((row) => row.backend === 'cuda12')?.unavailable).toBe(true);
+    // No reason: nothing is ruled out.
+    expect(
+      nvidiaEngineBlocked(
+        { ...engines, recommendation: { ...engines.recommendation, cuda_unavailable_reason: null } },
+        'cuda',
+      ),
+    ).toBe(false);
   });
 
   it('offers the recommended GPU engine only after setup and when not installed or dismissed', () => {
