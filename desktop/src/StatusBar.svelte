@@ -115,8 +115,9 @@
                   (view.runtime.active_job_id
                     ? translateRuntimeTitle(view.runtime.status_title, $t)
                     : $t('statusBar.processing')),
+                // Rounded down: 99.6 % of a job whose last tiles still run is not 100 % (R1-06).
                 view.showProgressNumbers && !view.saving && view.runtime.progress > 0
-                  ? formatNumber(view.runtime.progress / 100, {
+                  ? formatNumber(Math.floor(Math.min(100, view.runtime.progress)) / 100, {
                       style: 'percent',
                       maximumFractionDigits: 0,
                     })

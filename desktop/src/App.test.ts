@@ -2375,6 +2375,14 @@ describe('Job activity', () => {
     return snapshot;
   };
 
+  it('rounds the percent down, so unfinished work never reads 100% (R1-06)', async () => {
+    const snapshot = running();
+    snapshot.runtime.progress = 49.7;
+    await mountRunning(snapshot);
+    const bar = document.querySelector('.status-bar')!;
+    expect(bar.querySelector('strong')?.textContent).toBe('Editing · 49%');
+  });
+
   it('has one progress display for a running edit and names the model in the status bar', async () => {
     await mountRunning(running());
     expect(document.querySelector('.model-activity')).toBeNull();
