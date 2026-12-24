@@ -564,6 +564,23 @@ def _avif_sample_bits(source: str | Path | bytes) -> int:
     return max(bits) if bits else 8
 
 
+def _avif_nclx_profile(source: str | Path | bytes) -> bytes | None:
+    """The ICC profile an AVIF without one implies by its `colr nclx` box (Display P3 or
+    BT.2020), ``None`` for sRGB-like, HDR or unnamed colours. Pillow ignores the box."""
+    from .nclx_profile import avif_nclx, nclx_profile
+
+    try:
+        if isinstance(source, bytes):
+            head = source[: 1 << 20]
+        else:
+            with open(source, "rb") as file:
+                head = file.read(1 << 20)
+    except OSError:
+        return None
+    named = avif_nclx(head)
+    return nclx_profile(*named) if named else None
+
+
 def _read_avif_wide(source: str | Path | bytes, width: int, height: int) -> np.ndarray | None:
     """A high-bit-depth AVIF as float32 RGB in 0..1, through the AV1 decoder LocalSR ships for
     video, in the colours its video frames get. None when this way does not fit the file (an
@@ -1653,6 +1670,20 @@ class ImageManager:
                 f"{Path(path).name} uses signed integer TIFF samples, which LocalSR cannot "
                 "read. Save an unsigned 8-bit or 16-bit copy and add that instead."
             )
+
+        if (
+            metadata_img is not None
+            and metadata_img.format == "AVIF"
+            and not metadata_img.info.get("icc_profile")
+            and (
+                implied := _avif_nclx_profile(
+                    verified_bytes if verified_bytes is not None else path
+                )
+            )
+        ):
+            # Its colours are named only by nclx code points: both load paths treat the
+            # matching profile as an embedded one.
+            metadata_img.info["icc_profile"] = implied
 
         sample_bits = 16
         raw_bits = (

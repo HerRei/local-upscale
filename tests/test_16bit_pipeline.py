@@ -1507,21 +1507,39 @@ def test_16bit_gray_tiff_unspecified_extra_sample_loads_gray_without_alpha(tmp_p
         )
 
 
-def _write_avif_10bit(path: Path, height: int = 64, width: int = 96) -> np.ndarray:
-    """A 10-bit AVIF of smooth ramps (the low bits carry the gradient) and its 16-bit source."""
+def _write_avif_10bit(
+    path: Path,
+    height: int = 64,
+    width: int = 96,
+    *,
+    rgb: np.ndarray | None = None,
+    nclx: tuple[int, int] | None = None,
+    pix_fmt: str = "yuv420p10le",
+) -> np.ndarray:
+    """A 10-bit AVIF of smooth ramps (the low bits carry the gradient) and its 16-bit source.
+
+    ``rgb`` (0..1) replaces the ramps; ``nclx`` = (primaries, transfer) names the colours in
+    the file's nclx box, with no ICC profile; ``pix_fmt`` "yuv420p" writes 8 bits."""
     import av
 
     if "libsvtav1" not in av.codecs_available or "avif" not in av.formats_available:
         pytest.skip("this PyAV build cannot write AVIF")
-    ramp_x = np.linspace(0.05, 0.95, width)[None, :] * np.ones((height, 1))
-    ramp_y = np.linspace(0.05, 0.95, height)[:, None] * np.ones((1, width))
-    rgb = np.stack([ramp_x, 1.0 - ramp_x, ramp_y], axis=2)
+    if rgb is None:
+        ramp_x = np.linspace(0.05, 0.95, width)[None, :] * np.ones((height, 1))
+        ramp_y = np.linspace(0.05, 0.95, height)[:, None] * np.ones((1, width))
+        rgb = np.stack([ramp_x, 1.0 - ramp_x, ramp_y], axis=2)
+    height, width = rgb.shape[:2]
     source = np.round(rgb * 65535).astype(np.uint16)
     with av.open(str(path), "w", format="avif") as container:
         stream = container.add_stream("libsvtav1", rate=1)
-        stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p10le"
+        stream.width, stream.height, stream.pix_fmt = width, height, pix_fmt
         stream.options = {"crf": "4"}
-        frame = av.VideoFrame.from_ndarray(source, format="rgb48le").reformat(format="yuv420p10le")
+        if nclx is not None:
+            context = stream.codec_context
+            context.color_primaries, context.color_trc, context.colorspace = (*nclx, 1)
+        frame = av.VideoFrame.from_ndarray(source, format="rgb48le").reformat(
+            format=pix_fmt, dst_colorspace="ITU709" if nclx is not None else None
+        )
         frame.pts = 0
         for packet in stream.encode(frame):
             container.mux(packet)
@@ -1605,3 +1623,104 @@ def test_a_turned_or_mirrored_10bit_avif_keeps_its_high_bits(tmp_path, orientati
     levels = np.unique(np.rint(wide * 65535).astype(np.int64))
     assert not np.all(levels % 257 == 0), "the 10-bit AVIF was read through the 8-bit decoder"
     assert np.abs(wide - narrow).max() <= 5 / 255
+
+
+def _p3_to_srgb(p3: np.ndarray) -> np.ndarray:
+    """Display P3 code values to sRGB ones (both on the sRGB curve), unclipped, from the
+    H.273 primaries: an independent check of the profile LocalSR builds."""
+    linear = np.where(p3 <= 0.04045, p3 / 12.92, ((p3 + 0.055) / 1.055) ** 2.4)
+    matrix = np.array(
+        [
+            [1.2249401, -0.2249404, 0.0],
+            [-0.0420569, 1.0420571, 0.0],
+            [-0.0196376, -0.0786361, 1.0982735],
+        ]
+    )
+    out = np.clip(linear @ matrix.T, 0.0, 1.0)
+    return np.where(out <= 0.0031308, out * 12.92, 1.055 * out ** (1 / 2.4) - 0.055)
+
+
+@pytest.mark.parametrize("pix_fmt", ["yuv420p", "yuv420p10le"])
+def test_a_display_p3_avif_named_only_by_nclx_keeps_its_colours(tmp_path, pix_fmt):
+    """An AVIF whose colours are named only in its nclx box (primaries 12 = P3-D65, transfer
+    13 = the sRGB curve, no ICC) was read as sRGB: the output had the same numbers and no
+    profile, so viewers showed duller colours. The 8-bit load now converts it to sRGB and
+    the 16-bit load keeps a Display P3 profile, as for an embedded profile."""
+    p3 = np.array([0.8, 0.4, 0.2])
+    path = tmp_path / "p3.avif"
+    _write_avif_10bit(path, rgb=np.broadcast_to(p3, (32, 48, 3)), nclx=(12, 13), pix_fmt=pix_fmt)
+    with Image.open(path) as image:
+        assert not image.info.get("icc_profile")
+        # Pillow's own YUV decode, before any colour handling (a few levels off ``p3``).
+        decoded = np.asarray(image.convert("RGB"), dtype=np.float64)[16, 24] / 255
+
+    narrow = ImageManager().load(str(path), bit_depth=8)
+    profile = ImageCms.ImageCmsProfile(io.BytesIO(narrow["icc_profile"]))
+    assert "sRGB" in ImageCms.getProfileDescription(profile)
+    pixel = narrow["tensor"].numpy()[:, 16, 24]
+    assert np.abs(pixel - _p3_to_srgb(decoded)).max() <= 2 / 255, (pixel, decoded)
+    assert np.abs(pixel - decoded).max() >= 10 / 255  # converted, not the P3 numbers
+
+    if pix_fmt == "yuv420p":
+        return
+    wide = ImageManager().load(str(path), bit_depth=16)
+    profile = ImageCms.ImageCmsProfile(io.BytesIO(wide["icc_profile"]))
+    assert ImageCms.getProfileDescription(profile).strip() == "Display P3"
+    wide_pixel = wide["tensor"].numpy()[:, 16, 24].astype(np.float64)
+    assert np.abs(wide_pixel - p3).max() <= 3 / 255
+
+    # The 16-bit PNG carries the profile, and LocalSR's own 8-bit reading of it gives back
+    # the same sRGB colour as the source's.
+    out = tmp_path / "p3_out.png"
+    _run_identity_job(tmp_path, path, out, "png", 16)
+    with Image.open(out) as saved:
+        assert saved.info.get("icc_profile") == wide["icc_profile"]
+    again = ImageManager().load(str(out), bit_depth=8)["tensor"].numpy()[:, 16, 24]
+    assert np.abs(again - _p3_to_srgb(wide_pixel)).max() <= 2 / 255
+
+
+def test_a_ramped_10bit_display_p3_avif_still_keeps_its_high_bits(tmp_path):
+    path = tmp_path / "p3_ramp.avif"
+    _write_avif_10bit(path, nclx=(12, 13))
+    wide = ImageManager().load(str(path), bit_depth=16)
+    assert wide["icc_profile"] is not None
+    assert len(np.unique(np.round(wide["tensor"].numpy()[0] * 65535))) > 256
+
+
+def test_an_srgb_named_avif_gets_no_made_up_profile(tmp_path):
+    """BT.709 primaries with the sRGB curve are sRGB already: nothing changes for them."""
+    path = tmp_path / "srgb.avif"
+    _write_avif_10bit(path, nclx=(1, 13))
+    assert ImageManager().load(str(path), bit_depth=16)["icc_profile"] is None
+    loaded = ImageManager().load(str(path), bit_depth=8)
+    assert loaded["icc_profile"] is None
+
+
+@pytest.mark.parametrize(
+    ("primaries", "transfer", "expected"),
+    [(12, 13, "Display P3"), (9, 1, "BT.2020 (BT.709 curve)"), (9, 13, "BT.2020 (sRGB curve)")],
+)
+def test_nclx_profiles_match_their_code_points(primaries, transfer, expected):
+    from localsr.core.nclx_profile import nclx_profile
+
+    profile = ImageCms.ImageCmsProfile(io.BytesIO(nclx_profile(primaries, transfer)))
+    assert ImageCms.getProfileDescription(profile).strip() == expected
+    to_srgb = ImageCms.buildTransform(profile, ImageCms.createProfile("sRGB"), "RGB", "RGB")
+    grey = ImageCms.applyTransform(Image.new("RGB", (1, 1), (128, 128, 128)), to_srgb)
+    assert abs(grey.getpixel((0, 0))[1] - (128 if transfer == 13 else 140)) <= 1
+    if primaries == 12:
+        colour = np.array([204, 102, 51]) / 255
+        converted = ImageCms.applyTransform(Image.new("RGB", (1, 1), (204, 102, 51)), to_srgb)
+        assert (
+            np.abs(np.array(converted.getpixel((0, 0))) / 255 - _p3_to_srgb(colour)).max()
+            <= 2 / 255
+        )
+
+
+@pytest.mark.parametrize(
+    ("primaries", "transfer"), [(1, 13), (2, 2), (11, 17), (12, 16), (9, 18), (13, 13)]
+)
+def test_nclx_pairs_without_a_mapping_stay_unprofiled(primaries, transfer):
+    from localsr.core.nclx_profile import nclx_profile
+
+    assert nclx_profile(primaries, transfer) is None
