@@ -47,6 +47,7 @@ from .video_io import (
     decode_timed_frames,
     encode_video,
     frame_rate_from_timestamps,
+    is_partial_output,
     needs_lossless_master,
     probe_video,
     selected_frame_count,
@@ -1491,7 +1492,7 @@ def _run_video_frames(
         ) from ctx.sleep_failure_cause
 
     completed_at = time.perf_counter()
-    partial = output_path != config.output_video_path
+    partial = is_partial_output(output_path, config.output_video_path)
     if config.container == "sequence":
         actual_seconds = probe_video(
             output_path, image_sequence=True, sequence_fps=encode_fps

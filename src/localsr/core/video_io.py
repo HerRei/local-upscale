@@ -1277,6 +1277,13 @@ def written_seconds(path: str) -> float:
         return float((end - start) * stream.time_base)
 
 
+def is_partial_output(written, requested) -> bool:
+    """Whether the encoder wrote a kept ``_partial_`` file instead of ``requested``. Paths
+    are compared as paths: the encoders return a normalised one (``//`` and, on Windows,
+    mixed separators and case spell the same file)."""
+    return bool(written) and Path(written) != Path(requested)
+
+
 def partial_destination(destination: Path, seconds: float) -> Path:
     """`<name>_partial_<m>m<ss>s.<ext>` beside the requested output, numbered when that
     name is taken: a kept part is never lost to an earlier one of the same length."""

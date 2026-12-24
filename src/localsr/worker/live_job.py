@@ -304,7 +304,7 @@ def _run(server, job_id, data, upscaler_factory):
         send(JobCancelled(job_id=job_id))
         return
     elapsed = time.monotonic() - started_at
-    partial = bool(written_path) and str(written_path) != output_path
+    partial = video_io.is_partial_output(written_path, output_path)
     final_path = str(written_path) if partial else output_path
     output_seconds = kept_seconds = 0.0
     kept_frames = 0

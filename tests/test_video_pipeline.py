@@ -2970,3 +2970,28 @@ def test_a_webm_cut_off_mid_file_says_how_many_frames_it_had(tmp_path):
         "ended early" in note and f"{result.frames_processed} of 24 frames" in note
         for note in notes
     ), notes
+
+
+def test_a_whole_job_is_not_partial_when_its_output_path_is_spelled_unnormalised(tmp_path):
+    # Bug hunt V11: the encoders return a normalised path and the request's spelling was
+    # compared as a string, so a finished job was reported as a kept part.
+    source = _make_synthetic_video_with_audio(tmp_path / "source.mp4", frames=8, fps=8)
+    adapter = DummyAdapter(2)
+    config = VideoJobConfig(
+        video_path=str(source),
+        model_path="dummy",
+        output_video_path=str(tmp_path) + "//output.mp4",
+        model_info=adapter.model_info,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=4,
+        safe_memory=False,
+    )
+    result = run_video_job(config, InferenceEngine(adapter), threading.Event())
+    assert not result.partial
+    assert result.kept_frames == 0
+    from localsr.core.video_io import is_partial_output
+
+    assert is_partial_output(str(tmp_path / "o_partial_0m02s.mp4"), str(tmp_path / "o.mp4"))
+    assert not is_partial_output(None, str(tmp_path / "o.mp4"))

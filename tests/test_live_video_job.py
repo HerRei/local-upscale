@@ -332,3 +332,15 @@ def test_live_job_reports_the_encoder_error_when_decoding_is_slow(tmp_path, mess
     assert "generator already executing" not in str(caught.value)
     assert "shape" in str(caught.value)
     assert Broken.instances[0].closed
+
+
+def test_live_job_is_not_partial_when_its_output_path_is_spelled_unnormalised(tmp_path, messages):
+    source = _make_video(tmp_path / "in.mp4", 6, audio=False)
+    live_job.run_live_video_job(
+        _worker(tmp_path),
+        "live-path",
+        _request(source, str(tmp_path) + "//out.mp4"),
+        upscaler_factory=_Nearest,
+    )
+    (done,) = [m for m in messages if m["type"] == "video_job_completed"]
+    assert done["data"]["partial"] is False and done["data"]["kept_frames"] == 0
