@@ -3502,6 +3502,81 @@ def test_a_photo_does_not_wait_for_the_first_compile_and_the_next_photo_uses_cor
     assert FakeProgram.conversions == 1 and notes == [BACKGROUND_NOTE]
 
 
+@pytest.mark.parametrize("width, height", [(1152, 864), (864, 1152), (4000, 3000), (1000, 750)])
+def test_every_tile_of_a_real_photo_size_fits_the_one_core_ml_window(width, height):
+    """Photos that are not tile multiples keep the Core ML program: each partial edge tile
+    gets a full-size window of real pixels (tile 256, halo 16: the 288 x 288 program), so no
+    tile is padded past the image or larger than the program, which would send it to PyTorch."""
+    img = torch.zeros(3, height, width)
+    shape = (288, 288)
+    tiles = list(generate_tiles(width, height, 256, 16, 4))
+    assert any(t.core_w < 256 or t.core_h < 256 for t in tiles)
+    for tile in tiles:
+        window, core_top, core_left = _fixed_window(img, tile, shape)
+        assert tuple(window.shape[-2:]) == shape
+        assert 0 <= core_top <= shape[0] - tile.core_h
+        assert 0 <= core_left <= shape[1] - tile.core_w
+
+
+@pytest.mark.parametrize("safe_memory", [True, False])
+def test_a_photo_with_partial_edge_tiles_runs_every_tile_on_core_ml(
+    fake_coreml, monkeypatch, safe_memory
+):
+    """A non-multiple photo of a later job uses only the accepted Core ML runner: no tile,
+    edge tiles included, loads or runs the PyTorch fallback, and the result matches PyTorch."""
+    fallback_calls = []
+    for name in ("_run_fallback", "_run_fast_fallback", "_unpark_fallback"):
+        real = getattr(coreml_runtime._CoreMLImage, name)
+
+        def spy(self, *args, _real=real, _name=name):
+            fallback_calls.append(_name)
+            return _real(self, *args)
+
+        monkeypatch.setattr(coreml_runtime._CoreMLImage, name, spy)
+
+    def photo(engine):
+        info = SimpleNamespace(
+            architecture="SPAN",
+            scale=2,
+            out_channels=3,
+            size_requirements_mult=1,
+            size_requirements_min=0,
+            half_supported=True,
+        )
+        writer = engine.process_image(
+            {"tensor": image(37, 43)},
+            info,
+            "first.pth",
+            "cpu",
+            "fp32",
+            tile_size=16,
+            halo=4,
+            cancel_event=threading.Event(),
+            progress_callback=lambda *_: None,
+            safe_memory=safe_memory,
+        )
+        try:
+            return np.array(writer.mmap, copy=True)
+        finally:
+            writer.cleanup()
+
+    # An earlier job checked the program against PyTorch and stored the verdict.
+    first = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="edge")
+    photo(_engine_with(first))
+    assert FakeProgram.stores[("edge", (32, 32))][NEURAL_ENGINE]["accepted"]
+    fallback_calls.clear()
+
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="edge")
+    output = photo(_engine_with(converted))
+    tiles = list(generate_tiles(43, 37, 16, 4, 2))
+    assert len(tiles) == 9 and any(t.core_w < 16 or t.core_h < 16 for t in tiles)
+    assert fake_coreml.runners[-1].calls == len(tiles)
+    assert fallback_calls == []
+    assert converted.model.active_unit == NEURAL_ENGINE
+    expected = photo(_engine_with(fake_coreml.original))
+    np.testing.assert_allclose(output, expected, atol=1)
+
+
 def test_a_photo_during_the_background_compile_does_not_start_a_second_one(
     fake_coreml, slow_first_compile
 ):
