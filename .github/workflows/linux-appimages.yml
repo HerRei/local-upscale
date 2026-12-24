@@ -334,6 +334,14 @@ jobs:
           # Corresponding source for exactly what the AppImage contains.
           sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/deb-src.list
           test -s /etc/apt/sources.list.d/deb-src.list
+          # The binaries come from the release, -updates and -security pockets, so the exact
+          # source versions need all three (build_source_bundle.py falls back to Launchpad for
+          # versions the archive has superseded since the runner image was built).
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          for pocket in "$codename" "$codename-updates" "$codename-security"; do
+            grep -Eq "^deb-src( \[[^]]*\])? [^ ]+ $pocket( |$)" /etc/apt/sources.list.d/deb-src.list ||
+              { echo "deb-src lacks the $pocket pocket" >&2; exit 1; }
+          done
           sudo apt-get update
           python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output "/mnt/lsr/out/$NAME.nvidia.json"
           # Native files new since the previous release that match a review_on_new entry need
@@ -874,6 +882,14 @@ jobs:
             --report "/mnt/lsr/out/$NAME.offline-window.json"
           sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/deb-src.list
           test -s /etc/apt/sources.list.d/deb-src.list
+          # The binaries come from the release, -updates and -security pockets, so the exact
+          # source versions need all three (build_source_bundle.py falls back to Launchpad for
+          # versions the archive has superseded since the runner image was built).
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          for pocket in "$codename" "$codename-updates" "$codename-security"; do
+            grep -Eq "^deb-src( \[[^]]*\])? [^ ]+ $pocket( |$)" /etc/apt/sources.list.d/deb-src.list ||
+              { echo "deb-src lacks the $pocket pocket" >&2; exit 1; }
+          done
           sudo apt-get update
           python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output "/mnt/lsr/out/$NAME.nvidia.json"
           # Native files new since the previous release that match a review_on_new entry need
