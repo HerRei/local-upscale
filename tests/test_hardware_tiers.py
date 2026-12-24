@@ -124,8 +124,17 @@ def test_audit_drives_real_admission_and_rejects_undersized_machines() -> None:
         "openvino-8g-ram16g",
         "npu-ram16g",
     ):
+        # No GPU here can edit: FLUX.2 klein 4B Q4_0 runs on the CPU and is the pick (lane 494);
+        # Mage-Flow is still offered but no longer recommended.
+        klein = by_key[(machine, "flux2_klein_4b_q4_0")]
+        assert klein.offered and klein.admitted and klein.recommended, machine
+        assert klein.admitted_plan.startswith("512px te=cpu vae=cpu")
         mage = by_key[(machine, "mage_flow_edit_turbo_q6_k")]
-        assert mage.offered and mage.admitted and mage.recommended
+        assert mage.offered and mage.admitted and not mage.recommended, machine
+    # An 8 GB PC is still refused, with the model named.
+    klein_8g = by_key[("cpu-ram8g", "flux2_klein_4b_q4_0")]
+    assert not klein_8g.offered and not klein_8g.admitted and not klein_8g.recommended
+    assert "FLUX.2 klein 4B needs about 8.6 GB of free RAM" in klein_8g.refusal_text
 
     jpeg = by_key[("cuda-2g-ram16g", "fbcnn_color")]
     assert jpeg.offered and jpeg.admitted and jpeg.recommended
