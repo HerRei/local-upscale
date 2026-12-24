@@ -134,7 +134,7 @@ def test_audit_drives_real_admission_and_rejects_undersized_machines() -> None:
     # An 8 GB PC is still refused, with the model named.
     klein_8g = by_key[("cpu-ram8g", "flux2_klein_4b_q4_0")]
     assert not klein_8g.offered and not klein_8g.admitted and not klein_8g.recommended
-    assert "FLUX.2 klein 4B needs about 8.6 GB of free RAM" in klein_8g.refusal_text
+    assert "FLUX.2 klein 4B needs about 9.0 GB of free RAM" in klein_8g.refusal_text
 
     jpeg = by_key[("cuda-2g-ram16g", "fbcnn_color")]
     assert jpeg.offered and jpeg.admitted and jpeg.recommended

@@ -525,7 +525,19 @@ export function editReserve(total: number, unified = true): number {
  * GPU (`_plan_on_host` asks for the same estimate).
  */
 export function editPeakEstimate(model: EditModel, quick = false): number {
+  if (editOnCpuRoute(model)) return editCpuRouteMemory(model, 512);
   return (quick ? model.peak_unified_quick_bytes : undefined) ?? model.peak_unified_bytes ?? 0;
+}
+
+/**
+ * System memory an edit on the CPU route needs at `limit` px: the whole bundle, as sd-cli maps
+ * it, and a quarter GiB for every 512 x 512 px area beyond the first
+ * (`edit_memory.cpu_route_memory`, from the peaks measured with real weights).
+ */
+function editCpuRouteMemory(model: Pick<EditModel, 'files'>, limit: number): number {
+  const mapped = model.files.reduce((sum, file) => sum + file.size_bytes, 0);
+  const growth = Math.max(0, (limit / 512) ** 2 - 1);
+  return mapped + Math.floor((EDIT_GIB / 4) * growth);
 }
 
 /** Whether the edit runs with the model's speed add-on: Quick is offered and chosen. */
@@ -867,6 +879,11 @@ export function editSystemMemoryNeededForSize(
   const totalRam = capabilities.system_ram_total;
   const hostMemory = editInHostMemory(model, device);
 
+  if (hostMemory && editOnCpuRoute(model)) {
+    const reserve = editReserve(totalRam, false);
+    const required = editCpuRouteMemory(model, limit);
+    return { required, reserve, totalNeeded: required + reserve };
+  }
   if (device.id === 'mps' || hostMemory) {
     const reserve = editReserve(totalRam, device.id === 'mps');
     const encoders = roleBytes(model.files, 'text_encoder') + roleBytes(model.files, 'vision');

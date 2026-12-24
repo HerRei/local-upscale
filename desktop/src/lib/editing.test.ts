@@ -652,9 +652,13 @@ describe('FLUX.2 klein 4B on the CPU where no GPU can edit', () => {
   });
 
   it('judges klein on the CPU by system memory, like the engine', () => {
-    // 4.5 GiB at 512 px plus the 4 GiB reserve (edit_memory._plan_on_host).
+    // The whole bundle (4.93 GiB, Q8_0 8.30 GiB) at 512 px plus the 4 GiB reserve
+    // (edit_memory.cpu_route_memory, _plan_on_host).
     expect(editHostMemoryGb(onCpu(fluxQ4))).toBe(9);
-    expect(editHostMemoryGb(onCpu(fluxQ8))).toBe(11);
+    expect(editHostMemoryGb(onCpu(fluxQ8))).toBe(13);
+    expect(editSystemMemoryNeededForSize(onCpu(fluxQ8), pc(32), cpu, 1024).required).toBe(
+      9_722_552_892,
+    );
     expect(editFitFor(onCpu(fluxQ4), pc(8), cpu)).toBe('too_heavy');
     expect(editFitFor(onCpu(fluxQ4), pc(12), cpu)).toBe('heavy');
     expect(editFitFor(onCpu(fluxQ4), pc(16), cpu)).toBe('runs');

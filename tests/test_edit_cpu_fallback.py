@@ -51,17 +51,16 @@ def test_only_the_klein_4b_bundles_have_a_cpu_route():
     assert on_device(qwen, "cpu") is qwen
 
 
-# Q4_0: transformer 2,460,378,560 B + VAE 336,211,292 B + 1.5 GiB of working buffers at 512 px,
-# all in system memory, times 1.1 (the text encoder's phase, 2.50 GB, is smaller).
-# Q8_0: 4,300,629,440 B + the same VAE and buffers.
+# The whole bundle (Q4_0 5,293,871,164 B, Q8_0 8,917,246,524 B) and a quarter GiB for every
+# 512 x 512 px area beyond the first (edit_memory.cpu_route_memory).
 @pytest.mark.parametrize(
     ("quant", "edge", "required"),
     [
-        ("Q4_0", 512, 4_847_922_846),
-        ("Q4_0", 768, 7_062_515_358),
-        ("Q4_0", 1024, 10_162_944_875),
-        ("Q8_0", 512, 6_872_198_814),
-        ("Q8_0", 1024, 12_187_220_843),
+        ("Q4_0", 512, 5_293_871_164),
+        ("Q4_0", 768, 5_629_415_484),
+        ("Q4_0", 1024, 6_099_177_532),
+        ("Q8_0", 512, 8_917_246_524),
+        ("Q8_0", 1024, 9_722_552_892),
     ],
 )
 def test_the_cpu_plan_counts_every_part_in_system_memory(quant, edge, required):
@@ -74,18 +73,37 @@ def test_the_cpu_plan_counts_every_part_in_system_memory(quant, edge, required):
     assert plan.process_limit >= plan.required_ram
 
 
-def test_a_16_gb_pc_needs_about_8_6_gb_free_for_q4_and_10_5_for_q8():
+# Peak RSS of sd-cli with real weights on ddp (Core Ultra 7 270K Plus, Linux, 24 Dec 2026).
+MEASURED_CPU_PEAKS = [
+    ("flux2_klein_4b_q4_0", 512, 4_081_807_360),
+    ("flux2_klein_4b_q8_0", 512, 6_808_092_672),
+    ("flux2_klein_4b_q8_0", 1024, 6_272_229_376),
+]
+
+
+@pytest.mark.parametrize(("model_id", "edge", "peak"), MEASURED_CPU_PEAKS)
+def test_the_cpu_plan_is_well_above_every_measured_peak(model_id, edge, peak):
+    # Real weights on ddp (Core Ultra 7 270K Plus, 24 Dec 2026): the plan keeps at least a
+    # quarter over the peak RSS sd-cli reached, and no more than twice it.
+    model = next(m for m in image_edit.edit_catalog() if m["model_id"] == model_id)
+    required = plan_edit(
+        on_device(model, "cpu"), EditMemory(64 * GIB, 60 * GIB), edge, exact_size=True
+    ).required_ram
+    assert 1.25 * peak <= required <= 2 * peak
+
+
+def test_a_16_gb_pc_needs_about_9_gb_free_for_q4_and_12_4_for_q8():
     def need(quant, free):
         memory = EditMemory(16 * GIB, int(free * GIB))
         return plan_edit(on_device(klein(quant), "cpu"), memory)
 
-    assert need("Q4_0", 8.6).required_ram + 4 * GIB <= 8.6 * GIB
-    with pytest.raises(MemoryError, match=r"FLUX\.2 klein 4B needs about 8\.6 GB of free RAM"):
-        need("Q4_0", 8.4)
-    assert need("Q8_0", 10.45).max_dimension == 512
-    # 10.40 GiB, rounded up to the next tenth.
-    with pytest.raises(MemoryError, match=r"FLUX\.2 klein 4B needs about 10\.5 GB"):
-        need("Q8_0", 10.35)
+    # 8.93 GiB and 12.31 GiB with the 4 GiB reserve, rounded up to the next tenth.
+    assert need("Q4_0", 8.95).required_ram + 4 * GIB <= 8.95 * GIB
+    with pytest.raises(MemoryError, match=r"FLUX\.2 klein 4B needs about 9\.0 GB of free RAM"):
+        need("Q4_0", 8.9)
+    assert need("Q8_0", 12.35).max_dimension == 512
+    with pytest.raises(MemoryError, match=r"FLUX\.2 klein 4B needs about 12\.4 GB"):
+        need("Q8_0", 12.25)
 
 
 def test_the_automatic_cpu_size_stays_at_512_px_where_an_edit_takes_minutes():
@@ -115,7 +133,8 @@ def test_a_pc_without_an_editing_gpu_gets_klein_q4_on_the_cpu(installed, free):
     assert chosen["ceiling"] == 512
     assert {512, 768} <= set(chosen["sizes"])
     assert by_id["flux2_klein_4b_q8_0"]["device"] == "cpu"
-    assert by_id["flux2_klein_4b_q8_0"]["plan"] is not None
+    # Q8_0 needs about 12.4 GB free beside the reserve: a 32 GB PC, not a 16 GB one.
+    assert (by_id["flux2_klein_4b_q8_0"]["plan"] is not None) == (installed == 32)
     # Every other GPU bundle still says it needs a GPU.
     for model_id in ("qwen_edit_2511_q2_k", "flux3_image_klein_q4_k_m"):
         assert by_id[model_id]["reason"] == "unsupported_device"
@@ -128,7 +147,7 @@ def test_an_8_gb_pc_without_a_gpu_is_refused_with_the_ram_it_needs():
     )[0]
     assert row["plan"] is None
     assert row["reason"] == "host_memory"
-    assert row["message"].startswith("FLUX.2 klein 4B needs about 8.6 GB of free RAM.")
+    assert row["message"].startswith("FLUX.2 klein 4B needs about 9.0 GB of free RAM.")
 
 
 def test_a_gpu_pc_keeps_klein_on_its_gpu():

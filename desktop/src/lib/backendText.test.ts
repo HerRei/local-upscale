@@ -101,9 +101,9 @@ describe('backend text in German', () => {
 
   it('translates the RAM FLUX.2 klein 4B needs on the CPU', () => {
     expect(
-      backendDetail('FLUX.2 klein 4B needs about 8.6 GB of free RAM. About 5.6 GB is free now.'),
+      backendDetail('FLUX.2 klein 4B needs about 9.0 GB of free RAM. About 5.6 GB is free now.'),
     ).toBe(
-      'FLUX.2 klein 4B benötigt etwa 8,6 GB freien Arbeitsspeicher. Zurzeit sind etwa 5,6 GB frei.',
+      'FLUX.2 klein 4B benötigt etwa 9,0 GB freien Arbeitsspeicher. Zurzeit sind etwa 5,6 GB frei.',
     );
   });
 

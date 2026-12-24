@@ -2,7 +2,7 @@
 """One FLUX.2 klein 4B edit on the CPU route with real weights, measured.
 
 For a Linux x86_64 computer with enough disk (5.3 GB for Q4_0, 8.9 GB for Q8_0)
-and RAM (the engine admits Q4_0 at 512 px with about 8.6 GB free). The edit runs the way the app
+and RAM (the engine admits Q4_0 at 512 px with about 9.0 GB free). The edit runs the way the app
 runs it on a PC with no GPU that can edit: ``image_edit.run_edit_job`` with device ``cpu``, so
 the engine's own memory plan, guard, command line and thread setting are what is measured. No
 GPU is used: the runtime gets ``--backend cpu``, and CUDA, ROCm and Vulkan devices are hidden.

@@ -160,6 +160,24 @@ def on_cpu_route(model: dict) -> bool:
     return runs_on_cpu(model) and bool(model.get("cpu_fallback"))
 
 
+# What an edit on the CPU route holds in system memory. Measured with real weights on a Core
+# Ultra 7 270K Plus (Linux, sd-cli f036d77 with --mmap, 24 Dec 2026, peak RSS of sd-cli):
+# FLUX.2 klein 4B Q4_0 4.08 GB at 512 px, Q8_0 6.81 GB at 512 px and 6.27 GB at 1024 px, about
+# 77 % of the bundle. sd-cli maps the weights, and the text encoder's pages stay resident while
+# the transformer samples unless the system needs them back, so the peak approaches the whole
+# bundle: the plan takes all of it (about 30 % over each measured peak) and a quarter GiB more
+# for every 512 x 512 px area beyond the first. The measured peak did not grow with the size.
+# tests/test_edit_cpu_fallback.py pins the measured points.
+CPU_ROUTE_GROWTH = GIB // 4
+
+
+def cpu_route_memory(model: dict, limit: int) -> int:
+    """System memory an edit of a bundle on the CPU route needs at ``limit`` px (see
+    CPU_ROUTE_GROWTH)."""
+    growth = max(0.0, (limit / 512) ** 2 - 1)
+    return mapped_size(model) + int(CPU_ROUTE_GROWTH * growth)
+
+
 def reserve_for(total_ram: int, unified: bool = False) -> int:
     """Memory left to the OS and other apps, or a tenth of RAM on larger machines.
 
@@ -296,6 +314,8 @@ def estimate_edit_memory(
         # Beside a discrete GPU, the pread streaming loader keeps host RAM <= 3.3 GB across
         # both phases (never maps the 15.5 GB text encoder or 12 GB DiT into host RAM).
         return int(KANDINSKY_I2I_HOST_STREAM_BYTES * 1.1)
+    if unified and on_cpu_route(model):
+        return cpu_route_memory(model, limit)
     sizes = {f["role"]: f["size_bytes"] for f in model["files"]}
     activations = activation_memory(unified, limit)
     conditioning = (

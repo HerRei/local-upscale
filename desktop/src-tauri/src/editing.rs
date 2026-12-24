@@ -843,8 +843,19 @@ pub fn estimate_edit_memory(files: &[ModelFile], unified: bool, limit: u64) -> u
     ((conditioning.max(sampling) as f64) * 1.1) as u64
 }
 
+/// System memory an edit of a `cpu_fallback` bundle on the CPU needs at `limit` px: the whole
+/// bundle, as sd-cli maps it, and a quarter GiB for every 512 x 512 px area beyond the first
+/// (`edit_memory.cpu_route_memory`, from the peaks measured with real weights).
+fn cpu_route_memory(files: &[ModelFile], limit: u64) -> u64 {
+    let mapped: u64 = files.iter().map(|file| file.size_bytes).sum();
+    let growth = ((limit as f64 / 512.0).powi(2) - 1.0).max(0.0);
+    mapped + ((GIB / 4) as f64 * growth) as u64
+}
+
 fn cpu_edit_host_memory(model: &EditModel, limit: u64) -> u64 {
-    if !model.files.is_empty() {
+    if model.cpu_fallback && !model.files.is_empty() {
+        cpu_route_memory(&model.files, limit)
+    } else if !model.files.is_empty() {
         estimate_edit_memory(&model.files, true, limit)
     } else if model.peak_unified_bytes > 0 {
         let extra = activation_memory(true, limit).saturating_sub(activation_memory(true, 512));
@@ -2382,11 +2393,12 @@ mod tests {
             .clone();
         let cpu = cpu_route_device("cpu", false);
         let mut capabilities = cpu_route_capabilities(vec![cpu.clone()]);
-        // 4.5 GiB for the bundle at 512 px and 4 GiB for the system: 8 GiB free is too little.
-        capabilities.system_ram_available = 8 * GIB;
+        // The whole 4.93 GiB bundle at 512 px and 4 GiB for the system: 8.5 GiB free is too
+        // little (edit_memory.cpu_route_memory).
+        capabilities.system_ram_available = 17 * GIB / 2;
         let refused =
             validate_edit_memory(&klein, &capabilities, &cpu, 512, false, false).unwrap_err();
-        assert!(refused.contains("needs about 8.5 GB of RAM"), "{refused}");
+        assert!(refused.contains("needs about 8.9 GB of RAM"), "{refused}");
         capabilities.system_ram_available = 9 * GIB;
         assert!(validate_edit_memory(&klein, &capabilities, &cpu, 512, false, false).is_ok());
     }

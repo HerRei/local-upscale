@@ -163,7 +163,13 @@ def test_the_host_cases_are_what_the_engine_admits_beside_a_dedicated_gpu():
                     plan_edit(model, idle)
             else:
                 plan = plan_edit(model, idle)
-                assert plan.required_ram == model["peak_unified_bytes"]
+                # A CPU-route bundle needs its own CPU plan, not its Mac peak.
+                expected = (
+                    edit_memory.cpu_route_memory(model, 512)
+                    if edit_memory.on_cpu_route(model)
+                    else model["peak_unified_bytes"]
+                )
+                assert plan.required_ram == expected
                 assert plan.reserve_ram == edit_memory.reserve_for(total)
                 assert (plan.text_encoder, plan.vae) == ("cpu", "cpu")
     for model_id, gb in cases["host_needs_gb"].items():
