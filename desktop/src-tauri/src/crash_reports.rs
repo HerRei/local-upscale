@@ -909,7 +909,7 @@ mod tests {
             version.starts_with(|c: char| c.is_ascii_digit()),
             "{version}"
         );
-        let kernel = std::process::Command::new("uname")
+        let kernel = crate::host_open::host_command("uname")
             .arg("-r")
             .output()
             .unwrap();
