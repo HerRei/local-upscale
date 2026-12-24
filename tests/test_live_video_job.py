@@ -238,3 +238,63 @@ def test_video_job_dispatches_live_requests_to_the_live_job(tmp_path, monkeypatc
         worker, "live-7", _request(tmp_path / "in.mp4", tmp_path / "out.mp4")
     )
     assert calls == ["live-7"]
+
+
+def _fake_system_bridge(*supported):
+    from localsr.core.media_bridge import MediaBridge
+    from localsr.core.system_codecs import SystemCodecsError
+
+    def encoder_for(codec, *, hdr=False, container="mp4", video_bit_depth=8):
+        if (codec, container) in supported and not hdr and video_bit_depth == 8:
+            return f"fake-{codec}"
+        raise SystemCodecsError(f"unsupported {(codec, container, hdr, video_bit_depth)}")
+
+    system = SimpleNamespace(
+        label="FakeSystem",
+        encoder_for=encoder_for,
+        can_encode=lambda codec, *a, **kw: any(c == codec for c, _ in supported),
+        readable=lambda *_a, **_kw: False,
+    )
+    user = SimpleNamespace(encoder_for=lambda codec, *, hdr=False, **_kw: f"user-{codec}")
+    return MediaBridge(system=system, user=user)
+
+
+@pytest.mark.parametrize(
+    ("extra", "master"),
+    [
+        # Automatic on a Mac: the whole clip streams to the system HEVC encoder, no master.
+        ({"video_codec": "hevc", "_automatic_codec": True}, False),
+        ({"video_codec": "h264"}, False),
+        # A trimmed clip goes through a lossless master first, so its room is still counted.
+        ({"video_codec": "hevc", "start_frame": 2}, True),
+        # AV1 is encoded in process: never a master.
+        ({"video_codec": "av1"}, False),
+    ],
+)
+def test_live_job_counts_a_master_only_where_one_is_written(
+    tmp_path, messages, monkeypatch, extra, master
+):
+    from localsr.core import disk_space, media_bridge
+
+    class StopAfterRoom(RuntimeError):
+        pass
+
+    seen = []
+
+    def room(data, width, height, frames, master=False):
+        seen.append((width, height, master))
+        raise StopAfterRoom
+
+    bridge = _fake_system_bridge(("h264", "mp4"), ("hevc", "mp4"))
+    monkeypatch.setattr(media_bridge, "load_media_bridge", lambda _setting: bridge)
+    monkeypatch.setattr(media_bridge, "validate_export", lambda *a, **kw: None)
+    monkeypatch.setattr(disk_space, "require_video_room", room)
+    source = _make_video(tmp_path / "in.mp4", 6, audio=False)
+    with pytest.raises(StopAfterRoom):
+        live_job.run_live_video_job(
+            _worker(tmp_path),
+            "live-room",
+            _request(source, tmp_path / "out.mp4", **extra),
+            upscaler_factory=_Nearest,
+        )
+    assert seen == [(128, 96, master)]

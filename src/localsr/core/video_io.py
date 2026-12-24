@@ -2604,6 +2604,45 @@ def streams_to_system(
     )
 
 
+def needs_lossless_master(
+    external_ffmpeg,
+    video_codec: str,
+    container: str,
+    hdr_format: str,
+    video_bit_depth: int,
+    width: int,
+    height: int,
+    whole_clip: bool,
+    *,
+    audio_source,
+    fps: float,
+    hdr_metadata=None,
+    late_light: bool = False,
+) -> bool:
+    """Whether a streamed export (``stream_to_system``) still writes a lossless master first,
+    so its disk room check must count one."""
+    stream_args = (
+        external_ffmpeg,
+        video_codec,
+        container,
+        hdr_format,
+        video_bit_depth,
+        width,
+        height,
+        whole_clip,
+    )
+    return video_codec in (EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS) and not (
+        streams_to_system(*stream_args)
+        or streams_to_user(*stream_args, fps=fps, hdr_metadata=hdr_metadata)
+        or _streams_to_system_pictures(
+            *stream_args[:-1],
+            audio_source=audio_source,
+            fps=fps,
+            late_light=late_light,
+        )
+    )
+
+
 def _system_encodes(system, video_codec: str, container_format: str) -> bool:
     from .system_codecs import SystemCodecsError
 

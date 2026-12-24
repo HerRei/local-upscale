@@ -101,7 +101,6 @@ def _run(server, job_id, data, upscaler_factory):
     import localsr.worker.server as server_module
     from localsr.core.disk_space import require_video_room
     from localsr.core.eta import RemainingTime
-    from localsr.core.media_codecs import EXTERNAL_OUTPUT_CODECS
     from localsr.protocol.messages import (
         EngineStatus,
         JobCancelled,
@@ -130,12 +129,31 @@ def _run(server, job_id, data, upscaler_factory):
         probe.frame_count, data.get("start_frame"), data.get("end_frame")
     )
     out_width, out_height = probe.width * 2, probe.height * 2
+    whole_clip = data.get("start_frame") is None and data.get("end_frame") is None
+    audio_source = (
+        data.get("audio_path")
+        if data.get("image_sequence")
+        else (data.get("audio_path") or video_path)
+    )
+    # The same routes encode_video takes below: a whole 8-bit clip streams to the system
+    # encoder and writes no master, so its room must not count one.
     require_video_room(
         data,
         out_width,
         out_height,
         total_frames,
-        master=data.get("video_codec") in EXTERNAL_OUTPUT_CODECS,
+        master=video_io.needs_lossless_master(
+            data.get("_external_ffmpeg"),
+            str(data.get("video_codec", "av1")),
+            str(data.get("container", "mp4")),
+            "",
+            8,
+            out_width,
+            out_height,
+            whole_clip,
+            audio_source=audio_source,
+            fps=float(fps),
+        ),
     )
     started_at = time.monotonic()
     state = {"done": 0, "reported": 0.0, "remaining": 0.0}
@@ -252,11 +270,7 @@ def _run(server, job_id, data, upscaler_factory):
             crf=int(data.get("crf", 18)),
             width=int(out_width),
             height=int(out_height),
-            audio_source=(
-                data.get("audio_path")
-                if data.get("image_sequence")
-                else (data.get("audio_path") or video_path)
-            ),
+            audio_source=audio_source,
             preserve_timing=True,
             cancel_event=cancel_event,
             warning_callback=lambda message: send(LogMessage(level="warning", message=message)),
@@ -266,7 +280,7 @@ def _run(server, job_id, data, upscaler_factory):
             external_ffmpeg=data.get("_external_ffmpeg"),
             stage_callback=lambda stage: report(stage),
             stream_to_system=True,
-            whole_clip=data.get("start_frame") is None and data.get("end_frame") is None,
+            whole_clip=whole_clip,
             keep_partial=lambda: server._keep_partial_for_job(job_id),
             compute_device="mps",
         )

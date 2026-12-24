@@ -31,12 +31,7 @@ from .face_compositing import blend_tile_outputs, classify_tile
 from .face_detection import FaceMask, detect_faces, face_mask_for_tile_core
 from .frame_interpolation import ORDERS, InterpolationTarget
 from .inference import InferenceEngine
-from .media_codecs import (
-    EXTERNAL_OUTPUT_CODECS,
-    SYSTEM_OUTPUT_CODECS,
-    av1_film_grain_level,
-    validate_output,
-)
+from .media_codecs import av1_film_grain_level, validate_output
 from .sdr_to_hdr import SdrToHdr
 from .steps import STEPS_BY_ID, resolved_step_params
 from .tiling import generate_tiles
@@ -47,16 +42,14 @@ from .video_io import (
     TimedVideoFrame,
     VideoStageError,
     _should_keep_partial,
-    _streams_to_system_pictures,
     check_video_scan,
     count_video_frames,
     decode_timed_frames,
     encode_video,
     frame_rate_from_timestamps,
+    needs_lossless_master,
     probe_video,
     selected_frame_count,
-    streams_to_system,
-    streams_to_user,
     validate_hdr_encoder,
     written_seconds,
 )
@@ -605,7 +598,9 @@ def _run_video_job(
         else ""
     )
     whole_clip = config.start_frame is None and config.end_frame is None and rate_unchanged
-    stream_args = (
+    # SDR-to-PQ measures MaxCLL/MaxFALL while rendering; the stream routes write them last.
+    late_light = sdr_to_hdr is not None and sdr_to_hdr.hdr_format == "PQ"
+    needs_master = needs_lossless_master(
         config.external_ffmpeg,
         config.video_codec,
         config.container,
@@ -614,26 +609,14 @@ def _run_video_job(
         output_width,
         output_height,
         whole_clip,
-    )
-    # SDR-to-PQ measures MaxCLL/MaxFALL while rendering; the stream routes write them last.
-    late_light = sdr_to_hdr is not None and sdr_to_hdr.hdr_format == "PQ"
-    needs_master = config.video_codec in (EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS) and not (
-        streams_to_system(*stream_args)
-        or streams_to_user(
-            *stream_args,
-            fps=export_fps,
-            hdr_metadata=sdr_to_hdr.metadata()
-            if late_light
-            else probe.hdr_metadata
-            if preserve_hdr and probe.hdr_format == "PQ"
-            else None,
-        )
-        or _streams_to_system_pictures(
-            *stream_args[:-1],
-            audio_source=raw_audio_source if rate_unchanged and not config.slow_motion else None,
-            fps=export_fps,
-            late_light=late_light,
-        )
+        audio_source=raw_audio_source if rate_unchanged and not config.slow_motion else None,
+        fps=export_fps,
+        hdr_metadata=sdr_to_hdr.metadata()
+        if late_light
+        else probe.hdr_metadata
+        if preserve_hdr and probe.hdr_format == "PQ"
+        else None,
+        late_light=late_light,
     )
     require_video_room(
         {
