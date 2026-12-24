@@ -397,6 +397,13 @@ describe('what a format limit says about the result of a photo', () => {
     expect(formatOptionLimit('webp', 0)).toBeNull();
   });
 
+  it('refuses a native scale past the pixel limit, as a target size does (R1-08)', () => {
+    expect(scaleFormatProblem(4, 'png', [12_000, 8400])).toBe(
+      'A 12000 × 8400 px photo enlarged to 48000 × 33600 px is larger than LocalSR can write.',
+    );
+    expect(scaleFormatProblem(2, 'png', [12_000, 8400])).toBeNull();
+  });
+
   it('checks native scale against format limits and formats target dimensions', () => {
     expect(scaleFormatProblem(4, 'webp', [6000, 4000])).toBe(
       'A WebP image holds at most 16383 pixels on a side, and this one would be 24000 × 16000 px. Choose a smaller size or another format.',

@@ -423,7 +423,11 @@ export function scaleFormatProblem(
   const outW = photo[0] * factor;
   const outH = photo[1] * factor;
   const limit = formatMaxEdge(format);
-  if (Math.max(outW, outH) <= limit) return null;
+  // The target size's pixel limit holds for a native scale too (R1-08).
+  if (Math.max(outW, outH) <= limit)
+    return outW * outH > MAX_OUTPUT_PIXELS
+      ? tr('targetSize.error.tooLarge', { width: photo[0], height: photo[1], outW, outH })
+      : null;
   const lower = format.toLowerCase();
   if (lower === 'webp' || lower === 'jpg' || lower === 'jpeg') {
     const formatName = lower === 'webp' ? 'WebP' : 'JPEG';
