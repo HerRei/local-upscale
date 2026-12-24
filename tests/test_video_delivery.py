@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import threading
 from fractions import Fraction
+from pathlib import Path
 
 import av
 import numpy as np
@@ -1140,6 +1141,128 @@ def test_native_picture_route_is_quiet_without_subtitles(tmp_path):
         temporary_directory=str(tmp_path),
     )
     assert notes == []
+
+
+def make_mov_text_mp4(path: Path, *, frames: int = 50, size: int = 64) -> Path:
+    """A 25 fps VP9 MP4 with MP4 timed text captions "first" at 1.0-1.5 s and "second" at
+    1.6-1.9 s, written as raw ``mov_text`` samples (no subtitle encoder needed)."""
+    with av.open(str(path), mode="w", format="mp4") as container:
+        video = container.add_stream("libvpx-vp9", rate=25)
+        video.width = video.height = size
+        video.pix_fmt = "yuv420p"
+        captions = container.add_mux_stream("mov_text", time_base=Fraction(1, 1000))
+        cues = [(0, 1000, b""), (1000, 500, b"first"), (1500, 100, b""), (1600, 300, b"second")]
+        for index in range(frames):
+            rgb = np.full((size, size, 3), (index * 5) % 250, dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = index
+            for packet in video.encode(frame):
+                container.mux(packet)
+            while cues and cues[0][0] <= index * 40:
+                start, length, text = cues.pop(0)
+                sample = av.Packet(len(text).to_bytes(2, "big") + text)
+                sample.stream = captions
+                sample.pts = sample.dts = start
+                sample.duration = length
+                sample.time_base = Fraction(1, 1000)
+                container.mux(sample)
+        for packet in video.encode():
+            container.mux(packet)
+    return path
+
+
+def caption_cues(path: Path) -> list[tuple[float, str]]:
+    """(start seconds, text) of each non-empty caption in ``path``'s first subtitle track."""
+    from localsr.core.media_codecs import is_mov_text, mov_text_to_subrip
+
+    with av.open(str(path)) as container:
+        if not container.streams.subtitles:
+            return []
+        stream = container.streams.subtitles[0]
+        cues = []
+        for packet in container.demux(stream):
+            if packet.pts is None or not bytes(packet):
+                continue
+            payload = bytes(packet)
+            text = mov_text_to_subrip(payload) if is_mov_text(stream) else payload
+            if text:
+                cues.append((round(float(packet.pts * packet.time_base), 3), text.decode()))
+        return cues
+
+
+def test_mov_text_samples_read_as_subrip_text():
+    from localsr.core.media_codecs import mov_text_to_subrip
+
+    styled = (5).to_bytes(2, "big") + b"hello" + b"\x00\x00\x00\x0cstyl\x00\x00\x00\x00"
+    assert mov_text_to_subrip(styled) == b"hello"
+    assert mov_text_to_subrip((0).to_bytes(2, "big")) is None
+    assert mov_text_to_subrip(b"") is None
+
+
+def test_mkv_export_keeps_mp4_timed_text_captions_as_subrip(tmp_path):
+    # Bug hunt V5: Matroska cannot hold mov_text, so MP4 captions were dropped from an
+    # MKV export with "Subtitles incompatible with MKV were omitted."
+    source = make_mov_text_mp4(tmp_path / "captions.mp4")
+    frames = list(decode_timed_frames(str(source)))
+    output = tmp_path / "out.mkv"
+    notes, warned = [], []
+    encode_video(
+        iter(frames),
+        str(output),
+        fps=25,
+        width=64,
+        height=64,
+        video_codec="av1",
+        container_format="mkv",
+        audio_source=str(source),
+        note_callback=notes.append,
+        warning_callback=warned.append,
+    )
+    with av.open(str(output)) as result:
+        assert result.streams.subtitles[0].codec_context.name in {"subrip", "srt"}
+    assert caption_cues(output) == [(1.0, "first"), (1.6, "second")]
+    assert not [n for n in notes + warned if "Subtitles" in n], notes + warned
+
+
+def test_native_picture_route_names_the_export_container_for_mp4_captions(tmp_path):
+    # Bug hunt V15: the Matroska stand-in remux also warned "incompatible with MKV" on an
+    # MP4 export; only the export's own container is named now.
+    from localsr.core.video_io import _MasterSoundtrack
+
+    source = make_mov_text_mp4(tmp_path / "captions.mp4")
+    picture = tmp_path / "picture.mp4"
+    picture.write_bytes(b"picture")
+
+    class FakeHelper:
+        label = "macOS"
+
+        def _master_audios(self, tracks, wav, cancel_event, *, windows):
+            wav.write_bytes(b"wav")
+            return [wav]
+
+        def mux_soundtracks(self, video, wavs, output, *, container, cancel_event):
+            output.write_bytes(video.read_bytes())
+
+    notes, warned = [], []
+    _MasterSoundtrack(
+        audio_source=str(source),
+        subtitle_source=None,
+        copy_audio=True,
+        reencode_audio=False,
+        source_start_seconds=0.0,
+        warning_callback=warned.append,
+        note_callback=notes.append,
+    ).add_to(
+        FakeHelper(),
+        picture,
+        tmp_path / "muxed.mp4",
+        schedule=[(0, 40), (1960, 40)],
+        start_seconds=0.0,
+        container_format="mp4",
+        cancel_event=None,
+        temporary_directory=str(tmp_path),
+    )
+    assert notes == warned == ["Subtitles incompatible with MP4 were omitted."]
 
 
 def _write_surround_flac_mkv(path, channels: int) -> None:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import os
 from dataclasses import dataclass, field
+from fractions import Fraction
 
 # Engine features (worker `engine_info`): `video_bit_depth` 10 on an SDR video job, and
 # SVT-AV1 film-grain synthesis/denoise options on AV1 video export. Whether the chosen codec
@@ -336,6 +337,38 @@ def needs_subtitle_transcode(stream, container: str) -> bool:
         and stream.codec_context.name != "mov_text"
         and encoder_available("mov_text")
     )
+
+
+def is_mov_text(stream) -> bool:
+    """Whether ``stream`` holds MP4/MOV timed text (``mov_text``), which Matroska cannot
+    store as it is."""
+    if stream.type != "subtitle":
+        return False
+    try:
+        name = stream.codec_context.name
+    except (AttributeError, ValueError):
+        name = getattr(getattr(stream, "codec", None), "name", "")
+    return name == "mov_text"
+
+
+def add_subrip_stream(output, template):
+    """A SubRip stream for ``template``'s captions, written as :func:`mov_text_to_subrip`
+    packets; it needs no subtitle encoder, which LocalSR's runtime does not ship."""
+    stream = output.add_mux_stream("subrip", time_base=template.time_base or Fraction(1, 1000))
+    for key in ("language", "title"):
+        if key in template.metadata:
+            stream.metadata[key] = template.metadata[key]
+    return stream
+
+
+def mov_text_to_subrip(payload: bytes) -> bytes | None:
+    """The text of one ``mov_text`` sample (a 16-bit big-endian length, the UTF-8 text,
+    then optional style boxes) as a SubRip packet; None for an empty (clearing) sample."""
+    if len(payload) < 2:
+        return None
+    length = int.from_bytes(payload[:2], "big")
+    text = payload[2 : 2 + length].replace(b"\r\n", b"\n")
+    return text if text.strip() else None
 
 
 def subtitle_omitted_note(container: str, *, bitmap: bool = False) -> str:

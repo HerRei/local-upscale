@@ -47,8 +47,11 @@ from .media_codecs import (
     UndecodableVideoError,
     add_copied_stream,
     add_parameter_copy,
+    add_subrip_stream,
     audio_stream_usable,
     encode_spec,
+    is_mov_text,
+    mov_text_to_subrip,
     muxer_format,
     needs_subtitle_transcode,
     normalize_container,
@@ -1613,7 +1616,8 @@ def _stream_auxiliary_tracks(
                     container_format in {"mp4", "mov"}
                     and (not subtitle_is_text(stream) or "mov_text" not in encoders)
                 )
-                or not stream_copy_supported(stream, "mkv")
+                # The Matroska pipe carries MP4/MOV timed text as SubRip.
+                or not (is_mov_text(stream) or stream_copy_supported(stream, "mkv"))
             ):
                 if subtitle_is_bitmap(stream):
                     omitted_bitmap = True
@@ -1719,21 +1723,29 @@ def _write_raw_video_pipe(
         subtitle_end = 0.0
         auxiliary_written = False
         for source, stream in tracks:
-            target = add_copied_stream(aux_output, stream)
+            subrip = is_mov_text(stream)
+            target = (
+                add_subrip_stream(aux_output, stream)
+                if subrip
+                else add_copied_stream(aux_output, stream)
+            )
             packets = iter(source.demux(stream))
             packet = _next_trimmed_packet(packets, start, float("inf"))
-            auxiliary.append([target, packets, packet])
+            auxiliary.append([target, packets, packet, subrip])
 
         def mux_auxiliary(end):
             nonlocal subtitle_end, auxiliary_written
             for entry in auxiliary:
-                target, packets, packet = entry
+                target, packets, packet, subrip = entry
                 while packet is not None and _packet_time(packet) < end - 1e-9:
-                    if target.type == "subtitle":
-                        subtitle_end = max(subtitle_end, _packet_end_time(packet))
-                    packet.stream = target
-                    aux_output.mux(packet)
-                    auxiliary_written = True
+                    if subrip:
+                        packet = _as_subrip_packet(packet)
+                    if packet is not None:
+                        if target.type == "subtitle":
+                            subtitle_end = max(subtitle_end, _packet_end_time(packet))
+                        packet.stream = target
+                        aux_output.mux(packet)
+                        auxiliary_written = True
                     packet = _next_trimmed_packet(packets, start, float("inf"))
                 entry[2] = packet
 
@@ -3329,6 +3341,20 @@ def _owned_output_temporary(destination: Path, phase: str, directory: str | None
     return owned_temporary(directory or destination.parent, phase)
 
 
+def _as_subrip_packet(packet: av.Packet) -> av.Packet | None:
+    """A ``mov_text`` packet's caption as a SubRip packet at the same time; None for the
+    empty samples that clear the screen between captions."""
+    text = mov_text_to_subrip(bytes(packet))
+    if text is None:
+        return None
+    converted = av.Packet(text)
+    converted.pts = packet.pts
+    converted.dts = packet.dts
+    converted.duration = packet.duration
+    converted.time_base = packet.time_base
+    return converted
+
+
 def _packet_time(packet: av.Packet) -> float:
     timestamp = packet.dts if packet.dts is not None else packet.pts
     return (
@@ -3501,9 +3527,19 @@ def _remux_source_streams(
                 warnings.warn(message, stacklevel=2)
 
         quicktime = normalize_container(container_format) in {"mp4", "mov"}
+        matroska = normalize_container(container_format) == "mkv"
         omitted_bitmap = False
         omitted_other = False
+        subrip_indices: set[int] = set()
         for stream in subtitle_inputs:
+            if matroska and is_mov_text(stream):
+                # Matroska has no MP4 timed text: carry the captions as SubRip.
+                target_map = (
+                    subtitle_outputs if subtitle_container is not None else auxiliary_outputs
+                )
+                target_map[stream.index] = add_subrip_stream(output_container, stream)
+                subrip_indices.add(stream.index)
+                continue
             if needs_subtitle_transcode(stream, container_format):
                 try:
                     if not stream.codec_context.is_open:
@@ -3618,6 +3654,13 @@ def _remux_source_streams(
                     cut_packet_durations,
                 )
             ) is not None:
+                if packet.stream.index in subrip_indices and packet.stream.type == "subtitle":
+                    target = outputs[packet.stream.index]
+                    if (packet := _as_subrip_packet(packet)) is None:
+                        continue
+                    packet.stream = target
+                    yield packet
+                    continue
                 if packet.stream.index in sub_converters:
                     in_stream, out_stream = sub_converters[packet.stream.index]
                     sub_set = in_stream.codec_context.decode2(packet)
