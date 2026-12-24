@@ -130,15 +130,19 @@ _COND_FILE_RUNTIMES: set[tuple[str, int, int]] = set()
 _MASK_RUNTIMES: set[tuple[str, int, int]] = set()
 _NO_CONV_DIRECT_RUNTIMES: set[tuple[str, int, int]] = set()
 # --conv-direct per backend (see conv_direct_mode).
-# vulkan: "on". On the RX 9060 XT the idle probe chose direct in every run (conv2d im2col
-#   0.207 ms, direct 0.169 ms); it chose im2col only when ddp was loaded (load average 41).
+# vulkan: "off". Lane 435's runs on the RX 9060 XT (FLUX.2 klein Expand, 1024 px, seed 42,
+#   ddp:~/scratch/g435/out/cd_*.json): off gave one SHA in 4 of 4 runs and on another in 4 of
+#   4, while auto gave either, as its probe picked (1 of 3 off, 2 of 3 on). A pass took the
+#   same with both: off 14.54-15.56 s (sampling 9.44-10.88 s), on 14.54-15.55 s (sampling
+#   9.53-9.86 s) after a first run of 27.06 s. The probe's lead for direct (conv2d 0.169
+#   against 0.207 ms) does not show in a pass, so the long-standing im2col path stays.
 # metal, rocm, cuda: "off" (im2col, the runtime's long-standing path) until measured: lane 435
 #   could not run the Mac (swap and disk gates) or reach those cards; switch a row to "on"
 #   only with timings and the same-seed SHA from that backend.
 # cpu: "off"; the CPU backend has no direct-conv kernel worth probing.
 CONV_DIRECT_BY_BACKEND = {
     "metal": "off",
-    "vulkan": "on",
+    "vulkan": "off",
     "rocm": "off",
     "cuda": "off",
     "cpu": "off",
