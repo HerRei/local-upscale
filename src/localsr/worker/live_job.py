@@ -80,7 +80,8 @@ def run_live_video_job(server, job_id: str, data: dict[str, Any], *, upscaler_fa
         cancel_event=server.cancel_event,
         output_container=container,
         on_convert=lambda: send(VideoStageProgress(job_id=job_id, stage="external_decode")),
-        decode_audio=False,
+        # Clean up audio reads the sound, as the temporal path does; otherwise it is copied.
+        decode_audio=bool(data.get("audio_denoise")),
         stream_video=True,
     ) as (frame_source, audio_source):
         return _run(
@@ -179,165 +180,187 @@ def _run(server, job_id, data, upscaler_factory):
 
     send(VideoStageProgress(job_id=job_id, stage="verifying_model"))
     bundle = server._verify_temporal_bundle(data, job_id)
-    report("loading_model")
-    shape = program_shape(probe.width, probe.height)
-    try:
-        upscaler = upscaler_factory(
-            checkpoint_in(bundle),
-            shape,
-            expected_frames=max(1, int(total_frames)),
-            cancel_event=cancel_event,
-            status_callback=lambda message: send(EngineStatus(job_id=job_id, message=message)),
-        )
-    except LiveVideoUnavailable as error:
-        raise ValueError(str(error)) from error
-    preview_encoder, source_encoder = server._create_video_preview_encoders(job_id, data)
-    export_notes: list[str] = []
-    if video_io.source_has_alpha(video_path, image_sequence=bool(data.get("image_sequence"))):
-        export_notes.append(video_io.VIDEO_ALPHA_NOTE)
-    decoded = video_io.decode_timed_frames(
-        video_path,
-        data.get("start_frame"),
-        data.get("end_frame"),
-        cancel_event,
-        hdr_mode=str(data.get("hdr_mode", "reject")),
-    )
+    # Clean up audio runs first, as on the temporal path, and its model is let go before
+    # the Neural Engine program loads.
+    from localsr.core.audio_denoise import cleaned_audio_source
 
-    def counted(frames):
-        for frame in frames:
-            index = state["done"]
-            if index == 0:
-                send(
-                    VideoFrameStarted(job_id=job_id, frame_index=0, total_frames=int(total_frames))
-                )
-            state["done"] = index + 1
-            now = time.monotonic()
-            last = total_frames > 0 and state["done"] >= total_frames
-            if remaining_time is not None:
-                remaining_time.update(now, float(state["done"]))
-                state["remaining"] = float(remaining_time.remaining() or 0.0)
-            preview_encoder.submit(
-                job_id=job_id,
-                preview_kind="video",
-                pixels=frame.rgb,
-                force=last,
-                output_width=int(frame.rgb.shape[1]),
-                output_height=int(frame.rgb.shape[0]),
-                image_width=int(frame.rgb.shape[1]),
-                image_height=int(frame.rgb.shape[0]),
-                frame_index=index,
+    clean_audio = bool(data.get("audio_denoise")) and probe.has_audio and bool(audio_source)
+    audio_denoiser = server._audio_denoiser(job_id, data) if clean_audio else None
+    with cleaned_audio_source(
+        audio_source,
+        enabled=clean_audio,
+        bundle_dir=data.get("audio_denoise_bundle_dir"),
+        denoiser=audio_denoiser,
+        temporary_directory=server_module._video_scratch_directory(data),
+        output_video_path=output_path,
+        cancel_event=cancel_event,
+        stage_cb=lambda stage, *counts: report(stage, *counts),
+        progress_cb=lambda done, total, *_times: report("audio_denoise", int(done), int(total)),
+    ) as (effective_audio_source, reencode_audio):
+        audio_denoiser = None  # noqa: F841 - releases its ONNX session
+        report("loading_model")
+        shape = program_shape(probe.width, probe.height)
+        try:
+            upscaler = upscaler_factory(
+                checkpoint_in(bundle),
+                shape,
+                expected_frames=max(1, int(total_frames)),
+                cancel_event=cancel_event,
+                status_callback=lambda message: send(EngineStatus(job_id=job_id, message=message)),
             )
-            if last or now - state["reported"] >= PROGRESS_SECONDS:
-                state["reported"] = now
-                send(
-                    VideoFrameCompleted(
-                        job_id=job_id,
-                        frame_index=index,
-                        total_frames=int(total_frames),
-                        frames_processed=state["done"],
-                        elapsed_seconds=float(now - started_at),
-                        estimated_remaining_seconds=state["remaining"],
-                        jpeg_base64="",
+        except LiveVideoUnavailable as error:
+            raise ValueError(str(error)) from error
+        preview_encoder, source_encoder = server._create_video_preview_encoders(job_id, data)
+        export_notes: list[str] = []
+        if video_io.source_has_alpha(video_path, image_sequence=bool(data.get("image_sequence"))):
+            export_notes.append(video_io.VIDEO_ALPHA_NOTE)
+        decoded = video_io.decode_timed_frames(
+            video_path,
+            data.get("start_frame"),
+            data.get("end_frame"),
+            cancel_event,
+            hdr_mode=str(data.get("hdr_mode", "reject")),
+        )
+
+        def counted(frames):
+            for frame in frames:
+                index = state["done"]
+                if index == 0:
+                    send(
+                        VideoFrameStarted(
+                            job_id=job_id, frame_index=0, total_frames=int(total_frames)
+                        )
                     )
-                )
-            yield frame
-
-    def sources(frames):
-        # The window shows the job's first source frame beside its upscaled frames.
-        first = True
-        for frame in frames:
-            if first:
-                first = False
-                source_encoder.submit(
+                state["done"] = index + 1
+                now = time.monotonic()
+                last = total_frames > 0 and state["done"] >= total_frames
+                if remaining_time is not None:
+                    remaining_time.update(now, float(state["done"]))
+                    state["remaining"] = float(remaining_time.remaining() or 0.0)
+                preview_encoder.submit(
                     job_id=job_id,
-                    preview_kind="source_video",
-                    frame_index=0,
+                    preview_kind="video",
                     pixels=frame.rgb,
-                    force=True,
+                    force=last,
+                    output_width=int(frame.rgb.shape[1]),
+                    output_height=int(frame.rgb.shape[0]),
+                    image_width=int(frame.rgb.shape[1]),
+                    image_height=int(frame.rgb.shape[0]),
+                    frame_index=index,
                 )
-            yield frame
+                if last or now - state["reported"] >= PROGRESS_SECONDS:
+                    state["reported"] = now
+                    send(
+                        VideoFrameCompleted(
+                            job_id=job_id,
+                            frame_index=index,
+                            total_frames=int(total_frames),
+                            frames_processed=state["done"],
+                            elapsed_seconds=float(now - started_at),
+                            estimated_remaining_seconds=state["remaining"],
+                            jpeg_base64="",
+                        )
+                    )
+                yield frame
 
-    published = False
-    written_path = None
-    upscaled = stream(sources(decoded), upscaler, cancel_event=cancel_event)
-    try:
-        written_path = video_io.encode_video(
-            counted(upscaled),
-            output_path,
-            fps=float(fps),
-            container_format=str(data.get("container", "mp4")),
-            video_codec=str(data.get("video_codec", "av1")),
-            automatic_codec=bool(data.get("_automatic_codec", False)),
-            note_callback=export_notes.append,
-            crf=int(data.get("crf", 18)),
-            width=int(out_width),
-            height=int(out_height),
-            audio_source=audio_source,
-            preserve_timing=True,
-            cancel_event=cancel_event,
-            warning_callback=lambda message: send(LogMessage(level="warning", message=message)),
-            sdr_bt709=bool(probe.hdr_format and data.get("hdr_mode") == "tone_map"),
-            sdr_color=probe.color if not probe.hdr_format else None,
-            temporary_directory=server_module._video_scratch_directory(data),
-            external_ffmpeg=data.get("_external_ffmpeg"),
-            stage_callback=lambda stage: report(stage),
-            stream_to_system=True,
-            whole_clip=whole_clip,
-            keep_partial=lambda: server._keep_partial_for_job(job_id),
-            compute_device="mps",
-        )
-        published = True
-    except InterruptedError:
-        # Report the stop only after the decoder, encoder and model are released below.
-        cancel_event.set()
-    finally:
-        # The stages first: closing them joins their threads, so the decoder is no longer
-        # being read when it closes (else "generator already executing" replaces the error).
-        upscaled.close()
-        with contextlib.suppress(ValueError):
-            decoded.close()
-        preview_encoder.close()
-        source_encoder.close()
-        if callable(close := getattr(upscaler, "close", None)):
-            close()
-    if cancel_event.is_set() and not published:
-        send(JobCancelled(job_id=job_id))
-        return
-    elapsed = time.monotonic() - started_at
-    partial = video_io.is_partial_output(written_path, output_path)
-    final_path = str(written_path) if partial else output_path
-    output_seconds = kept_seconds = 0.0
-    kept_frames = 0
-    if final_path and Path(final_path).is_file():
-        output_seconds = video_io.written_seconds(final_path)
-        if partial:
-            kept_seconds = output_seconds
-            kept_frames = video_io.count_video_frames(final_path)
-    unit = getattr(upscaler, "unit", None)
-    if unit is not None or state["done"]:
+        def sources(frames):
+            # The window shows the job's first source frame beside its upscaled frames.
+            first = True
+            for frame in frames:
+                if first:
+                    first = False
+                    source_encoder.submit(
+                        job_id=job_id,
+                        preview_kind="source_video",
+                        frame_index=0,
+                        pixels=frame.rgb,
+                        force=True,
+                    )
+                yield frame
+
+        published = False
+        written_path = None
+        upscaled = stream(sources(decoded), upscaler, cancel_event=cancel_event)
+        try:
+            written_path = video_io.encode_video(
+                counted(upscaled),
+                output_path,
+                fps=float(fps),
+                container_format=str(data.get("container", "mp4")),
+                video_codec=str(data.get("video_codec", "av1")),
+                automatic_codec=bool(data.get("_automatic_codec", False)),
+                note_callback=export_notes.append,
+                crf=int(data.get("crf", 18)),
+                width=int(out_width),
+                height=int(out_height),
+                audio_source=effective_audio_source,
+                subtitle_source=audio_source if reencode_audio else None,
+                reencode_audio=reencode_audio,
+                preserve_timing=True,
+                cancel_event=cancel_event,
+                warning_callback=lambda message: send(LogMessage(level="warning", message=message)),
+                sdr_bt709=bool(probe.hdr_format and data.get("hdr_mode") == "tone_map"),
+                sdr_color=probe.color if not probe.hdr_format else None,
+                temporary_directory=server_module._video_scratch_directory(data),
+                external_ffmpeg=data.get("_external_ffmpeg"),
+                stage_callback=lambda stage: report(stage),
+                stream_to_system=True,
+                whole_clip=whole_clip,
+                keep_partial=lambda: server._keep_partial_for_job(job_id),
+                compute_device="mps",
+            )
+            published = True
+        except InterruptedError:
+            # Report the stop only after the decoder, encoder and model are released below.
+            cancel_event.set()
+        finally:
+            # The stages first: closing them joins their threads, so the decoder is no longer
+            # being read when it closes (else "generator already executing" replaces the error).
+            upscaled.close()
+            with contextlib.suppress(ValueError):
+                decoded.close()
+            preview_encoder.close()
+            source_encoder.close()
+            if callable(close := getattr(upscaler, "close", None)):
+                close()
+        if cancel_event.is_set() and not published:
+            send(JobCancelled(job_id=job_id))
+            return
+        elapsed = time.monotonic() - started_at
+        partial = video_io.is_partial_output(written_path, output_path)
+        final_path = str(written_path) if partial else output_path
+        output_seconds = kept_seconds = 0.0
+        kept_frames = 0
+        if final_path and Path(final_path).is_file():
+            output_seconds = video_io.written_seconds(final_path)
+            if partial:
+                kept_seconds = output_seconds
+                kept_frames = video_io.count_video_frames(final_path)
+        unit = getattr(upscaler, "unit", None)
+        if unit is not None or state["done"]:
+            send(
+                LogMessage(
+                    level="info",
+                    message=(
+                        f"Live ×2: {state['done']} frames in {elapsed:.1f} s "
+                        f"({state['done'] / max(elapsed, 1e-6):.1f} fps)"
+                    ),
+                )
+            )
         send(
-            LogMessage(
-                level="info",
-                message=(
-                    f"Live ×2: {state['done']} frames in {elapsed:.1f} s "
-                    f"({state['done'] / max(elapsed, 1e-6):.1f} fps)"
-                ),
+            VideoJobCompleted(
+                job_id=job_id,
+                output_path=final_path,
+                partial=partial,
+                kept_seconds=kept_seconds,
+                kept_frames=kept_frames,
+                output_duration_seconds=output_seconds,
+                frames_processed=state["done"],
+                elapsed_seconds=float(elapsed),
+                inference_seconds=float(elapsed),
+                notes=" ".join(export_notes),
             )
         )
-    send(
-        VideoJobCompleted(
-            job_id=job_id,
-            output_path=final_path,
-            partial=partial,
-            kept_seconds=kept_seconds,
-            kept_frames=kept_frames,
-            output_duration_seconds=output_seconds,
-            frames_processed=state["done"],
-            elapsed_seconds=float(elapsed),
-            inference_seconds=float(elapsed),
-            notes=" ".join(export_notes),
-        )
-    )
 
 
 __all__ = ["ENGINE_KIND", "refusal", "run_live_video_job"]

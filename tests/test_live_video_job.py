@@ -344,3 +344,75 @@ def test_live_job_is_not_partial_when_its_output_path_is_spelled_unnormalised(tm
     )
     (done,) = [m for m in messages if m["type"] == "video_job_completed"]
     assert done["data"]["partial"] is False and done["data"]["kept_frames"] == 0
+
+
+def _make_tone_video(path: Path, count: int, fps: int = 25) -> Path:
+    with av.open(str(path), mode="w") as container:
+        stream = container.add_stream("libvpx-vp9", rate=fps)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        sound = container.add_stream("flac", rate=48000)
+        sound.layout = "mono"
+        for index in range(count):
+            frame = av.VideoFrame.from_ndarray(
+                np.full((48, 64, 3), 60, dtype=np.uint8), format="rgb24"
+            )
+            frame.pts = index
+            frame.time_base = Fraction(1, fps)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+        total = 48000 * count // fps
+        tone = (0.3 * 32767 * np.sin(2 * np.pi * 440 * np.arange(total) / 48000)).astype(np.int16)
+        for start in range(0, total, 1024):
+            block = av.AudioFrame.from_ndarray(
+                tone[None, start : start + 1024], format="s16", layout="mono"
+            )
+            block.sample_rate = 48000
+            block.pts = start
+            for packet in sound.encode(block):
+                container.mux(packet)
+        for packet in sound.encode():
+            container.mux(packet)
+    return path
+
+
+def _loudest_sample(path: Path) -> float:
+    with av.open(str(path)) as result:
+        return max(
+            float(np.abs(frame.to_ndarray().astype(np.float64)).max())
+            for frame in result.decode(audio=0)
+        )
+
+
+def test_live_job_cleans_up_audio_when_asked(tmp_path, messages):
+    # Bug hunt V13: the plan listed "Clean up audio" for Live x2, which ignored it.
+    class Silencer:
+        sample_rate = 48_000
+        calls = 0
+
+        def denoise_channels(self, channels, *, cancel_event=None, progress_cb=None):
+            Silencer.calls += 1
+            return np.zeros_like(channels)
+
+    source = _make_tone_video(tmp_path / "in.mkv", 25)
+    worker = _worker(tmp_path)
+    worker._audio_denoiser = lambda _job_id, _data: Silencer()
+    plain, cleaned = tmp_path / "plain.mkv", tmp_path / "cleaned.mkv"
+    live_job.run_live_video_job(
+        worker,
+        "live-a",
+        _request(source, plain, container="mkv", video_codec="av1"),
+        upscaler_factory=_Nearest,
+    )
+    live_job.run_live_video_job(
+        worker,
+        "live-b",
+        _request(source, cleaned, container="mkv", video_codec="av1", audio_denoise=True),
+        upscaler_factory=_Nearest,
+    )
+    assert Silencer.calls >= 1
+    assert _loudest_sample(plain) > 0.1 * _loudest_sample(source) > 0
+    assert _loudest_sample(cleaned) < 0.01 * _loudest_sample(source)
+    stages = {m["data"]["stage"] for m in messages if m["type"] == "video_stage_progress"}
+    assert "audio_denoise" in stages
