@@ -10,7 +10,8 @@
 #   scripts/build_webkitgtk.sh install OUT            replace Ubuntu's WebKitGTK on this runner with OUT's build
 #   scripts/build_webkitgtk.sh restore OUT            undo install: remove OUT's files, reinstall Ubuntu's packages
 #   scripts/build_webkitgtk.sh check-appdir APPDIR OUT
-#       every WebKitGTK file in the extracted AppImage APPDIR is the pinned build's (by GNU build-id)
+#       every WebKitGTK file in the extracted AppImage APPDIR is the pinned build's (by GNU build-id),
+#       and APPDIR carries the build's licence files (notice_files)
 #   scripts/build_webkitgtk.sh check-symbols BINARY LIB...
 #       every webkit_/jsc_ function BINARY imports is defined in one of LIB (for the .deb: 22.04's own)
 #
@@ -38,13 +39,52 @@ root=$(cd "$here/.." && pwd)
 pin=${LOCALSR_WEBKITGTK_PIN:-$root/packaging/linux/webkitgtk.json}
 tarname=webkitgtk-jammy.tar
 core_files=(libwebkit2gtk-4.1.so.0 libjavascriptcoregtk-4.1.so.0 WebKitWebProcess WebKitNetworkProcess)
+# The licence files the AppImage carries for the pinned build, paths inside the tarball: WebKit's
+# own, and those of the third-party code the configured build compiles in. With the GTK port's
+# defaults that is ANGLE (WebGL) with xxHash, Skia (USE_SKIA) with skcms, pdf.js (ENABLE_PDFJS:
+# its viewer, CMaps, ICC profile, standard fonts and the JBIG2/OpenJPEG decoders, built in as
+# resources) and libsysprof-capture (USE_SYSPROF_CAPTURE, the build host's static copy or
+# WebKit's own). xdgmime is LGPL-2.0-or-later like WebCore. ANGLE's Chromium zlib wrapper
+# points to Chromium's LICENSE, which is not in the tarball; THIRD_PARTY_NOTICES.md quotes it.
+# gtest and unifdef are build and test tools only. Outside Source/ThirdParty, WTF compiles in
+# double-conversion (dtoa), fast_float, dragonbox, simdutf, SIMDe and code from libc++ and LLVM,
+# with ICU's headers; JavaScriptCore compiles in Zydis and Zycore (the x86_64 JIT disassembler)
+# and Temporal code from temporal_rs and ICU4X; and the Web Inspector, which WebKitGTK builds in
+# as resources, carries CodeMirror, Esprima, three.js and Microsoft's CSS documentation data.
+# "install" copies these to $notice_dir, with $file_notices (every source file's own copyright
+# lines, see webkitgtk_file_notices.py), and build_tauri_preview.py copies that folder into the
+# AppDir; check-appdir checks it is there.
+notice_files=(Source/WebCore/LICENSE-LGPL-2.1 Source/WebCore/LICENSE-LGPL-2 Source/WebCore/LICENSE-APPLE
+  Source/JavaScriptCore/COPYING.LIB
+  Source/WTF/LICENSE-dragonbox.txt Source/WTF/LICENSE-libc++.txt Source/WTF/LICENSE-LLVM.txt
+  Source/WTF/LICENSE-simde.txt Source/WTF/icu/LICENSE Source/WTF/wtf/dtoa/LICENSE
+  Source/WTF/wtf/fast_float/LICENSE Source/WTF/wtf/simdutf/LICENSE-simdutf.txt
+  Source/JavaScriptCore/disassembler/zydis/LICENSE-zydis.txt
+  Source/JavaScriptCore/disassembler/zydis/LICENSE-zycore.txt
+  Source/JavaScriptCore/runtime/temporal/core/LICENSE-icu4x.txt
+  Source/JavaScriptCore/runtime/temporal/core/LICENSE-temporal_rs.txt
+  Source/WebInspectorUI/UserInterface/External/CodeMirror/LICENSE
+  Source/WebInspectorUI/UserInterface/External/CSSDocumentation/LICENSE
+  Source/WebInspectorUI/UserInterface/External/Esprima/LICENSE
+  Source/WebInspectorUI/UserInterface/External/three.js/LICENSE
+  Source/ThirdParty/ANGLE/LICENSE Source/ThirdParty/ANGLE/src/common/third_party/xxhash/LICENSE
+  Source/ThirdParty/skia/LICENSE Source/ThirdParty/skia/modules/skcms/LICENSE
+  Source/ThirdParty/pdfjs/LICENSE Source/ThirdParty/pdfjs/web/cmaps/LICENSE
+  Source/ThirdParty/pdfjs/web/iccs/LICENSE
+  Source/ThirdParty/pdfjs/web/standard_fonts/LICENSE_FOXIT
+  Source/ThirdParty/pdfjs/web/standard_fonts/LICENSE_LIBERATION
+  Source/ThirdParty/pdfjs/web/wasm/LICENSE_JBIG2 Source/ThirdParty/pdfjs/web/wasm/LICENSE_PDFJS_JBIG2
+  Source/ThirdParty/pdfjs/web/wasm/LICENSE_OPENJPEG Source/ThirdParty/pdfjs/web/wasm/LICENSE_PDFJS_OPENJPEG
+  Source/ThirdParty/libsysprof-capture/COPYING)
+notice_dir=/usr/share/doc/webkitgtk-localsr
+file_notices=WebKitGTK-file-notices.txt
 # Ubuntu 22.04's packages that own the files the pinned build replaces.
 ubuntu_packages=(libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0
   gir1.2-webkit2-4.1 gir1.2-javascriptcoregtk-4.1)
 
 field() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$pin" "$1"; }
 die() { echo "::error::build_webkitgtk: $*" >&2; exit 1; }
-usage() { sed -n '3,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '3,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 build_id() { readelf -n "$1" 2> /dev/null | sed -n 's/.*Build ID: //p' | head -n 1; }
 is_elf() { [[ -f "$1" ]] && [[ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" == 7f454c46 ]]; }
 
@@ -118,10 +158,11 @@ case "${1:-}" in
     tar -cf "$out/$tarname" -C "$work/stage" usr
     # The corresponding source: tarball and patches (above), the recipe and the licence texts.
     cp "$root/scripts/build_webkitgtk.sh" "$pin" "$out/source/"
-    for f in Source/WebCore/LICENSE-LGPL-2.1 Source/WebCore/LICENSE-LGPL-2 Source/WebCore/LICENSE-APPLE \
-      Source/JavaScriptCore/COPYING.LIB; do
+    for f in "${notice_files[@]}"; do
       cp "$work/src/$f" "$out/source/licences/$(echo "$f" | tr / _)"
     done
+    python3 "$root/scripts/webkitgtk_file_notices.py" "$out/source/webkitgtk-$version.tar.xz" \
+      "$out/source/licences/$file_notices"
     {
       echo "WebKitGTK $version for the LocalSR Linux AppImages"
       echo "Source: $url (SHA-256 $sha), patched with: ${patches[*]##*/}"
@@ -181,6 +222,18 @@ case "${1:-}" in
     if [[ ${#installed[@]} -gt 0 ]]; then sudo dpkg --remove --force-depends "${installed[@]}"; fi
     sudo tar --no-same-owner -xf "$out/$tarname" -C /
     sudo ldconfig
+    # The licence files, read from the pinned tarball (a cached build may predate the list).
+    notices=$(mktemp -d)
+    tar -xJf "$out/source/webkitgtk-$version.tar.xz" -C "$notices" --strip-components=1 \
+      "${notice_files[@]/#/webkitgtk-$version/}"
+    sudo rm -rf "$notice_dir"
+    sudo mkdir -p "$notice_dir"
+    for f in "${notice_files[@]}"; do
+      sudo cp "$notices/$f" "$notice_dir/$(echo "$f" | tr / _)"
+    done
+    python3 "$root/scripts/webkitgtk_file_notices.py" "$out/source/webkitgtk-$version.tar.xz" "$notices/$file_notices"
+    sudo cp "$notices/$file_notices" "$notice_dir/$file_notices"
+    rm -rf "$notices"
     got=$(pkg-config --modversion webkit2gtk-4.1)
     [[ "$got" == "$version" ]] || die "pkg-config reports WebKitGTK $got after the install, pinned $version"
     # Every library the build links must be on this runner (Ubuntu's WebKitGTK packages pulled
@@ -207,6 +260,7 @@ case "${1:-}" in
       target="/$entry"
       if [[ -L "$target" || -f "$target" ]]; then sudo rm -f "$target"; fi
     done
+    sudo rm -rf "$notice_dir"
     mapfile -t removed < "$out/removed-packages.txt"
     if [[ ${#removed[@]} -gt 0 ]]; then
       sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "${removed[@]}"
@@ -255,6 +309,10 @@ case "${1:-}" in
     done < <(find "$appdir" -type f -print0)
     for name in "${core_files[@]}"; do
       [[ -n "${seen[$name]:-}" ]] || { echo "::error::build_webkitgtk: the AppImage bundles no $name" >&2; status=1; }
+    done
+    for f in "${notice_files[@]}" "$file_notices"; do
+      notice="usr/share/doc/${notice_dir##*/}/$(echo "$f" | tr / _)"
+      [[ -s "$appdir/$notice" ]] || { echo "::error::build_webkitgtk: the AppImage lacks the licence file $notice" >&2; status=1; }
     done
     [[ $status -eq 0 ]] || exit 1
     echo "build_webkitgtk: the AppImage's WebKitGTK files are the pinned $version build's: ${!seen[*]}"

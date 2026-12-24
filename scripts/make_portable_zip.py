@@ -42,6 +42,7 @@ from release_targets import ROOT, target, update_files, version  # noqa: E402
 MARKER_FILE = "LocalSR-portable.txt"
 DATA_FOLDER = "LocalSR-Data"
 README_FILE = "README-portable.txt"
+WINDOWS_LICENCE_TERMS = ROOT / "packaging" / "windows" / "LICENSE-WINDOWS.txt"
 # ZIP stores the Unix mode in the high 16 bits of the external attributes.
 UNIX_MODE_SHIFT = 16
 
@@ -73,7 +74,12 @@ https://localsr.com/download/#portable
 
 README_PLATFORM = {
     "windows": "Windows: the app is not code-signed. When SmartScreen warns, choose More info,\n"
-    "then Run anyway. Windows 10 and 11 include the WebView2 runtime LocalSR needs.\n",
+    "then Run anyway. Windows 10 and 11 include the WebView2 runtime LocalSR needs.\n\n"
+    "Licence: LocalSR is free software under the GNU AGPL v3 (LICENSE, LICENSE-EXCEPTIONS);\n"
+    "third-party components keep their own licences (THIRD_PARTY_NOTICES.md). Use of the\n"
+    "Microsoft Visual C++ runtime files in the engine is subject to the terms in\n"
+    "LICENSE-WINDOWS.txt, which apply only to those Microsoft files. By using LocalSR from\n"
+    "this folder, or passing the folder on, you agree to them.\n",
     "linux": "Linux: make the AppImage executable if your unpacker did not:\n"
     "    chmod +x LocalSR-*.AppImage\n",
     "macos": "macOS: LocalSR finds this folder also when macOS first opens the app from a\n"
@@ -141,6 +147,9 @@ def stage(
             _copy(engine, folder / "engine")
         for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
             _copy(ROOT / name, folder / name)
+        # The installers' licence page: also in every Windows zip, engine or not, because the
+        # engine a zip without one downloads carries the same Microsoft runtime files.
+        _copy(WINDOWS_LICENCE_TERMS, folder / WINDOWS_LICENCE_TERMS.name)
         engine_inside = engine is not None
     elif platform == "linux":
         if appimage is None or not appimage.is_file():
@@ -240,6 +249,8 @@ def check(archive: Path) -> dict:
             raise SystemExit(f"{app} is not executable in {archive.name}")
     if any(name.startswith(f"{top}/{DATA_FOLDER}") for name in names):
         raise SystemExit(f"{archive.name} must not ship a {DATA_FOLDER} folder")
+    if app.endswith(".exe") and f"{top}/{WINDOWS_LICENCE_TERMS.name}" not in files:
+        raise SystemExit(f"{archive.name} has no {WINDOWS_LICENCE_TERMS.name} beside the app")
     return {
         "zip": archive.name,
         "top_folder": top,

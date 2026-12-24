@@ -1762,7 +1762,7 @@ def test_the_service_makes_no_lookups_and_no_outgoing_connections(tmp_path, samp
         assert "localsr-leaderboard on" in proc.stderr.readline()
         base = f"http://127.0.0.1:{port}"
         assert post(base, sample)[0] == 200
-        for path in ("/", "/v1/leaderboard", "/healthz", "/nope"):
+        for path in ("/", "/v1/leaderboard", "/healthz", "/source", "/nope"):
             call(base + path)
     finally:
         out, _ = proc.communicate(input="", timeout=10)
@@ -2445,3 +2445,26 @@ def test_delete_racing_store_groups_does_not_raise_key_error(served, monkeypatch
     # Even if payloads vanish on every retry (continuous deletes), never raise KeyError.
     monkeypatch.setattr(store, "_payloads", lambda _ids: {})
     assert store.groups() == []
+
+
+def test_page_and_api_offer_the_source_under_the_agpl(monkeypatch):
+    """AGPL-3.0 section 13: people who use the board over the network get its source."""
+    monkeypatch.delenv("LOCALSR_LEADERBOARD_SOURCE", raising=False)
+    page = lb.render_page([])
+    assert "GNU AGPL v3" in page
+    assert f'<a href="{lb.SOURCE_DEFAULT.removeprefix("https:")}">Its source code</a>' in page
+    deployed = "https://github.com/HerRei/local-upscale/tree/0123abcd/packaging/hosting/leaderboard"
+    monkeypatch.setenv("LOCALSR_LEADERBOARD_SOURCE", deployed)
+    assert lb.source_url() == deployed
+    assert deployed.removeprefix("https:") in lb.render_page([])
+    # Anything but a plain https URL falls back to the default instead of reaching the page.
+    monkeypatch.setenv("LOCALSR_LEADERBOARD_SOURCE", 'javascript:alert(1)"')
+    assert lb.source_url() == lb.SOURCE_DEFAULT
+    root = Path(lb.__file__).resolve().parent
+    snippet = (root / "Caddyfile.leaderboard.snippet").read_text(encoding="utf-8")
+    assert "/source" in snippet.split("@paths not path", 1)[1].split("\n", 1)[0]
+    unit = (root / "localsr-leaderboard.service").read_text(encoding="utf-8")
+    assert (
+        "Environment=LOCALSR_LEADERBOARD_SOURCE=https://github.com/HerRei/local-upscale/tree/"
+        in unit
+    )

@@ -1,0 +1,54 @@
+LocalSR for Windows: licence terms
+
+1. LocalSR
+
+LocalSR is free software, published free of charge by Hermes Reisner under the
+GNU Affero General Public License, version 3 only (AGPL-3.0-only), with the
+additional terms in LICENSE-EXCEPTIONS. The full texts are in the files LICENSE
+and LICENSE-EXCEPTIONS in the LocalSR folder. Its complete source code is at
+https://github.com/HerRei/local-upscale, and every release has a source bundle
+next to its downloads.
+
+You do not have to accept the AGPL to install or run LocalSR. Nothing on this
+page restricts the rights the AGPL gives you in LocalSR's own code.
+
+2. Third-party components
+
+LocalSR includes third-party components. Each one keeps its own licence. They
+are listed, with their notices, in THIRD_PARTY_NOTICES.md in the LocalSR folder.
+Models that LocalSR downloads are not part of LocalSR and keep their authors'
+licences (docs/model-licenses.md in the source code).
+
+3. Microsoft Visual C++ runtime files
+
+The terms in this section apply only to the Microsoft Visual C++ runtime files
+that LocalSR's engine includes (vcruntime140*.dll, msvcp140*.dll, vcomp140.dll
+and concrt140.dll, Copyright (c) Microsoft Corporation), and to the parts of
+Microsoft's Visual C++ runtime libraries that Microsoft's compiler links into
+the Windows programs and libraries LocalSR includes. They do not apply to
+LocalSR's own code or to any other component. Microsoft allows these files to be
+distributed with LocalSR on the condition that you agree to terms that protect
+them as Microsoft's terms do. By installing or using LocalSR, and as a condition
+of redistributing it, you agree that:
+
+- The files are licensed, not sold, and Microsoft and its suppliers keep all
+  rights not expressly granted. You may use them only as part of LocalSR.
+- You may not reverse engineer, decompile or disassemble them, or otherwise
+  attempt to derive their source code, except where applicable law permits it
+  despite this limitation.
+- You may not modify them, remove or change Microsoft's notices in them, or
+  share, publish, rent, lease or distribute them separately or as a stand-alone
+  offering. Anyone who redistributes LocalSR must pass these terms on.
+- You may not use Microsoft's names or trademarks in a way that suggests
+  LocalSR comes from or is endorsed by Microsoft.
+- The files are provided "as is". Microsoft gives no express warranties,
+  guarantees or conditions, and provides no support for them. To the extent
+  permitted under your local laws, Microsoft excludes the implied warranties of
+  merchantability, fitness for a particular purpose and non-infringement, and
+  you can recover from Microsoft and its suppliers only direct damages up to
+  U.S. $5.00.
+
+THIRD_PARTY_NOTICES.md ("Microsoft Visual C++ runtime redistribution notice")
+quotes the Microsoft terms these conditions come from.
+
+LocalSR is not made or endorsed by Microsoft.

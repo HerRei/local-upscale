@@ -314,6 +314,10 @@ def test_check_appdir_compares_build_ids_with_the_pinned_tar(tmp_path: Path) -> 
     for name in names:
         shutil.copy2(lib / name, appdir / "usr/lib" / name)
     shutil.copytree(helpers, appdir / "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1")
+    script = SCRIPT.read_text(encoding="utf-8")
+    notice_files = script.split("\nnotice_files=(", 1)[1].split(")\n", 1)[0].split()
+    for name in [*notice_files, "WebKitGTK-file-notices.txt"]:
+        _write(appdir / "usr/share/doc/webkitgtk-localsr" / name.replace("/", "_"), "licence\n")
     ok = subprocess.run(
         ["bash", str(SCRIPT), "check-appdir", str(appdir), str(out)],
         capture_output=True,
@@ -321,6 +325,33 @@ def test_check_appdir_compares_build_ids_with_the_pinned_tar(tmp_path: Path) -> 
         check=False,
     )
     assert ok.returncode == 0, ok.stderr
+    # An AppImage without one of the build's licence files is refused.
+    angle = appdir / "usr/share/doc/webkitgtk-localsr/Source_ThirdParty_ANGLE_LICENSE"
+    angle.unlink()
+    missing = subprocess.run(
+        ["bash", str(SCRIPT), "check-appdir", str(appdir), str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert missing.returncode != 0
+    assert (
+        "lacks the licence file usr/share/doc/webkitgtk-localsr/Source_ThirdParty_ANGLE_LICENSE"
+        in missing.stderr
+    )
+    _write(angle, "licence\n")
+    # So is one without the collected per-file notices.
+    collected = appdir / "usr/share/doc/webkitgtk-localsr/WebKitGTK-file-notices.txt"
+    collected.unlink()
+    no_file_notices = subprocess.run(
+        ["bash", str(SCRIPT), "check-appdir", str(appdir), str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert no_file_notices.returncode != 0
+    assert "WebKitGTK-file-notices.txt" in no_file_notices.stderr
+    _write(collected, "notices\n")
     # A different build of the same file (Ubuntu's, say) is refused.
     _cc(other_src, appdir / "usr/lib/libwebkit2gtk-4.1.so.0", "-shared", "-fPIC", "-Wl,--build-id")
     refused = subprocess.run(

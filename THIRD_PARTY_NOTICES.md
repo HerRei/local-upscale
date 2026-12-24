@@ -78,12 +78,23 @@ notice, not a replacement for their license texts.
   [CUDA Toolkit EULA](https://docs.nvidia.com/cuda/eula/index.html) and
   [cuDNN license](https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html) identify
   as distributable, and remain under those terms: they are for use by LocalSR only, stay in
-  object form and may not be separated for other use or reverse engineered. NCCL is
-  Apache-2.0 ("Most of this project is licensed under the Apache-2 license", with parts retaining
-  their original BSD license;
-  [NVIDIA/nccl](https://github.com/NVIDIA/nccl/blob/v2.30.7-1/LICENSE.txt)) and NVSHMEM is
-  Apache-2.0 ([NVIDIA/nvshmem](https://github.com/NVIDIA/nvshmem)); their license texts are in
-  the source bundle. No NVIDIA driver is included.
+  object form and may not be separated for other use or reverse engineered. cuSPARSELt is under
+  its own [cuSPARSELt license](https://docs.nvidia.com/cuda/cusparselt/license.html), whose
+  supplement allows its runtime files as part of an application on the same terms. The Windows
+  CUDA image-editing runtime also contains NVIDIA's CUDA 12.8 Runtime (`cudart64_12.dll`, file
+  version 6.14.11.12080) and cuBLAS/cuBLASLt (`cublas64_12.dll`, `cublasLt64_12.dll`), taken
+  unchanged from stable-diffusion.cpp's `cudart-sd-bin-win-cu12-x64.zip` (SHA-256 pinned in
+  `scripts/build_edit_runtime.py`), under the same CUDA Toolkit EULA terms.
+  NCCL is Apache-2.0 ("Most of this project is licensed under the Apache-2 license", with parts
+  retaining their original BSD license;
+  [NVIDIA/nccl](https://github.com/NVIDIA/nccl/blob/v2.30.7-1/LICENSE.txt)), and NVIDIA's
+  `nvidia-nccl-cu13` 2.30.7 wheel that LocalSR ships it from states that BSD-3-Clause licence
+  (Copyright (c) 2015-2020, NVIDIA CORPORATION) in its `License.txt`; that text is the NVIDIA
+  part of the RCCL notice in "AMD ROCm package: NCSA, BSD and ncurses notices" below. NVSHMEM's host
+  library comes from NVIDIA's `nvidia-nvshmem-cu13` 3.7.2 wheel, whose own licence file is NVIDIA's
+  CUDA Toolkit EULA; NVIDIA publishes the source of the same release under
+  Apache-2.0 ([NVIDIA/nvshmem](https://github.com/NVIDIA/nvshmem/blob/v3.7.2-0/LICENSE)). No
+  NVIDIA driver is included.
   `packaging/nvidia/redistributables.json` records the basis for each library.
   The Linux CUDA dependency resolver also installs NVIDIA CUDA CCCL 13.3.5.0.6
   (NVIDIA Corporation, CUDA Toolkit EULA, Linux x86-64 wheel, 4,113,651 bytes,
@@ -96,7 +107,10 @@ notice, not a replacement for their license texts.
   [ROCm's repositories](https://github.com/ROCm/rocm-systems); the MIT notice they share is
   reproduced below. Its libnuma (LGPL-2.1) and libelf (elfutils, LGPL-3.0-or-later or
   GPL-2.0-or-later) are Ubuntu 22.04's own builds, and the ROCm source bundle carries their
-  Ubuntu source packages. libdrm is MIT.
+  Ubuntu source packages. libdrm is MIT. The HSA runtime (ROCR) is under the University of
+  Illinois/NCSA licence, RCCL under BSD-3-Clause, the MAGMA library PyTorch's ROCm build links
+  (`libmagma.so`) under BSD-3-Clause and the bundled `libtinfo.so.6` (ncurses) under the ncurses
+  MIT-style licence; their texts are in "AMD ROCm package: NCSA, BSD and ncurses notices" below.
 - **Windows DirectML engine** — ONNX and `ml_dtypes` are Apache-2.0. ONNX Runtime is MIT and
   ships its own third-party notices. The DirectML build uses ONNX 1.22.0, ONNX Runtime DirectML
   1.24.4 and Torch 2.15.0 CPU for loading and conversion. The provider DLLs
@@ -165,7 +179,8 @@ notice, not a replacement for their license texts.
   `_internal/functorch/.dylibs/libiomp5.dylib`, Intel(R) OMP version 5.0.20220623, Intel(R) C++
   Compiler Classic 2021.4 build, Copyright (C) 1997-2022, Intel Corporation;
   [`intel-openmp` 2022.1.0](https://pypi.org/project/intel-openmp/2022.1.0/)) under the Intel
-  End User License Agreement for Developer Tools on the same end-user terms stated above
+  End User License Agreement for Developer Tools (Version October 2021, the text that wheel
+  ships; its clauses match the Version August 2024 named above) on the same end-user terms stated above
   (Section 2.1.D(2) executable-only distribution as part of LocalSR with no modification,
   reverse engineering, decompiling or disassembly; Section 6.1 warranty disclaimer; Section 7.3
   binding limitation of liability including the $100 cumulative cap and exclusion of indirect,
@@ -332,9 +347,10 @@ notice, not a replacement for their license texts.
   https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker.
 - **LocalSR Faces** (`localsr_faces_x1`, Faces · Labs) — NAFNet width 32 weights trained by
   LocalSR on public-domain photographs of long-dead sitters and Z-Image-Turbo (Apache-2.0)
-  synthetic faces (no FFHQ or face-recognition model), recorded under Apache-2.0 (NAFNet
-  architecture MIT). Optional checksum-pinned download from `HerRei/localsr-app-models` release `v1`, not included
-  in installers. See `docs/model-licenses.md`.
+  synthetic faces (no FFHQ or face-recognition model), under the PolyForm Shield License 1.0.0
+  (see `HerRei/localsr-app-models` NOTICE.md; NAFNet architecture MIT). Optional
+  checksum-pinned download from `HerRei/localsr-app-models` release `v1`, not included in
+  installers. See `docs/model-licenses.md`.
 - **LocalSR Live ×2** (`localsr_live_x2_v1`, Video · Labs) — PULSE ×2 weights trained by
   LocalSR under the PolyForm Shield License 1.0.0, an optional checksum-pinned download from
   `HerRei/localsr-app-models` `v2`, not included in installers. Trained on frames from REDS by
@@ -537,8 +553,16 @@ commercial workflow.
   Qwen Image 2.1 is not offered: its Qwen Research License permits research and
   evaluation only.
   Source: https://huggingface.co/black-forest-labs/FLUX.2-klein-4B.
+- **FLUX.2 klein 4B outpaint LoRA** (`flux2_klein_4b_expand`, Expand · Labs) — published by fal
+  (https://huggingface.co/fal/flux-2-klein-4B-outpaint-lora; the card credits ilkerzgi, trained
+  with fal.ai), Apache-2.0 (the model card's `license: apache-2.0`; the repository has no
+  separate LICENSE file), a LoRA for FLUX.2 klein 4B. File
+  `LyNiaZ53Tudg0J6sT8Xbx_pytorch_lora_weights_comfy_converted.safetensors`, 76,038,936 bytes,
+  SHA-256 `b8a5142b40f2e24aa1f5cfd0710323188836f49ea70b15b5f85b1e364316bc5b`, at revision
+  `b11770ac6a3cf9325dcf81742c12b1c4e257880f`; an optional download on demand, not included in
+  installers.
 - **FLUX.3 Image Klein** — Black Forest Labs (FLUX Kommunity License v1.0,
-  https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md).
+  https://huggingface.co/unsloth/flux-3-image-klein-GGUF/blob/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md).
   The model-library Colour example uses the Q4_K_M diffusion GGUF by Unsloth,
   https://huggingface.co/unsloth/flux-3-image-klein-GGUF at revision
   `12ef13ce920d53f45fe805093910c899668b9e76` (`flux-3-image-klein-Q4_K_M.gguf`,
@@ -628,6 +652,157 @@ NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPO
 NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
 OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## AMD ROCm package: NCSA, BSD and ncurses notices
+
+ROCR, the HSA runtime (`libhsa-runtime64.so`), from
+<https://github.com/ROCm/rocm-systems/blob/rocm-7.2.0/projects/rocr-runtime/LICENSE.txt>:
+
+    The University of Illinois/NCSA
+    Open Source License (NCSA)
+
+    Copyright (c) 2014-2025, Advanced Micro Devices, Inc. All rights reserved.
+
+    Developed by:
+
+                    AMD Research and AMD HSA Software Development
+
+                    Advanced Micro Devices, Inc.
+
+                    www.amd.com
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to
+    deal with the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+     - Redistributions of source code must retain the above copyright notice,
+       this list of conditions and the following disclaimers.
+     - Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimers in
+       the documentation and/or other materials provided with the distribution.
+     - Neither the names of Advanced Micro Devices, Inc,
+       nor the names of its contributors may be used to endorse or promote
+       products derived from this Software without specific prior written
+       permission.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+    THE CONTRIBUTORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+    OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+    ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS WITH THE SOFTWARE.
+
+RCCL (`librccl.so`), from <https://github.com/ROCm/rccl/blob/rocm-7.2.0/LICENSE.txt>:
+
+
+    Attributions
+
+    Contains contributions from NVIDIA.
+
+    Copyright (c) 2015-2020, NVIDIA CORPORATION. All rights reserved.
+    Modifications Copyright (c) 2019-2025 Advanced Micro Devices, Inc. All rights reserved.
+    Modifications Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    *  Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+    *  Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in the
+       documentation and/or other materials provided with the distribution.
+    *  Neither the name of NVIDIA CORPORATION, Lawrence Berkeley National
+       Laboratory, the U.S. Department of Energy, nor the names of their
+       contributors may be used to endorse or promote products derived
+       from this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ''AS IS'' AND ANY
+    EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+    PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+    CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+    EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+    PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+    PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+    OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+    The U.S. Department of Energy funded the development of this software
+    under subcontract 7078610 with Lawrence Berkeley National Laboratory.
+
+
+    This code also includes files from the NVIDIA Tools Extension SDK project.
+
+    See:
+
+    https://github.com/NVIDIA/NVTX
+
+    for more information and license details.
+
+MAGMA (`libmagma.so`), from <https://github.com/icl-utk-edu/magma/blob/master/COPYRIGHT>:
+
+    Copyright (c) 2009-2023, The University of Tennessee
+    All rights reserved.
+
+      Redistribution and use in source and binary forms, with or without
+      modification, are permitted provided that the following conditions
+      are met:
+
+      * Redistributions of source code must retain the above copyright
+        notice, this list of conditions and the following disclaimer.
+      * Redistributions in binary form must reproduce the above copyright
+        notice, this list of conditions and the following disclaimer in the
+        documentation and/or other materials provided with the distribution.
+      * Neither the name of the University of Tennessee, Knoxville nor the
+        names of its contributors may be used to endorse or promote products
+        derived from this software without specific prior written permission.
+
+      This software is provided by the copyright holders and contributors
+      ``as is'' and any express or implied warranties, including, but not
+      limited to, the implied warranties of merchantability and fitness for
+      a particular purpose are disclaimed. In no event shall the copyright
+      holders or contributors be liable for any direct, indirect, incidental,
+      special, exemplary, or consequential damages (including, but not
+      limited to, procurement of substitute goods or services; loss of use,
+      data, or profits; or business interruption) however caused and on any
+      theory of liability, whether in contract, strict liability, or tort
+      (including negligence or otherwise) arising in any way out of the use
+      of this software, even if advised of the possibility of such damage.
+
+ncurses (`libtinfo.so.6`), from
+<https://github.com/ThomasDickey/ncurses-snapshots/blob/v6_1/COPYING>:
+
+    Copyright (c) 1998-2017,2018 Free Software Foundation, Inc.
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the
+    "Software"), to deal in the Software without restriction, including
+    without limitation the rights to use, copy, modify, merge, publish,
+    distribute, distribute with modifications, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included
+    in all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+    OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+    MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+    IN NO EVENT SHALL THE ABOVE COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+    DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+    OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+    THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+    Except as contained in this notice, the name(s) of the above copyright
+    holders shall not be used in advertising or otherwise to promote the
+    sale, use or other dealings in this Software without prior written
+    authorization.
 
 ## hwloc BSD notice
 
@@ -1365,8 +1540,22 @@ upstream release tarball pinned by version and SHA-256 in `packaging/linux/webki
 AppImage's corresponding-source bundle holds that tarball, the patch, the build script and its
 CMake options, and WebKit's licence texts under `extra-sources/webkitgtk/`. Tauri's AppImage
 bundler then rewrites the path prefix `/usr` to `././` inside the bundled `libwebkit*` files, so
-they find their helper processes inside the AppImage. To use a modified WebKitGTK, rebuild it
-with that script and replace the bundled libraries. The full texts of the
+they find their helper processes inside the AppImage (Tauri CLI 2.13.0,
+`linuxdeploy-plugin-gtk.sh`: `find "$APPDIR"/usr/lib* -name 'libwebkit*' -exec sed -i -e
+"s|/usr|././|g" '{}' \;`). LocalSR loads WebKitGTK as a shared library, so you can use a modified
+WebKitGTK with it:
+
+1. Unpack the AppImage: `./LocalSR-*.AppImage --appimage-extract` (writes `squashfs-root/`).
+2. On Ubuntu 22.04, change the source and run `scripts/build_webkitgtk.sh build OUT` with the pin
+   from the source bundle (or your own CMake options), then unpack `OUT/webkitgtk-jammy.tar`.
+3. Copy its `usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0` and
+   `libjavascriptcoregtk-4.1.so.0` over the ones in `squashfs-root/usr/lib/`, and its
+   `usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/` over `squashfs-root/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/`.
+4. Apply the same rewrite: `find squashfs-root/usr/lib* -name 'libwebkit*' -exec sed -i -e
+   's|/usr|././|g' '{}' \;`.
+5. Run `squashfs-root/AppRun`, or pack the folder again with `appimagetool`.
+
+The full texts of the
 GNU Library General Public License version 2 and the GNU Lesser General Public License version
 2.1 are in `engine/_internal/ubuntu-notices/` (`LGPL-2`, `LGPL-2.1`) and in the source bundle
 (`licences/Source_WebCore_LICENSE-LGPL-2`, `licences/Source_WebCore_LICENSE-LGPL-2.1`).
@@ -1414,8 +1603,125 @@ Much of JavaScriptCore, WTF and WebCore is under the following BSD license
     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
     SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-Third-party code inside WebKitGTK (for example ANGLE, Skia and xdgmime) keeps its own notices,
-which are in the source tarball under `Source/ThirdParty/`.
+Third-party code compiled into this WebKitGTK build keeps its own licence. With the GTK port's
+default options that is ANGLE (BSD-3-Clause, with xxHash, BSD-2-Clause), Skia (BSD-3-Clause,
+with skcms, BSD-3-Clause), pdf.js (Apache-2.0; built in with its CMaps, Adobe BSD-3-Clause, its
+standard fonts, Foxit/PDFium BSD-3-Clause and Liberation SIL Open Font License 1.1, its ICC
+profile, CC0-1.0, and its JBIG2 and OpenJPEG decoders: PDFium's JBIG2 code, BSD-3-Clause, and
+OpenJPEG, BSD-2-Clause, as built by Mozilla under Apache-2.0 and BSD-2-Clause), libsysprof-capture
+(BSD-2-Clause-Patent) and xdgmime (LGPL-2.0-or-later or AFL-2.0). Outside `Source/ThirdParty`,
+WTF compiles in double-conversion (`wtf/dtoa`, BSD-3-Clause, the V8 project authors), fast_float
+(Apache-2.0 or MIT or BSL-1.0), dragonbox (Apache-2.0 WITH LLVM-exception or BSL-1.0), simdutf
+(MIT or Apache-2.0), SIMDe (MIT), code from libc++ (NCSA or MIT) and LLVM (Apache-2.0 WITH
+LLVM-exception), and ICU's headers (Unicode licence); JavaScriptCore compiles in Zydis and Zycore
+(MIT, the x86_64 JIT disassembler) and Temporal code from temporal_rs (MIT) and ICU4X (Unicode
+License v3); and the Web Inspector, which WebKitGTK builds in as resources, carries CodeMirror
+(MIT), Esprima (BSD-2-Clause), three.js (MIT) and Microsoft's CSS documentation data (MIT).
+pdf.js's interface translations (`web/locale/*/viewer.ftl`) and four of its icons
+(`altText_spinner.svg`, `annotation-paperclip.svg`, `annotation-pushpin.svg`,
+`toolbarButton-editorStamp.svg`) come from Firefox and are under the Mozilla Public License 2.0
+(<https://mozilla.org/MPL/2.0/>), as is the libsoup directory listing script WebKit's network
+process uses (`Source/WebKit/NetworkProcess/soup/Resources/directory.js`, "based on Firefox
+directory listing"). They are built in unchanged, and their source form is in the pinned tarball
+in each AppImage's corresponding-source bundle, at the same paths under `Source/`. A few WebKit
+files are under other terms that allow this use: `Source/WTF/wtf/text/Base64.cpp` is LGPL-2.0
+(version 2 only); WebCore's GIF, PNG and JPEG decoders and `JSDateMath.cpp` come from Mozilla
+and may be used under the LGPL, the MPL 1.1 or the GPL, and LocalSR uses them under the LGPL; `Source/WebCore/xml/XPathGrammar.cpp`
+and ANGLE's generated parsers are Bison output under the Bison exception;
+`CryptographicallyRandomNumber.cpp` is ISC; `Brigand.h` and ANGLE's `SynchronizedValue.h` are
+BSL-1.0. No file in what this build compiles is under the GPL alone, a non-commercial licence or
+an advertising clause (checked header by header in the pinned tarball for 0.8.0).
+
+Their licence files, copied unchanged from the pinned tarball together with WebKit's own, are in
+every AppImage under `usr/share/doc/webkitgtk-localsr/` (file names are the tarball paths with
+`/` replaced by `_`, for example `Source_ThirdParty_ANGLE_LICENSE`). Because the copyright
+holders differ from file to file, the same folder also has `WebKitGTK-file-notices.txt`: every
+copyright line from the header of each source file in the directories the build compiles from,
+grouped under the licence text those files carry (`scripts/webkitgtk_file_notices.py` writes it
+from the pinned tarball). ANGLE's zlib helper
+(`third_party/zlib/google/compression_utils_portable.cc`, Copyright 2019 The Chromium Authors)
+is under Chromium's BSD licence, which the tarball does not include
+(<https://chromium.googlesource.com/chromium/src/+/main/LICENSE>, verbatim):
+
+    Copyright 2015 The Chromium Authors
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are
+    met:
+
+       * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+       * Redistributions in binary form must reproduce the above
+    copyright notice, this list of conditions and the following disclaimer
+    in the documentation and/or other materials provided with the
+    distribution.
+       * Neither the name of Google LLC nor the names of its
+    contributors may be used to endorse or promote products derived from
+    this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+    A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+    OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+    SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+    LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+    DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+pdf.js also ships `quickjs-eval.js`, its scripting sandbox: QuickJS compiled to WebAssembly by
+Mozilla's pdf.js.quickjs. pdf.js states that both are under the MIT licence, so `quickjs-eval.js`
+is too (<https://github.com/mozilla/pdf.js/blob/master/external/quickjs/README.md>). The tarball
+has no licence file for it; the two licences, verbatim from
+<https://github.com/bellard/quickjs/blob/master/LICENSE> and
+<https://github.com/mozilla/pdf.js.quickjs/blob/main/LICENSE>:
+
+    QuickJS Javascript Engine
+
+    Copyright (c) 2017-2021 Fabrice Bellard
+    Copyright (c) 2017-2021 Charlie Gordon
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+    THE SOFTWARE.
+
+    MIT License
+
+    Copyright (c) 2026 Mozilla Foundation
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+    THE SOFTWARE.
 
 ## AppImageKit AppRun MIT notice
 
@@ -1459,6 +1765,15 @@ carry libjpeg-turbo 3.1.3, libpng 1.6.56, libwebp (including libsharpyuv),
 and zlib 1.3.2 in their `torchvision.libs` directories. linuxdeploy may also
 copy these libraries into the AppImage's `usr/lib`. The libwebp BSD notice
 and additional IP rights grant appear in the libwebp and libwebm notice above.
+
+The same libraries come with the macOS and Windows engines, at these versions
+(read from the pinned wheels): TorchVision 0.29.2 bundles libpng 1.6.56 and
+libwebp/libsharpyuv (`libwebp.7.2.0`) on macOS, Windows and Linux; Pillow
+13.0.0 bundles libpng 1.6.58 and libwebp/libsharpyuv on macOS and Linux (its
+Windows wheel has no libpng and links libwebp into its extension modules). The
+libpng licence below (version 2, for libpng 1.6.36 and later, the same text in
+1.6.56 and 1.6.58) covers every one of these libpng copies, and the libwebp
+notice above covers every libwebp copy.
 
 This software is based in part on the work of the Independent JPEG Group.
 
@@ -1847,8 +2162,19 @@ The frozen Linux engine includes the build host's package copyright files in
 libgdk-pixbuf-2.0-0, librsvg2-common, libpulse0, libdeflate0, libquadmath0,
 libibverbs1, ibverbs-providers, libgstreamer1.0-0, libnl-3-200,
 libnl-route-3-200, librdmacm1, libbz2-1.0 (bzip2) and libuuid1 (util-linux
-libuuid) when those packages are installed. The
-LGPL-2 and LGPL-2.1 texts are included in the same notice directory.
+libuuid) when those packages are installed. The Apache-2.0, BSD, GPL-2, GPL-3,
+LGPL-2, LGPL-2.1 and LGPL-3 texts from `/usr/share/common-licenses` are included
+in the same notice directory.
+
+Each Linux AppImage also carries the Debian copyright file of every Ubuntu
+package it bundles a library from, at `usr/share/doc/<package>/copyright`, and
+the common licence texts those files refer to, at `usr/share/common-licenses/`.
+The list of packages is the one the corresponding-source bundle uses, so every
+Ubuntu package whose source ships with an AppImage has its notice inside it.
+These packages keep their own licences (mostly LGPL-2.0, LGPL-2.1 or
+LGPL-3.0-or-later, plus MIT/X11, BSD, ICU, Apache-2.0 and, for libdb5.3, the
+Sleepycat licence); GPL-only packages are not bundled. The GDK Pixbuf TIFF
+loader is left out, and with it libtiff and JBIG-KIT's GPL-2.0-or-later libjbig.
 Corresponding Ubuntu source packages accompany the AppImage, including the
 GTK input modules, print modules and image loaders. For the Ubuntu
 libquadmath copy, the GCC source package is included alongside the separate
@@ -2564,4 +2890,34 @@ Subject to the License Terms for the software, you may copy and distribute with 
 ```
 
 The Microsoft Software License Terms for Visual Studio are published by Microsoft at
-<https://visualstudio.microsoft.com/license-terms/> and are not reproduced here.
+<https://visualstudio.microsoft.com/license-terms/> and are not reproduced here. Section 4
+("Distributable Code") of the Visual Studio 2022 terms
+(<https://visualstudio.microsoft.com/license-terms/vs2022-ga-community/>) requires, quoted
+verbatim:
+
+```text
+Distribution Requirements. For any Distributable Code you distribute, you must: add significant primary functionality to it in your applications; and require distributors and external end users to agree to terms that protect the Distributable Code at least as much as this agreement.
+```
+
+**Terms for the Visual C++ runtime files.** By installing or using LocalSR, and as a condition
+of redistributing it, you agree to the following terms for these Microsoft files, and for the
+parts of Microsoft's Visual C++ runtime libraries that Microsoft's compiler links into the
+Windows programs and libraries LocalSR includes, which protect them as Microsoft's terms do.
+They apply only to those Microsoft files and parts, not to LocalSR's own code, which stays
+under the GNU AGPL. The Windows installers show these terms as their licence page
+(`LICENSE-WINDOWS.txt`, installed beside `LocalSR.exe` and included in the Windows portable zips):
+
+- The files are licensed, not sold, and Microsoft and its suppliers keep all rights not
+  expressly granted. You may use them only as part of LocalSR.
+- You may not reverse engineer, decompile or disassemble them, or otherwise attempt to derive
+  their source code, except where applicable law permits it despite this limitation.
+- You may not modify them, remove or change Microsoft's notices in them, or share, publish,
+  rent, lease or distribute them separately or as a stand-alone offering. Anyone who
+  redistributes LocalSR must pass these terms on.
+- You may not use Microsoft's names or trademarks in a way that suggests LocalSR comes from or
+  is endorsed by Microsoft.
+- The files are provided "as is". Microsoft gives no express warranties, guarantees or
+  conditions, and provides no support for them. To the extent permitted under your local laws,
+  Microsoft excludes the implied warranties of merchantability, fitness for a particular
+  purpose and non-infringement, and you can recover from Microsoft and its suppliers only
+  direct damages up to U.S. $5.00.
