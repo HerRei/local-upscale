@@ -201,8 +201,11 @@ def test_a_picked_discrete_adapter_runs_every_stage_when_the_igpu_enumerates_fir
 def test_packaged_directml_probe_checks_runtime_without_claiming_hardware(monkeypatch):
     import onnxruntime as ort
 
+    from localsr.core import backend_validation
     from localsr.core.backend_validation import probe
 
+    # The OpenVINO plugin check has its own tests; a source venv on x64 Linux has no plugin.
+    monkeypatch.setattr(backend_validation, "openvino_expected", lambda backend: False)
     monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
     with pytest.raises(RuntimeError, match="lacks its ONNX execution provider"):
         probe("directml")
