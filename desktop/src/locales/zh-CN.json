@@ -3989,6 +3989,7 @@
   "viewer.patch.working": "正在处理…",
   "viewer.previewOfAlt": "{{name}} 的预览",
   "viewer.progressiveCanvasAria": "渐进式分块预览",
+  "viewer.results.earlier": "较早的结果 · {{label}}",
   "viewer.results.savedResult": "已保存的结果",
   "viewer.results.scaleOutput": "{{scale}}× 输出",
   "viewer.results.skippedFix": "已跳过：{{step}}",

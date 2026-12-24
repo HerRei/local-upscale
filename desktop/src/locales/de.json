@@ -4080,6 +4080,7 @@
   "viewer.patch.working": "Arbeitet …",
   "viewer.previewOfAlt": "Vorschau von {{name}}",
   "viewer.progressiveCanvasAria": "Fortschreitende Kachelvorschau",
+  "viewer.results.earlier": "Früheres Ergebnis · {{label}}",
   "viewer.results.savedResult": "Gespeichertes Ergebnis",
   "viewer.results.scaleOutput": "{{scale}}×-Ausgabe",
   "viewer.results.skippedFix": "Übersprungen: {{step}}",

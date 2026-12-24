@@ -4080,6 +4080,7 @@
   "viewer.patch.working": "Fallback progress headline in the preview square long-run pill when percentage is not yet determinate.",
   "viewer.previewOfAlt": "Image alt text for the source media preview; {{name}} is the file name.",
   "viewer.progressiveCanvasAria": "Accessible label for the live tiled progressive rendering canvas.",
+  "viewer.results.earlier": "Viewer label of a result when the photo's newest run failed after it was made. {{label}} is the model and scale, e.g. 'LocalSR Photo S · 4× output'.",
   "viewer.results.savedResult": "Fallback side label when a saved comparison result has no summary metadata.",
   "viewer.results.scaleOutput": "Scale label appended to a comparison side name (e.g. 4× output); {{scale}} is the numeric scale factor.",
   "viewer.results.skippedFix": "Row note listing a fix step that was skipped during processing without a reason; {{step}} is the step name.",

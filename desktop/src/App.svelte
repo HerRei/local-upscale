@@ -3521,10 +3521,26 @@
           : '',
       )
     : undefined;
+  // This photo's newest run failed after the result in view was made: the view says that it
+  // is an earlier result, not what the failed run made (A2-04).
+  $: showingEarlier = Boolean(
+    selectedImage &&
+    choice.showing !== ORIGINAL &&
+    !showingStepLabel &&
+    selectedLatestJob?.media_id === selectedImage.id &&
+    selectedLatestJob.status === 'failed' &&
+    (resultRows.find((row) => row.job_id === choice.showing)?.completed_at ?? 0) <
+      selectedLatestJob.created_at,
+  );
   $: showingSide =
     showingSideRaw && showingStepLabel
       ? { ...showingSideRaw, label: showingStepLabel }
-      : showingSideRaw;
+      : showingSideRaw && showingEarlier
+        ? {
+            ...showingSideRaw,
+            label: $t('viewer.results.earlier', { label: showingSideRaw.label }),
+          }
+        : showingSideRaw;
   $: againstSide =
     selectedImage && choice.against !== ORIGINAL
       ? describeSide(

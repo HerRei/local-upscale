@@ -3160,6 +3160,33 @@ fn a_job_whose_scratch_folder_cannot_be_made_fails_and_the_queue_goes_on() {
 }
 
 #[test]
+fn a_last_job_whose_output_folder_cannot_be_used_says_could_not_finish_with_why() {
+    // A2-04: the only job fails before the engine gets it; the status line kept the earlier
+    // job's "Complete" and the reason was only in the row's tooltip.
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    {
+        let db = lock(&state.database).unwrap();
+        db.cancel_queued_jobs().unwrap();
+        db.insert_media("bad", &fixture("/in/bad.png"), "bad", "image")
+            .unwrap();
+        let mut job = photo_job("bad");
+        job["data"]["output_path"] = json!(directory.path().join("gone").join("bad.png"));
+        db.insert_job("bad", "bad", &job.to_string()).unwrap();
+    }
+    ready_for_batches(&state);
+    lock(&state.runtime).unwrap().status_title = "Complete".into();
+    let (sender, _receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    assert_eq!(status(&state, "bad"), "failed");
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.status_title, "Could not finish");
+    assert_eq!(runtime.status_detail, failure(&state, "bad"));
+    assert!(!runtime.status_detail.is_empty());
+}
+
+#[test]
 fn a_benchmark_result_that_cannot_be_read_fails_the_benchmark_and_not_the_engine() {
     let directory = tempfile::tempdir().unwrap();
     let state =

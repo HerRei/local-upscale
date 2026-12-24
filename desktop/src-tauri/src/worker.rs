@@ -1463,6 +1463,18 @@ fn engine_busy(runtime: &RuntimeStatus) -> bool {
     !runtime.active_job_id.is_empty() || !runtime.active_batch_job_ids.is_empty()
 }
 
+/// A job that fails before the engine gets it (its output folder is read-only, gone, or
+/// full) fails on its own, and the status line says so with the reason, as for a job the
+/// engine could not finish. It kept the last job's "Complete" before (A2-04).
+fn fail_before_start(state: &AppState, id: &str, reason: &str) -> AppResult<Dispatch> {
+    lock(&state.database)?.finish_job(id, "failed", "", reason)?;
+    let mut runtime = lock(&state.runtime)?;
+    runtime.status_title = "Could not finish".into();
+    runtime.status_detail = reason.into();
+    runtime.estimated_remaining_seconds = 0.0;
+    Ok(Dispatch::Failed)
+}
+
 fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     if state.worker.shutting_down.load(Ordering::SeqCst)
         || crate::quit_in_progress(state)
@@ -1490,10 +1502,7 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         }
         Ok(identities)
     };
-    let fail = |id: &str, reason: &str| -> AppResult<Dispatch> {
-        lock(&state.database)?.finish_job(id, "failed", "", reason)?;
-        Ok(Dispatch::Failed)
-    };
+    let fail = |id: &str, reason: &str| fail_before_start(state, id, reason);
     if let Err(reason) = check(&pending) {
         return fail(&pending.id, &reason);
     }
@@ -1591,15 +1600,13 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         // The first job's output folder cannot be used (an ejected drive, a folder
         // that is read-only): that job fails on its own and must not hold up the queue.
         record_run_jobs(state, std::slice::from_ref(&first))?;
-        lock(&state.database)?.finish_job(&first, "failed", "", &error.to_string())?;
-        return Ok(Dispatch::Failed);
+        return fail_before_start(state, &first, &error.to_string());
     }
     if let Err(error) = record_scratch_folders(state) {
         // Without the record a crash would leave the folder behind for good.
         lock(&state.worker.cancellation)?.finish()?;
         record_run_jobs(state, std::slice::from_ref(&first))?;
-        lock(&state.database)?.finish_job(&first, "failed", "", &error.to_string())?;
-        return Ok(Dispatch::Failed);
+        return fail_before_start(state, &first, &error.to_string());
     }
     // Preparing can end a batch early, before a photo whose folder cannot be used.
     let ids: Vec<String> = match message["data"]["jobs"].as_array() {
