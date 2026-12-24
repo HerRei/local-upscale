@@ -8314,6 +8314,23 @@ fn with_media_server<T>(
     f(server.as_ref().expect("media server was initialized"))
 }
 
+/// Whether the codec probe accepts each of the two probed files as this webview plays it.
+fn playable_files(
+    inputs: &[&Path; 2],
+    info: &[crate::video_preview::PreviewStreamInfo],
+    playback_codecs: &[String],
+) -> [bool; 2] {
+    let accepted = |index: usize| {
+        info.len() == 2
+            && crate::video_preview::supports_direct_playback(
+                inputs[index],
+                &info[index],
+                playback_codecs,
+            )
+    };
+    [accepted(0), accepted(1)]
+}
+
 fn resolve_video_comparison_target(
     state: &AppState,
     media_id: &str,
@@ -8387,6 +8404,8 @@ fn video_comparison_sources(
     // A finished pair can use the real files when both are supported by this
     // webview. Section clips retain the compositor's exact source-frame trim.
     let mut both_supported = false;
+    // Whether the codec probe accepted each file of the pair as it is (PA-07), once known.
+    let mut pair_playable: Option<[bool; 2]> = None;
     if let Some(path) = enhanced.as_ref() {
         if !force_compatible && target.start_frame.is_none() && target.end_frame.is_none() {
             let inputs = [original.as_path(), path.as_path()];
@@ -8396,15 +8415,15 @@ fn video_comparison_sources(
                 worker::codec_helper_command(state, app)?,
                 Arc::clone(&cancel),
             ) {
+                let playable = playable_files(&inputs, &info, &playback_codecs);
+                pair_playable = Some(playable);
                 both_supported = info.len() == 2
                     && (info[0].fps - info[1].fps).abs() < 0.001
                     && (info[0].frames == info[1].frames
                         || target
                             .kept_frames
                             .is_some_and(|kept| kept <= info[0].frames && kept == info[1].frames))
-                    && inputs.iter().zip(&info).all(|(path, info)| {
-                        crate::video_preview::supports_direct_playback(path, info, &playback_codecs)
-                    });
+                    && playable.iter().all(|playable| *playable);
             }
         }
     }
@@ -8482,19 +8501,43 @@ fn video_comparison_sources(
                 );
             }
             // An odd stream or a helper error falls back to the two files side by side, as
-            // before windowed playback, when both play as they are (no whole-clip copy, #269).
-            Err(error)
-                if crate::video_preview::combined_preview_falls_back(
+            // before windowed playback, when both play as they are (no whole-clip copy, #269)
+            // and the codec probe accepts each of them (PA-07).
+            Err(error) => {
+                let inputs = [original.as_path(), enhanced_path.as_path()];
+                let playable = match pair_playable {
+                    Some(playable) => playable,
+                    // A section clip skipped the probe above: ask it now, for files the
+                    // fallback could play at all.
+                    None if !force_compatible
+                        && inputs
+                            .iter()
+                            .all(|path| !crate::video_preview::needs_conversion(path)) =>
+                    {
+                        state
+                            .video_preview
+                            .probe_finished_pair(
+                                &inputs,
+                                &state.paths.work_root,
+                                worker::codec_helper_command(state, app)?,
+                                Arc::clone(&cancel),
+                            )
+                            .map(|info| playable_files(&inputs, &info, &playback_codecs))
+                            .unwrap_or([false, false])
+                    }
+                    None => [false, false],
+                };
+                if !crate::video_preview::combined_preview_falls_back(
                     &error,
                     force_compatible,
-                    &[original.as_path(), enhanced_path.as_path()],
-                ) =>
-            {
+                    &[(inputs[0], playable[0]), (inputs[1], playable[1])],
+                ) {
+                    return Err(error);
+                }
                 eprintln!(
                     "LocalSR: combined preview conversion failed, falling back to dual video sources: {error}"
                 );
             }
-            Err(error) => return Err(error),
         }
     }
 
@@ -8502,8 +8545,9 @@ fn video_comparison_sources(
         // The source alone (no result yet). A file this webview plays as it is needs no copy;
         // anything else plays from the 10 s window around the playhead, never from a copy of
         // the whole clip (issue #269).
+        // MP4 and MOV are probed too (PA-07): WebView2 without the HEVC Video Extensions, and the
+        // Linux AppImage for H.264/HEVC, open them but show no picture.
         let directly_playable = !force_compatible
-            && crate::video_preview::needs_conversion(&original)
             && crate::video_preview::may_play_directly(&original)
             && state
                 .video_preview

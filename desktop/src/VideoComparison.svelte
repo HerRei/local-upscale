@@ -1275,7 +1275,23 @@
 
   function mediaError(which: string, event: Event): void {
     const video = event.currentTarget as HTMLVideoElement;
-    const code = video.error?.code ?? 0;
+    playbackFailed(which, video.error?.code ?? 0);
+  }
+
+  /**
+   * A file whose sound plays but whose picture this webview cannot decode loads with no
+   * picture size and fires no error (PA-07: HEVC in WebView2 without the HEVC Video Extensions,
+   * H.264/HEVC in the Linux AppImage). It is treated as the unsupported format it is
+   * (MEDIA_ERR_SRC_NOT_SUPPORTED): the preview asks for a compatible copy.
+   */
+  function pictureMissing(which: string, event: Event): boolean {
+    const video = event.currentTarget as HTMLVideoElement;
+    if (video.readyState < 2 || (video.videoWidth > 0 && video.videoHeight > 0)) return false;
+    playbackFailed(which, 4);
+    return true;
+  }
+
+  function playbackFailed(which: string, code: number): void {
     playing = false;
     wantedPlay = false;
     wantedPlaySilent = false;
@@ -1470,7 +1486,8 @@
                 void commitPlay();
               }
             }}
-            on:loadeddata={() => {
+            on:loadeddata={(event) => {
+              if (pictureMissing($t('modelExample.original'), event)) return;
               originalLoaded = true;
               if (wantedPlay && enhancedLoaded && !original?.seeking && !enhanced?.seeking) {
                 void commitPlay();
@@ -1497,7 +1514,8 @@
               else enhancedMetadata();
               scheduleDualClock('enhanced');
             }}
-            on:loadeddata={() => {
+            on:loadeddata={(event) => {
+              if (pictureMissing(single ? '' : effectiveResultLabel, event)) return;
               enhancedLoaded = true;
               if (loops) void startLoop();
             }}
