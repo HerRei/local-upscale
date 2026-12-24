@@ -144,6 +144,23 @@
       }
     },
     {
+      "id": "windows-x86_64-xpu",
+      "tier": "B",
+      "labs": true,
+      "portable_zip": true,
+      "platform": "windows",
+      "architecture": "x86_64",
+      "backend": "Intel-XPU",
+      "index": "xpu",
+      "suffix": "Windows-XPU-x86_64.exe",
+      "signing": "unsigned-direct-installer",
+      "scratch_peak_gib": 30,
+      "update": {
+        "backend": "xpu",
+        "kind": "native"
+      }
+    },
+    {
       "id": "macos-x86_64-cpu",
       "tier": "B",
       "labs": true,

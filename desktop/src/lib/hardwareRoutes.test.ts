@@ -3,6 +3,7 @@ import {
   cleanDeviceName,
   cpuHint,
   deviceLabel,
+  gpuFallbackNote,
   groupedHardware,
   hardwareHelpText,
   optionLabel,
@@ -226,5 +227,36 @@ describe('hardware routes', () => {
       text: "Runs on the CPU. The NPU (Intel AI Boost) needs Intel's NPU compiler (libnpu_driver_compiler.so from Intel's linux-npu-driver release); Fedora's intel-npu-driver package does not include it.",
       downloads: false,
     });
+  });
+
+  it('says where a lost Intel XPU route sends the work on Windows', () => {
+    const fallback = {
+      route: 'xpu',
+      route_name: 'Intel XPU',
+      device_name: 'Intel(R) UHD Graphics 620',
+      fallback_device_id: 'directml:0',
+      fallback_name: 'Intel UHD Graphics 620 (DirectML)',
+    };
+    expect(gpuFallbackNote({ gpu_fallback: { ...fallback, reason: 'unsupported' } })).toBe(
+      'Intel XPU cannot run on the Intel UHD Graphics 620. Automatic uses Intel UHD Graphics 620 (DirectML) instead.',
+    );
+    expect(gpuFallbackNote({ gpu_fallback: { ...fallback, reason: 'init_failed' } })).toBe(
+      'Intel XPU did not start on the Intel UHD Graphics 620. Automatic uses Intel UHD Graphics 620 (DirectML) instead.',
+    );
+    expect(gpuFallbackNote({ gpu_fallback: { ...fallback, reason: 'runtime_error' } })).toBe(
+      'Intel XPU stopped on the Intel UHD Graphics 620 last time. Automatic uses Intel UHD Graphics 620 (DirectML) instead.',
+    );
+    expect(
+      gpuFallbackNote({
+        gpu_fallback: {
+          ...fallback,
+          reason: 'crashed',
+          fallback_device_id: 'cpu',
+          fallback_name: 'CPU',
+        },
+      }),
+    ).toBe('Intel XPU stopped on the Intel UHD Graphics 620 last time. Automatic uses CPU instead.');
+    expect(gpuFallbackNote({ gpu_fallback: null })).toBe('');
+    expect(gpuFallbackNote({})).toBe('');
   });
 });

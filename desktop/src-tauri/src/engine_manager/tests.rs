@@ -4526,8 +4526,13 @@ fn linux_xpu_backend_is_supported_parsed_normalized_and_inferred() {
     use base64::Engine;
 
     assert!(backend_supported_on_os("linux", "xpu"));
-    assert!(!backend_supported_on_os("windows", "xpu"));
+    // The Windows Intel XPU edition (Labs) since 0.8.0.
+    assert!(backend_supported_on_os("windows", "xpu"));
     assert!(!backend_supported_on_os("macos", "xpu"));
+    assert_eq!(
+        infer_backend_from_id("windows-x86_64-xpu-0123456789ab").as_deref(),
+        Some("xpu")
+    );
     assert_eq!(normalized_manifest_backend("XPU").unwrap(), "xpu");
     assert_eq!(
         infer_backend_from_id("linux-x86_64-xpu-0123456789ab").as_deref(),

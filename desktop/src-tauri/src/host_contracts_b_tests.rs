@@ -885,6 +885,13 @@ fn l3_intel_mac_build_info_rosetta_cpu_only_and_checkpoint_approval_drop() {
     let linux_xpu = BuildInfo::from_target("linux", "x86_64", Some("1"), Some("xpu"), false);
     assert_eq!(linux_xpu.edition.as_deref(), Some("linux-xpu"));
 
+    let windows_xpu = BuildInfo::from_target("windows", "x86_64", Some("1"), Some("xpu"), false);
+    assert_eq!(windows_xpu.edition.as_deref(), Some("windows-xpu"));
+    assert!(windows_xpu.labs);
+    // The x64 DirectML edition is no Labs edition and keeps no edition name.
+    let directml = BuildInfo::from_target("windows", "x86_64", None, Some("directml"), false);
+    assert_eq!(directml.edition, None);
+
     // CPU-only device rule: MPS is stripped from capabilities and reset from saved settings.
     let mut caps = CapabilityInfo {
         system_ram_total: 16 * 1024 * 1024 * 1024,

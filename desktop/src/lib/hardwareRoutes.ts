@@ -192,6 +192,30 @@ export function cpuFasterNote(
   });
 }
 
+/**
+ * The note under Hardware when this edition's own GPU route (Windows Intel XPU) cannot run
+ * on this computer and Automatic uses DirectML on the same GPU (or the CPU) instead.
+ */
+export function gpuFallbackNote(
+  capabilities: Pick<CapabilityInfo, 'gpu_fallback'>,
+  tr: Translator = translate,
+): string {
+  const fallback = capabilities.gpu_fallback;
+  if (!fallback) return '';
+  const values = {
+    route: fallback.route_name,
+    device: cleanDeviceName(fallback.device_name),
+    fallback: fallback.fallback_name,
+  };
+  if (fallback.reason === 'init_failed') {
+    return tr('settings.performance.hardware.gpuFallbackStartNote', values);
+  }
+  if (fallback.reason === 'crashed' || fallback.reason === 'runtime_error') {
+    return tr('settings.performance.hardware.gpuFallbackStoppedNote', values);
+  }
+  return tr('settings.performance.hardware.gpuFallbackNote', values);
+}
+
 export interface SkippedCrashedDevice {
   deviceId: string;
   name: string;

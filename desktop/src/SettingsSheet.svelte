@@ -31,6 +31,7 @@
     automaticHardwareDevice,
     autoSkippedCrashedNote,
     cpuFasterNote,
+    gpuFallbackNote,
     groupedHardware,
     hardwareHelpText,
     npuNote,
@@ -296,6 +297,7 @@
   );
   $: hardwareHelpTip = hardwareHelpText(capabilities, platform, snapshot?.build, $t);
   $: npuNoteText = npuNote(capabilities, $t);
+  $: gpuFallbackText = gpuFallbackNote(capabilities, $t);
   $: cpuFaster = devicePickedManually
     ? ''
     : cpuFasterNote(
@@ -1231,6 +1233,11 @@
               >
                 {$t('common.tryAgain')}
               </button>
+            </p>
+          {/if}
+          {#if gpuFallbackText}
+            <p class="settings-note" role="status" data-testid="hardware-gpu-fallback">
+              {gpuFallbackText}
             </p>
           {/if}
           {#if settings.device_pick_lost}

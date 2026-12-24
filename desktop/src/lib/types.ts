@@ -625,6 +625,20 @@ export interface CapabilityInfo {
   npu_architectures?: string[];
   /** Automatic default device choice and why it landed there (C24). */
   device_choice?: DeviceChoice;
+  /** A native GPU route (Windows Intel XPU) this computer cannot use, and the device that
+   *  takes the work: DirectML on the same GPU, or the CPU (core/gpu_fallback.py). */
+  gpu_fallback?: GpuFallback | null;
+}
+
+/** Why a native GPU route was left out and where its work goes (core/gpu_fallback.py). */
+export interface GpuFallback {
+  route: string;
+  route_name: string;
+  reason: 'unsupported' | 'init_failed' | 'crashed' | 'runtime_error';
+  device_name: string;
+  fallback_device_id: string;
+  fallback_name: string;
+  detail?: string;
 }
 
 export interface EngineInfo {
@@ -1738,7 +1752,7 @@ export interface AppSnapshot {
   };
 }
 
-export type BuildEdition = 'macos-intel' | 'windows-arm' | 'linux-xpu';
+export type BuildEdition = 'macos-intel' | 'windows-arm' | 'linux-xpu' | 'windows-xpu';
 
 /** What the window shows of a portable copy; the host gives the folder's real path and name. */
 export interface PortableInfo {

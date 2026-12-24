@@ -132,7 +132,11 @@ fn backend_sort_rank(backend: &str) -> (u8, &str) {
 
 pub(crate) fn backend_supported_on_os(os: &str, backend: &str) -> bool {
     match os {
-        "windows" => matches!(backend, "cpu" | "directml" | "cuda" | "qnn"),
+        "windows" => {
+            matches!(backend, "cpu" | "directml" | "cuda" | "qnn")
+                // The Intel XPU edition (Labs).
+                || backend == "xpu"
+        }
         "linux" => matches!(backend, "cpu" | "cuda" | "rocm" | "xpu"),
         "macos" => matches!(backend, "mps"),
         _ => backend == "cpu",

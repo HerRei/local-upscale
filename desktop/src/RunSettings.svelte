@@ -5,6 +5,7 @@
     automaticHardwareDevice,
     autoSkippedCrashedNote,
     cpuFasterNote,
+    gpuFallbackNote,
     groupedHardware,
     hardwareHelpText,
     optionLabel,
@@ -132,6 +133,7 @@
           $t,
           selectedModel?.architecture,
         );
+  $: gpuFallback = devicePickedManually ? '' : gpuFallbackNote(capabilities, $t);
   $: pressureLabel = (() => {
     const level = capabilities.system_memory_pressure_level;
     if (level === 'unknown') return $t('runSettings.memory.hardwareReady');
@@ -178,7 +180,11 @@
     </span><select
       id="device"
       disabled={disabled || Boolean(cpuEditModel)}
-      title={skippedCrashed || cpuFaster || optionLabel(hardwareGroups, hardwareValue) || undefined}
+      title={skippedCrashed ||
+        gpuFallback ||
+        cpuFaster ||
+        optionLabel(hardwareGroups, hardwareValue) ||
+        undefined}
       value={hardwareValue}
       on:change={(event) => {
         devicePickedManually = event.currentTarget.value !== 'auto';

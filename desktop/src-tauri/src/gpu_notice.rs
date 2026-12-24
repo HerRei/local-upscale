@@ -351,6 +351,10 @@ pub fn should_show_windows_cpu_notice(
     if matches!(update_backend, "directml" | "cuda" | "rocm" | "mps") {
         return false;
     }
+    // The Intel XPU edition (Labs) is a GPU edition with DirectML beside it.
+    if update_backend == "xpu" {
+        return false;
+    }
     if update_backend == "cpu" {
         return true;
     }
@@ -1280,6 +1284,10 @@ mod tests {
         ));
         assert!(!should_show_windows_cpu_notice(
             true, "cuda", &cpu_only, false
+        ));
+        // The Intel XPU edition never offers a GPU download, even when only its CPU is seen.
+        assert!(!should_show_windows_cpu_notice(
+            true, "xpu", &cpu_only, false
         ));
 
         // Dev builds (empty update_backend) show only after capabilities confirm CPU-only.
