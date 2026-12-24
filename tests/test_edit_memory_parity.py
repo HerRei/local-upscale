@@ -135,8 +135,22 @@ def test_the_host_cases_are_what_the_engine_admits_beside_a_dedicated_gpu():
     published peak plus the host's reserve, whatever the card, and the window's fit labels and
     "needs N GB" follow from those two numbers."""
     cases = json.loads(REFRESH.FIXTURE_PATH.read_text(encoding="utf-8"))
-    cpu_only = {m["model_id"]: m for m in RAW if m.get("cpu_only")}
-    assert set(cases["host_needs_gb"]) == set(cpu_only) == {"mage_flow_edit_turbo_q6_k"}
+    # CPU-route bundles (FLUX.2 klein 4B on a computer no GPU of which can edit) are admitted
+    # the same way once the edit is asked for the CPU.
+    cpu_only = {
+        m["model_id"]: edit_memory.on_device(m, "cpu")
+        for m in RAW
+        if m.get("cpu_only") or m.get("cpu_fallback")
+    }
+    assert (
+        set(cases["host_needs_gb"])
+        == set(cpu_only)
+        == {
+            "mage_flow_edit_turbo_q6_k",
+            "flux2_klein_4b_q4_0",
+            "flux2_klein_4b_q8_0",
+        }
+    )
     assert len(cases["host_fits"]) >= 6
     for entry in cases["host_fits"]:
         model = cpu_only[entry["model_id"]]

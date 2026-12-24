@@ -32,6 +32,7 @@ from localsr.core.edit_memory import (  # noqa: E402
     is_kandinsky_i2i,
     minimum_unified_memory_gb,
     minimum_vram_gb,
+    on_device,
     reserve_for,
     runs_on_cpu,
     unified_peak_bytes,
@@ -448,7 +449,7 @@ def live_edit_cases(models: list[dict]) -> list[dict]:
                 (selected or {}).get("model_id"),
                 "mage_flow_edit_turbo_q6_k" if not selected and device != "mps" else None,
                 "flux2_klein_4b_q4_0"
-                if not selected and (device.startswith("cuda") or device == "mps")
+                if not selected and (device.startswith("cuda") or device in {"mps", "cpu"})
                 else None,
             }
         ]
@@ -579,11 +580,13 @@ def memory_cases(entries: list[dict]) -> dict:
                 }
             )
 
-    # A CPU-only bundle beside a dedicated GPU: the engine admits it in system memory
-    # (``edit_memory._plan_on_host``: the same estimate as on a Mac, with the host's reserve).
+    # A CPU-only bundle beside a dedicated GPU, and a CPU-route bundle on a computer with no GPU
+    # that can edit: the engine admits it in system memory (``edit_memory._plan_on_host``: the
+    # same estimate as on a Mac, with the host's reserve).
     host_fits = []
     host_needs_gb = {}
     for model in models:
+        model = on_device(model, "cpu")
         if not runs_on_cpu(model):
             continue
         required = estimate_edit_memory(model, True, 512)
@@ -764,6 +767,9 @@ def main():
             "files": files,
             "default_steps": 4,
             "cfg_scale": 1.0,
+            # The editor of a computer with no GPU that can edit: an edit asked for the CPU
+            # runs the whole bundle there (edit_memory.on_device).
+            "cpu_fallback": True,
             "author": "Black Forest Labs",
             "license_name": "Apache-2.0",
             "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/main/LICENSE.md",

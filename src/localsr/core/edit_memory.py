@@ -131,6 +131,35 @@ def runs_on_cpu(model: dict) -> bool:
     return bool(model.get("cpu_only"))
 
 
+# The engine feature that says an edit asked for the CPU runs a ``cpu_fallback`` bundle there.
+CPU_FALLBACK_FEATURE = "edit_cpu_fallback"
+# The automatic size of an edit on the CPU route: at 512 px one edit takes minutes on the CPU,
+# and each larger size about doubles that. A larger size chosen by hand still runs.
+CPU_FALLBACK_AUTO_EDGE = 512
+
+
+def edit_gpu(device: str) -> bool:
+    """Whether native editing can use ``device`` as its GPU: Metal or a CUDA/ROCm card."""
+    return device in {"mps", "cuda"} or re.fullmatch(r"cuda:[0-9]+", device) is not None
+
+
+def on_device(model: dict, device: str) -> dict:
+    """The bundle as an edit on ``device`` runs it. The catalog's ``cpu_fallback`` bundles
+    (FLUX.2 klein 4B) run entirely on the CPU backend when the edit is asked for the CPU or for
+    a device editing cannot use (DirectML, XPU), as a ``cpu_only`` one does; the window asks so
+    only on a computer with no Apple, NVIDIA or AMD GPU that can edit. Any other bundle, and a
+    GPU that can edit, get the bundle as it is."""
+    if model.get("cpu_fallback") and not model.get("cpu_only") and not edit_gpu(device):
+        return {**model, "cpu_only": True}
+    return model
+
+
+def on_cpu_route(model: dict) -> bool:
+    """Whether the bundle runs on the CPU because no GPU can edit here (``on_device``), not
+    because it runs on the CPU on every computer."""
+    return runs_on_cpu(model) and bool(model.get("cpu_fallback"))
+
+
 def reserve_for(total_ram: int, unified: bool = False) -> int:
     """Memory left to the OS and other apps, or a tenth of RAM on larger machines.
 
@@ -576,7 +605,9 @@ def _require_host_memory(model: dict, memory: EditMemory, reserve: int, required
     if memory.free_ram >= needed:
         return
     pool = "free on this Mac" if memory.unified else "of free RAM"
-    name = "Mage-Flow" if runs_on_cpu(model) else "Edit"
+    name = (
+        "FLUX.2 klein 4B" if on_cpu_route(model) else "Mage-Flow" if runs_on_cpu(model) else "Edit"
+    )
     raise EditAdmissionError(
         "host_memory",
         f"{name} needs about {_memory_label(needed, up=True)} GB {pool}. "
@@ -588,6 +619,8 @@ def _require_host_memory(model: dict, memory: EditMemory, reserve: int, required
 def edit_ceiling(model: dict, memory: EditMemory) -> int:
     if memory.unified:
         return 512 if memory.total_ram < 36 * GIB else 768 if memory.total_ram < 48 * GIB else 1024
+    if on_cpu_route(model):
+        return CPU_FALLBACK_AUTO_EDGE
     if runs_on_cpu(model):
         reserve = reserve_for(memory.total_ram)
         return next(

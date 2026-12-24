@@ -19,6 +19,7 @@ INTEL_MAC_MISSING_FEATURES: tuple[str, ...] = (
     "edit_mask",
     "edit_references",
     "edit_expand",
+    "edit_cpu_fallback",
 )
 
 

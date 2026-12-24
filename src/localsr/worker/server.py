@@ -399,6 +399,9 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         # `expand` and `expand_lora_path` on an edit_job_request (Labs): make a photo larger and
         # fill the new area. Listed always; the host offers it only when the user turned it on.
         "edit_expand",
+        # An edit_job_request on device "cpu" runs a catalog `cpu_fallback` bundle (FLUX.2 klein
+        # 4B) on the CPU backend: the editor of a computer with no GPU that can edit.
+        "edit_cpu_fallback",
         "precision_auto",
         "automatic_device",
         # stage_picture_max_dimension on a photo job and the stage_result message.
