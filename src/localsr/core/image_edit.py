@@ -1691,6 +1691,14 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         )
         try:
             if expanding:
+                from localsr.core.image_expand import parse_expand
+
+                # The result is the whole expanded canvas at the photo's own scale, not a
+                # picture of at most max_dimension.
+                canvas = parse_expand(data["expand"], image.width, image.height).canvas(
+                    image.width, image.height
+                )
+                require_room([(stage_parent, encoded_bound("png", *canvas))])
                 result_bytes = _run_expand_passes(
                     image,
                     data,

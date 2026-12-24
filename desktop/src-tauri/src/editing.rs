@@ -377,6 +377,15 @@ impl ExpandInput {
         u64::from(self.left) + u64::from(self.top) + u64::from(self.right) + u64::from(self.bottom)
     }
 
+    /// The expanded picture's size for a `width` x `height` photo: the photo's own pixels
+    /// with the new area around them (`Expand.canvas` in `core/image_expand.py`).
+    pub fn canvas(&self, width: u32, height: u32) -> (u32, u32) {
+        (
+            width.saturating_add(self.left).saturating_add(self.right),
+            height.saturating_add(self.top).saturating_add(self.bottom),
+        )
+    }
+
     /// The most Expand adds on one side of a photo `extent` px long: half of it (the two-pass
     /// cap; the engine and the window compute the same).
     pub fn side_limit(extent: u32) -> u32 {

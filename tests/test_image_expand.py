@@ -1128,6 +1128,32 @@ def test_on_a_radeon_vii_photo_s_is_loaded_on_the_cpu(monkeypatch, tmp_path):
     assert any("CPU" in note for note in notes), notes
 
 
+def test_expand_job_checks_the_room_for_its_expanded_canvas(monkeypatch, tmp_path):
+    """The room check counted only the max_dimension pictures an ordinary edit writes; Expand
+    publishes the whole canvas (here 3000 x 1500 px), so a disk too small for it is refused
+    before the model runs."""
+    from localsr.core import disk_space
+    from localsr.core.disk_space import edit_bytes, encoded_bound
+
+    prepare(monkeypatch, tmp_path, size=(2000, 1500))
+    data = edit_request(tmp_path, expand={"left": 500, "top": 0, "right": 500, "bottom": 0})
+    claims = []
+
+    def require_room(wanted):
+        claims.extend(nbytes for _folder, nbytes in wanted)
+        if max(claims) > edit_bytes(512):
+            raise disk_space.DiskFullError("Not enough free disk space for the expanded photo.")
+
+    monkeypatch.setattr(image_edit, "require_room", require_room)
+    monkeypatch.setattr(
+        image_edit.subprocess, "Popen", lambda *a, **k: pytest.fail("the editor must not start")
+    )
+    with pytest.raises(disk_space.DiskFullError, match="expanded photo"):
+        image_edit.run_edit_job(data, threading.Event(), lambda _: None, sampler=lambda _: MEMORY)
+    assert encoded_bound("png", 3000, 1500) in claims
+    assert not (tmp_path / "output.png").exists()
+
+
 @pytest.mark.parametrize("fmt", ["png", "tif"])
 def test_the_tag_fits_a_result_name_at_the_file_name_limit(tmp_path, fmt):
     """The host fits result names to 255 bytes. The marker once staged the published file as
