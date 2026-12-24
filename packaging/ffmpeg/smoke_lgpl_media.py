@@ -408,7 +408,7 @@ def check_bwdif():
 
 @record("inverse telecine and scan check filter graph")
 def check_inverse_telecine():
-    """fieldmatch + bwdif + decimate (the Scan row's Film mode) and idet (its check)."""
+    """fieldmatch + bwdif + decimate (the Scan row's Film mode) and copy + idet (its check)."""
     graph = av.filter.Graph()
     # decimate needs the source's frame rate, which add_buffer cannot set.
     source = graph.add(
@@ -417,6 +417,7 @@ def check_inverse_telecine():
         f":frame_rate={RATE}/1:pixel_aspect=1/1",
     )
     chain = [
+        graph.add("copy", ""),
         graph.add("idet", ""),
         graph.add("fieldmatch", "order=tff:combmatch=full"),
         graph.add("bwdif", "mode=send_frame:parity=auto:deint=interlaced"),

@@ -736,7 +736,7 @@ def _film_rate_issue(config: VideoJobConfig, probe) -> str:
 
 
 def _scan_filters_loaded() -> bool:
-    """In-memory check for fieldmatch/decimate/idet without writing the probe cache file."""
+    """In-memory check for fieldmatch/decimate/idet/copy without writing the probe cache file."""
     return set(INVERSE_TELECINE_FILTERS) <= set(av.filter.filters_available)
 
 

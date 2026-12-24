@@ -5545,52 +5545,61 @@ class WorkerServer:
         send_message(LogMessage(level="info", message="Starting video inference..."))
         self.engine.automatic_device = bool(data.get("automatic_device", False))
         self.engine.cpu_on_mismatch = True
-        try:
-            result = _run_video_job_fn()(
-                config=config,
-                engine=self.engine,
-                cancel_event=self.cancel_event,
-                frame_started_cb=frame_started,
-                source_frame_cb=source_frame if source_encoder.enabled else None,
-                enhanced_frame_cb=enhanced_frame,
-                progress_cb=progress_cb,
-                tile_callback=tile_preview if bool(data.get("preview_enabled", True)) else None,
-                tile_progress_cb=tile_progress,
-                warning_callback=lambda message: send_message(
-                    LogMessage(level="warning", message=message)
-                ),
-                stage_cb=lambda stage, completed=0, total=0: send_message(
-                    VideoStageProgress(job_id=job_id, stage=stage, completed=completed, total=total)
-                ),
-                audio_progress_cb=lambda done, total, elapsed, remaining: send_message(
-                    VideoStageProgress(
-                        job_id=job_id,
-                        stage="audio_denoise",
-                        completed=int(done),
-                        total=int(total),
-                        frame_index=0,
-                        total_frames=0,
-                        elapsed_seconds=float(elapsed),
-                        frames_processed=0,
-                        estimated_remaining_seconds=float(remaining or 0.0),
-                    )
-                ),
-                synthesizer=synthesizer,
-                keep_partial=lambda: self._keep_partial_for_job(job_id),
-            )
-            actual_devices = (
-                self.engine.automatic_actual_devices if data.get("automatic_device") else []
-            )
-        except InterruptedError:
-            preview_encoder.close()
-            source_encoder.close()
-            send_message(JobCancelled(job_id=job_id))
-            return
-        finally:
-            self.engine.automatic_device = False
-            self.engine.cpu_on_mismatch = False
-            preview_encoder.close()
-            source_encoder.close()
+        from localsr.core.media_route import collected_routes, route_line
+
+        with collected_routes() as routes:
+            try:
+                result = _run_video_job_fn()(
+                    config=config,
+                    engine=self.engine,
+                    cancel_event=self.cancel_event,
+                    frame_started_cb=frame_started,
+                    source_frame_cb=source_frame if source_encoder.enabled else None,
+                    enhanced_frame_cb=enhanced_frame,
+                    progress_cb=progress_cb,
+                    tile_callback=tile_preview if bool(data.get("preview_enabled", True)) else None,
+                    tile_progress_cb=tile_progress,
+                    warning_callback=lambda message: send_message(
+                        LogMessage(level="warning", message=message)
+                    ),
+                    stage_cb=lambda stage, completed=0, total=0: send_message(
+                        VideoStageProgress(
+                            job_id=job_id, stage=stage, completed=completed, total=total
+                        )
+                    ),
+                    audio_progress_cb=lambda done, total, elapsed, remaining: send_message(
+                        VideoStageProgress(
+                            job_id=job_id,
+                            stage="audio_denoise",
+                            completed=int(done),
+                            total=int(total),
+                            frame_index=0,
+                            total_frames=0,
+                            elapsed_seconds=float(elapsed),
+                            frames_processed=0,
+                            estimated_remaining_seconds=float(remaining or 0.0),
+                        )
+                    ),
+                    synthesizer=synthesizer,
+                    keep_partial=lambda: self._keep_partial_for_job(job_id),
+                )
+                actual_devices = (
+                    self.engine.automatic_actual_devices if data.get("automatic_device") else []
+                )
+            except InterruptedError:
+                preview_encoder.close()
+                source_encoder.close()
+                send_message(JobCancelled(job_id=job_id))
+                return
+            finally:
+                self.engine.automatic_device = False
+                self.engine.cpu_on_mismatch = False
+                preview_encoder.close()
+                source_encoder.close()
+                # One line per job names the decoder and encoder that ran, also for a job that
+                # failed or was cancelled (lane 464: the logs did not say which path ran).
+                if line := route_line(routes):
+                    send_message(LogMessage(level="info", message=line))
 
         # run_video_job returns only after the output was published, so a cancel
         # that arrived during its cleanup does not undo the saved file.
@@ -5640,6 +5649,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.media_bridge",
     "localsr.core.media_codecs",
     "localsr.core.media_features",
+    "localsr.core.media_route",
     "localsr.core.memory_errors",
     "localsr.core.model_adapter",
     "localsr.core.onnx_runtime",

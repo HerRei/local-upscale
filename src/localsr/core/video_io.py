@@ -61,6 +61,7 @@ from .media_codecs import (
     subtitle_omitted_note,
     validate_output,
 )
+from .media_route import note_route
 from .output_publish import (
     DiscardOnStop,
     OutputExistsError,
@@ -1001,6 +1002,7 @@ def decode_timed_frames(
                 raise ValueError("This video contains no decodable picture frames.")
             # The frame after the last one gives the last one's duration.
             limit = int(end_frame) + 2 if end_frame is not None else 0
+            note_route("decode", f"{path.decoder.name}, streamed")
             # The helper's frames carry no interlace flag, as the intermediate's never did:
             # without a job's deinterlace step they pass display_frames unchanged, and with
             # one its parity comes from the intermediate's header, as on a full copy.
@@ -1037,6 +1039,9 @@ def decode_timed_frames(
         stream,
     ):
         stream_tags = _capture_stream_color(stream)
+        if not isinstance(container, HardwareDecodedInput):
+            # A hardware decoder names its route once its first frame passed the probe.
+            note_route("decode", f"{stream.codec_context.name}, software")
         decoded = None
         if time_window is not None:
             start_time, length = time_window
@@ -2141,6 +2146,9 @@ def _external_export(
     if native_pictures and not _has_auxiliary_tracks(
         original_audio_source, master_options.get("subtitle_source")
     ):
+        note_route(
+            "encode", f"{_system_route_name(external_ffmpeg)}, {video_codec} pictures streamed"
+        )
         return native_picture_export()
     user = (
         None
@@ -2194,6 +2202,9 @@ def _external_export(
             subtitle_source = original_audio_source
             master_options["subtitle_source"] = subtitle_source
         if streamed:
+            note_route(
+                "encode", f"{_system_route_name(external_ffmpeg)}, {video_codec} frames streamed"
+            )
             return _system_stream_export(
                 frames,
                 destination,
@@ -2215,6 +2226,9 @@ def _external_export(
                 sdr_color=master_options.get("sdr_color"),
             )
         if native_pictures:
+            note_route(
+                "encode", f"{_system_route_name(external_ffmpeg)}, {video_codec} pictures streamed"
+            )
             # The soundtrack window is known after the last frame: the master's audio
             # and caption handling runs then and the helper adds the sound to the picture.
             return native_picture_export(
@@ -2229,6 +2243,7 @@ def _external_export(
                 )
             )
         if user is not None:
+            note_route("encode", f"your FFmpeg, {video_codec} frames streamed")
             return _user_stream_export(
                 frames,
                 destination,
@@ -2273,6 +2288,12 @@ def _external_export(
             copy_audio=copy_container is not None,
             **master_options,
         )
+
+
+def _system_route_name(external_ffmpeg) -> str:
+    """``Windows system codecs`` or ``macOS system codecs``, for the job's route line."""
+    system = getattr(external_ffmpeg, "system", None) or external_ffmpeg
+    return str(getattr(system, "name", "system codecs"))
 
 
 def _has_auxiliary_tracks(*sources) -> bool:
@@ -3082,8 +3103,15 @@ def _encode_video(
                 )
 
         transfer = 0
+        hardware = spec.encoder in {"av1_qsv", "av1_vaapi", "av1_nvenc", "av1_amf"}
         try:
             open_encoder(spec)
+            note_route(
+                "encode",
+                f"{spec.encoder}, hardware" + (f" ({spec.device})" if spec.device else "")
+                if hardware
+                else f"{spec.encoder}, software",
+            )
         except (av.FFmpegError, ValueError, RuntimeError, NotImplementedError) as error:
             if video_codec != "av1" or spec.encoder == "libsvtav1":
                 raise
@@ -3106,6 +3134,7 @@ def _encode_video(
                 av1_film_grain=av1_film_grain,
             )
             open_encoder(spec)
+            note_route("encode", f"{spec.encoder}, software (hardware AV1 failed: {error})")
             pixel_format = spec.pixel_format
         frame_count = 0
         durations = {}

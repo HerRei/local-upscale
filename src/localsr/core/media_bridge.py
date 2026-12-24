@@ -37,6 +37,7 @@ from .media_codecs import (
     normalize_container,
     require_even_dimensions,
 )
+from .media_route import note_route
 from .system_codecs import SystemCodecs, SystemCodecsError, detect_system_codecs
 
 if TYPE_CHECKING:
@@ -201,19 +202,27 @@ def automatic_video_codec(
 
     The system's hardware HEVC encoder (macOS, MP4/MOV, SDR) receives frames as
     they are restored; everywhere else LocalSR's own AV1 encoder is used.
+
+    Windows only picks a system codec it can also decode: many GPU drivers bring an HEVC
+    encoder, but HEVC decoding needs the paid HEVC Video Extensions, and without them
+    LocalSR could not preview, compare or reopen its own export, and WebView2 could not play
+    it (lane 464, P5c-1). There Automatic takes HEVC only with a HEVC decoder, then H.264.
     """
     system = bridge.system if bridge is not None else None
     if system is not None and hdr_mode != "preserve":
-        try:
-            system.encoder_for(
-                "hevc",
-                container=container,
-                **({"video_bit_depth": 10} if video_bit_depth == 10 else {}),
-            )
-        except SystemCodecsError:
-            pass
-        else:
-            return "hevc"
+        windows = str(getattr(system, "label", "")).lower() == "windows"
+        for codec in ("hevc", "h264") if windows else ("hevc",):
+            if windows and codec not in system.decoders:
+                continue
+            try:
+                system.encoder_for(
+                    codec,
+                    container=container,
+                    **({"video_bit_depth": 10} if video_bit_depth == 10 else {}),
+                )
+            except SystemCodecsError:
+                continue
+            return codec
     # MOV holds only HEVC or ProRes, so AV1 would be refused there.
     return "hevc" if container == "mov" else "av1"
 
@@ -401,6 +410,8 @@ def decodable_source(
         yield path, path
         return
     if isinstance(provider, ExternalFFmpeg):
+        if not plan.video_decodable:
+            note_route("convert", "your FFmpeg")
         with user_ffmpeg.decodable_source(
             path,
             ffmpeg=provider,
@@ -424,6 +435,7 @@ def decodable_source(
             return
         if not plan.video_decodable:
             ensure_free_space(directory, 2_000_000_000, "a lossless copy of the source video")
+            note_route("convert", provider.name)
         provider.convert_source(
             path,
             intermediate,
@@ -568,6 +580,11 @@ def transcode_output(
         video_bit_depth=video_bit_depth,
         size=(width, height),
         fps=fps,
+    )
+    note_route(
+        "encode",
+        f"{provider.name if isinstance(provider, SystemCodecs) else 'your FFmpeg'}, "
+        f"{video_codec} from a lossless master",
     )
     if isinstance(provider, ExternalFFmpeg):
         user_ffmpeg.transcode_output(

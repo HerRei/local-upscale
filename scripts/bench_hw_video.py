@@ -224,7 +224,18 @@ def run():
                     stderr=subprocess.PIPE,
                 )
                 if result.returncode:
-                    raise RuntimeError(result.stderr.decode("utf-8", "replace"))
+                    # Encoding does not imply decoding: Windows encodes HEVC with a GPU
+                    # driver's encoder but decodes it only with the HEVC Video Extensions.
+                    error = result.stderr.decode("utf-8", "replace").strip()
+                    report(
+                        {
+                            "stage": "system_decode",
+                            "codec": codec,
+                            "supported": False,
+                            "error": error.splitlines()[-1] if error else "",
+                        }
+                    )
+                    continue
                 report({"stage": "system_decode", "codec": codec, **elapsed(t)})
 
 

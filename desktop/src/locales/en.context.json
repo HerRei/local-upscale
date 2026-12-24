@@ -2573,6 +2573,7 @@
   "output.saveTo.tip": "Help tooltip explaining the Save to destination modes.",
   "output.videoCodec.autoAv1": "Video format dropdown option when Automatic resolves to built-in AV1.",
   "output.videoCodec.autoHardware": "Video format dropdown option when Automatic resolves to the system hardware HEVC encoder.",
+  "output.videoCodec.autoHardwareH264": "Video format dropdown option when Automatic resolves to the system hardware H.264 encoder (Windows without an HEVC decoder).",
   "output.videoCodec.externalFfmpegDesc": "Explanatory note below Video format when exporting H.264/HEVC via user-installed FFmpeg.",
   "output.videoCodec.externalSystemDesc": "Explanatory note below Video format when exporting H.264/HEVC via system codecs (e.g. macOS).",
   "output.videoCodec.ffv1": "Video format dropdown option for lossless FFV1 in MKV.",

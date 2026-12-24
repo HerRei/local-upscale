@@ -26,7 +26,8 @@ from localsr.core.video_normalization import (
 from localsr.worker.server import WorkerServer
 
 pytestmark = pytest.mark.skipif(
-    not inverse_telecine_available(), reason="this media runtime lacks fieldmatch/decimate/idet"
+    not inverse_telecine_available(),
+    reason="this media runtime lacks fieldmatch/decimate/idet/copy",
 )
 
 NTSC = Fraction(30000, 1001)
@@ -472,7 +473,7 @@ def test_a_deinterlaced_double_rate_intermediate_passes_through(tmp_path):
 def test_the_shipped_media_runtime_policy_lists_the_filters():
     root = Path(__file__).resolve().parents[1]
     policy = json.loads((root / "packaging/ffmpeg/codec-policy.json").read_text())
-    assert {"fieldmatch", "decimate", "idet"} <= set(policy["filters"])
+    assert {"fieldmatch", "decimate", "idet", "copy"} <= set(policy["filters"])
 
 
 def test_a_scan_check_that_cannot_read_the_frames_keeps_the_video(clips, tmp_path, monkeypatch):
@@ -736,6 +737,55 @@ def test_the_scan_check_of_a_small_vp9_video_keeps_the_process_alive(tmp_path):
     )
     assert result.returncode == 0, result.stderr[-2000:]
     assert int(result.stdout.split()[-1]) > 0
+
+
+def _small_av1(path, width, height, frames=60):
+    """A small AV1 file, panning noise with two combed frames in five. dav1d hands out
+    pictures with padded rows, so frames held by the decoder (wide rows) and frames copied
+    by make_writable (narrow rows) reach the filters mixed."""
+    rng = np.random.default_rng(7)
+    texture = rng.integers(0, 256, (height, width + 4 * frames + 8, 3)).astype(np.uint8)
+    with av.open(str(path), mode="w", format="mp4") as container:
+        stream = container.add_stream("libsvtav1", rate=30)
+        stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+        for index in range(frames):
+            image = np.ascontiguousarray(texture[:, index * 4 : index * 4 + width])
+            if index % 5 in (2, 3):
+                image[1::2] = np.roll(image[1::2], 5, axis=1)
+            for packet in stream.encode(av.VideoFrame.from_ndarray(image, format="rgb24")):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return path
+
+
+@pytest.mark.skipif("libsvtav1" not in av.codecs_available, reason="no AV1 encoder")
+def test_the_scan_check_gives_one_verdict_for_one_video(tmp_path):
+    """G9 (lane 464/475): FFmpeg 8.1's idet reads the frames before and after the current one
+    with the current frame's row stride (fixed upstream in 27f61c0ff5). Frames with other
+    strides then read other rows, or past the end of the picture: an access violation on
+    Windows, and a verdict that changes from run to run everywhere. Twenty checks of one file
+    must agree, in a child process so a crash fails this test instead of the test run."""
+    clips = [
+        _small_av1(tmp_path / "av1-64.mp4", 64, 64),
+        _small_av1(tmp_path / "av1.mp4", 320, 180),
+    ]
+    code = (
+        "import sys\n"
+        "from localsr.core.video_io import check_video_scan\n"
+        "for path in sys.argv[1:]:\n"
+        "    print(len({check_video_scan(path) for _ in range(20)}))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-X", "faulthandler", "-c", code, *map(str, clips)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")},
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.split() == ["1", "1"]
 
 
 def test_the_scan_checks_graphs_run_side_by_side_with_the_serial_verdicts(clips, monkeypatch):

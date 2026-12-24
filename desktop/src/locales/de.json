@@ -2573,6 +2573,7 @@
   "output.saveTo.tip": "Wo Ergebnisse gespeichert werden. Sie erhalten immer neue Namen: Vorhandene Dateien werden nie überschrieben, Originale bleiben unverändert.",
   "output.videoCodec.autoAv1": "Automatisch · AV1",
   "output.videoCodec.autoHardware": "Automatisch · HEVC, Hardware-Encoder",
+  "output.videoCodec.autoHardwareH264": "Automatisch · H.264, Hardware-Encoder",
   "output.videoCodec.externalFfmpegDesc": "LocalSR enthält keine patentlizenzierten H.264/HEVC-Encoder. Dieser Export wird über das auf diesem Computer installierte FFmpeg geschrieben; dabei kann zuerst eine temporäre verlustfreie Kopie entstehen, die zusätzlichen Speicherplatz braucht.",
   "output.videoCodec.externalSystemDesc": "LocalSR enthält keine patentlizenzierten H.264/HEVC-Encoder. Dieser Export wird vom integrierten {{system}}-Encoder als {{container}} geschrieben; dabei kann zuerst eine temporäre verlustfreie Kopie entstehen, die zusätzlichen Speicherplatz braucht. Für MKV-Ausgabe ist ein auf diesem Computer installiertes FFmpeg erforderlich.",
   "output.videoCodec.ffv1": "FFV1 · verlustfrei, MKV",

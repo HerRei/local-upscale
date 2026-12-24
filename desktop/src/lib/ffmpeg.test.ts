@@ -2,7 +2,12 @@ import { detectPlatform } from './platform';
 import { describe, expect, it } from 'vitest';
 
 import { demoSnapshot } from './demo';
-import { exportNeedsExternalFFmpeg, INSTALL_COMMANDS, probeNeedsExternalFFmpeg } from './ffmpeg';
+import {
+  automaticSystemCodec,
+  exportNeedsExternalFFmpeg,
+  INSTALL_COMMANDS,
+  probeNeedsExternalFFmpeg,
+} from './ffmpeg';
 
 describe('FFmpeg notice helpers', () => {
   it('recognises the worker reason and falls back to the message text', () => {
@@ -75,5 +80,23 @@ describe('FFmpeg notice helpers', () => {
     expect(INSTALL_COMMANDS[detectPlatform('Mozilla/5.0 (X11; Linux x86_64)')]).toBe(
       'sudo apt install ffmpeg',
     );
+  });
+
+  it('names the codec Automatic exports with, as the worker picks it', () => {
+    const windows = (decode: string[], encode = ['h264', 'hevc', 'aac']) => ({
+      label: 'Windows',
+      decode,
+      encode,
+      containers: ['mp4'],
+    });
+    // An HEVC encoder MFT without the HEVC Video Extensions (lane 464, P5c-1).
+    expect(automaticSystemCodec(windows(['h264', 'aac']))).toBe('h264');
+    expect(automaticSystemCodec(windows(['h264', 'hevc', 'aac']))).toBe('hevc');
+    expect(automaticSystemCodec(windows(['h264', 'aac'], ['hevc', 'aac']))).toBeNull();
+    expect(automaticSystemCodec(windows(['aac']))).toBeNull();
+    const mac = { label: 'macOS', decode: ['h264', 'aac'], encode: ['h264', 'hevc', 'aac'] };
+    expect(automaticSystemCodec(mac)).toBe('hevc');
+    expect(automaticSystemCodec({ ...mac, encode: ['h264', 'aac'] })).toBeNull();
+    expect(automaticSystemCodec(null)).toBeNull();
   });
 });

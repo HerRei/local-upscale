@@ -68,12 +68,104 @@ pub struct StoredReport {
     pub report: CrashReport,
 }
 
+/// "10.0.26300.7462": the major, minor, build and update revision numbers Windows keeps under
+/// `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`; "unknown" without a build number.
+/// Windows 7 and 8 have no major/minor values there, so those parts are left out.
+#[cfg(any(target_os = "windows", test))]
+fn format_windows_version(
+    major: Option<u32>,
+    minor: Option<u32>,
+    build: Option<&str>,
+    revision: Option<u32>,
+) -> String {
+    let Some(build) = build
+        .map(str::trim)
+        .filter(|b| !b.is_empty() && b.chars().all(|c| c.is_ascii_digit()))
+    else {
+        return "unknown".into();
+    };
+    let mut version = match (major, minor) {
+        (Some(major), Some(minor)) => format!("{major}.{minor}.{build}"),
+        _ => build.to_owned(),
+    };
+    if let Some(revision) = revision {
+        version.push_str(&format!(".{revision}"));
+    }
+    version
+}
+
+#[cfg(target_os = "windows")]
+fn windows_version() -> String {
+    use std::ffi::{c_void, OsStr, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    };
+
+    const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    fn wide(text: &str) -> Vec<u16> {
+        OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+    fn dword(name: &str) -> Option<u32> {
+        let (key, name) = (wide(KEY), wide(name));
+        let mut value: u32 = 0;
+        let mut bytes = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut value as *mut u32).cast::<c_void>(),
+                &mut bytes,
+            )
+        };
+        (status == ERROR_SUCCESS).then_some(value)
+    }
+    fn text(name: &str) -> Option<String> {
+        let (key, name) = (wide(KEY), wide(name));
+        let mut buf = [0u16; 64];
+        let mut bytes = std::mem::size_of_val(&buf) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast::<c_void>(),
+                &mut bytes,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(
+            OsString::from_wide(&buf[..end])
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+    format_windows_version(
+        dword("CurrentMajorVersionNumber"),
+        dword("CurrentMinorVersionNumber"),
+        text("CurrentBuildNumber").as_deref(),
+        dword("UBR"),
+    )
+}
+
 fn os_version() -> String {
     OS_VERSION
         .get_or_init(|| {
             #[cfg(target_os = "windows")]
             {
-                "unknown".into()
+                windows_version()
             }
             #[cfg(not(target_os = "windows"))]
             {
@@ -635,6 +727,41 @@ pub fn install_hook() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_versions_read_like_winver() {
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), Some("26300"), Some(7462)),
+            "10.0.26300.7462"
+        );
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), Some(" 19045 "), None),
+            "10.0.19045"
+        );
+        // Windows 8.1 keeps no major/minor numbers there.
+        assert_eq!(
+            format_windows_version(None, None, Some("9600"), Some(0)),
+            "9600.0"
+        );
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), None, Some(1)),
+            "unknown"
+        );
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), Some(""), None),
+            "unknown"
+        );
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), Some("26x00"), None),
+            "unknown"
+        );
+    }
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_reports_its_version() {
+        let version = os_version();
+        assert_ne!(version, "unknown");
+        assert!(version.starts_with("10.0."), "{version}");
+    }
     #[test]
     fn redacts_paths_contacts_and_tokens() {
         // A made-up token, assembled here so secret scanners do not flag the fixture.

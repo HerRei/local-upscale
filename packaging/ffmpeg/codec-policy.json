@@ -35,7 +35,8 @@
   "muxers": ["mp4", "mov", "matroska", "webm", "nut"],
   "filters": [
     "buffer", "buffersink", "abuffer", "abuffersink", "aformat", "aresample", "asetnsamples",
-    "anull", "null", "format", "scale", "bwdif", "fieldmatch", "decimate", "idet"
+    "anull", "null", "format", "scale", "bwdif", "fieldmatch", "decimate", "idet",
+    "copy"
   ],
   "protocols": ["file", "pipe"],
   "runtime_codec_names": {

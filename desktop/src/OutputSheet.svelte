@@ -2,7 +2,7 @@
   import HelpTip from './HelpTip.svelte';
   import SaveDestination from './SaveDestination.svelte';
   import { savedPhotoFormat, setsAlpha } from './lib/enhancePanel';
-  import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
+  import { automaticSystemCodec, detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
   import { t, type Translator } from './lib/i18n';
   import { formatOptionLimit, resultEdge } from './lib/targetSize';
   import {
@@ -46,14 +46,16 @@
   export let onOpenFfmpegSettings: () => void = () => undefined;
 
   $: codec = settings.video_codec ?? 'auto';
-  // Mirrors automatic_video_codec in the worker: the Mac's hardware HEVC
-  // encoder for SDR MP4, LocalSR's AV1 otherwise.
+  // Mirrors automatic_video_codec in the worker: the system's hardware HEVC
+  // encoder for SDR MP4 (on Windows only with a HEVC decoder, else H.264),
+  // LocalSR's AV1 otherwise.
   $: automaticHardware =
-    Boolean(system?.encode?.includes('hevc')) &&
     (settings.video_container ?? 'mp4') === 'mp4' &&
     settings.video_hdr_mode !== 'preserve' &&
     (Boolean(selectedMedia?.hdr_format) ||
-      !(settings.step_stages ?? []).some((stage) => stage.step === 'sdr_to_hdr'));
+      !(settings.step_stages ?? []).some((stage) => stage.step === 'sdr_to_hdr'))
+      ? automaticSystemCodec(system)
+      : null;
   $: externalCodec = codec === 'h264' || codec === 'hevc';
   $: system = systemCodecs(capabilities);
   $: foundFfmpeg = detectedFfmpeg(capabilities);
@@ -166,7 +168,11 @@
     switch (value) {
       case 'auto':
         return tr(
-          automaticHardware ? 'output.videoCodec.autoHardware' : 'output.videoCodec.autoAv1',
+          automaticHardware === 'hevc'
+            ? 'output.videoCodec.autoHardware'
+            : automaticHardware === 'h264'
+              ? 'output.videoCodec.autoHardwareH264'
+              : 'output.videoCodec.autoAv1',
         );
       case 'ffv1':
         return tr('output.videoCodec.ffv1');
