@@ -11743,7 +11743,11 @@
         : startWanted
           ? { kind: 'start', media_ids: startWanted.mediaIds, input: startWanted.input }
           : null,
-    costCount: estimateSelection.length,
+    // The host counts what Start would queue: a photo it skips is not in the time (A2-06).
+    costCount:
+      settings.task === 'edit'
+        ? estimateSelection.length
+        : ($startAnswer?.jobs ?? estimateSelection.length),
     repairFacts,
     removeFacts,
     textFacts,

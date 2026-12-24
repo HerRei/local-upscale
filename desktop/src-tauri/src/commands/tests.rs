@@ -19535,6 +19535,45 @@ fn host_estimate_matches_t1_when_two_runs_exist() {
 }
 
 #[test]
+fn host_estimate_leaves_out_the_photos_start_skips() {
+    // A2-06: the time and its count cover only the photos Start queues. A 20000 x 200 px
+    // panorama at 4x is larger than LocalSR can write, so Start skips it.
+    let (directory, state) = estimate_state();
+    let image = directory.path().join("b.png");
+    lock(&state.database)
+        .unwrap()
+        .update_media_probe(
+            image.to_str().unwrap(),
+            "image",
+            20000,
+            200,
+            1,
+            0.0,
+            0.0,
+            "preview",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    let alone = estimate_start_answer(&state, vec!["a".into()], estimate_input(4))
+        .unwrap()
+        .unwrap();
+    let with_panorama =
+        estimate_start_answer(&state, vec!["a".into(), "b".into()], estimate_input(4))
+            .unwrap()
+            .unwrap();
+    assert_eq!(alone.jobs, Some(1));
+    assert_eq!(with_panorama.jobs, Some(1));
+    assert_eq!(with_panorama.seconds, alone.seconds);
+    let both = estimate_start_answer(&state, vec!["a".into(), "c".into()], estimate_input(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(both.jobs, Some(2));
+}
+
+#[test]
 fn host_estimate_catalog_only_plan_has_a_range() {
     let (_directory, state) = estimate_state();
     let estimate = estimate_start_answer(&state, vec!["c".into()], estimate_input(4))

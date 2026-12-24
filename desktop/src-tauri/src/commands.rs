@@ -4306,33 +4306,7 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         });
         let photo_input = input_for_photo(state, base_input, &item, true)?;
         if photo_has_work(&photo_input) {
-            let refusal = if let Some(target) = photo_input
-                .target_size
-                .as_ref()
-                .filter(|_| photo_input.task == "upscale" && item.width > 0 && item.height > 0)
-            {
-                target
-                    .validate_for_photo(&photo_input.output_format, item.width, item.height)
-                    .err()
-            } else if matches!(photo_input.task.as_str(), "upscale" | "denoise")
-                && item.width > 0
-                && item.height > 0
-            {
-                let scale = if photo_input.task == "denoise" {
-                    1
-                } else {
-                    photo_input.output_scale.max(1)
-                };
-                crate::target_size::validate_scale_for_photo(
-                    &photo_input.output_format,
-                    scale,
-                    item.width,
-                    item.height,
-                )
-                .err()
-            } else {
-                None
-            };
+            let refusal = photo_size_refusal(&photo_input, &item);
             // One photo that cannot be written at this size and format is left out, and the
             // rest start.
             if let Some(reason) = refusal {
@@ -4733,6 +4707,41 @@ fn input_for_photo(
 }
 
 /// Whether anything is left to run on a photo once the steps it has no paint for are gone.
+/// Why Start leaves this photo out at this size and format, or None when it can run. The
+/// estimate asks the same, so a photo Start skips is not counted in the time (A2-06).
+fn photo_size_refusal(
+    photo_input: &StartBatchInput,
+    item: &crate::types::MediaItem,
+) -> Option<String> {
+    if let Some(target) = photo_input
+        .target_size
+        .as_ref()
+        .filter(|_| photo_input.task == "upscale" && item.width > 0 && item.height > 0)
+    {
+        target
+            .validate_for_photo(&photo_input.output_format, item.width, item.height)
+            .err()
+    } else if matches!(photo_input.task.as_str(), "upscale" | "denoise")
+        && item.width > 0
+        && item.height > 0
+    {
+        let scale = if photo_input.task == "denoise" {
+            1
+        } else {
+            photo_input.output_scale.max(1)
+        };
+        crate::target_size::validate_scale_for_photo(
+            &photo_input.output_format,
+            scale,
+            item.width,
+            item.height,
+        )
+        .err()
+    } else {
+        None
+    }
+}
+
 fn photo_has_work(input: &StartBatchInput) -> bool {
     input.task == "video"
         || !((no_restore_model(input) || upscale_skips_sr(input)) && !has_work_at_1x(input))
@@ -6977,7 +6986,8 @@ pub(crate) fn start_estimate_items(
         // As Start queues it: a step that needs paint only on a painted photo, and a photo
         // left with nothing to run is not queued. Reading the paint takes the database lock.
         let mut photo_input = input_for_photo(state, &input, &media, false)?;
-        if !photo_has_work(&photo_input) {
+        // As Start: a photo it leaves out at this size and format is not in the time.
+        if !photo_has_work(&photo_input) || photo_size_refusal(&photo_input, &media).is_some() {
             continue;
         }
         // As the job carries it; a model still to download only means no measured time yet.
