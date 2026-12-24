@@ -24,6 +24,7 @@ os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.52")
 
 from localsr import __version__
 from localsr.core.disk_space import failure_fields, require_video_room
+from localsr.core.edit_memory import CPU_FALLBACK_FEATURE
 from localsr.core.edition import INTEL_MAC_MISSING_FEATURES, is_intel_mac_edition
 from localsr.core.eta import RemainingTime
 from localsr.core.image_formats import FITS_FEATURE, is_video_input
@@ -399,6 +400,9 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         # `expand` and `expand_lora_path` on an edit_job_request (Labs): make a photo larger and
         # fill the new area. Listed always; the host offers it only when the user turned it on.
         "edit_expand",
+        # An edit_job_request on device "cpu" runs a catalog `cpu_fallback` bundle (FLUX.2 klein
+        # 4B) on the CPU backend: the editor of a computer with no GPU that can edit.
+        CPU_FALLBACK_FEATURE,
         "precision_auto",
         "automatic_device",
         # stage_picture_max_dimension on a photo job and the stage_result message.

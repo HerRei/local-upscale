@@ -99,6 +99,14 @@ describe('backend text in German', () => {
     expect(backendDetail('Use Fix.')).toBe('Verwende „Hochskalieren“.');
   });
 
+  it('translates the RAM FLUX.2 klein 4B needs on the CPU', () => {
+    expect(
+      backendDetail('FLUX.2 klein 4B needs about 9.0 GB of free RAM. About 5.6 GB is free now.'),
+    ).toBe(
+      'FLUX.2 klein 4B benötigt etwa 9,0 GB freien Arbeitsspeicher. Zurzeit sind etwa 5,6 GB frei.',
+    );
+  });
+
   it('uses the host phase code even if the engine supplies no English detail', () => {
     expect(
       editProgressDetail({ detail_phase: 'editing', detail_completed: 2, detail_total: 4 }),

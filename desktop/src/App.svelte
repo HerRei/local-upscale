@@ -203,6 +203,7 @@
     editGpuDevice,
     editPreviewChoice,
     editPreviewFit,
+    editOnCpuRoute,
     editRunsOnCpu,
     EDIT_PREVIEW_FEATURE,
     type EditMemoryPreview,
@@ -1975,15 +1976,17 @@
     hasEditPreview && activeEditPreview?.plan
       ? runBusy
         ? $t('app.edit.blockChecksAtStart')
-        : !settings.edit_max_dimension && editSizeShown < activeEditPreview.ceiling
-          ? $t('app.edit.planUsingSize', { px: editSizeShown })
-          : editRunsOnCpu(editModel)
-            ? $t('app.edit.planCpuSlow')
-            : activeEditPreview.device.startsWith('cuda') &&
-                activeEditPreview.plan.offload &&
-                editModel?.quantization === 'Q2_K'
-              ? $t('app.edit.planOffloadSlower')
-              : ''
+        : editOnCpuRoute(editModel)
+          ? $t('app.edit.planCpuFallback', { model: editFamilyLabel(editModel?.family ?? '') })
+          : !settings.edit_max_dimension && editSizeShown < activeEditPreview.ceiling
+            ? $t('app.edit.planUsingSize', { px: editSizeShown })
+            : editRunsOnCpu(editModel)
+              ? $t('app.edit.planCpuSlow')
+              : activeEditPreview.device.startsWith('cuda') &&
+                  activeEditPreview.plan.offload &&
+                  editModel?.quantization === 'Q2_K'
+                ? $t('app.edit.planOffloadSlower')
+                : ''
       : '';
   function editBlockMemoryMessage(
     model: EditModel,

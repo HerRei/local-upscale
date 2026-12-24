@@ -593,7 +593,10 @@ def estimate_bundle_time(
         secs = round(max(5.0, base * mult), 1)
         return secs, f"~{secs:g} s (12 MP)"
     if kind == "edit":
-        if cpu_only or "mage_flow" in mid:
+        if cpu_only and "flux2_klein" in mid:
+            # FLUX.2 klein 4B on the CPU route, before a measured run (modelTime.ts).
+            base = 210.0 if "q8" in mid else 180.0
+        elif cpu_only or "mage_flow" in mid:
             base = 90.0
         elif "flux2_klein" in mid:
             base = (95.0 if "q8" in mid else 65.0) * mult
@@ -1467,7 +1470,9 @@ def _eval_edit_model(
     default_edit_id: str,
     preview: dict,
 ) -> AuditRow:
-    model: dict = entry.raw
+    # FLUX.2 klein 4B on a computer with no GPU that can edit runs on the CPU, as the host
+    # lists it (editing.rs::on_this_computer) and the engine plans it (edit_memory.on_device).
+    model: dict = edit_memory.on_device(entry.raw, profile.device_id)
     addon = speed_addon(model["family"], "lightning")
     quick = addon is not None
     offered = preview["plan"] is not None

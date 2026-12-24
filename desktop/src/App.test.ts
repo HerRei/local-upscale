@@ -1335,7 +1335,7 @@ describe('Edit task', () => {
       { ...example, id: 'cpu', type: 'cpu', name: 'CPU', is_integrated: false },
     ];
     const mage = editMemoryCases.live
-      .find((entry) => entry.name === 'dml:0')!
+      .find((entry) => entry.name === 'GPU 2')!
       .results.find((entry) => entry.model_id === 'mage_flow_edit_turbo_q6_k')!;
     // Mage would run here, but as a Labs model the engine never picks it by itself.
     expect(mage.plan).toBeTruthy();
@@ -1381,8 +1381,11 @@ describe('Edit task', () => {
     api.previewEditMemory.mockImplementation(async (device) => ({
       device,
       busy: false,
-      results: editMemoryCases.live.find((entry) => entry.name === 'dml:0')!
-        .results as import('./lib/editing').EditMemoryPreview[],
+      results: editMemoryCases.live
+        .find((entry) => entry.name === 'GPU 2')!
+        .results.filter(
+          (entry) => entry.model_id === 'mage_flow_edit_turbo_q6_k',
+        ) as import('./lib/editing').EditMemoryPreview[],
     }));
     const user = await mountWith(snapshot);
     await chooseTask(user, /^Edit$/);
@@ -1395,6 +1398,50 @@ describe('Edit task', () => {
         expect.objectContaining({
           device: 'cpu',
           model_id: 'mage_flow_edit_turbo_q6_k',
+          max_dimension: 512,
+        }),
+      ),
+    );
+    expect(api.saveSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ device_id: 'cpu' }),
+    );
+  });
+
+  it('sends FLUX.2 klein 4B to the CPU while the selected accelerator remains DirectML', async () => {
+    const snapshot = editSnapshot(16);
+    snapshot.engine!.features.push('edit_memory_preview', 'edit_cpu_fallback');
+    // As the host lists the bundles on a computer with no GPU that can edit.
+    snapshot.edit.models.forEach((model) => {
+      if (model.cpu_fallback) model.cpu_only = true;
+    });
+    snapshot.settings.device_id = 'dml:0';
+    snapshot.settings.edit_max_dimension = 0;
+    const example = snapshot.capabilities.devices[0];
+    snapshot.capabilities.devices = [
+      { ...example, id: 'dml:0', type: 'directml', name: 'DirectML', is_integrated: false },
+      { ...example, id: 'cpu', type: 'cpu', name: 'CPU', is_integrated: false },
+    ];
+    api.previewEditMemory.mockImplementation(async (device) => ({
+      device,
+      busy: false,
+      results: editMemoryCases.live.find((entry) => entry.name === 'dml:0')!
+        .results as import('./lib/editing').EditMemoryPreview[],
+    }));
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'Edit' });
+    await waitFor(() => expect(start.disabled).toBe(false));
+    // Before Start the window says the edit runs on the CPU and takes minutes.
+    expect(document.querySelector('.panel-foot')?.textContent).toContain(
+      'No GPU here can edit, so FLUX.2 klein 4B runs on the CPU. Expect several minutes per edit, more at larger sizes.',
+    );
+    await user.click(start);
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          device: 'cpu',
+          model_id: 'flux2_klein_4b_q4_0',
           max_dimension: 512,
         }),
       ),

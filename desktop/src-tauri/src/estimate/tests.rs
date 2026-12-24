@@ -778,3 +778,14 @@ fn recover_reference_work_is_megapixels_not_kandinsky_tiles() {
     );
     assert_eq!((work.unit, work.units, work.factor), ("out_mp", 16.0, 4));
 }
+
+#[test]
+fn klein_on_the_cpu_route_has_a_fixed_part_and_a_part_per_pixel() {
+    // Q8_0 took 2.8 times as long at 1024 px as at 512 px on the measured run, not 4 times.
+    assert_eq!(klein_cpu_seconds("flux2_klein_4b_q4_0", 512), 180.0);
+    assert_eq!(klein_cpu_seconds("flux2_klein_4b_q8_0", 512), 210.0);
+    let ratio = klein_cpu_seconds("flux2_klein_4b_q8_0", 1024)
+        / klein_cpu_seconds("flux2_klein_4b_q8_0", 512);
+    assert!((ratio - 2.8).abs() < 1e-9, "{ratio}");
+    assert!((klein_cpu_seconds("flux2_klein_4b_q4_0", 768) - 315.0).abs() < 1e-9);
+}
