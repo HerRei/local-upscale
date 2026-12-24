@@ -245,6 +245,8 @@
   "backend.detail.fileExists": "Host or engine message shown in the desktop interface.",
   "backend.detail.fitsAxes": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.fitsSize": "Localized text for a host or engine message displayed in the desktop interface.",
+  "backend.detail.flashSmallerOrTiles": "Memory refusal or working alternative shown when the engine cannot admit a job.",
+  "backend.detail.flashTiles": "Memory refusal or working alternative shown when the engine cannot admit a job.",
   "backend.detail.folderMoving": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.folderShort": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.folderUnavailable": "Localized text for a host or engine message displayed in the desktop interface.",

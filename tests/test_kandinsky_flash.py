@@ -518,19 +518,116 @@ def test_flash_need_follows_the_release_cards_bf16_peaks(side, card_gib):
     need = kandinsky_sr._flash_resident_need(model, "cuda", "bf16", (side, side))
     work = (need - kandinsky_sr.FLASH_MARGIN_BYTES) / 2**30
     assert work == pytest.approx(card_gib, abs=0.02)
-    # A Mac also pays for the CPU side of the whole result; FP32 compute doubles the work.
+    # A Mac also pays for the CPU side of the whole result; FP32 weights double the fixed part
+    # only (the per-pixel rise measured on the Radeon VII matched the BF16 slope).
     assert kandinsky_sr._flash_resident_need(model, "mps", "bf16", (side, side)) > need
-    assert kandinsky_sr._flash_resident_need(model, "cuda", "fp32", (side, side)) > 2 * need - (
-        2 * kandinsky_sr.FLASH_MARGIN_BYTES
+    fp32 = kandinsky_sr._flash_resident_need(model, "cuda", "fp32", (side, side))
+    assert fp32 == need + kandinsky_sr.FLASH_FIXED_BYTES
+
+
+# LocalSR's real-weight run (lane 491; Radeon VII 16 GB, ROCm, x2/x4, Creativity 4): result
+# (height, width), PyTorch reserved peak and per-process KFD peak in GiB. FP32 is the app's own
+# dtype on that card; BF16 ran emulated. Notes/080-work/queue/491-kandinsky-flash/realweights.
+FLASH_MEASURED_PEAKS = {
+    "bf16": [
+        ((1024, 1024), 6.00, 6.38),
+        ((2048, 2048), 5.20, 5.62),
+        ((4096, 4096), 8.69, 9.11),
+    ],
+    "fp32": [
+        ((1024, 1024), 6.73, 7.11),
+        ((1352, 2048), 6.48, 6.87),
+        ((1536, 1536), 6.62, 7.02),
+        ((2048, 2048), 7.38, 7.77),
+        ((2704, 4096), 9.13, 9.54),
+        ((3072, 3072), 10.89, 11.29),
+        ((4096, 4096), 10.73, 11.15),
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("dtype", "shape", "reserved_gib", "kfd_gib"),
+    [(dtype, *row) for dtype, rows in FLASH_MEASURED_PEAKS.items() for row in rows],
+)
+def test_flash_need_covers_localsrs_measured_peaks(dtype, shape, reserved_gib, kfd_gib):
+    model = PHOTO_CATALOG_BY_ID[FLASH_ID]
+    need = kandinsky_sr._flash_resident_need(model, "cuda", dtype, shape) / 2**30
+    assert need >= reserved_gib
+    assert need >= kfd_gib
+
+
+def test_flash_fp32_4096_fits_a_16_gb_card_and_the_floor_needs_12_gb():
+    model = PHOTO_CATALOG_BY_ID[FLASH_ID]
+    gib = 2**30
+    # The forced 4096 px run peaked at 11.15 GiB; the old doubled line charged 18.3 GiB.
+    choice = kandinsky_sr.choose_memory_plan(
+        model, "cuda", 16 * gib, "test", compute_dtype="fp32", output_shape=(4096, 4096)
     )
+    assert choice.need_bytes < 15 * gib
+    kandinsky_sr.admit(
+        model,
+        "cuda",
+        "auto",
+        cuda_free=16 * gib,
+        cuda_total=16 * gib,
+        cuda_bf16=False,
+        ram_free=32 * gib,
+        output_shape=(4096, 4096),
+    )
+    floor = kandinsky_sr._flash_resident_need(model, "cuda", "fp32")
+    assert 10 * gib < floor < 11 * gib
+    with pytest.raises(kandinsky_sr.KandinskyRefused) as refused:
+        kandinsky_sr.admit(
+            model,
+            "cuda",
+            "auto",
+            cuda_free=int(7.5 * gib),
+            cuda_total=8 * gib,
+            cuda_bf16=False,
+            ram_free=32 * gib,
+            output_shape=(1024, 1024),
+        )
+    assert str(refused.value).endswith(kandinsky_sr.FLASH_SMALL_CARD_ADVICE)
+    kandinsky_sr.admit(
+        model,
+        "cuda",
+        "auto",
+        cuda_free=int(11.2 * gib),
+        cuda_total=12 * gib,
+        cuda_bf16=False,
+        ram_free=32 * gib,
+        output_shape=(2048, 2048),
+    )
+
+
+def test_flash_memory_refusals_point_to_a_smaller_scale_or_the_tiled_4b():
+    model = PHOTO_CATALOG_BY_ID[FLASH_ID]
+    gib = 2**30
+    with pytest.raises(kandinsky_sr.KandinskyRefused) as refused:
+        kandinsky_sr.choose_memory_plan(
+            model, "cuda", 8 * gib, "test", compute_dtype="bf16", output_shape=(8192, 8192)
+        )
+    message = str(refused.value)
+    assert "Faithful" not in message
+    assert message.endswith(
+        "Close other programs that use it. " + kandinsky_sr.FLASH_SMALLER_ADVICE
+    )
+    with pytest.raises(kandinsky_sr.KandinskyRefused, match="Mac") as refused:
+        kandinsky_sr.admit(
+            model, "mps", "auto", total_ram=24 * gib, mps_free=14 * gib, output_shape=(8192, 8192)
+        )
+    assert str(refused.value).endswith(kandinsky_sr.FLASH_SMALLER_ADVICE)
 
 
 def test_flash_need_grows_with_the_result_and_gates_an_8_gb_card():
     model = PHOTO_CATALOG_BY_ID[FLASH_ID]
     gib = 2**30
     floor = kandinsky_sr._flash_resident_need(model, "cuda", "bf16")
-    assert 5 * gib < floor < 6 * gib
-    assert floor < model.min_vram_gb * gib
+    # The smallest result is decoded in one VAE pass (6.38 GiB measured at 1024 px) and still
+    # fits the 7.5 GiB an 8 GB card usually has free.
+    assert 6 * gib < floor < 7 * gib
+    assert floor < 7.5 * gib < model.min_vram_gb * gib
     # The smallest result is the release's padded 496 px square.
     assert floor == kandinsky_sr._flash_resident_need(model, "cuda", "bf16", (100, 80))
     budget = int(7.5 * gib)

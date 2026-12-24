@@ -241,6 +241,8 @@
   "backend.detail.fileExists": "文件已存在。",
   "backend.detail.fitsAxes": "由于图像坐标轴布局已更改，已省略 FITS WCS 坐标。",
   "backend.detail.fitsSize": "由于图像尺寸已更改，已省略 FITS WCS 坐标。",
+  "backend.detail.flashSmallerOrTiles": "请选择较小的放大倍数，或选择分块处理的 Kandinsky ImageSR 2.0 Q8。",
+  "backend.detail.flashTiles": "请选择分块处理的 Kandinsky ImageSR 2.0 Q8。",
   "backend.detail.folderMoving": "请等待模型文件夹移动完成后再下载。",
   "backend.detail.folderShort": "模型文件夹不可用。",
   "backend.detail.folderUnavailable": "模型文件夹不可用，请重新连接驱动器、选择其他文件夹，或重置为默认位置。",

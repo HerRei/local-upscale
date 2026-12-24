@@ -81,6 +81,9 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'Use Fix.': 'backend.detail.useFix',
   'Close GPU apps or use Per frame.': 'backend.detail.closeGpuAppsOrPerFrame',
   'Use Faithful.': 'backend.detail.useFaithful',
+  'Choose a smaller scale or Kandinsky ImageSR 2.0 Q8, which works in tiles.':
+    'backend.detail.flashSmallerOrTiles',
+  'Choose Kandinsky ImageSR 2.0 Q8, which works in tiles.': 'backend.detail.flashTiles',
   'Use Per frame.': 'backend.detail.usePerFrame',
   'Pick it under Change…, then retry.': 'backend.detail.pickEditAlternative',
   'Choose a smaller model or Per frame.': 'backend.detail.smallerModelOrPerFrame',

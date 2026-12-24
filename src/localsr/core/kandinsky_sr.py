@@ -66,11 +66,20 @@ STREAM_Q8_HOST_RAM_BYTES = int(7.5 * GIB)
 # one H100, PyTorch 2.10, BF16, x4, Creativity 4) gives peak PyTorch allocations of 8.38 GiB at
 # 4096x4096, 13.81 GiB at 6144x6144 and 21.41 GiB at 8192x8192: a straight line of 4.04 GiB
 # (weights and VAE) plus 0.259 GiB per million result pixels (278 bytes per pixel). LocalSR's Q8
-# bundle is charged the BF16 figures (its own Q8, MLX and attention-fallback peaks are not
-# measured yet), plus 1.5 GiB for the CUDA context, the allocator's reserve and the fallback's
-# score batches (flash.SCORE_BUDGET), so the smallest photo needs about 5.6 GB.
+# bundle is charged the BF16 figures, plus 1.5 GiB for the CUDA context, the allocator's
+# reserve and the fallback's score batches (flash.SCORE_BUDGET).
+# LocalSR's own real-weight run (lane 491, Radeon VII 16 GB, ROCm 7.2; per-process KFD peaks):
+# - BF16 Q8 at 4096x4096 peaked at 9.11 GiB, under the line's 9.88 GiB charge.
+# - A result of 1024 px or less is decoded in one VAE pass, and that pass, not the transformer,
+#   sets the peak: 6.38 GiB at 1024x1024 against the line's 5.81 GiB. The per-pixel part is
+#   therefore charged at least FLASH_VAE_PASS_BYTES (up to results of about 3.9 MP), so the
+#   smallest result needs about 6.5 GiB and still fits an 8 GB card's usual 7.5 GiB free.
+# - In FP32 (cards without native BF16) only the fixed part doubles: the peaks rise by about
+#   276 bytes per pixel, as in BF16, from about 6.8 GiB (11.15 GiB at 4096x4096, 7.1 GiB at
+#   1024x1024). Charged 2 x 4.04 GiB fixed, the smallest result needs about 10.6 GiB there.
 FLASH_FIXED_BYTES = int(4.04 * GIB)
 FLASH_BYTES_PER_OUTPUT_PIXEL = 278
+FLASH_VAE_PASS_BYTES = int(1.0 * GIB)
 FLASH_MARGIN_BYTES = int(1.5 * GIB)
 # On a Mac the CPU side shares the memory: the bicubic reference, the decoded result and its
 # wavelet correction (FP32 RGB) and the output buffer, about 64 bytes per result pixel.
@@ -547,7 +556,7 @@ def admit(
         ):
             raise KandinskyRefused(
                 f"{shown_name(model)} needs {model.min_vram_gb} GB of GPU memory. "
-                f"This card has {round(total_vram / GIB)} GB. Use Faithful."
+                f"This card has {round(total_vram / GIB)} GB. {_small_card_advice(model)}"
             )
         available_host = (
             int(psutil.virtual_memory().available) + max(0, int(held_host))
@@ -562,7 +571,7 @@ def admit(
         if total_vram is not None and total_vram > 0 and total_vram < smallest_need:
             raise KandinskyRefused(
                 f"{shown_name(model)} needs {_ceil_tenths_gb(smallest_need)} GB of GPU memory. "
-                f"This card has {round(total_vram / GIB)} GB. Use Faithful."
+                f"This card has {round(total_vram / GIB)} GB. {_small_card_advice(model)}"
             )
         choose_memory_plan(
             model,
@@ -590,23 +599,40 @@ def admit(
     )
 
 
+# Flash's need grows with the result and it has no lighter plan, while the 4B Q8 works in tiles
+# and streams its blocks, so it runs on cards and Macs Flash is too big for (its floors: 4 GB
+# cards, 16 GB Macs; Flash: 8 GB cards, about 10.6 GiB free without native BF16, 24 GB Macs).
+FLASH_SMALLER_ADVICE = "Choose a smaller scale or Kandinsky ImageSR 2.0 Q8, which works in tiles."
+FLASH_SMALL_CARD_ADVICE = "Choose Kandinsky ImageSR 2.0 Q8, which works in tiles."
+
+
+def _small_card_advice(model: CatalogPhotoModel) -> str:
+    """What to choose instead on a card too small for ``model`` whatever the photo."""
+    return FLASH_SMALL_CARD_ADVICE if is_flash(model) else "Use Faithful."
+
+
 def _graphics_memory_refusal(model: CatalogPhotoModel, need: int, free: int) -> str:
+    if is_flash(model):
+        advice = f". {FLASH_SMALLER_ADVICE}"
+    elif not model.quantized:
+        advice = ", or choose the Q8 variant. Use Faithful."
+    else:
+        advice = ". Use Faithful."
     return (
         f"{shown_name(model)} needs about {need / GIB:.1f} GB of free graphics memory; "
-        f"{free / GIB:.1f} GB is free on this GPU. Close other programs that use it"
-        + (
-            ", or choose the Q8 variant. Use Faithful."
-            if not model.quantized
-            else ". Use Faithful."
-        )
+        f"{free / GIB:.1f} GB is free on this GPU. Close other programs that use it" + advice
     )
 
 
 def _mac_memory_refusal(model: CatalogPhotoModel, need: int, free: int) -> str:
-    alternative = "Kandinsky ImageSR 2.0 Q8 or Faithful" if not model.quantized else "Faithful"
+    if is_flash(model):
+        advice = FLASH_SMALLER_ADVICE
+    else:
+        alternative = "Kandinsky ImageSR 2.0 Q8 or Faithful" if not model.quantized else "Faithful"
+        advice = f"Use {alternative}."
     return (
         f"{shown_name(model)} needs {_ceil_tenths_gb(need)} GB of free memory on this Mac. "
-        f"{_floor_tenths_gb(free)} GB is free now. Use {alternative}."
+        f"{_floor_tenths_gb(free)} GB is free now. {advice}"
     )
 
 
@@ -813,11 +839,14 @@ def _flash_resident_need(
     from localsr.core.cuda_precision import normalize_compute_dtype
 
     pixels = flash_output_pixels(output_shape)
-    work = FLASH_FIXED_BYTES + FLASH_BYTES_PER_OUTPUT_PIXEL * pixels
+    fixed = FLASH_FIXED_BYTES
     if kind == "cuda" and normalize_compute_dtype(compute_dtype) == "fp32":
-        # Weights and activations in FP32 (cards without native BF16): twice the BF16 figure.
-        work *= 2
-    need = work + FLASH_MARGIN_BYTES
+        # FP32 weights (cards without native BF16) double the fixed part; the measured
+        # per-pixel rise stays the BF16 one.
+        fixed *= 2
+    # The transformer's per-pixel working set or, for a small result, its one VAE pass.
+    need = fixed + max(FLASH_BYTES_PER_OUTPUT_PIXEL * pixels, FLASH_VAE_PASS_BYTES)
+    need += FLASH_MARGIN_BYTES
     if kind == "mps":
         # The Mac's memory also holds what the CPU side keeps of the whole result.
         need += FLASH_MAC_HOST_BYTES_PER_PIXEL * pixels

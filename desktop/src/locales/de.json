@@ -245,6 +245,8 @@
   "backend.detail.fileExists": "Datei ist bereits vorhanden.",
   "backend.detail.fitsAxes": "FITS-WCS-Koordinaten wurden weggelassen, weil sich die Anordnung der Bildachsen geändert hat.",
   "backend.detail.fitsSize": "FITS-WCS-Koordinaten wurden weggelassen, weil sich die Bildgröße geändert hat.",
+  "backend.detail.flashSmallerOrTiles": "Wähle eine kleinere Vergrößerung oder Kandinsky ImageSR 2.0 Q8, das in Kacheln arbeitet.",
+  "backend.detail.flashTiles": "Wähle Kandinsky ImageSR 2.0 Q8, das in Kacheln arbeitet.",
   "backend.detail.folderMoving": "Warte, bis der Modellordner verschoben wurde, bevor du den Download startest.",
   "backend.detail.folderShort": "Der Modellordner ist nicht verfügbar.",
   "backend.detail.folderUnavailable": "Der Modellordner ist nicht verfügbar. Verbinde das Laufwerk erneut, wähle einen anderen Ordner oder setze ihn auf den Standard zurück.",

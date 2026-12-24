@@ -245,6 +245,8 @@
   "backend.detail.fileExists": "File already exists.",
   "backend.detail.fitsAxes": "FITS WCS coordinates were omitted because the image axis layout changed.",
   "backend.detail.fitsSize": "FITS WCS coordinates were omitted because the image size changed.",
+  "backend.detail.flashSmallerOrTiles": "Choose a smaller scale or Kandinsky ImageSR 2.0 Q8, which works in tiles.",
+  "backend.detail.flashTiles": "Choose Kandinsky ImageSR 2.0 Q8, which works in tiles.",
   "backend.detail.folderMoving": "Wait for the model folder move to finish before downloading.",
   "backend.detail.folderShort": "The model folder is unavailable.",
   "backend.detail.folderUnavailable": "The model folder is unavailable; reconnect the drive, choose another folder, or reset to the default.",
