@@ -1184,6 +1184,9 @@ def _eval_photo_bundle(
                 cuda_bf16=True,
                 ram_free=profile.free_ram_bytes,
                 mps_free=budget,
+                # The preview's reference result (preview_photo_plans' default); Flash's need
+                # grows with the result, the 4B's tiles do not.
+                output_shape=(4096, 4096),
             )
             admitted = True
         except kandinsky_sr.KandinskyRefused as exc:
