@@ -198,7 +198,9 @@ jobs:
       - name: Build devdiag-instrumented window and Tauri host
         run: |
           npm --prefix desktop ci
-          npm --prefix desktop exec -- vite build --mode devdiag
+          # npm runs `exec` in the caller's folder, not the --prefix one, so vite runs from
+          # desktop/ to find its index.html.
+          (cd desktop && npm exec -- vite build --mode devdiag)
           python scripts/check_release_has_no_devdiag.py window desktop/dist --expect-present
           cargo build --manifest-path desktop/src-tauri/Cargo.toml --locked \
             --features "tauri/custom-protocol,devdiag"
