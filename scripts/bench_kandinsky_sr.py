@@ -48,6 +48,14 @@ def main():
         configure_rocm_env_for_device(
             device.type, device.index, torch_module=torch, model=model.model_id
         )
+    image = Image.open(args.image).convert("RGB")
+    size = tuple(round(n * args.long_edge / max(image.size)) for n in image.size)
+    output_shape = (size[1] * args.scale, size[0] * args.scale)
+    # What the engine's planner charges this job (Flash grows with the result), to compare with
+    # the measured peak below.
+    planned_need = kandinsky_sr.bundle_peak_bytes(model, device.type, compute_dtype="bf16")
+    if flash:
+        planned_need = kandinsky_sr._flash_resident_need(model, device.type, compute, output_shape)
     start = time.monotonic()
     if args.backend == "mlx":
         from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
@@ -67,9 +75,30 @@ def main():
         if device.type == "cuda":
             budget, reason = kandinsky_sr.memory_reading(str(device))
             sdpa_kind = kandinsky_sr._resolve_cuda_sdpa_kind(device.type, str(device), compute)
-            choice = kandinsky_sr.choose_memory_plan(
-                model, str(device), budget, reason, compute_dtype=compute, sdpa_kind=sdpa_kind
-            )
+            try:
+                choice = kandinsky_sr.choose_memory_plan(
+                    model,
+                    str(device),
+                    budget,
+                    reason,
+                    compute_dtype=compute,
+                    sdpa_kind=sdpa_kind,
+                    output_shape=output_shape,
+                )
+            except kandinsky_sr.KandinskyRefused as refusal:
+                print(
+                    json.dumps(
+                        {
+                            "model": args.model,
+                            "scale": args.scale,
+                            "input_size": size,
+                            "refused": str(refusal),
+                            "planned_need_bytes": planned_need,
+                        }
+                    ),
+                    flush=True,
+                )
+                raise SystemExit(3) from refusal
             plan = choice.plan
             print(choice.sentence(model), flush=True)
         elif device.type == "mps" and not flash:
@@ -99,8 +128,6 @@ def main():
         pipeline.use_fast_autoencoder(
             load_taef1(store.path_for(KANDINSKY_TAEF1), device, vae_dtype), encode=False
         )
-    image = Image.open(args.image).convert("RGB")
-    size = tuple(round(n * args.long_edge / max(image.size)) for n in image.size)
     image = image.resize(size, Image.Resampling.LANCZOS)
     tensor = torch.from_numpy(np.array(image)).permute(2, 0, 1).float() / 255
     target = np.zeros((3, size[1] * args.scale, size[0] * args.scale), dtype=np.uint8)
@@ -136,6 +163,13 @@ def main():
                 "peak_cuda_bytes": (
                     torch.cuda.max_memory_allocated() if device.type == "cuda" else None
                 ),
+                "peak_cuda_reserved_bytes": (
+                    torch.cuda.max_memory_reserved() if device.type == "cuda" else None
+                ),
+                "mps_driver_bytes_after": (
+                    torch.mps.driver_allocated_memory() if device.type == "mps" else None
+                ),
+                "planned_need_bytes": planned_need,
             }
         ),
         flush=True,
