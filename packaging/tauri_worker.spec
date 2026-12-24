@@ -518,17 +518,6 @@ if sys.platform == "linux" and "+xpu" in metadata.version("torch").lower():
         else:
             _rewritten_binaries.append((_dest, _src, _kind))
     analysis.binaries = TOC(_rewritten_binaries)
-# Only the allowlisted Library/bin copies (the ones xpu-runtime.json hashes) ship from the
-# Intel wheels: the PE scan's second copies, the torch hook's sweep of all mkl, intel-openmp
-# and tbb DLLs, and intel-opencl-rt's OpenCL.dll are left out (collect_xpu_runtime.py).
-if windows_xpu_runtime_names:
-    from collect_xpu_runtime import keep_windows_binaries
-
-    _kept, _dropped = keep_windows_binaries(
-        analysis.binaries, Path(sys.prefix) / "Library" / "bin", windows_xpu_runtime_names
-    )
-    print(f"Windows XPU: left out {len(_dropped)} Intel DLLs outside the allowlist: {_dropped}")
-    analysis.binaries = TOC(_kept)
 # The CUDA wheels contain optional profiling libraries and alternate builds outside
 # the redistribution list in the CUDA Toolkit EULA's Attachment A, plus the unused
 # NVBLAS drop-in (listed in Attachment A, excluded because LocalSR does not load it).
@@ -683,6 +672,17 @@ analysis.binaries = TOC(
 )
 
 pyz = PYZ(analysis.pure)
+# Only the allowlisted Library/bin copies (the ones xpu-runtime.json hashes) ship from the
+# Intel wheels: the PE scan's second copies, the torch hook's sweep of all mkl, intel-openmp
+# and tbb DLLs, and intel-opencl-rt's OpenCL.dll are left out (collect_xpu_runtime.py).
+if windows_xpu_runtime_names:
+    from collect_xpu_runtime import keep_windows_binaries
+
+    _kept, _dropped = keep_windows_binaries(
+        analysis.binaries, Path(sys.prefix) / "Library" / "bin", windows_xpu_runtime_names
+    )
+    print(f"Windows XPU: left out {len(_dropped)} Intel DLLs outside the allowlist: {_dropped}")
+    analysis.binaries = TOC(_kept)
 executable = EXE(
     pyz,
     analysis.scripts,

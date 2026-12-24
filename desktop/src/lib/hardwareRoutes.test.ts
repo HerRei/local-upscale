@@ -255,7 +255,9 @@ describe('hardware routes', () => {
           fallback_name: 'CPU',
         },
       }),
-    ).toBe('Intel XPU stopped on the Intel UHD Graphics 620 last time. Automatic uses CPU instead.');
+    ).toBe(
+      'Intel XPU stopped on the Intel UHD Graphics 620 last time. Automatic uses CPU instead.',
+    );
     expect(gpuFallbackNote({ gpu_fallback: null })).toBe('');
     expect(gpuFallbackNote({})).toBe('');
   });

@@ -44,7 +44,8 @@ def probe(backend: str) -> dict[str, object]:
             from localsr.core.xpu_runtime import verify_bundled_runtime
 
             result.update(verify_bundled_runtime(Path(sys._MEIPASS), str(torch.__version__)))
-        if sys.platform == "win32":
+        # Tests stand in a bare namespace for sys; a real interpreter always has platform.
+        if getattr(sys, "platform", None) == "win32":
             _check_windows_xpu_fallback(result)
     elif normalized == "directml":
         import onnx
