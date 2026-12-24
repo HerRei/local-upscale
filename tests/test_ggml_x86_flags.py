@@ -55,6 +55,7 @@ def _make_deb_tree(tmp_path: Path, edit_files: dict[str, int]) -> Path:
     edit_dir = tree / "usr/lib/LocalSR/engine/_internal/edit"
     for name, machine in edit_files.items():
         _write_elf(edit_dir / name, machine=machine)
+    _write_elf(tree / "usr/lib/LocalSR/engine/_internal/deflate/_deflate.abi3.so")
     return tree
 
 
@@ -152,6 +153,7 @@ def test_verify_windows_accepts_x86_64_edit_runtime_with_pre_avx2_dll(
     _write_pe(edit_dir / "ggml-cpu-x64.dll", 0x8664)
     _write_pe(edit_dir / "ggml-cpu-sse42.dll", 0x8664)
     _write_pe(edit_dir / "ggml-cpu-haswell.dll", 0x8664)
+    _write_pe(install_dir / "engine/_internal/deflate/_deflate.pyd", 0x8664)
     report.write_text(
         json.dumps({"passed": True, "worker": "ready", "worker_path": str(worker)}),
         encoding="utf-8",
@@ -160,6 +162,7 @@ def test_verify_windows_accepts_x86_64_edit_runtime_with_pre_avx2_dll(
     smoke_installer.record_windows_payload_architectures(installer, install_dir, host, report)
     result = verify_package.verify(installer, "windows", "x86_64", report)
     assert result["result"] == "PASS"
+    assert result["deflate_extension"] == ["engine/_internal/deflate/_deflate.pyd"]
     assert result["edit_runtime"]["baseline_pre_avx2_backends"] == [
         "ggml-cpu-sse42.dll",
         "ggml-cpu-x64.dll",
@@ -180,8 +183,15 @@ def test_verify_linux_app_tree_checks_x86_64_edit_runtime(tmp_path: Path) -> Non
         verify_package.verify(appimage, "linux", "x86_64", app_tree=appdir)
 
     _write_elf(edit_dir / "libggml-cpu-x64.so", 62)
+    with pytest.raises(ValueError, match="deflate"):
+        verify_package.verify(appimage, "linux", "x86_64", app_tree=appdir)
+
+    _write_elf(appdir / "usr/lib/LocalSR/engine/_internal/deflate/_deflate.abi3.so", 62)
     result = verify_package.verify(appimage, "linux", "x86_64", app_tree=appdir)
     assert result["result"] == "PASS"
+    assert result["deflate_extension"] == [
+        "usr/lib/LocalSR/engine/_internal/deflate/_deflate.abi3.so"
+    ]
     assert result["edit_runtime"]["baseline_pre_avx2_backends"] == ["libggml-cpu-x64.so"]
 
 
@@ -277,3 +287,66 @@ def test_squashfs_offset_without_a_squashfs_after_the_runtime_is_none(tmp_path: 
     _fake_appimage(image, 4096, decoy=False)
     image.write_bytes(image.read_bytes()[:4096] + b"nope" + bytes(96))
     assert verify_package._find_squashfs_offset(image) is None
+
+
+def test_deflate_extensions_match_only_the_wheel_extension_in_a_frozen_engine() -> None:
+    found = verify_package.deflate_extensions(
+        [
+            "squashfs-root/usr/lib/LocalSR/engine/_internal/deflate/_deflate.abi3.so",
+            "engine\\_internal\\deflate\\_deflate.pyd",
+            "engine/_internal/deflate/__init__.py",
+            "engine/_internal/libdeflate.so.0",
+            "engine/_internal/zlib_ng/_zlib_ng.abi3.so",
+            "engine/_internal/deflate-0.9.0.dist-info/METADATA",
+        ]
+    )
+    assert found == [
+        "engine\\_internal\\deflate\\_deflate.pyd",
+        "squashfs-root/usr/lib/LocalSR/engine/_internal/deflate/_deflate.abi3.so",
+    ]
+
+
+def test_verify_deb_tree_requires_the_deflate_extension_beside_a_frozen_worker(
+    tmp_path: Path,
+) -> None:
+    tree = _make_deb_tree(tmp_path, {"sd-cli": 62, "libggml-cpu-x64.so": 62})
+    report = verify_package.verify_deb_tree(tree, "x86_64", artifact_name="LocalSR.deb")
+    assert report["deflate_extension"] == [
+        "usr/lib/LocalSR/engine/_internal/deflate/_deflate.abi3.so"
+    ]
+    (tree / "usr/lib/LocalSR/engine/_internal/deflate/_deflate.abi3.so").unlink()
+    with pytest.raises(ValueError, match="without the deflate wheel"):
+        verify_package.verify_deb_tree(tree, "x86_64", artifact_name="LocalSR.deb")
+
+
+def test_verify_windows_requires_the_installed_deflate_extension(tmp_path: Path) -> None:
+    installer = tmp_path / "LocalSR-setup.exe"
+    install_dir = tmp_path / "installed"
+    host = install_dir / "localsr-next.exe"
+    worker = install_dir / "engine" / "localsr-worker.exe"
+    edit_dir = install_dir / "engine" / "_internal" / "edit"
+    report = tmp_path / "package-smoke.json"
+    _write_pe(installer, 0x014C)
+    _write_pe(host, 0x8664)
+    _write_pe(worker, 0x8664)
+    _write_pe(edit_dir / "sd-cli.exe", 0x8664)
+    _write_pe(edit_dir / "ggml-cpu-x64.dll", 0x8664)
+
+    def smoke() -> None:
+        report.write_text(
+            json.dumps({"passed": True, "worker": "ready", "worker_path": str(worker)}),
+            encoding="utf-8",
+        )
+        smoke_installer.record_windows_payload_architectures(installer, install_dir, host, report)
+
+    smoke()
+    evidence = json.loads(report.read_text(encoding="utf-8"))["package_architecture"]
+    assert evidence["deflate_extension"] == []
+    with pytest.raises(ValueError, match="without the deflate wheel"):
+        verify_package.verify(installer, "windows", "x86_64", report)
+
+    # An extension of the wrong architecture is a mismatch, not a pass.
+    _write_pe(install_dir / "engine/_internal/deflate/_deflate.pyd", 0xAA64)
+    smoke()
+    with pytest.raises(ValueError, match="deflate"):
+        verify_package.verify(installer, "windows", "x86_64", report)
