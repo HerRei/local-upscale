@@ -461,21 +461,6 @@ jobs:
           ls -la /mnt/lsr/out
           df -h / /mnt
 
-      # docs/hardware-support.md says the x86-64 editions run on processors without AVX2. QEMU's
-      # Nehalem model (SSE4.2, no AVX) runs the CPU worker's libraries and a SPAN upscale through
-      # the engine (--cpu-smoke), and sd-cli --list-devices, which loads the ggml CPU backends and
-      # picks the x64 or SSE4.2 variant. An illegal instruction fails the step and names the library.
-      - name: Run the CPU engine on a processor without AVX2 (QEMU Nehalem)
-        if: matrix.backend == 'CPU'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-user
-          qemu-x86_64 --version
-          ENGINE=build/tauri-preview/worker-dist/engine
-          python scripts/smoke_pre_avx2.py --qemu qemu-x86_64 --cpu Nehalem \
-            --worker "$ENGINE/localsr-worker" --edit-runtime "$ENGINE/_internal/edit" \
-            --report "$RUNNER_TEMP/pre-avx2-smoke.json"
-
       - name: Give the CPU .deb its update identity
         if: matrix.backend == 'CPU'
         run: |
@@ -573,6 +558,22 @@ jobs:
       # How the bundled WebKitGTK runs, measured on the running app: the web process and the
       # libraries must come from the AppImage, whether WebKit's bubblewrap sandbox is active, and
       # whether a dropped javascript: URI runs in the page (it must not, CVE-2026-146739).
+      # docs/hardware-support.md says the x86-64 editions run on processors without AVX2. QEMU's
+      # Nehalem model (SSE4.2, no AVX) runs the CPU worker's libraries and a SPAN upscale through
+      # the engine (--cpu-smoke), and sd-cli --list-devices, which loads the ggml CPU backends and
+      # picks the x64 or SSE4.2 variant. An illegal instruction fails the step and names the library.
+      # After the .deb step: apt installs nothing while the pinned WebKitGTK replaces Ubuntu's.
+      - name: Run the CPU engine on a processor without AVX2 (QEMU Nehalem)
+        if: matrix.backend == 'CPU'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+          qemu-x86_64 --version
+          ENGINE=build/tauri-preview/worker-dist/engine
+          python scripts/smoke_pre_avx2.py --qemu qemu-x86_64 --cpu Nehalem \
+            --worker "$ENGINE/localsr-worker" --edit-runtime "$ENGINE/_internal/edit" \
+            --report "$RUNNER_TEMP/pre-avx2-smoke.json"
+
       - name: Probe the AppImage's WebKitGTK at run time
         if: matrix.backend == 'CPU'
         run: |

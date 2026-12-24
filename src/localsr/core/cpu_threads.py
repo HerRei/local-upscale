@@ -284,9 +284,10 @@ def for_engine(
         else:
             physical = _physical_cores(psutil)
         spare = spare_cores(torch.get_num_threads(), len(cpus), physical)
-        return CpuThreads(
-            torch, lambda: read_cpu_times(cpus), os.sysconf("SC_CLK_TCK"), spare=spare
-        )
+        if hasattr(os, "sysconf"):  # Unix only; this branch runs on Linux alone
+            ticks = os.sysconf("SC_CLK_TCK")
+            return CpuThreads(torch, lambda: read_cpu_times(cpus), ticks, spare=spare)
+        return None
     if platform not in {"win32", "darwin"}:
         return None
     try:
