@@ -915,4 +915,3 @@ def test_a_small_data_volume_takes_a_small_job(monkeypatch):
     system = volume(34_000_000, 500_000_000_000, True)
     with pytest.raises(DiskFullError):
         require_room([("/home", 2_000_000)], lookup=lambda _folder: system)
-
