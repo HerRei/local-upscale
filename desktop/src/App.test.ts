@@ -21963,11 +21963,13 @@ describe('Kandinsky ImageSR', () => {
       measured_at: null,
       parts: [],
     };
-    api.modelTimes.mockImplementation(async () =>
-      (snapshot.catalog.photo_models ?? []).map((model) => ({
-        model_id: model.model_id,
-        estimate,
-      })),
+    // The shared mock is typed by its default answer, `[]`.
+    api.modelTimes.mockImplementation(
+      async () =>
+        (snapshot.catalog.photo_models ?? []).map((model) => ({
+          model_id: model.model_id,
+          estimate,
+        })) as never[],
     );
     try {
       const user = await mountWith(snapshot);
