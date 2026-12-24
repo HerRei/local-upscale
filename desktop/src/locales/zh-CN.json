@@ -2287,6 +2287,8 @@
   "modelLibrary.video.unavail.liveLabsOff": "Live ×2 是实验功能。请在“设置 › 实验功能”中开启，或选择其他模型。",
   "modelLibrary.video.unavail.liveLabsOffTag": "实验功能中已关闭",
   "modelLibrary.video.unavail.liveNeedsAppleSilicon": "Live ×2 仅在搭载 Apple Silicon 的 Mac 的 Neural Engine 上运行。请选择其他视频模型。",
+  "modelLibrary.video.unavail.liveTooLarge": "Live ×2 仅适用于最高 1280×720（竖屏 720×1280）的视频；当前视频为 {{width}}×{{height}}。请选择其他视频模型，或使用更小尺寸的副本。",
+  "modelLibrary.video.unavail.liveTooLargeTag": "超过 720p",
   "modelLibrary.video.unavail.needsGpuMemory": "{{engine}} 需要 {{needed}} GB 显存。此 GPU 仅有 {{installed}} GB。",
   "modelLibrary.video.unavail.needsGpuTag": "需要 {{needed}} GB 显存",
   "modelLibrary.video.unavail.needsMacMemory": "{{engine}} 需要 {{needed}} GB 内存。这台 Mac 仅有 {{installed}} GB。",
