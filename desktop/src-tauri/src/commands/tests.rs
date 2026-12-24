@@ -17654,23 +17654,37 @@ fn save_result_as_refuses_unauthorized_missing_sequence_and_self_paths() {
         "That is the result itself. Choose another name or folder."
     );
 
-    // Missing destination folder maps to the write permission / folder sentence.
+    // A missing destination folder is named (A2-13).
     let missing_folder = root.join("no-such-folder").join("copy.png");
     assert_eq!(
         save_result_copy(&state, &source, missing_folder)
             .unwrap_err()
             .to_string(),
-        "LocalSR may not write to that folder."
+        format!(
+            "The folder \"{}\" could not be found (it may have been moved, renamed or ejected).",
+            root.join("no-such-folder").display()
+        )
     );
 
     // Disk-full errors map to the room sentence.
     assert_eq!(
         map_save_copy_io_error(
             std::io::Error::from(std::io::ErrorKind::StorageFull),
-            &source
+            &source,
+            &root
         )
         .to_string(),
         "There is not enough room on that disk."
+    );
+    // A read-only disk says so, with the folder, not "may not write" (A2-13).
+    assert_eq!(
+        map_save_copy_io_error(
+            std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem),
+            &source,
+            Path::new("/media/readonly-out")
+        )
+        .to_string(),
+        "LocalSR cannot write in \"/media/readonly-out\" because that disk is read-only. Choose another folder."
     );
 }
 

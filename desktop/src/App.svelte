@@ -10872,8 +10872,9 @@
         savedCopyTimer = setTimeout(clearSavedCopyNote, 20_000);
       }
     } catch (error) {
+      // The host's sentence names the folder that failed; this names what was copied (A2-13).
       reportError($t('app.error.saveCopy'), error, {
-        context: path ? `File: ${path}` : undefined,
+        context: path ? `Copy of: ${path}` : undefined,
       });
     } finally {
       savingResultCopy = false;

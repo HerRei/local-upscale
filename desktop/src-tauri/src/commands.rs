@@ -9396,7 +9396,9 @@ fn is_disk_full_io(error: &std::io::Error) -> bool {
     false
 }
 
-fn map_save_copy_io_error(error: std::io::Error, source: &Path) -> AppError {
+/// The sentence for a copy that could not be written in `folder`: it names the folder and
+/// why, as a run's output folder does (A2-13).
+fn map_save_copy_io_error(error: std::io::Error, source: &Path, folder: &Path) -> AppError {
     if is_disk_full_io(&error) {
         return AppError::Validation("There is not enough room on that disk.".into());
     }
@@ -9405,16 +9407,24 @@ fn map_save_copy_io_error(error: std::io::Error, source: &Path) -> AppError {
     {
         return AppError::Validation("The result is no longer where it was saved.".into());
     }
-    if matches!(
-        error.kind(),
-        std::io::ErrorKind::PermissionDenied
-            | std::io::ErrorKind::ReadOnlyFilesystem
-            | std::io::ErrorKind::NotFound
-            | std::io::ErrorKind::IsADirectory
-    ) {
-        return AppError::Validation("LocalSR may not write to that folder.".into());
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied => AppError::Validation(format!(
+            "LocalSR cannot write in \"{}\": permission was denied. Choose another folder.",
+            folder.display()
+        )),
+        std::io::ErrorKind::ReadOnlyFilesystem => AppError::Validation(format!(
+            "LocalSR cannot write in \"{}\" because that disk is read-only. Choose another folder.",
+            folder.display()
+        )),
+        std::io::ErrorKind::NotFound => AppError::Validation(format!(
+            "The folder \"{}\" could not be found (it may have been moved, renamed or ejected).",
+            folder.display()
+        )),
+        std::io::ErrorKind::IsADirectory => {
+            AppError::Validation("That name is a folder. Choose another name.".into())
+        }
+        _ => AppError::Io(error),
     }
-    AppError::Io(error)
 }
 
 fn is_already_exists_io(error: &std::io::Error) -> bool {
@@ -9573,12 +9583,16 @@ pub(crate) fn save_result_copy(
     let parent = destination
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
-        .ok_or_else(|| AppError::Validation("LocalSR may not write to that folder.".into()))?;
+        .ok_or_else(|| {
+            AppError::Validation("LocalSR cannot write there. Choose another folder.".into())
+        })?;
     let name = destination
         .file_name()
         .and_then(|value| value.to_str())
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| AppError::Validation("LocalSR may not write to that folder.".into()))?
+        .ok_or_else(|| {
+            AppError::Validation("LocalSR cannot write there. Choose another folder.".into())
+        })?
         .to_owned();
     let temporary = parent.join(format!(".localsr-copy-{}.tmp", Uuid::new_v4()));
     let result = reflink_copy::reflink_or_copy(source, &temporary)
@@ -9597,7 +9611,7 @@ pub(crate) fn save_result_copy(
             if no_replace && is_already_exists_io(&error) {
                 AppError::Validation(format!("{name} is already there. Choose another name."))
             } else {
-                map_save_copy_io_error(error, source)
+                map_save_copy_io_error(error, source, parent)
             }
         });
     if result.is_err() {
