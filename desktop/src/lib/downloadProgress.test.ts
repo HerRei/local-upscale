@@ -345,4 +345,16 @@ describe('host download errors keep their translation behind the model name (bug
     const odd = failure('HAT-S ×4', 'HAT-S ×4: something new: went wrong', 'other');
     expect(downloadFailureText(odd, true).detail).toBe('HAT-S ×4: something new: went wrong.');
   });
+
+  it('names an edit model once in its row for an unknown message too', () => {
+    const odd = failure(
+      'Qwen Image Edit 2511',
+      'Qwen Image Edit 2511 · Q4_K_M: something new went wrong',
+      'other',
+    );
+    expect(downloadFailureText(odd, false).detail).toBe('Something new went wrong.');
+    expect(downloadFailureText(odd, true).detail).toBe(
+      'Qwen Image Edit 2511 · Q4_K_M: something new went wrong.',
+    );
+  });
 });

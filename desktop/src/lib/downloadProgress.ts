@@ -348,9 +348,12 @@ export function downloadFailureText(
         : named.detail,
     };
   }
+  // The row names the model already: drop the host's name, variant included, from the text.
+  const nameEnd = failure.message.indexOf(': ');
+  const head = nameEnd > 0 ? failure.message.slice(0, nameEnd) : '';
   const raw =
-    !withName && failure.name && failure.message.startsWith(`${failure.name}: `)
-      ? failure.message.slice(failure.name.length + 2)
+    !withName && failure.name && (head === failure.name || head.startsWith(`${failure.name} · `))
+      ? failure.message.slice(nameEnd + 2)
       : failure.message;
   return {
     title: translate('download.failure.failedTitle'),
