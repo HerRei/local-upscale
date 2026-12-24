@@ -211,6 +211,23 @@ jobs:
           print(json.dumps(timings, indent=2))
           PY
 
+      # Most system-codec tests build their sources with the ffmpeg CLI and check results with
+      # ffprobe, which the runner image lacks (114 of 155 skipped without them). Homebrew's
+      # bottle only; a failure here leaves those tests skipped, not the job red.
+      - name: Install the ffmpeg CLI for the system-codec test fixtures
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          command -v ffmpeg || brew install ffmpeg
+          ffmpeg -hide_banner -version | head -1
+          ffprobe -hide_banner -version | head -1
+
       # Image I/O, 16-bit, PNG/TIFF writing, vImage resizing and the VideoToolbox helper
       # (built here for x86_64 and run on the Intel runner's own VideoToolbox).
       - name: Run Intel Mac media and image tests
@@ -377,7 +394,13 @@ jobs:
 
       # The release's licensing-clean FFmpeg/PyAV and OpenCV builds, not PyPI's wheels, so the
       # app has no H.264 encoder of its own and its MP4 export must go through localsr-media.
+      # setup-python's macOS Python is a universal2 build, so extension modules would be
+      # compiled for arm64 too and delocate-wheel then wants arm64 FFmpeg libraries. The
+      # release's x86_64 venv builds for x86_64 only; these keep the build to that slice.
       - name: Replace PyPI media wheels with the licensing-clean runtime
+        env:
+          ARCHFLAGS: "-arch x86_64"
+          CMAKE_OSX_ARCHITECTURES: x86_64
         run: |
           python packaging/ffmpeg/install_media_runtime.py \
             --work-dir "$RUNNER_TEMP/lgpl-media" --jobs 4
