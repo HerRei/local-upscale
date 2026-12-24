@@ -8,8 +8,10 @@ committed packaging/windows/previous-engine-files.txt instead).
 
 The list is the target's signed `*.engine-files.json` from the newest release in
 upgrade_check.OLDER_RELEASES (a .deb reads its engine target's list). A target that release
-did not publish (HTTP 404, such as a new edition) gets an empty list: every native file then
-counts as new. Any other download error fails, so the check never skips quietly.
+did not publish (HTTP 404, such as a new edition) gets its `review_baseline` target's list when
+it names one (an edition that ships many of that edition's files, reviewed when it shipped them),
+and otherwise an empty list: every native file then counts as new. Any other download error
+fails, so the check never skips quietly.
 
     python scripts/previous_release_files.py --target linux-x86_64-cuda --output previous.json
 """
@@ -30,7 +32,8 @@ from upgrade_check import OLDER_RELEASES, RELEASE_HOST, _fetch_file  # noqa: E40
 
 def write_previous_files(target_id: str, output: Path, tag: str = OLDER_RELEASES[-1]) -> int:
     """Write `tag`'s engine file list for `target_id` to `output`; return its file count."""
-    entry = target(target_id)
+    requested = target(target_id)
+    entry = requested
     if entry.get("engine_target"):
         entry = target(entry["engine_target"])
     release_version = tag.removeprefix("v")
@@ -41,6 +44,13 @@ def write_previous_files(target_id: str, output: Path, tag: str = OLDER_RELEASES
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
+        baseline = requested.get("review_baseline")
+        if baseline:
+            print(
+                f"note: {tag} published no {name}; {target_id} diffs against {baseline}'s list",
+                file=sys.stderr,
+            )
+            return write_previous_files(baseline, output, tag)
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps({"files": []}) + "\n", encoding="utf-8")
         print(

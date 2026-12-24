@@ -109,8 +109,8 @@ notice, not a replacement for their license texts.
   The Linux CUDA 12 (Legacy) Labs edition ships the same kinds of NVIDIA libraries from PyTorch
   2.14.1's CUDA 12.6 wheels (CUDA Runtime 12.6.77, cuBLAS 12.6.4.1, cuFFT 11.3.0.4, cuRAND
   10.3.7.77, cuSOLVER 11.7.1.2, cuSPARSE 12.5.4.2, NVRTC and nvJitLink 12.6.85, CUPTI 12.6.80,
-  NVTX 12.6.77, cuFile 1.11.1.6, cuDNN 9.10.2.21, cuSPARSELt 0.7.1, NCCL 2.29.3, the last
-  BSD-3-Clause as above) under the same terms; its NVSHMEM host library is LocalSR's build of the
+  cuFile 1.11.1.6, TorchVision 0.29.1's nvJPEG 12.3.3.54, cuDNN 9.10.2.21, cuSPARSELt 0.7.1,
+  NCCL 2.29.3, the last BSD-3-Clause as above) under the same terms; its NVSHMEM host library is LocalSR's build of the
   same Apache-2.0 NVSHMEM 3.7.2 source with NVIDIA's CUDA 12.6 compiler
   (`packaging/linux/nvshmem-cu12.json`), in place of the `nvidia-nvshmem-cu12` wheel's binary. The
   files and their basis are listed in `docs/licensing-nvidia.md` ("CUDA 12 (Legacy) edition").

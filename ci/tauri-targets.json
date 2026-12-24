@@ -152,6 +152,7 @@
       "backend": "CUDA",
       "index": "cu126",
       "suffix": "Linux-CUDA12-Legacy-x86_64.AppImage",
+      "review_baseline": "linux-x86_64-cuda",
       "signing": "sha256",
       "scratch_peak_gib": 45,
       "update": {

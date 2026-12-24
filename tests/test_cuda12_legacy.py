@@ -38,6 +38,8 @@ def test_the_registry_has_the_legacy_edition_as_a_linux_labs_target() -> None:
     assert entry["update"] == {"backend": "cuda12", "kind": "native"}
     assert release_targets.platform_key(entry) == "linux-x86_64-cuda12-native"
     assert entry["suffix"] == "Linux-CUDA12-Legacy-x86_64.AppImage"
+    # Its first release reviews only the files the main CUDA edition never shipped.
+    assert entry["review_baseline"] == "linux-x86_64-cuda"
     labs = release_targets.matrix("linux", "1.2.3-beta", tier="B")["include"]
     assert LEGACY in [item["id"] for item in labs]
     assert LEGACY not in [
@@ -322,3 +324,21 @@ def test_the_cuda_12_worker_offers_no_tensorrt_cu13_pack(monkeypatch):
         nvidia_pack.sys.modules, "torch", SimpleNamespace(version=SimpleNamespace(cuda="12.6"))
     )
     assert nvidia_pack.platform_wheels() == ()
+
+
+@pytest.mark.parametrize(
+    "baseline",
+    ["linux-x86_64-cuda12-legacy", "windows-x86_64-cuda", "linux-x86_64-cpu-deb", "no-such-target"],
+)
+def test_a_review_baseline_must_be_another_native_target_of_the_same_platform(
+    tmp_path: Path, monkeypatch, baseline: str
+) -> None:
+    registry = json.loads(release_targets.REGISTRY.read_text(encoding="utf-8"))
+    for entry in registry["targets"]:
+        if entry["id"] == LEGACY:
+            entry["review_baseline"] = baseline
+    path = tmp_path / "targets.json"
+    path.write_text(json.dumps(registry), encoding="utf-8")
+    monkeypatch.setattr(release_targets, "REGISTRY", path)
+    with pytest.raises(ValueError, match="review_baseline"):
+        release_targets.targets()

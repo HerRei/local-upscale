@@ -108,6 +108,20 @@ def targets() -> list[dict]:
     by_id = {entry["id"]: entry for entry in entries}
     for entry in entries:
         _check_system_package(entry, by_id)
+        # previous_release_files.py: a new edition's review_on_new diff starts from the list of
+        # a published edition of the same platform that ships the shared files.
+        baseline = by_id.get(entry.get("review_baseline", entry["id"]))
+        if "review_baseline" in entry and (
+            baseline is None
+            or baseline is entry
+            or "review_baseline" in baseline
+            or baseline.get("engine_target")
+            or any(baseline[key] != entry[key] for key in ("platform", "architecture"))
+        ):
+            raise ValueError(
+                f"{entry['id']}: review_baseline must name another native target of the same "
+                "platform and architecture without a review_baseline of its own"
+            )
     keys = [platform_key(entry) for entry in entries]
     if len(set(keys)) != len(keys):
         raise ValueError("two release targets share an update platform key")
