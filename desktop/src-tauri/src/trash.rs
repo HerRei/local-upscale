@@ -340,12 +340,16 @@ mod freedesktop {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::{path::Path, process::Command};
+    use std::path::Path;
 
     use super::{freedesktop, TrashOutcome};
 
     pub(super) fn move_to_trash(path: &Path) -> TrashOutcome {
-        match Command::new("gio").args(["trash", "--"]).arg(path).output() {
+        match crate::host_open::host_command("gio")
+            .args(["trash", "--"])
+            .arg(path)
+            .output()
+        {
             Ok(output) if output.status.success() => return TrashOutcome::Moved,
             Ok(output) => {
                 let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();

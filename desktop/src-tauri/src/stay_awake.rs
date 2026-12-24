@@ -333,7 +333,7 @@ mod os {
         env,
         os::unix::process::CommandExt,
         path::PathBuf,
-        process::{Child, Command, Stdio},
+        process::{Child, Stdio},
         sync::{
             atomic::{AtomicBool, Ordering},
             mpsc::{self, Sender},
@@ -455,7 +455,7 @@ mod os {
             }
             return None;
         };
-        let mut command = Command::new(program);
+        let mut command = crate::host_open::host_command(program);
         command
             .args([
                 "--what=idle:sleep",

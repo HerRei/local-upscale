@@ -624,9 +624,9 @@ fn run_tool_with_timeout(
     timeout: std::time::Duration,
 ) -> Option<String> {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
-    let mut command = Command::new(program);
+    let mut command = crate::host_open::host_command(program);
     #[cfg(windows)]
     crate::process_priority::configure_command(&mut command, false);
     let mut child = command
