@@ -396,6 +396,26 @@ if sys.platform == "linux" and "+xpu" in metadata.version("torch").lower():
     for distribution_name in runtime.metadata_names:
         datas += copy_metadata(distribution_name)
 
+# Windows Intel XPU (windows-x86_64-xpu): the same allowlisted Intel runtime, as DLLs under
+# _internal/Library/bin, where torch's DLL loader looks (sys.exec_prefix/Library/bin).
+windows_xpu_runtime_names: set[str] = set()
+if sys.platform == "win32" and "+xpu" in metadata.version("torch").lower():
+    sys.path[:0] = [str(ROOT / "scripts"), str(SOURCE)]
+    from collect_xpu_runtime import collect_runtime
+
+    runtime = collect_runtime(
+        ROOT / "staging",
+        torch_version=metadata.version("torch"),
+        prefix=Path(sys.prefix),
+        distributions=metadata.distributions(),
+        platform="windows",
+    )
+    spandrel_binaries += runtime.binaries
+    datas += runtime.datas
+    windows_xpu_runtime_names = {Path(source).name.lower() for source, _ in runtime.binaries}
+    for distribution_name in runtime.metadata_names:
+        datas += copy_metadata(distribution_name)
+
 analysis = Analysis(
     [str(ROOT / "packaging" / "worker_entrypoint.py")],
     pathex=[str(SOURCE)],
@@ -498,6 +518,20 @@ if sys.platform == "linux" and "+xpu" in metadata.version("torch").lower():
         else:
             _rewritten_binaries.append((_dest, _src, _kind))
     analysis.binaries = TOC(_rewritten_binaries)
+# PyInstaller's PE dependency scan finds the same Intel DLLs in the build environment's
+# Library/bin and would add a second copy to _internal; only the Library/bin copies (the
+# ones xpu-runtime.json hashes) ship. ur_adapter_opencl.dll imports OpenCL.dll: the ICD
+# loader the GPU driver installs in System32 is used, never intel-opencl-rt's copy (the
+# CPU OpenCL runtime is not shipped). Any other DLL from Library/bin stops the build, so
+# nothing outside the reviewed allowlist ships by accident.
+if windows_xpu_runtime_names:
+    from collect_xpu_runtime import keep_windows_binaries
+
+    analysis.binaries = TOC(
+        keep_windows_binaries(
+            analysis.binaries, Path(sys.prefix) / "Library" / "bin", windows_xpu_runtime_names
+        )
+    )
 # The CUDA wheels contain optional profiling libraries and alternate builds outside
 # the redistribution list in the CUDA Toolkit EULA's Attachment A, plus the unused
 # NVBLAS drop-in (listed in Attachment A, excluded because LocalSR does not load it).

@@ -44,6 +44,8 @@ def probe(backend: str) -> dict[str, object]:
             from localsr.core.xpu_runtime import verify_bundled_runtime
 
             result.update(verify_bundled_runtime(Path(sys._MEIPASS), str(torch.__version__)))
+        if sys.platform == "win32":
+            _check_windows_xpu_fallback(result)
     elif normalized == "directml":
         import onnx
         import onnxruntime as ort
@@ -88,6 +90,36 @@ def probe(backend: str) -> dict[str, object]:
     result["cpu_inference_verified"] = True
     result["runtime_verified"] = True
     return result
+
+
+def _check_windows_xpu_fallback(result: dict[str, object]) -> None:
+    """The Windows XPU edition carries DirectML for GPUs its XPU route cannot run on.
+
+    Both must load in the one engine, and without a working Intel GPU (a CI runner has
+    none) the device list must still come up, ending in DirectML or the CPU rather than
+    an error. Which GPUs it lists depends on the machine, so they are recorded.
+    """
+    import onnxruntime as ort
+
+    from localsr.core.hardware import get_capability_report
+
+    ort.disable_telemetry_events()
+    result["onnxruntime_version"] = ort.__version__
+    result["onnx_providers"] = ort.get_available_providers()
+    if "DmlExecutionProvider" not in result["onnx_providers"]:
+        raise RuntimeError(f"Intel XPU artifact lacks its DirectML fallback: {result}")
+    report = get_capability_report()
+    devices = [str(device["id"]) for device in report["devices"]]
+    result["devices"] = devices
+    result["gpu_fallback"] = report.get("gpu_fallback")
+    if not devices or devices[-1] != "cpu":
+        raise RuntimeError(f"Intel XPU artifact lists no CPU fallback: {result}")
+    if not any(device.startswith("xpu:") for device in devices):
+        fallback = report.get("gpu_fallback")
+        target = fallback["fallback_device_id"] if fallback else "cpu"
+        if target not in devices:
+            raise RuntimeError(f"Intel XPU artifact falls back to a missing device: {result}")
+        result["fallback_device"] = target
 
 
 def _check_openvino_plugin(result: dict[str, object]) -> None:

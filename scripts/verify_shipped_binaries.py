@@ -729,7 +729,7 @@ def _verify_intel_xpu_byte_identity(
             by_basename.setdefault(key, set()).update(digests)
 
     manifest_file_hashes: dict[str, dict] = {}
-    manifest_roots: dict[str, Path] = {}
+    manifest_roots: dict[str, tuple[Path, str]] = {}
     for manifest_path in manifests:
         try:
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -753,9 +753,20 @@ def _verify_intel_xpu_byte_identity(
             )
             continue
         internal_root = manifest_path.parent.parent
+        # Windows XPU puts its DLLs in Library/bin (core/xpu_runtime.py WINDOWS_LIBRARY_DIR).
+        library_dir = data.get("library_dir") if data.get("platform") == "windows" else ""
+        if not isinstance(library_dir, str) or library_dir not in {"", "Library/bin"}:
+            mismatches.append(
+                {
+                    "file": manifest_path.as_posix(),
+                    "entry": "xpu-runtime.json",
+                    "reason": f"xpu-runtime.json names an unknown library_dir: {library_dir!r}",
+                }
+            )
+            continue
         for filename, info in fh.items():
             manifest_file_hashes[filename] = info
-            manifest_roots[filename] = internal_root
+            manifest_roots[filename] = (internal_root / library_dir, library_dir)
 
     sha_re = re.compile(r"^[0-9a-f]{64}$")
     checked_names: set[str] = set()
@@ -842,9 +853,10 @@ def _verify_intel_xpu_byte_identity(
 
     for canonical, full_path, entry_id in xpu_matched_files:
         check_one(canonical, full_path, entry_id)
-    for filename, internal_root in sorted(manifest_roots.items()):
+    for filename, (files_root, library_dir) in sorted(manifest_roots.items()):
         if filename not in checked_names:
-            check_one(f"engine/_internal/{filename}", internal_root / filename, "xpu-runtime.json")
+            folder = f"engine/_internal/{library_dir}/" if library_dir else "engine/_internal/"
+            check_one(f"{folder}{filename}", files_root / filename, "xpu-runtime.json")
     return mismatches
 
 

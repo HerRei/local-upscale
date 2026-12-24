@@ -308,3 +308,52 @@ def test_runtime_errors_outside_windows_are_left_alone(monkeypatch, tmp_path):
 
     assert engine._route_failure(torch.device("xpu", 0), RuntimeError("DEVICE_LOST")) is None
     assert gpu_guard.CrashNotes(tmp_path).records() == []
+
+
+def _packaged_xpu_probe(monkeypatch, providers):
+    """The installer smoke test's --backend-probe Intel-XPU on a Windows engine."""
+    import onnxruntime
+
+    from localsr.core import backend_validation
+
+    monkeypatch.setattr(backend_validation.sys, "platform", "win32")
+    monkeypatch.setattr(hardware.torch, "__version__", "2.15.0+xpu")
+    monkeypatch.setattr(onnxruntime, "get_available_providers", lambda: list(providers))
+    monkeypatch.setattr(onnxruntime, "disable_telemetry_events", lambda: None)
+    return backend_validation.probe("Intel-XPU")
+
+
+def test_packaged_probe_checks_directml_beside_xpu_on_a_runner_without_an_intel_gpu(
+    windows_xpu_engine, monkeypatch
+):
+    # A CI runner: no Level Zero device, and the smoke test skips the DirectML adapters.
+    windows_xpu_engine(_fake_xpu([], available=False), [])
+    monkeypatch.setenv("LOCALSR_SKIP_DIRECTML_PROBE", "1")
+
+    result = _packaged_xpu_probe(monkeypatch, ["DmlExecutionProvider", "CPUExecutionProvider"])
+
+    assert result["xpu_build"] is True
+    assert result["devices"] == ["cpu"]
+    assert result["gpu_fallback"] is None
+    assert result["fallback_device"] == "cpu"
+    assert result["runtime_verified"] is True
+
+
+def test_packaged_probe_names_the_directml_device_an_unsupported_intel_gpu_moves_to(
+    windows_xpu_engine, monkeypatch
+):
+    windows_xpu_engine(
+        _fake_xpu([UHD_620]), [UHD_620], probe=lambda _device: "PI_ERROR_INVALID_BINARY"
+    )
+
+    result = _packaged_xpu_probe(monkeypatch, ["DmlExecutionProvider", "CPUExecutionProvider"])
+
+    assert result["devices"] == ["directml:0", "cpu"]
+    assert result["fallback_device"] == "directml:0"
+
+
+def test_packaged_probe_refuses_an_xpu_engine_without_directml(windows_xpu_engine, monkeypatch):
+    windows_xpu_engine(_fake_xpu([ARC_A770]), [ARC_A770])
+
+    with pytest.raises(RuntimeError, match="lacks its DirectML fallback"):
+        _packaged_xpu_probe(monkeypatch, ["CPUExecutionProvider"])

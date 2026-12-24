@@ -143,6 +143,7 @@ datas
 metadata_names
 collect_runtime  # packaging/tauri_worker.spec
 filter_binaries  # packaging/tauri_worker.spec
+keep_windows_binaries  # packaging/tauri_worker.spec (Windows Intel XPU)
 
 # Public helpers kept by decision and exercised by tests.
 IMAGE_PIPELINE_STAGE_KINDS  # core/steps.py: tested in test_steps_registry.py
