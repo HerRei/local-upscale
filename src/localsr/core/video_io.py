@@ -318,6 +318,9 @@ class VideoProbe:
     field_order: str = "unknown"
     hdr_metadata: HdrMetadata | None = None
     color: VideoColor | None = None
+    # ``frame_count`` is duration x average rate, not a count the container stores
+    # (Matroska and WebM): a variable-rate source has fewer frames than that.
+    frame_count_estimated: bool = False
 
 
 @dataclass(frozen=True)
@@ -556,6 +559,7 @@ def _video_probe(
         flagged or stream_field_order(stream),
         hdr_metadata=hdr_metadata,
         color=color,
+        frame_count_estimated=not stream.frames,
     )
 
 

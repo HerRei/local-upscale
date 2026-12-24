@@ -472,7 +472,9 @@ def _streamed_source(
     return StreamedVideo(
         path=path,
         reference=str(reference),
-        probe=replace(probe, frame_count=frames, duration_seconds=duration),
+        probe=replace(
+            probe, frame_count=frames, duration_seconds=duration, frame_count_estimated=True
+        ),
         decoder=provider,
     )
 

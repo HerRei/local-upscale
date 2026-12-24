@@ -1499,14 +1499,19 @@ def _run_video_frames(
     else:
         actual_seconds = written_seconds(output_path)
     missing_frames = total_frames - ctx.frames_processed
+    # An estimated count (duration x average rate) overstates a variable-rate source, so
+    # there only a picture that ends early in time says the file was cut off.
+    estimated = bool(getattr(probe, "frame_count_estimated", False)) and expected_seconds > 0
+    missing_seconds = expected_seconds - actual_seconds if expected_seconds > 0 else 0.0
     if (
         not partial
         and total_frames > 0
         and 0 < ctx.frames_processed < total_frames
         and missing_frames >= 5
         and (
-            missing_frames / total_frames >= 0.05
-            or (expected_seconds > 0 and expected_seconds - actual_seconds >= 2.0)
+            missing_seconds >= max(1.0, 0.05 * expected_seconds)
+            if estimated
+            else missing_frames / total_frames >= 0.05 or missing_seconds >= 2.0
         )
     ):
         note = _truncated_source_note(

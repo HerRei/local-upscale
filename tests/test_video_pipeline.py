@@ -2868,6 +2868,61 @@ def test_video_model_preload_order_with_primary_faces_and_face_aware(
     assert loaded_paths == ["fix.pth", "general.pth", "faces_step.pth", "companion.pth"]
 
 
+@pytest.mark.parametrize("container_format", ["webm", "matroska"])
+def test_a_whole_variable_rate_webm_is_not_called_damaged(tmp_path, container_format):
+    """Bug hunt V4: Matroska stores no frame count, so the count is duration x average
+    rate; a healthy screen recording (bursts, then still stretches) has far fewer frames
+    and was reported as "ended early ... may be damaged"."""
+    source = tmp_path / ("vfr.webm" if container_format == "webm" else "vfr.mkv")
+    stamps = []
+    for second in range(3):
+        base = second * 2000
+        stamps += [base + i * 33 for i in range(15)]  # a 0.5 s burst at 30 fps
+        stamps += [base + 500 + i * 500 for i in range(3)]  # then a frame every 0.5 s
+    with av.open(str(source), mode="w", format=container_format) as container:
+        stream = container.add_stream("libvpx-vp9", rate=30)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        stream.codec_context.time_base = Fraction(1, 1000)
+        for index, stamp in enumerate(stamps):
+            rgb = np.full((48, 64, 3), (index * 9) % 250, dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = stamp
+            frame.time_base = Fraction(1, 1000)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    probe = probe_video(str(source))
+    assert probe.frame_count_estimated and probe.frame_count > len(stamps) * 1.5
+
+    adapter = DummyAdapter(1)
+    engine = InferenceEngine(adapter)
+    warnings: list[str] = []
+    result = run_video_job(
+        VideoJobConfig(
+            video_path=str(source),
+            model_path="dummy",
+            output_video_path=str(tmp_path / "out.mkv"),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+            container="mkv",
+            video_codec="av1",
+        ),
+        engine,
+        threading.Event(),
+        warning_callback=warnings.append,
+    )
+    assert result.frames_processed == len(stamps)
+    assert result.output_duration_seconds > 5.4
+    notes = engine.take_notes()
+    assert not [note for note in notes + warnings if "ended early" in note], notes + warnings
+
+
 def test_a_webm_cut_off_mid_file_says_how_many_frames_it_had(tmp_path):
     """R2-01: a VP9 WebM cut off with `head -c` (9 of 24 frames) finished as Complete with no
     word. The job must say that the source ended early, frames done against frames expected."""
