@@ -3584,7 +3584,7 @@ mod tests {
         // 1000 bytes to download need 1150 with the margin: 500 free is refused up front.
         assert!(check_summed_disk_space_locked(
             &downloads,
-            &[fallback.clone()],
+            std::slice::from_ref(&fallback),
             directory.path(),
             env(500)
         )
