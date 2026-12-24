@@ -298,3 +298,37 @@ def test_live_job_counts_a_master_only_where_one_is_written(
             upscaler_factory=_Nearest,
         )
     assert seen == [(128, 96, master)]
+
+
+def test_live_job_reports_the_encoder_error_when_decoding_is_slow(tmp_path, messages, monkeypatch):
+    # Bug hunt V8: the job closed the decoder while its thread was still inside it, and
+    # "generator already executing" replaced the encoder's own error.
+    import time
+
+    import localsr.core.video_io as video_io
+
+    source = _make_video(tmp_path / "in.mp4", 40)
+    real = video_io.decode_timed_frames
+
+    def slow(*args, **kwargs):
+        for frame in real(*args, **kwargs):
+            time.sleep(0.3)  # a source the system decoder reads slowly
+            yield frame
+
+    monkeypatch.setattr(video_io, "decode_timed_frames", slow)
+
+    class Broken(_Nearest):
+        def __call__(self, rgb):
+            out = super().__call__(rgb)
+            return out if self.calls < 3 else out[:-2]  # the encoder refuses frame 3
+
+    with pytest.raises(Exception) as caught:
+        live_job.run_live_video_job(
+            _worker(tmp_path),
+            "live-slow",
+            _request(source, tmp_path / "out.mp4"),
+            upscaler_factory=Broken,
+        )
+    assert "generator already executing" not in str(caught.value)
+    assert "shape" in str(caught.value)
+    assert Broken.instances[0].closed

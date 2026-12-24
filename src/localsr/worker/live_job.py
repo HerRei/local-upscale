@@ -7,6 +7,7 @@ source's audio and subtitles are passed through by the encoder, as on every othe
 
 from __future__ import annotations
 
+import contextlib
 import math
 import time
 from pathlib import Path
@@ -258,9 +259,10 @@ def _run(server, job_id, data, upscaler_factory):
 
     published = False
     written_path = None
+    upscaled = stream(sources(decoded), upscaler, cancel_event=cancel_event)
     try:
         written_path = video_io.encode_video(
-            counted(stream(sources(decoded), upscaler, cancel_event=cancel_event)),
+            counted(upscaled),
             output_path,
             fps=float(fps),
             container_format=str(data.get("container", "mp4")),
@@ -289,7 +291,11 @@ def _run(server, job_id, data, upscaler_factory):
         # Report the stop only after the decoder, encoder and model are released below.
         cancel_event.set()
     finally:
-        decoded.close()
+        # The stages first: closing them joins their threads, so the decoder is no longer
+        # being read when it closes (else "generator already executing" replaces the error).
+        upscaled.close()
+        with contextlib.suppress(ValueError):
+            decoded.close()
         preview_encoder.close()
         source_encoder.close()
         if callable(close := getattr(upscaler, "close", None)):
