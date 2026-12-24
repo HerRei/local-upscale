@@ -288,6 +288,7 @@
   "backend.detail.queueStopped": "队列已停止。",
   "backend.detail.recoverNoPatch": "Recover 没有局部预览：它会为每张照片加载自己的模型。开始任务即可查看结果。",
   "backend.detail.reloadEngine": "正在为新的模型文件夹重新加载引擎…",
+  "backend.detail.removeWholePhoto": "请留出部分照片不涂抹：“移除物体”会用照片的其余部分填充涂抹区域。",
   "backend.detail.resultNotAsked": "引擎返回了应用未请求的结果。",
   "backend.detail.sendingNext": "正在将下一项发送至推理引擎。",
   "backend.detail.slowMotion": "慢动作 · 保存时不含声音",

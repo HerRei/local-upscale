@@ -247,6 +247,10 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'This model needs an Apple or NVIDIA/AMD GPU.': 'backend.detail.editGpu',
   'Memory pressure is high. Close other apps and check again, or use Fix.':
     'backend.detail.editPressure',
+  'Leave part of the photo unpainted: Remove objects fills the painted area from the rest of the photo.':
+    'backend.detail.removeWholePhoto',
+  // Engines before 0.8.0 RC3 sent this, with the stage in front, for the same mask.
+  'Classic fill needs some unmasked pixels in the window.': 'backend.detail.removeWholePhoto',
   'Too little VRAM is free. Close GPU apps and check again.': 'backend.detail.editGpuMemory',
   'Low-memory editing supports 512 px only.': 'backend.detail.editStagedSize',
   'This staged plan supports 512 px.': 'backend.detail.editStagedSize',
@@ -672,6 +676,12 @@ const patterns: readonly DetailPattern[] = [
     pattern: /^Edit needs ([\d.]+) GB of memory on this Mac\.$/,
     key: 'backend.format.editMacNeeds',
     params: (m) => ({ gb: decimal(m[1]) }),
+  },
+  {
+    pattern:
+      /^remove stage \([^)]*\) failed: Classic fill needs some unmasked pixels in the window\.$/,
+    key: 'backend.detail.removeWholePhoto',
+    params: () => ({}),
   },
   {
     pattern: /^Needs ([\d.]+) GB GPU\.$/,

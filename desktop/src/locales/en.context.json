@@ -292,6 +292,7 @@
   "backend.detail.queueStopped": "Host cancellation or failure message.",
   "backend.detail.recoverNoPatch": "Host message when the viewer's preview patch is asked for a Recover (Labs) plan.",
   "backend.detail.reloadEngine": "Localized text for a host or engine message displayed in the desktop interface.",
+  "backend.detail.removeWholePhoto": "Shown before the start (and if the engine refuses) when the Remove objects paint covers the whole photo, so there is nothing left to fill from.",
   "backend.detail.resultNotAsked": "Host or engine message shown in the desktop interface.",
   "backend.detail.sendingNext": "Localized text for a host or engine message displayed in the desktop interface.",
   "backend.detail.slowMotion": "Localized text for a host or engine message displayed in the desktop interface.",

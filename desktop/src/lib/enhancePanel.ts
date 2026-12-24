@@ -401,6 +401,8 @@ export interface EnhancePanelView {
   temporalUnavailableReason: string;
   /** Note above Start when stored Generative Remove objects paint crosses the size limit (W-15). */
   removeGenerativeNote?: string;
+  /** Note above Start when the Remove objects paint covers the whole photo (GUI R2 C2-05). */
+  removeWholeNote?: string;
   /** The photo bundle chosen in Upscale (Kandinsky ImageSR) and why it cannot run here ('' when it can). */
   chosenPhotoModel: CatalogVideoModel | undefined;
   photoModelReason: string;

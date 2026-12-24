@@ -34,6 +34,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from localsr.core.memory_errors import Refusal
+
 if TYPE_CHECKING:
     import numpy as np
 
@@ -44,6 +46,11 @@ else:
     WindowFill = Any
 
 STEP_ID = "remove"
+# Every pixel painted: no fill has anything to take the new pixels from (GUI R2 C2-05).
+WHOLE_PHOTO_PAINTED = (
+    "Leave part of the photo unpainted: Remove objects fills the painted area from the rest "
+    "of the photo."
+)
 FEATURE = "image_remove_objects"
 # The engine lists these when it can run the method's model: MI-GAN for the GAN fill (the
 # registry's optional-model feature, the step's feature with `_model` appended), and the
@@ -287,6 +294,8 @@ def classic_fill(check_cancelled: Callable[[], None] = lambda: None) -> WindowFi
         from localsr.core.exemplar_fill import exemplar_fill
 
         height, width = hole.shape
+        if hole.all():
+            raise Refusal(WHOLE_PHOTO_PAINTED)
         pixels = int(hole.sum())
         if pixels <= CLASSIC_MAX_HOLE:
             return exemplar_fill(window, hole, seed=seed, check_cancelled=check_cancelled)
@@ -523,6 +532,8 @@ def remove_objects(
     mask = mask.astype(bool)
     if not mask.any():
         raise ValueError("Paint over the objects to remove first.")
+    if mask.all():
+        raise Refusal(WHOLE_PHOTO_PAINTED)
     available = tuple(name for name in ("classic", "gan", "generative") if name in fills)
     groups = plan_objects(mask, method=method, available=available, generative_side=generative_side)
     count = variations if any(group.method == "generative" for group in groups) else 1

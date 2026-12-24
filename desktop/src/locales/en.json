@@ -292,6 +292,7 @@
   "backend.detail.queueStopped": "The queue stopped.",
   "backend.detail.recoverNoPatch": "Recover has no preview patch: it loads its model for each photo. Start the job to see it.",
   "backend.detail.reloadEngine": "Reloading engine for the new model folder…",
+  "backend.detail.removeWholePhoto": "Leave part of the photo unpainted: Remove objects fills the painted area from the rest of the photo.",
   "backend.detail.resultNotAsked": "The engine reported a result the app did not ask for.",
   "backend.detail.sendingNext": "Sending the next item to the inference engine.",
   "backend.detail.slowMotion": "Slow motion · saved without sound",

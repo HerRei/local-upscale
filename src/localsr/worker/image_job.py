@@ -43,7 +43,7 @@ from localsr.core.image_io import (
 )
 from localsr.core.inference import InferenceEngine, UnstableRestorationError
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket, encode_picture
-from localsr.core.memory_errors import is_device_out_of_memory, is_out_of_memory
+from localsr.core.memory_errors import Refusal, is_device_out_of_memory, is_out_of_memory
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
 from localsr.core.model_catalog import CATALOG_BY_ID
 from localsr.core.natural_sharpen import default_radius as sharpen_radius
@@ -1255,6 +1255,9 @@ def _run_remove_stage(
     painted = load_mask(stage.mask_path, width, height) > 0.5
     if not painted.any():
         return image
+    if painted.all():
+        # Before any model is opened: nothing is left to fill from.
+        raise Refusal(remove_objects.WHOLE_PHOTO_PAINTED)
     picture = np.ascontiguousarray(tensor.detach().cpu().float().numpy().transpose(1, 2, 0))
     fills: dict[str, Any] = {"classic": remove_objects.classic_fill(runner._check_cancelled)}
     model_id, model_path = stage.model_id or "", stage.model_path or ""

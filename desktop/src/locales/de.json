@@ -292,6 +292,7 @@
   "backend.detail.queueStopped": "Die Warteschlange wurde angehalten.",
   "backend.detail.recoverNoPatch": "Recover hat keine Vorschau eines Ausschnitts: Es lädt sein Modell für jedes Foto. Starte den Auftrag, um das Ergebnis zu sehen.",
   "backend.detail.reloadEngine": "Engine wird für den neuen Modellordner neu geladen …",
+  "backend.detail.removeWholePhoto": "Lass einen Teil des Fotos unbemalt: „Objekte entfernen“ füllt die bemalte Fläche aus dem Rest des Fotos.",
   "backend.detail.resultNotAsked": "Die Engine hat ein Ergebnis gemeldet, das die App nicht angefordert hat.",
   "backend.detail.sendingNext": "Die nächste Datei wird an die Inferenz-Engine gesendet.",
   "backend.detail.slowMotion": "Zeitlupe · ohne Ton gespeichert",

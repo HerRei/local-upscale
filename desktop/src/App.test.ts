@@ -23410,6 +23410,28 @@ describe('Remove objects', () => {
     expect(start.disabled).toBe(false);
   });
 
+  it('refuses a mask over the whole photo before the start, in words (GUI R2 C2-05)', async () => {
+    const snapshot = objectsSnapshot(
+      {
+        remove_marks: 1,
+        remove_rev: 1,
+        remove_generative: { share: 1, limit: 0.15 },
+      },
+      [...FEATURES, 'image_remove_objects_model'],
+    );
+    snapshot.settings.step_stages = [{ step: 'remove', params: { remove_method: 'auto' } }];
+    await mountWith(snapshot);
+    const sentence =
+      'Leave part of the photo unpainted: Remove objects fills the painted area from the rest of the photo.';
+    expect(within(foot()).getByText(sentence)).toBeTruthy();
+    const start = document.querySelector<HTMLButtonElement>(
+      '.status-actions button.primary.start',
+    )!;
+    expect(start.disabled).toBe(true);
+    expect(start.title).toBe(sentence);
+    expect(within(foot()).queryByText(/too large for Generative/)).toBeNull();
+  });
+
   it('in a batch the Generative size-limit note names the first affected photo', async () => {
     const first = { ...image('first', true), remove_marks: 1, remove_rev: 1 };
     const second = {

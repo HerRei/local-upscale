@@ -2817,23 +2817,54 @@
   $: removeGenBlockQueue = firstRemoveGenerative(removeGenerativeActive, queueSelection);
   $: removeGenBlockOne = firstRemoveGenerative(removeGenerativeActive, selectedOnly);
   $: removeGenBlockAll = firstRemoveGenerative(removeGenerativeActive, queueableMedia);
-  $: removeProblemQueue = removeGenBlockQueue?.remove_generative
-    ? generativeTooLargeTitle(removeGenBlockQueue.remove_generative, $t)
-    : '';
-  $: removeProblemOne = removeGenBlockOne?.remove_generative
-    ? generativeTooLargeTitle(removeGenBlockOne.remove_generative, $t)
-    : '';
-  $: removeProblemAll = removeGenBlockAll?.remove_generative
-    ? generativeTooLargeTitle(removeGenBlockAll.remove_generative, $t)
-    : '';
+  // Paint over every pixel leaves no fill anything to take from: refused before the start, in
+  // the engine's words (GUI R2 C2-05). The host's share of the largest painted object is 1 then.
+  $: removeWholeActive =
+    (settings.task === 'upscale' || settings.task === 'denoise') && Boolean(removeEntry);
+  function firstRemoveWhole(active: boolean, items: readonly MediaItem[]): MediaItem | undefined {
+    if (!active) return undefined;
+    return items.find(
+      (media) => media.kind === 'image' && (media.remove_generative?.share ?? 0) >= 1,
+    );
+  }
+  $: removeWholeText = $t('backend.detail.removeWholePhoto');
+  $: removeWholeQueue = firstRemoveWhole(removeWholeActive, queueSelection);
+  $: removeWholeOne = firstRemoveWhole(removeWholeActive, selectedOnly);
+  $: removeWholeAll = firstRemoveWhole(removeWholeActive, queueableMedia);
+  $: removeProblemQueue = removeWholeQueue
+    ? removeWholeText
+    : removeGenBlockQueue?.remove_generative
+      ? generativeTooLargeTitle(removeGenBlockQueue.remove_generative, $t)
+      : '';
+  $: removeProblemOne = removeWholeOne
+    ? removeWholeText
+    : removeGenBlockOne?.remove_generative
+      ? generativeTooLargeTitle(removeGenBlockOne.remove_generative, $t)
+      : '';
+  $: removeProblemAll = removeWholeAll
+    ? removeWholeText
+    : removeGenBlockAll?.remove_generative
+      ? generativeTooLargeTitle(removeGenBlockAll.remove_generative, $t)
+      : '';
   $: removeGenFootMedia = scopeChoice
     ? (removeGenBlockAll ?? removeGenBlockOne)
     : removeGenBlockQueue;
-  $: removeGenerativeNote = removeGenFootMedia
+  $: removeWholeFootMedia = scopeChoice ? (removeWholeAll ?? removeWholeOne) : removeWholeQueue;
+  $: removeWholeNote = removeWholeFootMedia
     ? scopeChoice || queueSelection.length > 1
-      ? $t('app.queue.removeGenTooLargeNamed', { name: removeGenFootMedia.name })
-      : $t('app.queue.removeGenTooLarge')
+      ? $t('backend.format.namedDetail', {
+          name: removeWholeFootMedia.name,
+          detail: removeWholeText,
+        })
+      : removeWholeText
     : '';
+  $: removeGenerativeNote = removeWholeNote
+    ? ''
+    : removeGenFootMedia
+      ? scopeChoice || queueSelection.length > 1
+        ? $t('app.queue.removeGenTooLargeNamed', { name: removeGenFootMedia.name })
+        : $t('app.queue.removeGenTooLarge')
+      : '';
   $: canQueue = queueReady && !sizeProblemQueue && !removeProblemQueue && allReady(queueSelection);
   $: canStart = !snapshot.runtime.active_job_id && canQueue;
   // The one picture the selection names, and the batch the task could take: the two scopes
@@ -11714,6 +11745,7 @@
     disabledStartReason,
     temporalUnavailableReason,
     removeGenerativeNote,
+    removeWholeNote,
     chosenPhotoModel,
     photoModelReason,
     photoPlans,

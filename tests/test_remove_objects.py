@@ -789,3 +789,53 @@ def test_each_object_is_a_square_painted_once_its_fill_is_pasted():
     for phase, (left, top, right, bottom), pixels, _done, _total in seen:
         if phase == "completed":
             np.testing.assert_array_equal(pixels, shown.picture[top:bottom, left:right])
+
+
+@pytest.mark.parametrize("method", ["auto", "classic"])
+def test_a_mask_over_the_whole_photo_is_refused_in_words_for_the_status_line(method):
+    # GUI R2 C2-05: a stroke over a 1x1 photo failed at run time with "remove stage (migan)
+    # failed: Classic fill needs some unmasked pixels in the window."
+    from localsr.core.memory_errors import Refusal
+    from localsr.core.pipeline import PipelineStage, PipelineStageError
+
+    with pytest.raises(Refusal) as refused:
+        remove_objects.remove_objects(
+            _picture(),
+            np.ones((600, 800), dtype=bool),
+            method=method,
+            fills={"classic": remove_objects.classic_fill()},
+        )
+    assert str(refused.value) == remove_objects.WHOLE_PHOTO_PAINTED
+    stage = PipelineStage(kind="remove", step_id="remove", model_id="migan")
+    try:
+        raise PipelineStageError(stage, str(refused.value)) from refused.value
+    except PipelineStageError as error:
+        assert str(error) == remove_objects.WHOLE_PHOTO_PAINTED
+
+
+def test_a_window_with_nothing_unpainted_is_refused_in_the_same_words():
+    from localsr.core.memory_errors import Refusal
+
+    with pytest.raises(Refusal, match="Leave part of the photo unpainted"):
+        remove_objects.classic_fill()(_picture()[:40, :40], np.ones((40, 40), dtype=bool), 0)
+
+
+def test_the_job_refuses_a_whole_photo_mask_before_any_fill_opens(tmp_path, monkeypatch):
+    monkeypatch.setattr(remove_generative, "working_side", lambda _: 512)
+    monkeypatch.setattr(
+        remove_generative, "open_fill", lambda *a, **k: pytest.fail("opened generative")
+    )
+    picture = np.zeros((1, 1, 3), np.uint8)
+    mask = np.full((1, 1), 255, np.uint8)
+    from localsr.core.pipeline import PipelineStageError
+
+    with pytest.raises(PipelineStageError) as failed:
+        _job(
+            tmp_path,
+            monkeypatch,
+            picture,
+            mask,
+            {"model_id": "bundle", "model_path": str(tmp_path / "bundle")},
+        )
+    # The status line gets the sentence alone, without "remove stage (bundle) failed:".
+    assert str(failed.value) == remove_objects.WHOLE_PHOTO_PAINTED

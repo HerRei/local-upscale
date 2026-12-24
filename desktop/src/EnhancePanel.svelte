@@ -347,6 +347,7 @@
     disabledStartReason = '',
     temporalUnavailableReason,
     removeGenerativeNote = '',
+    removeWholeNote = '',
     chosenPhotoModel,
     photoModelReason,
     photoPlans = {},
@@ -3616,6 +3617,8 @@
         <InlineMessage tone="warning" class="inline-warning" message={nothingToRunReason} />
       {:else if unpaintedNote}
         <InlineMessage tone="warning" class="inline-warning" message={unpaintedNote} />
+      {/if}{#if removeWholeNote}
+        <InlineMessage tone="warning" class="inline-warning" message={removeWholeNote} />
       {/if}{#if removeGenerativeNote}
         <InlineMessage
           tone="warning"
@@ -3705,7 +3708,7 @@
           message={$t('enhance.panel.plan.errorMessage')}
           onTryAgain={retryPlan}
         />
-      {:else if disabledStartReason && !hasNothingToRun && !removeGenerativeNote && !formatWarning && !(usingTemporalVideo && temporalUnavailableReason) && !photoModelReason && !(settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible) && !(!fixPlanSupported && snapshot.engine) && !editNote && !expandNeedsModel}
+      {:else if disabledStartReason && !hasNothingToRun && !removeGenerativeNote && !removeWholeNote && !formatWarning && !(usingTemporalVideo && temporalUnavailableReason) && !photoModelReason && !(settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible) && !(!fixPlanSupported && snapshot.engine) && !editNote && !expandNeedsModel}
         <InlineMessage tone="warning" class="inline-warning" message={disabledStartReason} />
       {/if}{#if settings.task !== 'edit' && planState.status !== 'error'}
         <Popover
