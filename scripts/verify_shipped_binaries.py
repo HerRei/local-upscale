@@ -292,9 +292,27 @@ def is_native_file(path: Path, rel_posix: str) -> tuple[bool, str | None]:
     fmt = detect_binary_format(path)
     if fmt is not None:
         return True, fmt
-    if is_native_extension(Path(rel_posix).name):
+    name = Path(rel_posix).name
+    if is_native_extension(name):
+        if Path(name.lower()).suffix in ARCHIVE_EXTENSIONS and not _has_archive_magic(path):
+            # A ".lib"/".a" name without the ar header is text, e.g. WebKit's COPYING.LIB.
+            return False, None
         return True, None
     return False, None
+
+
+ARCHIVE_EXTENSIONS = frozenset({".a", ".lib"})
+
+
+def _has_archive_magic(path: Path) -> bool:
+    """True when the file starts like a Unix or MSVC static library (``!<arch>``)."""
+    if path.is_symlink() or not path.is_file():
+        return True  # cannot read it: keep treating it as native
+    try:
+        with path.open("rb") as stream:
+            return stream.read(8) in (b"!<arch>\n", b"!<thin>\n")
+    except OSError:
+        return True
 
 
 def _rva_to_offset(rva: int, sections: list[tuple[int, int, int, int]]) -> int | None:
