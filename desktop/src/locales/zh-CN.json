@@ -137,6 +137,7 @@
   "app.history.undone": "已撤销：{{label}}",
   "app.modal.candidatePathsAria": "候选照片路径",
   "app.nothingToRun.paintMarks": "没有可执行的操作。请先涂抹瑕疵，或选择其他修正项。",
+  "app.nothingToRun.paintRemove": "没有可执行的操作。请先涂抹要移除的内容，或选择其他修正项。",
   "app.nothingToRun.photo": "没有可执行的操作。请选择要修正的内容，或选择更大的尺寸。",
   "app.nothingToRun.video": "没有可执行的操作。请选择要修正的内容，或开启去闪烁、补帧或清理音频。",
   "app.openOutput.noResultYet": "尚无结果。此处会打开最新结果所在的文件夹。",

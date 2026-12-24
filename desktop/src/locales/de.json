@@ -141,6 +141,7 @@
   "app.history.undone": "Rückgängig: {{label}}",
   "app.modal.candidatePathsAria": "Mögliche Fotopfade",
   "app.nothingToRun.paintMarks": "Nichts auszuführen. Zuerst Mängel übermalen oder eine andere Korrektur wählen.",
+  "app.nothingToRun.paintRemove": "Nichts auszuführen. Übermale zuerst, was weg soll, oder wähle eine andere Korrektur.",
   "app.nothingToRun.photo": "Nichts auszuführen. Eine Korrektur oder eine größere Ausgabegröße wählen.",
   "app.nothingToRun.video": "Nichts auszuführen. Eine Korrektur auswählen oder Entflimmern, Frames oder Audio bereinigen aktivieren.",
   "app.openOutput.noResultYet": "Noch kein Ergebnis. Hier öffnet sich der Ordner des neuesten Ergebnisses.",

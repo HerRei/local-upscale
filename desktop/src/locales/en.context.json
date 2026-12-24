@@ -141,6 +141,7 @@
   "app.history.undone": "Status bar note after undoing an Enhance settings change.",
   "app.modal.candidatePathsAria": "Accessible label for the file path list in the untrusted request file confirmation modal.",
   "app.nothingToRun.paintMarks": "Start block reason when only a mask-requiring step is ticked and nothing is painted.",
+  "app.nothingToRun.paintRemove": "Start button title when only Remove objects is ticked and the open photo has no paint yet.",
   "app.nothingToRun.photo": "Start block reason at Same size on a photo when no fix or step is ticked.",
   "app.nothingToRun.video": "Start block reason at Same size on a video when no fix or video option is enabled.",
   "app.openOutput.noResultYet": "Message when Open Output Folder is chosen but no job has produced a result yet and results are saved next to each original or asked for per run.",

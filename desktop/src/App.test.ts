@@ -23357,6 +23357,52 @@ describe('Remove objects', () => {
     expect(req.region).toEqual({ x: 304, y: 208, width: 384, height: 384 });
   });
 
+  it("the paint bar's Preview downloads what the preview needs, as the status bar does (GUI R2 C2-06)", async () => {
+    const strokes: RepairStroke[] = [{ mode: 'paint', size: 40, points: [400, 300, 600, 500] }];
+    api.getStepStrokes.mockImplementation(async (_id: string, step: string) =>
+      step === 'remove' ? strokes : [],
+    );
+    api.setStepStrokes.mockResolvedValue(undefined);
+    api.requestPatchPreview.mockResolvedValue(undefined);
+    api.downloadModel.mockReset().mockResolvedValue(undefined);
+    const snapshot = tickedRemove(
+      objectsSnapshot({ remove_marks: 1, remove_rev: 1, width: 1600, height: 1200 }, [
+        ...FEATURES,
+        'image_remove_objects_model',
+        'patch_preview',
+        'patch_remove',
+      ]),
+    );
+    snapshot.catalog.models.find((model) => model.model_id === 'migan')!.installed = false;
+    snapshot.settings.step_stages = [{ step: 'remove', params: { remove_method: 'gan' } }];
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const user = await mountWith(snapshot);
+    const picture = await waitFor(() => {
+      const element = document.querySelector<HTMLImageElement>('.source-image');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    Object.defineProperty(picture, 'naturalWidth', { value: 1600, configurable: true });
+    Object.defineProperty(picture, 'naturalHeight', { value: 1200, configurable: true });
+    await fireEvent.load(picture);
+    await user.click(value()!);
+    const bar = await screen.findByRole('toolbar', { name: 'Remove objects' });
+    await user.click(within(bar).getByRole('button', { name: 'Preview' }));
+    await waitFor(() =>
+      expect(api.downloadModel.mock.calls.map((call) => call[0])).toContain('migan'),
+    );
+  });
+
   it('a stored Generative with too much paint blocks Start and offers MI-GAN', async () => {
     const snapshot = objectsSnapshot(
       {

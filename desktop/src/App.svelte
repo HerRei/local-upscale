@@ -2505,7 +2505,10 @@
     settings.task === 'video'
       ? $t('app.nothingToRun.video')
       : paintOnlyWork
-        ? $t('app.nothingToRun.paintMarks')
+        ? // Remove objects alone speaks of what should go, not of marks (GUI R2 C2-15).
+          (settings.step_stages ?? []).some((stage) => stage.step === REPAIR_STEP)
+          ? $t('app.nothingToRun.paintMarks')
+          : $t('app.nothingToRun.paintRemove')
         : $t('app.nothingToRun.photo');
   $: modelReady =
     settings.task === 'edit'
@@ -8842,6 +8845,15 @@
     }
   }
 
+  /** The paint bar's Preview: the square of the paint, and what it needs downloaded, as the
+   * status bar's "Download …, then preview" does (GUI R2 C2-06). */
+  async function previewRemovalAndDownload(): Promise<void> {
+    const targets = patchNeedsDownload && !offline ? [...patchDownloads.targets] : [];
+    await previewRemoval();
+    await tick();
+    if (targets.length > 0 && patchOn) await downloadPatchTargets(targets);
+  }
+
   // P on a square whose models are not downloaded asks first, with the size (every time).
   let patchDownloadAsk = false;
   function answerPatchDownloadAsk(download: boolean): void {
@@ -12238,7 +12250,9 @@
           removeModelMissing={removeGan && !removeGan.installed
             ? formatBytes(removeGan.size_bytes)
             : ''}
-          onRemovePreview={removePreviewOffered ? () => void previewRemoval() : undefined}
+          onRemovePreview={removePreviewOffered
+            ? () => void previewRemovalAndDownload()
+            : undefined}
           {removePreviewBlocked}
           {removeFindOffered}
           removeFindStatus={openStampSearch.status}
