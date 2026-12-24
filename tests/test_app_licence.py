@@ -69,6 +69,11 @@ def test_exceptions_state_the_section_7_terms() -> None:
     ):
         assert runtime in permission
     assert "not part of the Corresponding Source" in permission
+    # The owner's wording of 24 Dec 2026 for the Visual C++ runtime the Windows builds ship.
+    assert (
+        "- Microsoft: DirectML, and the Microsoft Visual C++ runtime libraries (vcruntime140, "
+        "msvcp140, vcomp140, concrt140) as distributed by Microsoft;"
+    ) in permission
     # No permission for third-party store copies.
     assert "App Store" in text and "Microsoft Store" in text
     for term in ("Section 7(b):", "Section 7(c):", "Section 7(e):"):
@@ -76,6 +81,19 @@ def test_exceptions_state_the_section_7_terms() -> None:
     # Copies published under MIT stay MIT.
     assert "0.6.4" in text and "MIT licence" in text
     assert "mobile/" in text and "integrations/" in text
+
+
+def test_the_notices_and_licensing_notes_mirror_the_vcpp_permission() -> None:
+    wording = (
+        "the Microsoft Visual C++ runtime libraries (vcruntime140, msvcp140, vcomp140, "
+        "concrt140) as distributed by Microsoft"
+    )
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    vcpp = notices.split("## Microsoft Visual C++ runtime redistribution notice", 1)[1]
+    vcpp = " ".join(vcpp.split("\n## ", 1)[0].split())
+    assert f'`LICENSE-EXCEPTIONS`) names these libraries: "{wording}"' in vcpp
+    notes = " ".join((ROOT / "docs/licensing-media.md").read_text(encoding="utf-8").split())
+    assert f'"DirectML, and {wording}"' in notes
 
 
 def test_frozen_worker_carries_the_licence_and_its_exceptions() -> None:

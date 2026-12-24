@@ -2899,6 +2899,11 @@ verbatim:
 Distribution Requirements. For any Distributable Code you distribute, you must: add significant primary functionality to it in your applications; and require distributors and external end users to agree to terms that protect the Distributable Code at least as much as this agreement.
 ```
 
+LocalSR's section 7 additional permission (`LICENSE-EXCEPTIONS`) names these libraries: "the
+Microsoft Visual C++ runtime libraries (vcruntime140, msvcp140, vcomp140, concrt140) as
+distributed by Microsoft". So they may be conveyed with LocalSR's AGPL code, are not part of its
+Corresponding Source, and stay under Microsoft's terms.
+
 **Terms for the Visual C++ runtime files.** By installing or using LocalSR, and as a condition
 of redistributing it, you agree to the following terms for these Microsoft files, and for the
 parts of Microsoft's Visual C++ runtime libraries that Microsoft's compiler links into the
