@@ -679,8 +679,8 @@ def _release_adapter(adapter, *, clear_metadata: bool = False) -> None:
         release()
 
 
-# CUDA and HIP errors that poison the process's GPU context: every later GPU call in the
-# same engine fails too, so the engine must restart like after a lost device.
+# CUDA and HIP errors that poison the process's GPU context, or that every later GPU call in
+# the same engine meets too, so the engine must restart like after a lost device.
 _STICKY_GPU_ERROR_FRAGMENTS = (
     "illegal memory access",
     "illegal address",
@@ -699,6 +699,10 @@ _STICKY_GPU_ERROR_FRAGMENTS = (
     "cuda_error_launch_failed",
     "hiperrorillegaladdress",
     "hiperrorlaunchfailure",
+    # A GPU the engine has no kernels for (an AMD architecture its ROCm build leaves out):
+    # every later kernel launch fails the same way.
+    "invalid device function",
+    "invaliddevicefunction",
 )
 
 

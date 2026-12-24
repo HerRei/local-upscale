@@ -497,6 +497,11 @@ def test_worker_restarts_only_after_a_lost_device():
         "hipErrorIllegalAddress",
         "[TensorRT] IExecutionContext::enqueueV3: Error Code 1: Cuda Runtime "
         "(cudaErrorIllegalAddress)",
+        # A GPU this engine has no kernels for (an unsupported AMD architecture): every
+        # later kernel launch fails the same way.
+        "HIP error: invalid device function",
+        "CUDA error: invalid device function",
+        "hipErrorInvalidDeviceFunction",
     ],
 )
 def test_worker_restarts_after_a_sticky_cuda_or_hip_error(message):

@@ -9915,6 +9915,77 @@ fn lifecycle_sigkill_and_gpu_deaths_have_plain_reasons() {
     }
 }
 
+/// One stderr sample per GPU runtime: each failing exit with it is a GPU failure, so the
+/// window says "Try CPU or a smaller tile." and the next launch repeats it.
+#[test]
+fn lifecycle_gpu_errors_of_every_runtime_are_gpu_failures() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+
+    // An ordinary failing exit, and abort() (SIGABRT on Unix, exit code 3 on Windows).
+    #[cfg(unix)]
+    let (failed, aborted) = (1 << 8, 6);
+    #[cfg(windows)]
+    let (failed, aborted) = (1, 3);
+
+    let samples = [
+        // CUDA (Windows and Linux CUDA editions).
+        (failed, "torch.AcceleratorError: CUDA error: an illegal memory access was encountered"),
+        (failed, "RuntimeError: CUDA error: device-side assert triggered"),
+        (failed, "RuntimeError: cudaErrorLaunchFailure: unspecified launch failure"),
+        (failed, "RuntimeError: CUBLAS_STATUS_EXECUTION_FAILED when calling `cublasSgemm`"),
+        (failed, "RuntimeError: cuDNN error: CUDNN_STATUS_INTERNAL_ERROR"),
+        (failed, "RuntimeError: an illegal memory access was encountered"),
+        (failed, "RuntimeError: CUDA error: invalid device function"),
+        // DirectML: the device was removed (TDR) or hung.
+        (
+            failed,
+            "onnxruntime ... DmlCommittedResourceAllocator: DXGI_ERROR_DEVICE_REMOVED",
+        ),
+        (failed, "Status Message: ... failed with error code 887A0005"),
+        (failed, "HRESULT 0x887A0006: The GPU will not respond to more commands"),
+        // Intel XPU (Level Zero and the unified runtime).
+        (failed, "RuntimeError: level_zero backend failed with error: 20 (UR_RESULT_ERROR_DEVICE_LOST)"),
+        (failed, "ZE_RESULT_ERROR_DEVICE_LOST"),
+        // The ROCm engine's rocBLAS abort on a GPU it has no kernels for (gfx906).
+        (
+            aborted,
+            "rocBLAS error: Cannot read /tmp/.mount_x/torch/lib/rocblas/library/TensileLibrary.dat: Illegal seek for GPU arch : gfx906",
+        ),
+        (aborted, "rocBLAS error: Cannot find Tensile library for gfx906"),
+        // HIP, as before.
+        (failed, "HIP error: invalid device function"),
+    ];
+    for (raw, stderr) in samples {
+        let status = Ok(std::process::ExitStatus::from_raw(raw));
+        assert!(
+            classify_engine_exit(&status, stderr) == Some(EngineCrash::Gpu),
+            "not a GPU failure: {stderr}"
+        );
+        // A clean exit that printed the same line is not a crash.
+        assert!(classify_engine_exit(&Ok(std::process::ExitStatus::from_raw(0)), stderr).is_none());
+    }
+    // An ordinary failure stays unclassified.
+    let status = Ok(std::process::ExitStatus::from_raw(failed));
+    assert!(classify_engine_exit(&status, "ValueError: unsupported tile size").is_none());
+    assert!(classify_engine_exit(&status, "Traceback: torch.cuda is not available").is_none());
+
+    // The window's message and the crash report both carry the GPU reason.
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    lock(&state.settings).unwrap().crash_reports = true;
+    record_engine_exit_report(
+        &state,
+        &Ok(std::process::ExitStatus::from_raw(failed)),
+        false,
+        "DXGI_ERROR_DEVICE_REMOVED",
+    );
+    let reports = crate::crash_reports::list(&state.paths);
+    assert_eq!(reports[0].report.message, "GPU failed");
+}
+
 #[test]
 fn lifecycle_stopping_a_save_leaves_its_job_out_of_the_deadline() {
     let dir = tempfile::tempdir().unwrap();

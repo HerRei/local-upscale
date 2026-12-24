@@ -2605,6 +2605,38 @@ pub(crate) fn take_previous_gpu_crash(state: &AppState) {
     }
 }
 
+/// Lowercase fragments of the errors a GPU runtime prints when it fails, one family per line:
+/// HIP and ROCm; rocBLAS aborting on a GPU it has no kernels for (Radeon VII, then SIGABRT);
+/// CUDA and its libraries; DirectML's removed or hung device (TDR, `DXGI_ERROR_DEVICE_*`,
+/// HRESULT 887A0005-7); Intel's Level Zero and unified runtime (XPU).
+const GPU_ERROR_FRAGMENTS: &[&str] = &[
+    "hiperror",
+    "hip error",
+    "hip runtime error",
+    "rocm error",
+    "hsa_status_error",
+    "rocblas error",
+    "rocblas_status_",
+    "tensilelibrary",
+    "cannot find tensile",
+    "cuda error",
+    "cudaerror",
+    "cuda_error_",
+    "cublas_status_",
+    "cudnn_status_",
+    "illegal memory access",
+    "device-side assert",
+    "invalid device function",
+    "dxgi_error_device_removed",
+    "dxgi_error_device_hung",
+    "dxgi_error_device_reset",
+    "887a0005",
+    "887a0006",
+    "887a0007",
+    "ur_result_error",
+    "ze_result_error",
+];
+
 fn classify_engine_exit(
     status: &std::io::Result<std::process::ExitStatus>,
     stderr: &str,
@@ -2623,11 +2655,9 @@ fn classify_engine_exit(
     }
     let gpu_error = stderr.lines().any(|line| {
         let lower = line.to_ascii_lowercase();
-        lower.contains("hiperror")
-            || lower.contains("hip error")
-            || lower.contains("hip runtime error")
-            || lower.contains("rocm error")
-            || lower.contains("hsa_status_error")
+        GPU_ERROR_FRAGMENTS
+            .iter()
+            .any(|fragment| lower.contains(fragment))
     });
     let access_violation = cfg!(windows) && exit.code() == Some(0xC000_0005_u32 as i32);
     if signal == Some(11) || access_violation || (!exit.success() && gpu_error) {
