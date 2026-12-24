@@ -5635,6 +5635,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.media_bridge",
     "localsr.core.media_codecs",
     "localsr.core.media_features",
+    "localsr.core.media_route",
     "localsr.core.memory_errors",
     "localsr.core.model_adapter",
     "localsr.core.onnx_runtime",

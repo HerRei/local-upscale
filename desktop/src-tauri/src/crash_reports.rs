@@ -146,7 +146,11 @@ fn windows_version() -> String {
             return None;
         }
         let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        Some(OsString::from_wide(&buf[..end]).to_string_lossy().into_owned())
+        Some(
+            OsString::from_wide(&buf[..end])
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
     format_windows_version(
         dword("CurrentMajorVersionNumber"),
@@ -734,10 +738,22 @@ mod tests {
             "10.0.19045"
         );
         // Windows 8.1 keeps no major/minor numbers there.
-        assert_eq!(format_windows_version(None, None, Some("9600"), Some(0)), "9600.0");
-        assert_eq!(format_windows_version(Some(10), Some(0), None, Some(1)), "unknown");
-        assert_eq!(format_windows_version(Some(10), Some(0), Some(""), None), "unknown");
-        assert_eq!(format_windows_version(Some(10), Some(0), Some("26x00"), None), "unknown");
+        assert_eq!(
+            format_windows_version(None, None, Some("9600"), Some(0)),
+            "9600.0"
+        );
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), None, Some(1)),
+            "unknown"
+        );
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), Some(""), None),
+            "unknown"
+        );
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), Some("26x00"), None),
+            "unknown"
+        );
     }
     #[cfg(target_os = "windows")]
     #[test]
