@@ -471,6 +471,7 @@
     writeBenchmarkAdded,
   } from './lib/benchmarkPrefs';
   import { createHostNotices } from './lib/hostNotices';
+  import { integrationSummary } from './lib/integrations';
 
   const emptyBatchJobIds: string[] = [];
   let snapshot: AppSnapshot = demoSnapshot();
@@ -10503,7 +10504,7 @@
     clearActionError();
     try {
       integration = await api.integrationStatus();
-      showModal($t('integrations.title'), integration.summary, 'integrations');
+      showModal($t('integrations.title'), integrationSummary(integration, $t), 'integrations');
     } catch (error) {
       reportError($t('integrations.title'), error);
     }
@@ -10513,7 +10514,7 @@
     clearActionError();
     try {
       integration = install ? await api.installIntegrations() : await api.uninstallIntegrations();
-      modalMessage = integration.summary;
+      modalMessage = integrationSummary(integration, $t);
     } catch (error) {
       reportError($t('integrations.title'), error);
     }
