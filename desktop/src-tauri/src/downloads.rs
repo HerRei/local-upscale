@@ -578,8 +578,18 @@ fn check_summed_disk_space_locked(
         return Err(AppError::Download(refusal.into()));
     }
     let mut unique: HashMap<&Path, &PlannedFile> = HashMap::new();
+    // One file planned twice counts once, and as a download when any plan downloads it: a
+    // bundle file planned as a link whose link then failed is downloaded by its fallback plan,
+    // which a running entry's `linkable: true` copy must not hide (bug hunt F9).
     for file in running_files.chain(extra_files.iter()) {
-        unique.entry(file.destination.as_path()).or_insert(file);
+        unique
+            .entry(file.destination.as_path())
+            .and_modify(|kept| {
+                if kept.linkable && !file.linkable {
+                    *kept = file;
+                }
+            })
+            .or_insert(file);
     }
     let mut total_remaining: u64 = 0;
     for file in unique.into_values() {
@@ -3534,6 +3544,59 @@ mod tests {
             too_tight
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_link_that_fell_back_to_a_download_counts_its_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let linked = PlannedFile {
+            destination: directory.path().join("shared.safetensors"),
+            partial: directory.path().join("shared.safetensors.part"),
+            expected_size: 1000,
+            linkable: true,
+        };
+        let fallback = PlannedFile {
+            linkable: false,
+            ..linked.clone()
+        };
+        let mut downloads = HashMap::new();
+        downloads.insert(
+            "bundle".into(),
+            DownloadEntry {
+                order: 0,
+                status: DownloadPhase::Downloading,
+                progress: 0.0,
+                downloaded_bytes: 0,
+                total_bytes: 1000,
+                received_bytes: 0,
+                phase: "downloading",
+                planned_files: vec![linked.clone()],
+                cancellation: Arc::new(AtomicBool::new(false)),
+                cancel_notify: Arc::new(Notify::new()),
+            },
+        );
+        let env = |space| DownloadEnv {
+            allow_local_http: true,
+            available_space_override: Some(space),
+            retry_clock: None,
+            progress_interval: None,
+        };
+        // 1000 bytes to download need 1150 with the margin: 500 free is refused up front.
+        assert!(check_summed_disk_space_locked(
+            &downloads,
+            &[fallback.clone()],
+            directory.path(),
+            env(500)
+        )
+        .is_err());
+        assert!(
+            check_summed_disk_space_locked(&downloads, &[fallback], directory.path(), env(1200))
+                .is_ok()
+        );
+        // A plan that still links needs no room.
+        assert!(
+            check_summed_disk_space_locked(&downloads, &[linked], directory.path(), env(0)).is_ok()
+        );
     }
 
     #[test]
