@@ -391,6 +391,7 @@ export type PreferenceName =
   | 'preview_patch_shown'
   | 'suggestions'
   | 'photo_recover'
+  | 'photo_flash'
   | 'live_video'
   | 'expand'
   | 'hardware_video_encode'

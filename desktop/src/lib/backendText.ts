@@ -127,6 +127,8 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'Loading VOSR 2.0': 'backend.detail.loadingVosr',
   'Recover is a Labs experiment. Turn it on in Settings › Labs, or choose another model.':
     'modelLibrary.photoBundle.unavail.recoverLabsOff',
+  'Kandinsky ImageSR 2.0 Flash is a Labs experiment. Turn it on in Settings › Labs, or choose another model.':
+    'modelLibrary.photoBundle.unavail.flashLabsOff',
   'Recover has no preview patch: it loads its model for each photo. Start the job to see it.':
     'backend.detail.recoverNoPatch',
   'The LZW TIFF was read at 8 bits.': 'backend.detail.lzwTiffRead8Bit',

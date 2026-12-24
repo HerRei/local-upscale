@@ -3252,6 +3252,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.preview_patch_shown = current.preview_patch_shown;
     incoming.suggestions = current.suggestions;
     incoming.photo_recover = current.photo_recover;
+    incoming.photo_flash = current.photo_flash;
     incoming.live_video = current.live_video;
     incoming.expand = current.expand;
     incoming.hardware_video_encode = current.hardware_video_encode;
@@ -3494,6 +3495,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             }
             "suggestions" => settings.suggestions = bool_value()?,
             "photo_recover" => settings.photo_recover = bool_value()?,
+            "photo_flash" => settings.photo_flash = bool_value()?,
             "live_video" => settings.live_video = bool_value()?,
             "expand" => settings.expand = bool_value()?,
             "hardware_video_encode" => settings.hardware_video_encode = bool_value()?,
@@ -11748,6 +11750,24 @@ fn validate_recover_labs(
     Ok(())
 }
 
+const FLASH_LABS_OFF: &str = "Kandinsky ImageSR 2.0 Flash is a Labs experiment. Turn it on in Settings › Labs, or choose another model.";
+
+/// Kandinsky ImageSR 2.0 Flash (Labs) runs, in a job or the preview patch, only once the user
+/// turned it on in Settings › Labs.
+fn validate_flash_labs(
+    catalog: &crate::types::CatalogManifest,
+    input: &StartBatchInput,
+    settings: &crate::types::UiSettings,
+) -> AppResult<()> {
+    let flash = input.task == "upscale"
+        && crate::catalog::photo_model(catalog, &input.model_id)
+            .is_some_and(crate::catalog::is_flash);
+    if flash && !settings.photo_flash {
+        return Err(AppError::Validation(FLASH_LABS_OFF.into()));
+    }
+    Ok(())
+}
+
 const LIVE_LABS_OFF: &str =
     "Live ×2 is a Labs experiment. Turn it on in Settings › Labs, or choose another model.";
 
@@ -11798,6 +11818,7 @@ fn prepare_start_input(
         &*lock(&state.settings)?,
         scope,
     )?;
+    validate_flash_labs(&*lock(&state.catalog)?, input, &*lock(&state.settings)?)?;
     validate_live_labs(&*lock(&state.catalog)?, input, &*lock(&state.settings)?)?;
     match scope {
         StartScope::Job => validate_start(input, state)?,
@@ -12275,6 +12296,11 @@ fn photo_bundle_feature(model: &crate::types::CatalogVideoModel) -> (&'static st
         (
             crate::catalog::RECOVER_FEATURE,
             "This engine cannot run Recover. Update LocalSR or choose another model.",
+        )
+    } else if crate::catalog::is_flash(model) {
+        (
+            crate::catalog::FLASH_FEATURE,
+            "This engine cannot run Kandinsky ImageSR 2.0 Flash. Update LocalSR or choose another model.",
         )
     } else if model.engine_kind == "vosr" {
         (

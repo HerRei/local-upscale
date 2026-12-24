@@ -495,10 +495,12 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     if inverse_telecine_available():
         features.append("video_inverse_telecine")
     from localsr.core.kandinsky_sr import FEATURE as KANDINSKY_FEATURE
+    from localsr.core.kandinsky_sr import FLASH_FEATURE as KANDINSKY_FLASH_FEATURE
     from localsr.core.kandinsky_sr import runtime_issue as kandinsky_issue
 
     if kandinsky_issue() is None:
-        features.append(KANDINSKY_FEATURE)
+        # Flash (Labs) runs on the same runtime; the host hides it while its Labs switch is off.
+        features.extend([KANDINSKY_FEATURE, KANDINSKY_FLASH_FEATURE])
     import localsr.core.vosr_sr as vosr_sr
 
     if vosr_sr.runtime_issue() is None:

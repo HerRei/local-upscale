@@ -20113,6 +20113,164 @@ fn ffmpeg_check_runs_only_a_program_the_host_found_or_was_shown() {
     assert!(state.programs.check("/tmp/not-granted/ffmpeg").is_err());
 }
 
+/// Kandinsky ImageSR 2.0 Flash (Labs): the 2B one-step photo model, behind the user's switch in
+/// Settings › Labs.
+mod flash {
+    use super::*;
+    use crate::catalog::{FLASH_FEATURE, FLASH_LABS_FEATURE, FLASH_MODEL_ID};
+
+    /// The estimate state with Flash installed, the engine's features and the switch as given.
+    fn flash_state(switch_on: bool) -> (tempfile::TempDir, Arc<AppState>, String) {
+        let (directory, state) = estimate_state();
+        let bundle = directory.path().join("kandinsky_imagesr_2_flash");
+        fs::create_dir_all(&bundle).unwrap();
+        let bundle = bundle.to_string_lossy().into_owned();
+        for model in &mut lock(&state.catalog).unwrap().photo_models {
+            if model.model_id == FLASH_MODEL_ID {
+                model.installed = true;
+                model.installed_path = Some(bundle.clone());
+            }
+        }
+        {
+            let mut engine = lock(&state.engine).unwrap();
+            let features = &mut engine.as_mut().unwrap().features;
+            features.push(PHOTO_BUNDLE_FEATURE.into());
+            features.push(FLASH_FEATURE.into());
+        }
+        lock(&state.settings).unwrap().photo_flash = switch_on;
+        (directory, state, bundle)
+    }
+
+    fn photo(scale: u32) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: vec!["a".into()],
+            model_id: FLASH_MODEL_ID.into(),
+            output_scale: scale,
+            ..input("upscale")
+        }
+    }
+
+    #[test]
+    fn the_catalog_lists_flash_as_its_own_labs_family_with_mit_and_apache_licences() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let flash = crate::catalog::photo_model(&catalog, FLASH_MODEL_ID).unwrap();
+        assert!(crate::catalog::is_flash(flash));
+        assert_eq!(flash.engine_kind, "kandinsky_sr");
+        assert!(flash.name.ends_with(" — Labs"));
+        assert_eq!(flash.scales, [1, 2, 4]);
+        assert_eq!(flash.license_name, "MIT AND Apache-2.0");
+        assert_eq!(flash.min_unified_memory_gb, 24);
+        assert_eq!(flash.min_vram_gb, 8);
+        let q8 = crate::catalog::photo_model(&catalog, "kandinsky_imagesr_2_q8").unwrap();
+        assert!(!crate::catalog::is_flash(q8));
+    }
+
+    #[test]
+    fn a_flash_job_starts_only_once_the_labs_switch_is_on() {
+        let (_directory, state, bundle) = flash_state(false);
+        let refused = start_jobs_checked(&state, photo(2))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("Settings › Labs"), "{refused}");
+        assert!(lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .is_none());
+
+        lock(&state.settings).unwrap().photo_flash = true;
+        start_jobs_checked(&state, photo(2)).unwrap();
+        let job = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        let request: serde_json::Value = serde_json::from_str(&job.request_json).unwrap();
+        let primary = request["data"]["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|stage| stage["role"] == "primary")
+            .unwrap()
+            .clone();
+        assert_eq!(primary["model_id"], FLASH_MODEL_ID);
+        assert_eq!(primary["model_path"], bundle.as_str());
+    }
+
+    #[test]
+    fn the_preview_patch_runs_flash_only_once_the_labs_switch_is_on() {
+        let (_directory, state, _bundle) = flash_state(false);
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media("a")
+            .unwrap()
+            .unwrap();
+        let refused = patch_plan(&state, photo(2), &media)
+            .err()
+            .expect("the patch refuses Flash while its switch is off")
+            .to_string();
+        assert!(refused.contains("Settings › Labs"), "{refused}");
+    }
+
+    #[test]
+    fn an_engine_without_flash_refuses_the_job() {
+        let (_directory, state, _bundle) = flash_state(true);
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != FLASH_FEATURE);
+        let refused = start_jobs_checked(&state, photo(4))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("cannot run Kandinsky ImageSR 2.0 Flash"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn the_window_sees_flash_only_while_the_switch_is_on() {
+        let (_directory, state, _bundle) = flash_state(false);
+        let features = state.snapshot().unwrap().engine.unwrap().features;
+        assert!(!features.iter().any(|f| f == FLASH_FEATURE));
+        assert!(features.iter().any(|f| f == FLASH_LABS_FEATURE));
+        // The 4B keeps its own feature either way.
+        assert!(features.iter().any(|f| f == PHOTO_BUNDLE_FEATURE));
+
+        apply_preference(&state, "photo_flash", &serde_json::json!(true)).unwrap();
+        let features = state.snapshot().unwrap().engine.unwrap().features;
+        assert!(features.iter().any(|f| f == FLASH_FEATURE));
+        assert!(features.iter().any(|f| f == FLASH_LABS_FEATURE));
+
+        // An engine that cannot run Flash offers no switch at all.
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != FLASH_FEATURE);
+        let features = state.snapshot().unwrap().engine.unwrap().features;
+        assert!(!features
+            .iter()
+            .any(|f| f == FLASH_FEATURE || f == FLASH_LABS_FEATURE));
+    }
+
+    #[test]
+    fn saving_settings_keeps_the_flash_switch_the_user_set_in_labs() {
+        let (_directory, state, _bundle) = flash_state(false);
+        let mut incoming = lock(&state.settings).unwrap().clone();
+        incoming.photo_flash = true;
+        save_settings_checked(&state, incoming).unwrap();
+        assert!(!lock(&state.settings).unwrap().photo_flash);
+        apply_preference(&state, "photo_flash", &serde_json::json!(true)).unwrap();
+        assert!(lock(&state.settings).unwrap().photo_flash);
+        assert!(apply_preference(&state, "photo_flash", &serde_json::json!("yes")).is_err());
+        assert!(!UiSettings::default().photo_flash);
+    }
+}
+
 /// Recover (Labs): SeedVR2-3B Q4 on single photos, behind the user's switch in Settings › Labs.
 mod recover {
     use super::*;

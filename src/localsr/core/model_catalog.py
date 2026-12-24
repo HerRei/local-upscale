@@ -3140,11 +3140,18 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         detail=ModelDetail.GENERATIVE,
         name="Kandinsky ImageSR 2.0 Flash Q8 — Labs",
         description=(
-            "Redraws a photo in one step, without a prompt, at the same size or enlarged 2× or 4×. "
-            "The 2B Flash transformer works on the whole latent image and may invent fine detail, "
-            "including changes to faces and lettering."
+            "A smaller version of Kandinsky ImageSR 2.0 (2 billion parameters instead of 4) that "
+            "Kandinsky Lab released to run faster: it redraws a photo in one step, without a "
+            "prompt, at the same size with more detail or enlarged 2× or 4×. It adds fine detail "
+            "of its own, which is made up to fit the photo and not recovered from it, and it can "
+            "change faces and lettering. It works on the whole photo at once rather than in tiles, "
+            "so the memory it needs grows with the result: about 6 GB of graphics memory for a "
+            "small photo and about 10 GB for a 4096-pixel result. Not on the CPU, DirectML, Intel "
+            "or OpenVINO devices, and not for video. Q8 weights, 2.4 GB with the VAE: it needs a "
+            "Mac with 24 GB of memory or a graphics card with 8 GB. LocalSR has not yet timed it "
+            "or compared its results with the 4B model."
         ),
-        summary="One-step diffusion for photos, 2B, Q8",
+        summary="Fast one-step diffusion for photos, 2B, Q8",
         family="kandinsky_imagesr_2_flash",
         engine_kind="kandinsky_sr",
         files=(
@@ -3163,7 +3170,10 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         license_name="MIT AND Apache-2.0",
         author="Kandinsky Lab",
         source_url="https://github.com/kandinskylab/kandinsky-image-sr",
-        # The 16 GiB tier needs a completed real-photo measurement.
+        # Cautious floors until LocalSR measures Flash on real photos: a 24 GB Mac (no Mac run
+        # completed yet, lane 353), and an 8 GB card, which fits the smallest result's need of
+        # about 5.6 GiB (core/kandinsky_sr._flash_resident_need). The need grows with the
+        # result, so the engine checks each job's size against free memory.
         min_unified_memory_gb=24,
         min_vram_gb=8,
         temporal_window=0,
@@ -3174,8 +3184,11 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         parameters=("creativity", "fast_preview_decoder"),
         quantized=True,
         gpu_only=True,
+        # At a 4096 px result: the release card's BF16 peak of 8.38 GiB on an H100
+        # (https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash), and on a Mac that
+        # plus LocalSR's margin and the CPU side of the result (about 10.9 GiB, rounded up).
         peak_memory_bytes=int(11.5 * _GIB),
-        peak_vram_bytes=int(8.0 * _GIB),
+        peak_vram_bytes=int(8.38 * _GIB),
         licenses=_KANDINSKY_FLASH_LICENSES,
     ),
     CatalogPhotoModel(

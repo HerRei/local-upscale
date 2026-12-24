@@ -97,6 +97,19 @@ pub const RECOVER_FEATURE: &str = "image_seedvr2_recover";
 /// What the window sees instead while the Labs switch is off: the switch can be offered.
 pub const RECOVER_LABS_FEATURE: &str = "image_seedvr2_recover_labs";
 
+/// Kandinsky ImageSR 2.0 Flash (Labs): the 2B one-step photo model, its own family.
+pub const FLASH_MODEL_ID: &str = "kandinsky_imagesr_2_flash_q8";
+pub const FLASH_FAMILY: &str = "kandinsky_imagesr_2_flash";
+/// The engine runs Flash (`core/kandinsky_sr.FLASH_FEATURE`).
+pub const FLASH_FEATURE: &str = "image_kandinsky_sr_flash";
+/// What the window sees instead while the Labs switch is off: the switch can be offered.
+pub const FLASH_LABS_FEATURE: &str = "image_kandinsky_sr_flash_labs";
+
+/// Whether `model` is a Kandinsky ImageSR 2.0 Flash photo bundle.
+pub fn is_flash(model: &CatalogVideoModel) -> bool {
+    model.family == FLASH_FAMILY
+}
+
 /// Live ×2 (Labs): the video engine kind that streams whole frames through the Neural Engine
 /// (`core/live_video.py`). The engine lists it on Apple silicon Macs with Core ML.
 pub const LIVE_ENGINE_KIND: &str = "live_ane";
@@ -117,9 +130,9 @@ pub fn catalog_for_window(
     catalog
 }
 
-/// The engine as the window sees it: Recover's feature and Live ×2's engine only while the
-/// user's Labs switch for each is on, and a marker that the switch can be offered whenever the
-/// engine runs it.
+/// The engine as the window sees it: Recover's and Flash's features and Live ×2's engine only
+/// while the user's Labs switch for each is on, and a marker that the switch can be offered
+/// whenever the engine runs it.
 pub fn engine_for_window(
     mut engine: crate::types::EngineInfo,
     settings: &crate::types::UiSettings,
@@ -130,6 +143,14 @@ pub fn engine_for_window(
         }
         if !engine.features.iter().any(|f| f == RECOVER_LABS_FEATURE) {
             engine.features.push(RECOVER_LABS_FEATURE.into());
+        }
+    }
+    if engine.features.iter().any(|f| f == FLASH_FEATURE) {
+        if !settings.photo_flash {
+            engine.features.retain(|f| f != FLASH_FEATURE);
+        }
+        if !engine.features.iter().any(|f| f == FLASH_LABS_FEATURE) {
+            engine.features.push(FLASH_LABS_FEATURE.into());
         }
     }
     if engine

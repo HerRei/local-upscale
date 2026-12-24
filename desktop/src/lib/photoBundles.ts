@@ -30,8 +30,18 @@ export const RECOVER_FEATURE = 'image_seedvr2_recover';
 /** The host lists this wherever the engine runs Recover: the Labs switch can be offered. */
 export const RECOVER_LABS_FEATURE = 'image_seedvr2_recover_labs';
 
-function bundleFeature(model: Pick<CatalogVideoModel, 'engine_kind'>): string {
+/** Kandinsky ImageSR 2.0 Flash (Labs): the 2B one-step photo model, a family of its own. */
+export const FLASH_FAMILY = 'kandinsky_imagesr_2_flash';
+/** The host lists this only while the user's switch in Settings › Labs is on. */
+export const FLASH_FEATURE = 'image_kandinsky_sr_flash';
+/** The host lists this wherever the engine runs Flash: the Labs switch can be offered. */
+export const FLASH_LABS_FEATURE = 'image_kandinsky_sr_flash_labs';
+
+function bundleFeature(
+  model: Pick<CatalogVideoModel, 'engine_kind'> & { family?: string },
+): string {
   if (model.engine_kind === RECOVER_ENGINE_KIND) return RECOVER_FEATURE;
+  if (model.family === FLASH_FAMILY) return FLASH_FEATURE;
   return model.engine_kind === 'vosr' ? VOSR_FEATURE : PHOTO_BUNDLE_FEATURE;
 }
 
@@ -68,7 +78,7 @@ type PhotoBundle = Pick<
   | 'gpu_only'
   | 'engine_kind'
 > &
-  Partial<Pick<CatalogVideoModel, 'model_id' | 'unsupported_backends' | 'installed'>>;
+  Partial<Pick<CatalogVideoModel, 'model_id' | 'unsupported_backends' | 'installed' | 'family'>>;
 type Engine = Pick<EngineInfo, 'features'> | null | undefined;
 type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'> &
   Partial<Pick<CapabilityInfo, 'system_ram_available'>>;
@@ -347,6 +357,16 @@ export function photoModelUnavailable(
       tag: tr('modelLibrary.photoBundle.unavail.recoverLabsOffTag'),
     };
   }
+  if (
+    model.family === FLASH_FAMILY &&
+    !engine.features.includes(FLASH_FEATURE) &&
+    engine.features.includes(FLASH_LABS_FEATURE)
+  ) {
+    return {
+      reason: tr('modelLibrary.photoBundle.unavail.flashLabsOff'),
+      tag: tr('modelLibrary.photoBundle.unavail.flashLabsOffTag'),
+    };
+  }
   if (!engine.features.includes(bundleFeature(model))) {
     return {
       reason: options?.intelMac
@@ -472,8 +492,10 @@ export function photoModelUnavailable(
     }
     const residentPeak = model.peak_vram_bytes ?? 0;
     const gpuFree = gpu?.free_memory ?? 0;
+    // Flash never streams its blocks: the worker's plan preview says when it does not fit.
     const needsStream =
       model.engine_kind === 'kandinsky_sr' &&
+      model.family !== FLASH_FAMILY &&
       residentPeak > 0 &&
       (gpuFree > 0 ? gpuFree < residentPeak : memory > 0 && memory * GIB < residentPeak);
     if (needsStream && installed > 0 && installed <= 8) {

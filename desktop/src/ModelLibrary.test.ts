@@ -908,10 +908,17 @@ describe('Generative', () => {
   afterEach(() => {
     for (const model of demoSnapshot().catalog.photo_models ?? []) model.installed = false;
   });
-  /** A 12 GB graphics card; the engine lists Kandinsky ImageSR unless `feature` is false. */
+  /** A 12 GB graphics card; the engine lists Kandinsky ImageSR unless `feature` is false, and
+   * Flash (Labs) only with `flash` (its switch on), else the marker that the switch exists. */
   function card(
     snapshot: AppSnapshot,
-    options: { feature?: boolean; installed?: string[]; chosen?: string; vramGb?: number } = {},
+    options: {
+      feature?: boolean;
+      flash?: boolean;
+      installed?: string[];
+      chosen?: string;
+      vramGb?: number;
+    } = {},
   ) {
     snapshot.capabilities.devices = [
       {
@@ -931,7 +938,14 @@ describe('Generative', () => {
       minimum_protocol_version: 1,
       engine_id: 'test',
       engine_version: '0.7.0',
-      features: options.feature === false ? ['image'] : ['image', 'image_kandinsky_sr'],
+      features:
+        options.feature === false
+          ? ['image']
+          : [
+              'image',
+              'image_kandinsky_sr',
+              options.flash ? 'image_kandinsky_sr_flash' : 'image_kandinsky_sr_flash_labs',
+            ],
       model_formats: [],
       video_engines: [],
     };
@@ -968,17 +982,27 @@ describe('Generative', () => {
       }
       return rows;
     };
-    // The AMD-only INT8 is left out on this NVIDIA card: two sizes, and Flash on its own row.
+    // The AMD-only INT8 is left out on this NVIDIA card: two sizes. Flash (Labs) stays out
+    // while its switch in Settings › Labs is off.
+    expect(rowsAfterHead()).toEqual(['Kandinsky ImageSR 2.02 sizes']);
+    const withRows = counts();
+    cleanup();
+    renderLibrary((snapshot) => card(snapshot, { flash: true }), { slot: 'primary' });
+    // With the switch on, Flash is a row of its own family.
     expect(rowsAfterHead()).toEqual([
       'Kandinsky ImageSR 2.02 sizes',
-      'Kandinsky ImageSR 2.0 Flash Q8 — Labs',
+      'Kandinsky ImageSR 2.0 Flash Q8',
     ]);
-    const withRows = counts();
+    const flashRow = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Flash/ });
+    expect(text(flashRow)).toContain('Labs');
+    const withFlash = counts();
+    expect(withFlash['For this job']).toBe(withRows['For this job'] + 1);
+    expect(withFlash['Upscale photos']).toBe(withRows['Upscale photos'] + 1);
     cleanup();
     renderLibrary((snapshot) => card(snapshot, { feature: false }), { slot: 'primary' });
     const without = counts();
-    expect(withRows['For this job']).toBe(without['For this job'] + 2);
-    expect(withRows['Upscale photos']).toBe(without['Upscale photos'] + 2);
+    expect(withRows['For this job']).toBe(without['For this job'] + 1);
+    expect(withRows['Upscale photos']).toBe(without['Upscale photos'] + 1);
     expect(screen.queryByText('Generative · Labs')).toBeNull();
     await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
     expect(screen.queryByRole('button', { name: /^Kandinsky/ })).toBeNull();
@@ -987,7 +1011,8 @@ describe('Generative', () => {
     renderLibrary((snapshot) => card(snapshot), { task: 'edit', slot: 'edit' });
     await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
     expect(screen.getByText('Generative · Labs')).toBeTruthy();
-    expect(screen.getAllByRole('button', { name: /^Kandinsky ImageSR 2\.0/ })).toHaveLength(2);
+    // Flash stays out while its Labs switch is off.
+    expect(screen.getAllByRole('button', { name: /^Kandinsky ImageSR 2\.0/ })).toHaveLength(1);
   });
 
   it('is not listed in For this job for a video, a fix or Edit', () => {
@@ -1220,8 +1245,8 @@ describe('Examples', () => {
       'flux3_image_klein_q8_0', // borrows Q4_K_M's picture
       'kandinsky_5_i2i_lite_int8', // new 0.8.0 Labs Kandinsky 5.0 I2I Lite: no own picture yet
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
-      'kandinsky_imagesr_2_int8', // borrows Q8's picture
       'kandinsky_imagesr_2_flash_q8', // new Flash Labs model: no own picture yet
+      'kandinsky_imagesr_2_int8', // borrows Q8's picture
       'kandinsky_vsr_2_q8', // the benchmark clip is local and no example is bundled
       'localsr_anime_x4_v1', // new 0.7.0 domain model: no own picture yet
       'localsr_diagnosis_v2', // photo check: scores nine crops, makes no picture

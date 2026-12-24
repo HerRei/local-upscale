@@ -475,6 +475,16 @@ describe('hardware-aware Quick and Best presets', () => {
     expect(choosePhotoBundleForPreset(photoBundles, 'best', mac48, 48 * GIB)?.model_id).toBe(
       'kandinsky_imagesr_2_bf16',
     );
+    // Flash (Labs) is chosen by hand only, even where it is the one Q8 left or installed.
+    const flash = {
+      model_id: 'kandinsky_imagesr_2_flash_q8',
+      family: 'kandinsky_imagesr_2_flash',
+      installed: true,
+    } as CatalogVideoModel;
+    expect(choosePhotoBundleForPreset([flash], 'quick', DGPU_24GB)).toBeUndefined();
+    expect(choosePhotoBundleForPreset([flash, ...photoBundles], 'quick', DGPU_24GB)?.model_id).toBe(
+      'kandinsky_imagesr_2_q8',
+    );
 
     const videoBundles = [
       { model_id: 'flashvsr_v11', engine_kind: 'flashvsr', installed: false } as CatalogVideoModel,
