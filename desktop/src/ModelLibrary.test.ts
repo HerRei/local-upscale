@@ -1935,6 +1935,48 @@ describe('Library rows', () => {
     expect(seed.querySelector('.time')?.textContent).toContain('per frame · estimate');
   });
 
+  it('gives a video model that cannot run here no time, from the host either (GUI test R2 B2-18)', async () => {
+    const user = userEvent.setup();
+    const api = await import('./lib/api');
+    const estimate = {
+      seconds: 0.3,
+      low: 0.1,
+      high: 0.7,
+      source: 'measured',
+      measured_at: 1,
+      parts: [],
+    };
+    const times = vi.spyOn(api, 'modelTimes').mockResolvedValue(
+      ['seedvr2_3b', 'flashvsr_v11', 'rife_4_26'].map((model_id) => ({
+        model_id,
+        estimate,
+      })) as Awaited<ReturnType<typeof api.modelTimes>>,
+    );
+    renderLibrary((snapshot) => {
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: [],
+        model_formats: [],
+        video_engines: [],
+      };
+    });
+    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
+    const list = within(screen.getByLabelText('Models'));
+    // RIFE runs here and takes the host's time; the Unavailable rows show none.
+    await waitFor(() =>
+      expect(list.getByRole('button', { name: /^RIFE/ }).textContent).toContain('per frame'),
+    );
+    for (const name of [/^SeedVR2-3B/, /^FlashVSR v1\.1/]) {
+      const row = list.getByRole('button', { name });
+      expect(row.textContent).toContain('Unavailable');
+      expect(row.textContent).not.toContain('per frame');
+    }
+    times.mockRestore();
+  });
+
   it('shows a measured edit and the Lightning add-on one edit each', async () => {
     const user = userEvent.setup();
     renderLibrary(

@@ -1339,6 +1339,13 @@
     );
   $: bundleOrVideoEstimate = (model: CatalogVideoModel): BundleEstimate | undefined => {
     const bundle = photoBundles.some((item) => item.model_id === model.model_id);
+    // A model that cannot run here has no time, from the host either (GUI test R2 B2-18).
+    const unavailable = bundle
+      ? photoUnavailable[model.model_id]
+      : videoUnavailable[model.model_id];
+    if (unavailable && snapshot.engine !== null) {
+      return undefined;
+    }
     if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null, !bundle);
     const run = runOf(speeds.runs, model.model_id);
     const unitName = device?.name ?? $t('modelLibrary.device.thisDevice');
@@ -1351,12 +1358,6 @@
           basisText: runBasisText(run, unitName, undefined, $t),
         }
       );
-    }
-    const unavailable = bundle
-      ? photoUnavailable[model.model_id]
-      : videoUnavailable[model.model_id];
-    if (unavailable && snapshot.engine !== null) {
-      return undefined;
     }
     return hardwareBundleEstimate(
       bundle ? 'photo_bundle' : 'video',
