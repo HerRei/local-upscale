@@ -442,6 +442,18 @@
   engine-chunks executable left by 0.7.x.
 - **Kandinsky VSR 2.0 on Windows and Linux.** The Windows CUDA and Linux CUDA and ROCm engines
   now include the Diffusers version required to run Kandinsky VSR 2.0.
+- **Radeon VII on the Linux ROCm engine.** PyTorch's ROCm 7.2 build has no rocBLAS GEMM kernels
+  for `gfx906` (Radeon VII, Instinct MI50/MI60), so the first transformer or attention layer
+  ended the engine there. The engine now ships rocBLAS's `gfx906` library from Fedora 44 (rocBLAS
+  7.1.1, MIT) and uses it when every visible GPU is a `gfx906`. Beside another AMD card the
+  Radeon VII is left out of the GPU list; pin LocalSR to it with `ROCR_VISIBLE_DEVICES`.
+- **AMD cards ROCm cannot run on Linux.** The ROCm engine leaves out cards its PyTorch has no code
+  for, or whose rocBLAS has no GEMM library (RDNA 1 RX 5000, Polaris RX 400/500, Vega 10,
+  `gfx1031`/`1032` without `HSA_OVERRIDE_GFX_VERSION`, the Radeon 780M), and runs on the CPU with a
+  line that names the chip. LocalSR no longer recommends the ROCm engine or download for them.
+- **Tile queue on more AMD cards.** The tiled GPU queue, which overlaps the next tile's upload
+  with the current tile's work and gives the same pixels, now also runs on RDNA 3, RDNA 3.5 and
+  the RX 9070 (`gfx1201`), not only the RX 9060 XT and Radeon VII.
 - **Signed macOS update verification and bundle safety.** Verifies signed macOS app update
   identity, preflight checks and DMG architecture; binds deferred updates to the requested Update
   Now attempt; requires complete engine delta stores in strict release verification; and verifies
