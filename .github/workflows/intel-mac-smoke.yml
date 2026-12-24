@@ -344,9 +344,35 @@ jobs:
             "dmgbuild==1.6.7" "ds-store==1.3.3" "mac-alias==2.2.3"
           echo "$RUNNER_TEMP/venv-x86/bin" >> "$GITHUB_PATH"
 
+      # Homebrew on the Intel runner spent over 30 minutes updating and upgrading for
+      # `brew install meson ninja`: meson and ninja come from PyPI in their own venv instead,
+      # and Homebrew only adds what the image lacks, without updating anything else.
       - name: Install the media runtime build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install meson ninja nasm pkgconf
+          python -m venv "$RUNNER_TEMP/build-tools"
+          "$RUNNER_TEMP/build-tools/bin/python" -m pip install --disable-pip-version-check \
+            "meson==1.13.1" "ninja==1.11.1.3"
+          mkdir -p "$RUNNER_TEMP/build-tools-bin"
+          ln -sf "$RUNNER_TEMP/build-tools/bin/meson" "$RUNNER_TEMP/build-tools/bin/ninja" \
+            "$RUNNER_TEMP/build-tools-bin/"
+          echo "$RUNNER_TEMP/build-tools-bin" >> "$GITHUB_PATH"
+          for tool in nasm pkg-config cmake; do
+            if ! command -v "$tool" >/dev/null; then
+              case "$tool" in
+                pkg-config) brew install pkgconf ;;
+                *) brew install "$tool" ;;
+              esac
+            fi
+          done
+          "$RUNNER_TEMP/build-tools-bin/meson" --version
+          "$RUNNER_TEMP/build-tools-bin/ninja" --version
+          nasm --version
+          pkg-config --version
           cmake --version
 
       # The release's licensing-clean FFmpeg/PyAV and OpenCV builds, not PyPI's wheels, so the
