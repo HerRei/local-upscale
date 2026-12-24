@@ -14,7 +14,10 @@ heading, the README, this page and `docs/releases/v<version>.md`.
 disagree. For beta versions it also validates `ci/public-beta-release.json` and
 the readiness register; `python scripts/check_beta_readiness.py
 --require-beta-ready` reports the gates that are still open. Tags with a hyphen
-are published as prereleases.
+(`-beta`) are published as normal releases, not prereleases, and the new release must
+be marked **Latest**: the AppImage zsync update information and the app's fallback
+update feed both read `releases/latest`, which skips prereleases. No script passes
+`--prerelease`.
 
 ## Release train
 
@@ -128,7 +131,8 @@ Public installers, source bundles and updater files use
 2. Download the draft release's files and verify them with
    `shasum -a 256 -c SHA256SUMS`. Verify the full prepared release and signatures
    as described below before publishing.
-3. Publish the release. Install the previous version on each platform and confirm
+3. Publish the release as **Latest** (not a prerelease) and check that
+   `gh release list -R HerRei/local-upscale` shows it as Latest. Install the previous version on each platform and confirm
    that the update downloads, installs and relaunches on the new version.
    Then check the portable zips by hand ([Portable zips](#portable-zips)).
 4. Copy `build/release-<version>/beta.json` to the website's `updates/beta.json`,

@@ -743,6 +743,9 @@ class JobCompleted:
     output_sha256: str = ""
     timing_ns: int | None = None
     actual_devices: list[str] = field(default_factory=list)
+    # The fill a Remove objects step with the ``auto`` method used ("classic", "gan",
+    # "generative", or several joined by "+"), so the result names the method that ran.
+    remove_method: str = ""
 
     def to_json(self) -> str:
         data = asdict(self)
@@ -752,6 +755,8 @@ class JobCompleted:
             del data["timing_ns"]
         if not self.actual_devices:
             del data["actual_devices"]
+        if not self.remove_method:
+            del data["remove_method"]
         return json.dumps({"type": "job_completed", "data": data})
 
 

@@ -1744,6 +1744,16 @@ fn decide_full_recipe(
         let Some(found) = find(name).filter(|_| sure_active(name)) else {
             continue;
         };
+        // The JPEG fix gains nothing on video blocking (GD-4: 0.00 dB on H.264).
+        if name == "jpeg" && is_video {
+            explanations.push(explain::fix_item(
+                settings,
+                found,
+                None,
+                vec![explain::finding(found)],
+            ));
+            continue;
+        }
         if name == "blur" && matches!(blur_decision, rules::BlurDecision::Sharpen(_)) {
             continue;
         }

@@ -783,8 +783,51 @@ fn stopped_kept_seconds(notes: &str) -> Option<u64> {
     parse_minutes_seconds(time, ':', '\0')
 }
 
+/// An automatic Remove objects step that filled every object with Classic ran no model, so
+/// its stage loses the model the request named (MI-GAN or a generative bundle) and the result
+/// is labelled as an explicit Classic removal is.
+fn without_unused_removal_model(request: &mut Value, kept: &Value) {
+    if kept["remove_method"].as_str() != Some("classic") {
+        return;
+    }
+    let Some(data) = request.get_mut("data").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let mut unused_paths = Vec::new();
+    let stages = data.get_mut("stages").and_then(Value::as_array_mut);
+    for stage in stages
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        if stage.get("kind").and_then(Value::as_str) == Some("remove") {
+            stage.remove("model_id");
+            if let Some(Value::String(path)) = stage.remove("model_path") {
+                unused_paths.push(path);
+            }
+        }
+    }
+    if data
+        .get("model_path")
+        .and_then(Value::as_str)
+        .is_some_and(|path| !path.is_empty() && unused_paths.iter().any(|unused| unused == path))
+    {
+        data.insert("model_path".into(), Value::String(String::new()));
+    }
+}
+
 pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSummary> {
-    let request: Value = serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default();
+    let mut request: Value = serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default();
+    // Recorded when a stop kept the finished part (worker.rs partial_record), or with facts
+    // about a whole result; older rows and queries without the column have none.
+    let kept: Value = row
+        .get::<_, Option<String>>(10)
+        .ok()
+        .flatten()
+        .filter(|text| !text.is_empty())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null);
+    without_unused_removal_model(&mut request, &kept);
     let data = &request["data"];
     let status: String = row.get(2)?;
     let output_path: String = row.get(3)?;
@@ -813,15 +856,6 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
     } else {
         None
     };
-    // Recorded when a stop kept the finished part (worker.rs partial_record); older rows
-    // and queries without the column have none.
-    let kept: Value = row
-        .get::<_, Option<String>>(10)
-        .ok()
-        .flatten()
-        .filter(|text| !text.is_empty())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(Value::Null);
     let finished_tiles: Vec<[u64; 4]> = kept["finished_tiles"]
         .as_array()
         .map(|tiles| {
@@ -1160,6 +1194,51 @@ mod tests {
         );
         assert_eq!(read(r#"{"data":{}}"#).device, "");
         assert!(read(r#"{"data":{"device":"mps","neural_engine":true}}"#).neural_engine);
+    }
+
+    #[test]
+    fn an_automatic_removal_that_filled_with_classic_is_not_labelled_with_its_model() {
+        use serde_json::json;
+        let directory = tempfile::tempdir().unwrap();
+        let catalog =
+            crate::catalog::load_catalog(&crate::paths::AppPaths::under(directory.path())).unwrap();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let request = json!({
+            "type": "job_request",
+            "data": {
+                "model_path": "",
+                "output_scale": 1,
+                "stages": [{
+                    "kind": "remove",
+                    "step": "remove",
+                    "model_id": "migan",
+                    "model_path": "/models/migan.onnx",
+                    "params": {"remove_method": "auto"}
+                }]
+            }
+        })
+        .to_string();
+        let read = |completion: &str| {
+            let mut summary = db
+                .query_row(
+                    "SELECT 'job', 1, 'completed', '/out/p.png', '', 1.0, ?1, '', NULL, NULL, ?2",
+                    [request.as_str(), completion],
+                    super::summary_from_row,
+                )
+                .unwrap();
+            super::label_summary(&catalog, &mut summary);
+            summary
+        };
+        let gan = read(r#"{"remove_method":"gan"}"#);
+        assert_eq!(gan.stages[0].model_id, "migan");
+        assert_ne!(gan.model_label, "Remove objects");
+
+        let classic = read(r#"{"remove_method":"classic"}"#);
+        assert_eq!(classic.model_id, "");
+        assert_eq!(classic.model_label, "Remove objects");
+        assert_eq!(classic.stages[0].model_id, "");
+        assert!(!classic.stages[0].model_label.contains("MI-GAN"));
+        assert!(!classic.partial);
     }
 
     #[test]

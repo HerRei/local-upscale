@@ -4389,6 +4389,9 @@ pub(crate) fn apply_job_envelope(
                 {
                     completion["actual_devices"] = data["actual_devices"].clone();
                 }
+                if let Some(method) = data["remove_method"].as_str().filter(|m| !m.is_empty()) {
+                    completion["remove_method"] = json!(method);
+                }
                 if completion
                     .as_object()
                     .is_some_and(|fields| !fields.is_empty())
