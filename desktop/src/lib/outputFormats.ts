@@ -283,9 +283,21 @@ function movAvailable(capabilities?: CapabilityInfo | null): boolean {
   return Boolean(system?.containers?.includes('mov') && system.encode?.includes('prores'));
 }
 
-/** An FFmpeg the worker found writes ProRes 422 HQ into MOV where the system codecs cannot. */
-function ffmpegWritesProres(capabilities?: CapabilityInfo | null): boolean {
-  return (capabilities?.media?.external_ffmpeg?.detected ?? []).length > 0;
+/**
+ * The FFmpeg the user selected under Settings → Storage (`external_ffmpeg_path`) writes ProRes
+ * 422 HQ, and 10-bit HEVC, into MOV where the system codecs cannot. LocalSR never runs an
+ * FFmpeg it only found (`external_ffmpeg.detected` stays empty), so only that choice counts.
+ */
+function ffmpegWritesProres(userFfmpeg: string): boolean {
+  return userFfmpeg.trim() !== '';
+}
+
+/**
+ * MOV is missing from the Container list only for want of an FFmpeg the user selected: the
+ * system codecs here write no MOV (Windows, Linux). The Container tip then says how to add it.
+ */
+export function movNeedsUserFfmpeg(capabilities?: CapabilityInfo | null, userFfmpeg = ''): boolean {
+  return !movAvailable(capabilities) && !ffmpegWritesProres(userFfmpeg);
 }
 
 /** The engine lists image-sequence export (`server.py`; the host names it for the window, H3). */
@@ -330,18 +342,20 @@ export function trashName(platform: FfmpegPlatform, tr: Translator = translate):
 }
 
 /**
- * The Container list: MP4 and MKV everywhere, MOV where the system codecs or an FFmpeg write
- * it, Image sequence where the engine lists it (a stored choice stays listed either way).
+ * The Container list: MP4 and MKV everywhere, MOV where the system codecs or the FFmpeg the user
+ * selected (`userFfmpeg`) write it, Image sequence where the engine lists it (a stored choice
+ * stays listed either way).
  */
 export function containerChoices(
   capabilities?: CapabilityInfo | null,
   current?: VideoContainer,
   features: readonly string[] = [],
   tr: Translator = translate,
+  userFfmpeg = '',
 ): { value: VideoContainer; label: string }[] {
   const values: VideoContainer[] = [
     ...EVERYWHERE_CONTAINERS,
-    ...(movAvailable(capabilities) || ffmpegWritesProres(capabilities) ? (['mov'] as const) : []),
+    ...(movNeedsUserFfmpeg(capabilities, userFfmpeg) ? [] : (['mov'] as const)),
     ...(features.includes(SEQUENCE_OUTPUT_FEATURE) ? (['sequence'] as const) : []),
   ];
   return withCurrent(values, current).map((value) => ({
@@ -352,19 +366,20 @@ export function containerChoices(
 
 /**
  * The codecs a container holds. MOV: HEVC and ProRes where the system codecs write them, and
- * ProRes 422 HQ where they or an FFmpeg do. Image sequence: PNG and TIFF, 16-bit. MP4 and MKV
- * keep the usual choices.
+ * ProRes 422 HQ where they or the FFmpeg the user selected do. Image sequence: PNG and TIFF,
+ * 16-bit. MP4 and MKV keep the usual choices.
  */
 export function codecsForContainer(
   container: VideoContainer,
   capabilities?: CapabilityInfo | null,
+  userFfmpeg = '',
 ): VideoCodec[] {
   if (container === 'sequence') return SEQUENCE_CODECS;
   if (container !== 'mov') return ['auto', 'av1', 'vp9', 'ffv1', 'h264', 'hevc'];
   const system = movAvailable(capabilities);
   const list: VideoCodec[] = [
     ...(system ? MOV_CODECS : []),
-    ...(system || ffmpegWritesProres(capabilities) ? (['prores_hq'] as const) : []),
+    ...(system || ffmpegWritesProres(userFfmpeg) ? (['prores_hq'] as const) : []),
   ];
   // A stored MOV on a computer that cannot write it still lists what it held.
   return list.length > 0 ? list : MOV_CODECS;

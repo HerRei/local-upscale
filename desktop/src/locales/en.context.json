@@ -2551,6 +2551,7 @@
   "output.container.label": "Row label for the video container selector (MP4, MKV, MOV, Image sequence).",
   "output.container.sdrOnly": "Disabled container or codec option suffix when HDR output is active.",
   "output.container.tipBase": "Base help tooltip for the video Container selector.",
+  "output.container.tipMovFfmpeg": "Extra sentence in the video Container tooltip on Windows and Linux when no FFmpeg is selected, so MOV is not listed: says how to make MOV appear.",
   "output.container.tipSequence": "Extra sentence in the video Container tooltip when image-sequence export is supported.",
   "output.crf.label": "Slider label for video CRF quality in the Output sheet.",
   "output.crf.tip": "Help tooltip for the Video quality · CRF slider.",

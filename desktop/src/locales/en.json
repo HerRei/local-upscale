@@ -2551,6 +2551,7 @@
   "output.container.label": "Container",
   "output.container.sdrOnly": "{{label}} · SDR only",
   "output.container.tipBase": "MP4 is the default. MKV keeps audio untouched; MOV on a Mac holds HEVC or ProRes.",
+  "output.container.tipMovFfmpeg": "MOV with Apple ProRes 422 HQ needs an FFmpeg you installed. Select it under FFmpeg below, and MOV appears in this list.",
   "output.container.tipSequence": "Image sequence writes one 16-bit file per frame plus WAV audio.",
   "output.crf.label": "Video quality · CRF",
   "output.crf.tip": "Lower numbers keep more detail and make larger files, and higher numbers make smaller files. Lossless FFV1 and ProRes ignore it. Default is 18.",
