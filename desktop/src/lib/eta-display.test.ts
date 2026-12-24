@@ -238,6 +238,73 @@ describe('the status bar times', () => {
   });
 });
 
+/**
+ * A run of `count` equal photos of two steps each, `length` seconds per photo, as the window
+ * sees it once a second. The engine's time left for the running photo is wrong in opposite
+ * ways in its two steps (step 1 knows only itself, step 2 the photo). `sleepAt` freezes the
+ * computer for `sleepFor` seconds at that moment of the run. Returns, for each look after the
+ * run's first photos, the whole-queue time shown against the time truly left awake.
+ */
+function runQueue(options: { count: number; length: number; sleepAt?: number; sleepFor?: number }) {
+  const { count, length, sleepAt = -1, sleepFor = 0 } = options;
+  const s = demoSnapshot();
+  const display = new EtaDisplay();
+  const looks: { truth: number; shown: number | null; index: number }[] = [];
+  let clock = 0;
+  let slept = false;
+  for (let index = 0; index < count; index++) {
+    for (let second = 0; second < length; second++) {
+      const awake = index * length + second;
+      if (!slept && sleepAt >= 0 && awake >= sleepAt) {
+        clock += sleepFor;
+        slept = true;
+      }
+      s.jobs = Array.from({ length: count }, (_, n) =>
+        job(`p${n}`, n < index ? 'completed' : n === index ? 'running' : 'queued', 1),
+      ).reverse();
+      const stepOne = second < length / 2;
+      Object.assign(s.runtime, {
+        active_job_id: `p${index}`,
+        progress: (second / length) * 100,
+        // Step 1 thinks the photo is short, step 2 that it is long.
+        estimated_remaining_seconds: stepOne ? length / 4 : length * 1.5 - second,
+        // The host counts the frozen time as time the photo ran.
+        elapsed_seconds: second + (slept && index === Math.floor(sleepAt / length) ? sleepFor : 0),
+      });
+      const view = etaView(s, display, clock);
+      looks.push({
+        truth: (count - index) * length - second,
+        shown: view.timing?.queueSeconds ?? null,
+        index,
+      });
+      clock += 1;
+    }
+  }
+  return looks;
+}
+
+describe('the whole-queue time of a running queue (A2-07)', () => {
+  it('follows whole photos, not the steps of the running one', () => {
+    const looks = runQueue({ count: 14, length: 10 }).filter(
+      (look) => look.index >= 4 && look.index < 13,
+    );
+    for (const look of looks) {
+      expect(look.shown).not.toBeNull();
+      expect(Math.abs(look.shown! - look.truth)).toBeLessThanOrEqual(look.truth * 0.15 + 10);
+    }
+  });
+
+  it('does not count a sleep of the computer as time the photos take', () => {
+    const looks = runQueue({ count: 14, length: 10, sleepAt: 65, sleepFor: 600 }).filter(
+      (look) => look.index >= 6 && look.index < 13,
+    );
+    for (const look of looks) {
+      expect(look.shown).not.toBeNull();
+      expect(Math.abs(look.shown! - look.truth)).toBeLessThanOrEqual(look.truth * 0.15 + 10);
+    }
+  });
+});
+
 /** A small seeded random source. */
 function random(seed: number): () => number {
   let state = seed >>> 0;
