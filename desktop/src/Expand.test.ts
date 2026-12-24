@@ -212,6 +212,8 @@ describe('the Expand section', () => {
     expect(screen.getByRole('option', { name: '9:16 · zu groß' })).toBeTruthy();
     expect(screen.getByText('„Erweitern“ kann die gemalte Maske nicht nutzen.')).toBeTruthy();
     expect(screen.getByLabelText('Was der neue Bereich zeigen soll (optional)')).toBeTruthy();
+    // Clear goes back to the photo's own size: Zurücksetzen, not Leeren (GUI R2 C2-13).
+    expect(screen.getByRole('button', { name: 'Zurücksetzen' })).toBeTruthy();
     cleanup();
     setLocalePreference('zh-CN');
     section(NO_SIDES);

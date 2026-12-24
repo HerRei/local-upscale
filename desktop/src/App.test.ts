@@ -31663,9 +31663,7 @@ describe('Expand (Labs) from the window', () => {
     const card = library.querySelector('.expand-addon-card') as HTMLElement;
     expect(card).toBeTruthy();
     expect(within(card).getByText('Labs')).toBeTruthy();
-    expect(
-      within(card).getByText('Fills the new area when a photo is expanded (Labs)'),
-    ).toBeTruthy();
+    expect(within(card).getByText('Fills the new area when a photo is expanded')).toBeTruthy();
     expect(within(card).getByText('76 MB')).toBeTruthy();
     await user.click(within(card).getByRole('button', { name: 'Download 76 MB' }));
     expect(api.downloadModel).toHaveBeenCalledWith('flux2_klein_4b_expand', false);

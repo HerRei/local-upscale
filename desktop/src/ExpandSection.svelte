@@ -191,7 +191,7 @@
       disabled={off || isEmpty(sides)}
       on:click={() => onShape('free', NO_SIDES)}
     >
-      {$t('shell.media.clear')}
+      {$t('expand.bar.clear')}
     </button>
   </div>
 </div>
