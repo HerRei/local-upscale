@@ -594,6 +594,9 @@ mod tests {
         assert_eq!(safe_start(dir.path(), "0.8.0"), (false, false));
     }
 
+    // Fontconfig paths are Unix paths: on Windows "/nix/..." is not absolute, and the safe fonts
+    // file is only written on Linux.
+    #[cfg(unix)]
     #[test]
     fn the_safe_fonts_file_includes_the_configuration_in_use_and_rejects_colour_fonts() {
         assert_eq!(base_fonts_conf(None), "/etc/fonts/fonts.conf");
