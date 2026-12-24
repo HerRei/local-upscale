@@ -10651,7 +10651,7 @@ describe('Dialogs and refused host calls', () => {
     );
   });
 
-  it('a failed drop while the Clear question is open reports inline and never clears media', async () => {
+  it('a drop while the Clear question is open cancels the question and never clears media (A2-15)', async () => {
     const user = await mountWith(readySnapshot([image('first', true), image('second')]));
     await user.click(screen.getByRole('button', { name: 'More media actions' }));
     await user.click(screen.getByRole('menuitem', { name: 'Clear' }));
@@ -10662,8 +10662,8 @@ describe('Dialogs and refused host calls', () => {
       expect(screen.getByRole('alert').textContent).toContain('Could not add dropped files'),
     );
     expect(screen.getByRole('alert').textContent).toContain('The file type is not supported.');
-    expect(screen.getByRole('dialog').textContent).toContain('Clear all 2 items');
-    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: 'OK' })).toBeNull();
+    // The question was about the list before the drop: it is gone, not answered with Clear.
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.clearMedia).not.toHaveBeenCalled();
   });
 

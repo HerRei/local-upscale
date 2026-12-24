@@ -7361,6 +7361,9 @@
 
   async function addDroppedMedia(paths: string[], position?: api.FileDropPosition): Promise<void> {
     clearActionError();
+    // A drop answers an open question with Cancel first: a Clear asked about the list as it
+    // was must not take the files just dropped with it (A2-15).
+    if (modalConfirm) closeModal();
     if (canDropEditReference && pointOverComposer(position)) {
       try {
         await api.addEditReferences(paths);
