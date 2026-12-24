@@ -37,7 +37,7 @@ from .media_codecs import (
     normalize_container,
     require_even_dimensions,
 )
-from .system_codecs import SystemCodecs, SystemCodecsError, detect_system_codecs
+from .system_codecs import SystemCodecs, SystemCodecsError, detect_system_codecs, downmix_note
 
 if TYPE_CHECKING:
     from .image_sequence import ImageSequence
@@ -604,6 +604,8 @@ def transcode_output(
         hdr_metadata=hdr_metadata,
         **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
     )
+    if note_callback is not None and (note := downmix_note(Path(source))):
+        note_callback(note)
 
 
 __all__ = [

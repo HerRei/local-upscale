@@ -1376,6 +1376,11 @@ def _system_stream_export(
                 if audio_source and not can_keep_partial
                 else None
             )
+            if wav and note_callback is not None:
+                from .system_codecs import downmix_note
+
+                if note := downmix_note(Path(audio_source)):
+                    note_callback(note)
             forced_color = SDR_BT709 if sdr_bt709 else sdr_color
             color_kwargs = (
                 {"color": forced_color.color_names(), "full_range": forced_color.range == 2}
@@ -2543,6 +2548,10 @@ class _MasterSoundtrack:
             )
             if not wavs:
                 return False
+            from .system_codecs import downmix_note
+
+            if self.note_callback is not None and (note := downmix_note(tracks)):
+                self.note_callback(note)
             system.mux_soundtracks(
                 picture, wavs, destination, container=container_format, cancel_event=cancel_event
             )

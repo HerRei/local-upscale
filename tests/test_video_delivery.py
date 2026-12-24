@@ -1140,3 +1140,73 @@ def test_native_picture_route_is_quiet_without_subtitles(tmp_path):
         temporary_directory=str(tmp_path),
     )
     assert notes == []
+
+
+def _write_surround_flac_mkv(path, channels: int) -> None:
+    rate = 48000
+    layout = {6: "5.1", 8: "7.1"}[channels]
+    with av.open(str(path), mode="w", format="matroska") as container:
+        stream = container.add_stream("flac", rate=rate)
+        stream.layout = layout
+        for start in range(0, rate, 1024):
+            frame = av.AudioFrame.from_ndarray(
+                np.zeros((channels, 1024), dtype=np.int16), format="s16p", layout=layout
+            )
+            frame.sample_rate = rate
+            frame.pts = start
+            frame.time_base = Fraction(1, rate)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+
+@pytest.mark.parametrize("channels", [6, 8])
+def test_native_picture_route_says_when_it_mixes_surround_down_to_stereo(tmp_path, channels):
+    # The helper takes the soundtrack as a stereo WAV (bug hunt V3): say so.
+    from localsr.core.video_io import _MasterSoundtrack
+
+    audio = tmp_path / "surround.mkv"
+    _write_surround_flac_mkv(audio, channels)
+    picture = tmp_path / "picture.mov"
+    picture.write_bytes(b"picture")
+
+    class FakeHelper:
+        label = "macOS"
+
+        def _master_audios(self, tracks, wav, cancel_event, *, windows):
+            wav.write_bytes(b"wav")
+            return [wav]
+
+        def mux_soundtracks(self, video, wavs, output, *, container, cancel_event):
+            output.write_bytes(video.read_bytes())
+
+    notes = []
+    assert _MasterSoundtrack(
+        audio_source=str(audio),
+        subtitle_source=None,
+        copy_audio=True,
+        reencode_audio=False,
+        source_start_seconds=0.0,
+        warning_callback=None,
+        note_callback=notes.append,
+    ).add_to(
+        FakeHelper(),
+        picture,
+        tmp_path / "muxed.mp4",
+        schedule=[(0, 100), (900, 100)],
+        start_seconds=0.0,
+        container_format="mp4",
+        cancel_event=None,
+        temporary_directory=str(tmp_path),
+    )
+    assert notes == [f"The {channels}-channel audio was mixed down to stereo on this export route."]
+
+
+def test_downmix_note_is_quiet_for_stereo_and_mono(tmp_path):
+    from localsr.core.system_codecs import downmix_note
+
+    audio = tmp_path / "audio.mkv"
+    _write_flac_audio_mkv(audio, tracks=2)
+    assert downmix_note(audio) is None
+    assert downmix_note(tmp_path / "missing.mkv") is None

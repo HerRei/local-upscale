@@ -1484,6 +1484,28 @@ class SystemCodecs:
         return wav
 
 
+def downmix_note(source: Path) -> str | None:
+    """The note for a source whose decoded tracks the helper takes as stereo WAV:
+    surround is mixed down to two channels on these routes."""
+    import av
+
+    try:
+        with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
+            channels = max(
+                (
+                    stream.codec_context.layout.nb_channels
+                    for stream in master.streams
+                    if stream.type == "audio" and stream_decodable(stream)
+                ),
+                default=0,
+            )
+    except (av.FFmpegError, OSError):
+        return None
+    if channels <= 2:
+        return None
+    return f"The {channels}-channel audio was mixed down to stereo on this export route."
+
+
 __all__ = [
     "ENVIRONMENT_VARIABLE",
     "HELPER_NAME",
@@ -1492,6 +1514,7 @@ __all__ = [
     "SystemCodecs",
     "SystemCodecsError",
     "detect_system_codecs",
+    "downmix_note",
     "frame_from_payload",
     "helper_candidates",
     "payload_from_frame",
