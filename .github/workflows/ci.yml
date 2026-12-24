@@ -21,8 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [windows-2022, windows-2025]
-        n: [1, 2, 3, 4, 5]
+        image: [windows-2022]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     defaults:
       run:
         shell: pwsh
@@ -35,7 +35,13 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.11'
+      - name: Gate on a host with AMX but no palette
+        id: gate
+        run: |
+          Write-Output "cpu=$((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)"
+          python -c "import os,sys; sys.path.insert(0,'src'); from localsr.core import cpu_amx_guard as g; c,x=g.read_cpu(); print('leaf7', [hex(v) for v in c(7)], 'leaf1d', [hex(v) for v in c(0x1D)], 'xcr0', hex(x)); bad=g.amx_without_palette(c,x); print('bad', bad); open(os.environ['GITHUB_OUTPUT'],'a').write(f'bad={bad}\n')"
       - name: Install
+        if: steps.gate.outputs.bad == 'True'
         run: |
           Write-Output "cpu=$((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)"
           python -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
@@ -45,14 +51,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install --disable-pip-version-check "onnx==1.22.0" "numpy<2" "pytest-xdist==3.9.0"
       - name: CPUID and ops
+        if: steps.gate.outputs.bad == 'True'
         run: python scripts/diag_amx_sigill.py
-      - name: Crashing tests, no cap
+      - name: Crashing tests without the guard (localsr/__init__.py as on l/080-rc2)
+        if: steps.gate.outputs.bad == 'True'
         continue-on-error: true
         run: |
-          python -m pytest -v -rfE tests/test_seedvr2_int8_convrot.py::test_dequantized_route_follows_the_activation_dtype "tests/test_kandinsky_i2i_lowmem.py::test_tight_qwen_matches_same_precision_resident_encoder" tests/test_kandinsky_lowmem.py::test_banded_vae_under_autocast_is_as_close_to_fp32_as_the_whole_vae tests/test_kandinsky_memory_plan.py::test_streaming_with_chunked_attention_is_the_resident_output_bit_for_bit tests/test_win_rocm.py::test_probe_script_emits_valid_jsonl_on_cpu_fallback -n 5
+          Copy-Item src/localsr/__init__.py "$env:RUNNER_TEMP/init.py"
+          Get-Content "$env:RUNNER_TEMP/init.py" -TotalCount 3 | Set-Content src/localsr/__init__.py
+          Get-Content src/localsr/__init__.py
+          python -m pytest -v -rfE tests/test_seedvr2_int8_convrot.py::test_dequantized_route_follows_the_activation_dtype "tests/test_kandinsky_i2i_lowmem.py::test_tight_qwen_matches_same_precision_resident_encoder" tests/test_kandinsky_lowmem.py::test_banded_vae_under_autocast_is_as_close_to_fp32_as_the_whole_vae tests/test_kandinsky_memory_plan.py::test_streaming_with_chunked_attention_is_the_resident_output_bit_for_bit tests/test_win_rocm.py::test_probe_script_emits_valid_jsonl_on_cpu_fallback tests/test_cpu_amx_guard.py -n 5
           Write-Output "pytest_exit=$LASTEXITCODE"
-      - name: Crashing tests, ONEDNN_MAX_CPU_ISA=AVX512_CORE_BF16
-        env:
-          ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
+          Copy-Item "$env:RUNNER_TEMP/init.py" src/localsr/__init__.py -Force
+      - name: Crashing tests with the guard
+        if: steps.gate.outputs.bad == 'True'
         run: |
-          python -m pytest -v -rfE tests/test_seedvr2_int8_convrot.py::test_dequantized_route_follows_the_activation_dtype "tests/test_kandinsky_i2i_lowmem.py::test_tight_qwen_matches_same_precision_resident_encoder" tests/test_kandinsky_lowmem.py::test_banded_vae_under_autocast_is_as_close_to_fp32_as_the_whole_vae tests/test_kandinsky_memory_plan.py::test_streaming_with_chunked_attention_is_the_resident_output_bit_for_bit tests/test_win_rocm.py::test_probe_script_emits_valid_jsonl_on_cpu_fallback -n 5
+          git diff --stat
+          python -m pytest -v -rfE tests/test_seedvr2_int8_convrot.py::test_dequantized_route_follows_the_activation_dtype "tests/test_kandinsky_i2i_lowmem.py::test_tight_qwen_matches_same_precision_resident_encoder" tests/test_kandinsky_lowmem.py::test_banded_vae_under_autocast_is_as_close_to_fp32_as_the_whole_vae tests/test_kandinsky_memory_plan.py::test_streaming_with_chunked_attention_is_the_resident_output_bit_for_bit tests/test_win_rocm.py::test_probe_script_emits_valid_jsonl_on_cpu_fallback tests/test_cpu_amx_guard.py -n 5

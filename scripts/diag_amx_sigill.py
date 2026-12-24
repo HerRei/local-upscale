@@ -77,13 +77,12 @@ def child(op: str, mode: str) -> dict:
 
 
 def dump_cpuid() -> dict:
-    if not g._is_x86_64() or sys.platform not in ("win32", "linux"):
-        return {"skipped": platform.machine()}
-    windows = sys.platform == "win32"
-    code = g._Code(g._WIN64_CPUID if windows else g._SYSV_CPUID)
-    raw = code.function(
-        ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32))
-    )
+    if sys.platform != "win32":
+        return {"skipped": sys.platform}
+    code = g._Code(g._CPUID_CODE)
+    raw = ctypes.CFUNCTYPE(
+        None, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)
+    )(code.address)
     out = {}
     for leaf, sub in ((0, 0), (1, 0), (7, 0), (7, 1), (0xD, 0), (0xD, 17), (0xD, 18), (0x1D, 0), (0x1D, 1), (0x1E, 0)):
         regs = (ctypes.c_uint32 * 4)()
