@@ -16,12 +16,12 @@ const MIN_CUDA_DRIVER_MAJOR: u32 = 580;
 // The Linux CUDA 12 (Legacy) edition pins PyTorch 2.14.1 +cu126, whose kernels start at
 // sm_50 and include sm_60 and sm_70 (requirements/backend-cuda12-legacy.in); LocalSR
 // offers it from Pascal (sm_60) on, and the main CUDA edition from Turing (sm_75) on.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", test))]
 const MIN_CUDA12_COMPUTE_CAPABILITY: (u32, u32) = (6, 0);
 
 /// CUDA 12.x minor version compatibility starts at driver branch 525.
 /// https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", test))]
 const MIN_CUDA12_DRIVER_MAJOR: u32 = 525;
 
 /// The engine backend of the Linux CUDA 12 (Legacy) edition (`ci/tauri-targets.json`).
@@ -118,6 +118,10 @@ struct StoredVerdict {
     cards: Vec<String>,
     driver: Option<String>,
     old: bool,
+    /// The CUDA 12 (Legacy) engine runs these cards on that driver (`cuda12_runs`); absent
+    /// in verdicts kept before it existed.
+    #[serde(default)]
+    cuda12: bool,
 }
 
 #[cfg(any(windows, target_os = "linux", test))]
@@ -171,6 +175,7 @@ fn judge_nvidia(
             cards: names.clone(),
             driver: probe.cards.first().and_then(|card| card.driver.clone()),
             old,
+            cuda12: cuda12_runs(Some(probe)),
         };
         let block = if old {
             Some(CudaBlock::OldCards(names))
@@ -612,8 +617,8 @@ fn linux_blocked_recommendation(
 
 /// Whether the CUDA 12 (Legacy) engine runs on these cards where the main CUDA engine is
 /// ruled out: `nvidia-smi` answered for every card, one of them is Pascal (sm_60) or newer, and the
-/// driver is 525 or newer. A verdict replayed from the cache knows no capabilities: no.
-#[cfg(any(target_os = "linux", test))]
+/// driver is 525 or newer. Without an answer, no (a kept verdict records the answer).
+#[cfg(any(windows, target_os = "linux", test))]
 fn cuda12_runs(probe: Option<&NvidiaProbe>) -> bool {
     let Some(probe) = probe else {
         return false;
@@ -629,11 +634,18 @@ fn cuda12_runs(probe: Option<&NvidiaProbe>) -> bool {
     driver_ok && card_ok
 }
 
-/// The clause the main and CPU editions add for cards the CUDA 12 (Legacy) AppImage runs.
+/// The clause the main and CPU editions add for cards the CUDA 12 (Legacy) AppImage runs:
+/// by this answer of `nvidia-smi` (`store`), or, when the block is the kept verdict
+/// replayed, by that verdict.
 #[cfg(any(target_os = "linux", test))]
-fn legacy_appimage_clause(block: &CudaBlock, probe: Option<&NvidiaProbe>) -> &'static str {
+fn legacy_appimage_clause(
+    block: &CudaBlock,
+    store: Option<&StoredVerdict>,
+    cached: Option<&StoredVerdict>,
+) -> &'static str {
+    let cuda12 = store.or(cached).is_some_and(|verdict| verdict.cuda12);
     match block {
-        CudaBlock::OldCards(names) if cuda12_runs(probe) => {
+        CudaBlock::OldCards(names) if cuda12 => {
             if names.len() == 1 {
                 "; LocalSR's CUDA 12 (Legacy) AppImage runs it"
             } else {
@@ -657,7 +669,7 @@ fn recommend_for_linux_outputs(
     let amd = gpus.iter().find(|gpu| gpu.vendor == GpuVendor::Amd);
     let (block, store) = judge_nvidia(&linux_nvidia_seen(&gpus), probe, cached);
     if let Some(block) = block {
-        let clause = legacy_appimage_clause(&block, probe);
+        let clause = legacy_appimage_clause(&block, store.as_ref(), cached);
         return (linux_blocked_recommendation(&block, &gpus, clause), store);
     }
     let nvidia_name = probe
@@ -2067,6 +2079,7 @@ mod tests {
             cards: vec![GTX_1070.into()],
             driver: Some("472.12".into()),
             old: true,
+            cuda12: false,
         };
         keep_verdict(Some(&file), None, Some(verdict.clone()));
         assert_eq!(load_verdict(Some(&file)), Some(verdict.clone()));
@@ -2077,6 +2090,35 @@ mod tests {
         // A damaged file is "no verdict".
         std::fs::write(&file, b"{not json").unwrap();
         assert_eq!(load_verdict(Some(&file)), None);
+    }
+
+    #[test]
+    fn a_verdict_kept_before_the_cuda_12_edition_reads_back_without_its_clause() {
+        let lspci = "01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GP104 [GeForce GTX 1070] [10de:1b81] (rev a1)\n";
+        let (fresh, verdict) = linux_with_cache(
+            Some(lspci),
+            Some("NVIDIA GeForce GTX 1070, 6.1, 535.1\n"),
+            None,
+        );
+        let verdict = verdict.unwrap();
+        assert!(verdict.old && verdict.cuda12);
+        assert!(fresh
+            .cuda_unavailable_reason
+            .as_deref()
+            .unwrap()
+            .contains("; LocalSR's CUDA 12 (Legacy) AppImage runs it."));
+        // The same verdict as an older LocalSR kept it, without the field.
+        let mut older = serde_json::to_value(&verdict).unwrap();
+        older.as_object_mut().unwrap().remove("cuda12");
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(VERDICT_FILE);
+        std::fs::write(&file, older.to_string()).unwrap();
+        let kept = load_verdict(Some(&file)).unwrap();
+        assert!(kept.old && !kept.cuda12);
+        let (replayed, _) = linux_with_cache(Some(lspci), None, Some(&kept));
+        assert_eq!(replayed.backend, "cpu");
+        let reason = replayed.cuda_unavailable_reason.unwrap();
+        assert!(!reason.contains("CUDA 12"), "{reason}");
     }
 
     #[test]
