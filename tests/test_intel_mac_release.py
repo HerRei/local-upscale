@@ -871,7 +871,7 @@ def test_the_intel_mac_app_job_builds_the_release_app_and_runs_it_from_the_dmg()
     assert 'build_tauri_preview.py --target "$RUST_TARGET" --skip-checks --bundles app' in script
     assert job["env"]["RUST_TARGET"] == "x86_64-apple-darwin"
     assert "verify_macho_tree.py" in script and "--require x86_64" in script
-    assert "make_macos_dmg.py" in script
+    assert "make_macos_dmg.py" in script and "--unsigned" in script
     assert "verify_tauri_release_package.py" in script and "--architecture x86_64" in script
     assert 'scripts/smoke_intel_mac_app.py "$DMG"' in script
     assert "sysctl.proc_translated" in script

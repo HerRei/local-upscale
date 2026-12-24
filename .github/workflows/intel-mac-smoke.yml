@@ -451,7 +451,9 @@ jobs:
             --main "$APP/Contents/MacOS/localsr-next" --report "$OUT/macho-arch.json"
           python scripts/verify_macos_deployment.py --tree "$APP" --minimum 14.0
           DMG="$OUT/LocalSR-v$VERSION-macOS-x86_64-Labs.dmg"
-          python scripts/make_macos_dmg.py --app "$APP" --out "$DMG" \
+          # The release signs with its Developer ID before this; CI has no identity, and the
+          # Intel worker gets no ad-hoc seal (build_tauri_preview.py), so the app is unsigned.
+          python scripts/make_macos_dmg.py --app "$APP" --out "$DMG" --unsigned \
             --volname "LocalSR $VERSION (Intel Labs)"
           python scripts/verify_tauri_release_package.py "$DMG" --platform macos \
             --architecture x86_64 --report "$OUT/dmg-architecture.json"
