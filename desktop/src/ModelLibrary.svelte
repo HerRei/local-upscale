@@ -1552,7 +1552,7 @@
         ? $t('modelLibrary.alternative.faithfulWith', { model: displayName(fallback) })
         : $t('modelLibrary.alternative.faithful');
     }
-    if (kind === 'edit') return $t('recipes.plan.fix');
+    // An edit model has no other size to name here: Fix is a plan-line button, not in the library.
     return '';
   })();
   $: selectedSizeMissingBytes = (modelId: string, totalBytes: number): number => {

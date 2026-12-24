@@ -282,6 +282,8 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
       'Too heavy for this computer. You can still download it, for example to move it to another one.',
     );
     expect(downloadBtn.disabled).toBe(true);
+    // Fix is a plan-line button: the library does not send the user to it (D2-10).
+    expect(detail.textContent).not.toContain('Use Fix');
     await user.click(within(detail).getByRole('checkbox', { name: /^I reviewed the FLUX/ }));
     expect(downloadBtn.disabled).toBe(false);
     await user.click(downloadBtn);
