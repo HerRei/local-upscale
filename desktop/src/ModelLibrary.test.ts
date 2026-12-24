@@ -251,6 +251,26 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     );
   });
 
+  it('lists Mage-Flow-Edit-Turbo in Labs with its disclosure and MIT attribution', async () => {
+    const user = userEvent.setup();
+    renderLibrary();
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByRole('heading', { name: /^Mage-Flow-Edit-Turbo/ })).toBeTruthy();
+    expect(detail.querySelector('.title-line .pill.labs')?.textContent?.trim()).toBe('Labs');
+    const description = detail.querySelector('.model-description')?.textContent ?? '';
+    expect(description).toContain(
+      'Microsoft says its Mage models are “released for research purposes only and are not intended for product or service deployment”.',
+    );
+    expect(description).toContain(
+      'LocalSR runs this model without Microsoft’s own content filter.',
+    );
+    expect(description).toContain('LocalSR is not endorsed by Microsoft.');
+    expect(within(detail).getByRole('button', { name: 'MIT ↗' })).toBeTruthy();
+    expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
+  });
+
   it('lets a too-heavy edit model download once its licence is ticked, as its title says (D2-03)', async () => {
     const user = userEvent.setup();
     const download = vi.fn(async () => {});
@@ -2541,22 +2561,47 @@ describe('Coming soon', () => {
     await user.click(screen.getByRole('button', { name }));
   };
 
-  it('stand-ins show no licence in the row or in the details (M30)', async () => {
+  it("LocalSR's own stand-ins show their planned licence, a third-party one none (M30)", async () => {
     const user = userEvent.setup();
-    renderLibrary(undefined, {
-      slot: 'primary',
-      task: 'upscale',
-      content: 'photo',
-      quality: 'quick',
-    });
+    renderLibrary(
+      (snapshot) => {
+        const own = snapshot.catalog.models.find((m) => m.model_id === 'localsr_scans_m_x4_v1')!;
+        // The demo catalog is shared between tests: add the third-party stand-in to a copy.
+        snapshot.catalog = {
+          ...snapshot.catalog,
+          models: [
+            ...snapshot.catalog.models,
+            {
+              ...own,
+              model_id: 'other_lab_photo_x4',
+              name: 'Other Lab Photo',
+              display_name: 'Other Lab Photo',
+              author: 'Other Lab',
+              license_name: 'Apache-2.0',
+            },
+          ],
+        };
+      },
+      { slot: 'primary', task: 'upscale', content: 'photo', quality: 'quick' },
+    );
     const list = screen.getByLabelText('Models');
     await openGroup(user, /^Upscale photos/);
     const row = within(list).getByRole('button', { name: 'LocalSR Scans M, coming soon' });
-    expect(row.querySelector('.pill')).toBeNull();
+    expect(row.querySelector('.pill')?.textContent).toBe('Planned licence: PolyForm Shield 1.0.0');
     await user.click(row);
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByText('Status')).toBeTruthy();
-    expect(within(detail).queryByText('Licence')).toBeNull();
+    expect(within(detail).getByText('Planned licence')).toBeTruthy();
+    expect(within(detail).getByText('PolyForm Shield 1.0.0')).toBeTruthy();
+    await user.click(within(detail).getByRole('button', { name: 'About Status' }));
+    expect(within(detail).getByText(/The licence shown is the planned one\.$/)).toBeTruthy();
+
+    const other = within(list).getByRole('button', { name: 'Other Lab Photo, coming soon' });
+    expect(other.querySelector('.pill')).toBeNull();
+    await user.click(other);
+    const otherDetail = screen.getByLabelText('Model details');
+    expect(within(otherDetail).queryByText('Planned licence')).toBeNull();
+    expect(within(otherDetail).queryByText(/Apache-2\.0/)).toBeNull();
   });
 
   it('stand-ins sit under Coming soon at the end of their group', async () => {
@@ -2608,7 +2653,8 @@ describe('Coming soon', () => {
         expect(row.querySelector('.right b')).toBeNull();
         expect(row.querySelector('.right')?.textContent?.trim()).toBe('Coming soon');
         expect(row.querySelector('.pill.soon')).toBeNull();
-        expect(row.querySelector('.pills .pill')).toBeNull();
+        // Every stand-in here is LocalSR's own: it shows the licence it is planned to ship under.
+        expect(row.querySelector('.pills .pill')?.textContent).toMatch(/^Planned licence: \S/);
         const name = row.querySelector('.name')?.textContent?.trim() ?? '';
         expect(row.getAttribute('aria-label')).toBe(`${name}, coming soon`);
       }
@@ -2708,6 +2754,7 @@ describe('Coming soon', () => {
     expect(within(detail).getByText('Coming soon')).toBeTruthy();
     expect(within(detail).getByText('about 240 MB')).toBeTruthy();
     expect(within(detail).queryByText('PolyForm-Shield-1.0.0')).toBeNull();
+    expect(within(detail).getByText('PolyForm Shield 1.0.0')).toBeTruthy();
     expect(within(detail).getByText('By')).toBeTruthy();
 
     await user.click(within(detail).getByRole('button', { name: 'About Status' }));
