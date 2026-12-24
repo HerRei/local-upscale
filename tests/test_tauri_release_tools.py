@@ -3333,7 +3333,7 @@ def test_btier_registry_tier_validation_required_targets_and_artifact_entries(
 
     assert [
         t["id"] for t in release_targets.matrix("windows", "1.2.3-beta", tier="B")["include"]
-    ] == ["windows-arm64-qnn"]
+    ] == ["windows-x86_64-rocm", "windows-arm64-qnn"]
     assert "windows-arm64-qnn" not in [
         t["id"] for t in release_targets.matrix("windows", "1.2.3-beta", tier="A")["include"]
     ]

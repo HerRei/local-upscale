@@ -245,7 +245,7 @@ def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
             assert f"\ntorch==2.15.0+{flavor} " in lock
             assert f"\ntorchvision==0.29.2+{flavor} " in lock
         assert "--hash=sha256:" in lock
-        if target["backend"] == "DirectML":
+        if target["backend"] == "DirectML" or target["id"] == "windows-x86_64-rocm":
             assert "onnxruntime-directml==1.24.4" in lock
             assert "onnx==1.22.0" in lock
             assert "ml-dtypes==0.5.4" in lock
