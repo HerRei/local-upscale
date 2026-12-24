@@ -226,6 +226,30 @@ describe('DNG in the Format list', () => {
     );
   });
 
+  it('says under Format that a photo that is not RAW is saved as 16-bit TIFF (A2-16)', () => {
+    const photo = (path: string) => ({
+      ...demoSnapshot().media[0],
+      kind: 'image' as const,
+      width: 800,
+      height: 600,
+      path,
+    });
+    const note = () => document.querySelector('.output-settings > p.model-description');
+    renderSheet({ task: 'upscale', output_format: 'dng' }, dngEngine, {
+      rawQueued: true,
+      selectedMedia: photo('/photos/png_rgb8.png'),
+    });
+    expect(note()?.textContent).toBe(
+      'DNG is for camera RAW photos; other files save as 16-bit TIFF.',
+    );
+    cleanup();
+    renderSheet({ task: 'upscale', output_format: 'dng' }, dngEngine, {
+      rawQueued: true,
+      selectedMedia: photo('/photos/shot.ARW'),
+    });
+    expect(note()).toBeNull();
+  });
+
   it('has no quality slider', () => {
     renderSheet({ task: 'upscale', output_format: 'dng' }, dngEngine, { rawQueued: true });
     expect(screen.queryByLabelText(/quality/)).toBeNull();
