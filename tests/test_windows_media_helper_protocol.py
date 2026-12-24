@@ -522,3 +522,516 @@ def test_adapter_choice_is_reported(win_helper, monkeypatch):
     assert "adapter" in default
     software = run_json(win_helper, "selftest", "--software")
     assert software["ok"] is True and software["encode"]["hardware"] is False
+
+
+# Lane 506: the soundtrack after the picture (lane 394's mux, P5b-2) and the late PQ light
+# levels (P5b-1) on Windows.
+
+
+def packets(path: Path) -> dict[str, list[list[tuple]]]:
+    """Every compressed packet of every stream, by kind: time (pts, dts, duration in
+    seconds), size, an MD5 of the data and the key-frame flag."""
+    import hashlib
+
+    import av
+
+    with av.open(str(path)) as container:
+        streams = [(stream.index, stream.type) for stream in container.streams]
+        found: dict[int, list[tuple]] = {index: [] for index, _kind in streams}
+        for packet in container.demux():
+            if not packet.size:
+                continue
+            base = packet.stream.time_base
+
+            def seconds(value, base=base):
+                return None if value is None else Fraction(value) * base
+
+            found[packet.stream.index].append(
+                (
+                    seconds(packet.pts),
+                    seconds(packet.dts),
+                    seconds(packet.duration),
+                    packet.size,
+                    hashlib.md5(bytes(packet)).hexdigest(),
+                    packet.is_keyframe,
+                )
+            )
+    result: dict[str, list[list[tuple]]] = {}
+    for index, kind in streams:
+        result.setdefault(kind, []).append(found[index])
+    return result
+
+
+def ffmpeg_tools() -> tuple[str, str]:
+    import shutil
+
+    ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+    if ffmpeg is None or ffprobe is None:
+        # windows-real-checks.yml installs FFmpeg and fails when these tests skip.
+        pytest.skip("needs FFmpeg (libx265) to make the HEVC clips and ffprobe to read them")
+    return ffmpeg, ffprobe
+
+
+def ffprobe_json(ffprobe: str, path: Path, *arguments: str) -> dict:
+    return json.loads(
+        subprocess.run(
+            [ffprobe, "-v", "error", *arguments, "-of", "json", str(path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+
+
+def with_hdr10_boxes(movie: bytes) -> bytes:
+    """``movie`` (FFmpeg's, moov last) with mdcv and clli in its HEVC sample entry: the
+    values of the x265 SEI (BT.2020 G, B, R and D65 in 0.00002, 1000 and 0.005 cd/m2 in
+    0.0001; MaxCLL 1000, MaxFALL 400), as VideoToolbox writes them."""
+    mdcv = struct.pack(
+        ">I4s8HII",
+        32,
+        b"mdcv",
+        13250,
+        34500,
+        7500,
+        3000,
+        34000,
+        16000,
+        15635,
+        16450,
+        10_000_000,
+        50,
+    )
+    clli = struct.pack(">I4sHH", 12, b"clli", 1000, 400)
+    added = mdcv + clli
+
+    def grow(data: bytes, path: list[bytes]) -> bytes:
+        offset = 0
+        while offset < len(data):
+            size, kind = struct.unpack_from(">I4s", data, offset)
+            if kind == path[0]:
+                body = data[offset + 8 : offset + size]
+                if len(path) == 1:  # the hvc1 entry: append to its child boxes
+                    body += added
+                elif kind == b"stsd":
+                    body = body[:8] + grow(body[8:], path[1:])
+                else:
+                    body = grow(body, path[1:])
+                return (
+                    data[:offset]
+                    + struct.pack(">I4s", len(body) + 8, kind)
+                    + body
+                    + data[offset + size :]
+                )
+            offset += size
+        raise AssertionError(f"no {path[0]!r} box")
+
+    path = [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd", b"hvc1"]
+    moov = movie.rindex(b"moov") - 4
+    assert struct.unpack_from(">I", movie, moov)[0] == len(movie) - moov, "moov must come last"
+    return movie[:moov] + grow(movie[moov:], path)
+
+
+@pytest.mark.parametrize("software", [False, True])
+def test_mux_adds_the_soundtracks_encode_would_have(win_helper, tmp_path, software):
+    """The picture alone, then ``mux``: the same file, packet for packet in every
+    stream, as ``encode`` writes with the WAVs from the start. 640x360 with B-frames
+    (the master route allows them) and two soundtracks, one of them 44.1 kHz mono."""
+    width, height = 640, 360
+    first = write_tone(tmp_path / "a.wav", seconds=1.2)
+    second = write_tone(tmp_path / "Ton-第二.wav", rate=44100, channels=1, seconds=0.8)
+    stream = frame_stream(
+        header_for(width, height), [nv12_frame(width, height, i) for i in range(30)], 1000
+    )
+    device = ("--software",) if software else ()
+    common = ("--codec", "h264", "--container", "mp4", "--quality", "0.7", *device)
+    together = tmp_path / "together.mp4"
+    picture = tmp_path / "picture.mp4"
+    muxed = tmp_path / "muxed.mp4"
+    audio = ("--audio", str(first), "--audio", str(second))
+    encoded = run_json(
+        win_helper, "encode", "--output", str(together), *common, *audio, stdin=stream
+    )
+    alone = run_json(win_helper, "encode", "--output", str(picture), *common, stdin=stream)
+    assert encoded["encoder"] == alone["encoder"]
+    result = run_json(
+        win_helper,
+        "mux",
+        "--video",
+        str(picture),
+        "--output",
+        str(muxed),
+        "--container",
+        "mp4",
+        *audio,
+    )
+    assert result["audio_tracks"] == 2
+    expected, actual = packets(together), packets(muxed)
+    assert list(actual) == ["video", "audio"] and len(actual["audio"]) == 2
+    assert actual == expected
+    assert actual["video"] == packets(picture)["video"]
+    probe = run_json(win_helper, "probe", str(muxed))
+    assert [track["channels"] for track in probe["audio_tracks"]] == [2, 1]
+    assert all(track["decodable"] for track in probe["audio_tracks"])
+    assert mp4_bt709_colr(muxed) == mp4_bt709_colr(together)
+    header, decoded = decode_all(win_helper, muxed, "--audio", str(tmp_path / "back.wav"))
+    assert len(decoded) == 30 and len(header["audio_tracks"]) == 2
+    with wave.open(header["audio_tracks"][0]["path"], "rb") as back:
+        assert abs(back.getnframes() / back.getframerate() - 1.2) < 0.05
+    assert not Path(str(muxed) + ".soundtrack.mp4").exists()
+
+
+def test_mux_keeps_ffmpeg_hevc_hdr10_and_h264_pictures_as_they_are(win_helper, tmp_path):
+    """``mux`` copies the picture's samples, timing, edit list and sample description
+    (parameter sets, colour, HDR10 boxes); no video transform runs, so HEVC works without
+    the HEVC Video Extensions. Clips from FFmpeg: H.264 with B-frames, 8-bit HEVC, and
+    10-bit HDR10 HEVC with the mastering display and content light level both in SEI and
+    in the sample entry. ffprobe checks the sound and the HDR10 metadata."""
+    ffmpeg, ffprobe = ffmpeg_tools()
+    source = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2"]
+    hdr10 = (
+        "hdr10=1:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
+        "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):"
+        "max-cll=1000,400:log-level=error"
+    )
+    clips = {
+        "h264": ["-c:v", "libx264", "-bf", "2", "-pix_fmt", "yuv420p"],
+        "hevc": ["-c:v", "libx265", "-x265-params", "log-level=error", "-pix_fmt", "yuv420p"],
+        "hdr10": [
+            "-c:v",
+            "libx265",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-color_primaries",
+            "bt2020",
+            "-color_trc",
+            "smpte2084",
+            "-colorspace",
+            "bt2020nc",
+            "-x265-params",
+            hdr10,
+        ],
+    }
+    wav = write_tone(tmp_path / "tone.wav", seconds=2.0)
+    for name, codec in clips.items():
+        made = tmp_path / f"{name}-made.mp4"
+        subprocess.run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-y",
+                *source,
+                *codec,
+                "-tag:v",
+                "hvc1" if name != "h264" else "avc1",
+                str(made),
+            ],
+            check=True,
+        )
+        picture = tmp_path / f"{name}.mp4"
+        picture.write_bytes(
+            with_hdr10_boxes(made.read_bytes()) if name == "hdr10" else made.read_bytes()
+        )
+        output = tmp_path / f"{name}-sound.mp4"
+        run_json(
+            win_helper, "mux", "--video", str(picture), "--output", str(output), "--audio", str(wav)
+        )
+        before, after = packets(picture), packets(output)
+        assert after["video"] == before["video"], name
+        assert len(after["audio"]) == 1 and after["audio"][0], name
+        streams = {
+            item["codec_type"]: item
+            for item in ffprobe_json(ffprobe, output, "-show_streams")["streams"]
+        }
+        original = ffprobe_json(ffprobe, picture, "-show_streams")["streams"][0]
+        video, sound = streams["video"], streams["audio"]
+        assert sound["codec_name"] == "aac" and int(sound["sample_rate"]) == 48000, name
+        # In sync: both start where the picture starts, and the sound lasts as long as the WAV.
+        assert float(video["start_time"]) == pytest.approx(float(original["start_time"]), abs=1e-3)
+        assert float(sound["start_time"]) == pytest.approx(0.0, abs=1e-3), name
+        assert float(sound["duration"]) == pytest.approx(2.0, abs=0.05), name
+        for tag in (
+            "codec_name",
+            "codec_tag_string",
+            "pix_fmt",
+            "color_transfer",
+            "color_primaries",
+        ):
+            assert video.get(tag) == original.get(tag), (name, tag)
+        if name != "hdr10":
+            continue
+        side = {item["side_data_type"]: item for item in video.get("side_data_list", [])}
+        light = side["Content light level metadata"]
+        assert (light["max_content"], light["max_average"]) == (1000, 400)
+        mastering = side["Mastering display metadata"]
+        assert mastering["max_luminance"] == "10000000/10000"
+        assert mastering["min_luminance"] == "50/10000"
+        first = ffprobe_json(
+            ffprobe, output, "-select_streams", "v", "-read_intervals", "%+#1", "-show_frames"
+        )["frames"][0]
+        in_band = {item["side_data_type"] for item in first.get("side_data_list", [])}
+        assert {"Mastering display metadata", "Content light level metadata"} <= in_band
+
+    # A movie whose header comes first (FFmpeg's faststart) would need every chunk offset
+    # moved; the helper says so instead of writing a broken file.
+    faststart = tmp_path / "faststart.mp4"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            str(tmp_path / "h264.mp4"),
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(faststart),
+        ],
+        check=True,
+    )
+    assert "header at the end" in run_failure(
+        win_helper,
+        "mux",
+        "--video",
+        str(faststart),
+        "--output",
+        str(tmp_path / "x.mp4"),
+        "--audio",
+        str(wav),
+    )
+
+
+def test_mux_refuses_what_it_cannot_write(win_helper, tmp_path):
+    picture = tmp_path / "picture.mp4"
+    run_json(
+        win_helper,
+        "encode",
+        "--output",
+        str(picture),
+        "--codec",
+        "h264",
+        stdin=frame_stream(header_for(64, 64), [nv12_frame(64, 64, i) for i in range(3)], 1000),
+    )
+    wav = write_tone(tmp_path / "tone.wav", seconds=0.2)
+    out = str(tmp_path / "out.mp4")
+    assert "needs --audio" in run_failure(
+        win_helper, "mux", "--video", str(picture), "--output", out
+    )
+    assert "MP4" in run_failure(
+        win_helper,
+        "mux",
+        "--video",
+        str(picture),
+        "--output",
+        out,
+        "--container",
+        "mov",
+        "--audio",
+        str(wav),
+    )
+    assert "no option --codec" in run_failure(
+        win_helper,
+        "mux",
+        "--video",
+        str(picture),
+        "--output",
+        out,
+        "--codec",
+        "h264",
+        "--audio",
+        str(wav),
+    )
+    not_mp4 = tmp_path / "picture.txt"
+    not_mp4.write_bytes(b"not a movie at all")
+    assert "localsr-media:" in run_failure(
+        win_helper, "mux", "--video", str(not_mp4), "--output", out, "--audio", str(wav)
+    )
+    assert "32000" in run_failure(
+        win_helper,
+        "mux",
+        "--video",
+        str(picture),
+        "--output",
+        out,
+        "--audio",
+        str(write_tone(tmp_path / "32k.wav", rate=32000, seconds=0.2)),
+    )
+    assert not Path(out + ".soundtrack.mp4").exists()
+
+
+def ffv1_source_with_late_sound(path: Path) -> Path:
+    """A 1 s FFV1 picture (25 fps, 128x96) and a 2 s FLAC tone that starts 0.24 s in,
+    written with LocalSR's own media runtime (no FFmpeg needed)."""
+    import av
+
+    rate = 48000
+    with av.open(str(path), "w", format="matroska") as container:
+        video = container.add_stream("ffv1", rate=25)
+        video.width, video.height, video.pix_fmt = 128, 96, "yuv420p"
+        sound = container.add_stream("flac", rate=rate)
+        sound.codec_context.layout = "stereo"
+        ramp = np.tile(np.linspace(20, 230, 128, dtype=np.float32), (96, 1))
+        for index in range(25):
+            rgb = np.stack([ramp, np.roll(ramp, index * 4, axis=1), ramp[::-1]], axis=2)
+            frame = av.VideoFrame.from_ndarray(rgb.astype(np.uint8), format="rgb24")
+            frame.pts = index
+            for packet in video.encode(frame.reformat(format="yuv420p")):
+                container.mux(packet)
+        t = np.arange(2 * rate) / rate
+        tone = (np.sin(2 * np.pi * 440 * t) * 0.3).astype(np.float32)
+        start = round(0.24 * rate)
+        for offset in range(0, len(tone), 4800):
+            chunk = tone[offset : offset + 4800]
+            frame = av.AudioFrame.from_ndarray(
+                np.stack([chunk, chunk], axis=1).reshape(1, -1), format="flt", layout="stereo"
+            )
+            frame.sample_rate = rate
+            frame.pts = start + offset
+            for packet in sound.encode(frame):
+                container.mux(packet)
+        for stream in (video, sound):
+            for packet in stream.encode():
+                container.mux(packet)
+    return path
+
+
+@pytest.fixture
+def windows_bridge(win_helper, monkeypatch):
+    from localsr.core.media_bridge import MediaBridge
+
+    monkeypatch.setenv(system_codecs.ENVIRONMENT_VARIABLE, str(win_helper))
+    for cache in (
+        system_codecs._detected,
+        system_codecs._encode_probe,
+        system_codecs._audio_encode_probe,
+        system_codecs._late_light_probe,
+    ):
+        cache.clear()
+    found = system_codecs.detect_system_codecs(refresh=True)
+    assert isinstance(found, SystemCodecs) and found.label == "Windows"
+    return MediaBridge(system=found)
+
+
+def test_a_trimmed_windows_export_with_sound_skips_the_master_and_matches_it(
+    windows_bridge, tmp_path, monkeypatch
+):
+    """P5b-2 on Windows: a trimmed H.264 export with sound streams its pictures and the
+    helper adds the soundtrack afterwards; picture and sound match the FFV1-master route
+    packet for packet (the same trimmed, aligned window), and no master is written."""
+    import av
+
+    from localsr.core import video_io
+    from localsr.core.video_io import decode_timed_frames, encode_video
+
+    source = ffv1_source_with_late_sound(tmp_path / "source.mkv")
+    selected = list(decode_timed_frames(str(source)))[4:16]
+    options = dict(
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="h264",
+        container_format="mp4",
+        audio_source=str(source),
+        external_ffmpeg=windows_bridge,
+        whole_clip=False,
+    )
+    master = tmp_path / "master.mp4"
+    stream = tmp_path / "stream.mp4"
+    encode_video(iter(selected), str(master), **options)
+
+    def reject_master(*args, **kwargs):
+        pytest.fail("a Windows export with sound wrote an FFV1 master")
+
+    monkeypatch.setattr(video_io, "_master_export", reject_master)
+    encode_video(iter(selected), str(stream), stream_to_system=True, **options)
+    expected, actual = packets(master), packets(stream)
+    assert list(actual) == ["video", "audio"]
+    assert actual == expected
+
+    def sound(path):
+        with av.open(str(path)) as container:
+            audio = container.streams.audio[0]
+            return sum(frame.samples for frame in container.decode(audio)), float(
+                audio.duration * audio.time_base
+            )
+
+    samples, seconds = sound(stream)
+    assert (samples, seconds) == sound(master)
+    # 12 frames (0.48 s) from 0.16 s; the sound (from 0.24 s) is padded to the picture's
+    # start. Media Foundation's AAC adds its encoder delay and end padding (about 0.1 s).
+    assert 0.46 <= seconds <= 0.62, seconds
+
+
+def test_late_pq_light_on_windows_streams_only_where_the_probe_allows_it(
+    windows_bridge, tmp_path, monkeypatch
+):
+    """P5b-1 on Windows: the same placeholder probe as the Mac's decides. With a HEVC
+    Main 10 encoder whose content light level sits only in the movie's clli box, a
+    late-measured PQ export streams and writes the measured MaxCLL/MaxFALL; otherwise
+    (hosted runners have no HEVC encoder at all) the probe says no and the engine keeps
+    the master route."""
+    from localsr.core import video_io
+    from localsr.core.sdr_to_hdr import ContentLight, HdrMetadata
+    from localsr.core.video_io import TimedVideoFrame, _streams_to_system_pictures, encode_video
+
+    system = windows_bridge.system
+    main10 = system.can_encode("hevc", hdr=True, video_bit_depth=10)
+    finalizable = system.content_light_finalizable()
+    assert main10 or finalizable is False
+    assert (
+        _streams_to_system_pictures(
+            windows_bridge,
+            "hevc",
+            "mp4",
+            "PQ",
+            10,
+            128,
+            96,
+            audio_source=None,
+            fps=25,
+            late_light=True,
+        )
+        is finalizable
+    )
+    if not finalizable:
+        return
+    light = ContentLight()
+    metadata = HdrMetadata(light)
+    rng = np.random.default_rng(506)
+    levels = [(200, 100), (620, 150), (300, 90)]
+
+    def frames():
+        for index, (cll, fall) in enumerate(levels):
+            light.max_cll = max(light.max_cll, cll)
+            light.max_fall = max(light.max_fall, fall)
+            yield TimedVideoFrame(
+                index,
+                rng.random((96, 128, 3), dtype=np.float32) * 0.6,
+                Fraction(index, 25),
+                Fraction(1, 25),
+                Fraction(1, 25),
+            )
+
+    monkeypatch.setattr(
+        video_io, "_master_export", lambda *a, **k: pytest.fail("late PQ light wrote a master")
+    )
+    output = tmp_path / "pq.mp4"
+    encode_video(
+        frames(),
+        str(output),
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="hevc",
+        container_format="mp4",
+        hdr_format="PQ",
+        hdr_metadata=metadata,
+        external_ffmpeg=windows_bridge,
+        stream_to_system=True,
+    )
+    movie = output.read_bytes()
+    at = movie.index(b"clli")
+    assert struct.unpack(">HH", movie[at + 4 : at + 8]) == (620, 150)
