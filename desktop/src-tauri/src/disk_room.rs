@@ -37,6 +37,7 @@ pub struct Volume {
     pub system: bool,
 }
 
+#[cfg(test)]
 pub fn reserve(volume: &Volume) -> u64 {
     reserve_with_override(
         volume,
@@ -56,6 +57,7 @@ pub fn reserve_for_need(volume: &Volume, need: u64) -> u64 {
     )
 }
 
+#[cfg(test)]
 fn reserve_with_override(volume: &Volume, value: &str, windows: bool) -> u64 {
     reserve_with_override_for(volume, value, windows, None)
 }
