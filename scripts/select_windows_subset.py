@@ -7,8 +7,10 @@ most likely to break on Windows alone:
 - platform tests: a skip/xfail marker (or a ``pytest.skip`` call) that names win32,
   ``os.name``, ``sys.platform`` or ``platform.system()``, and tests that use winreg or
   msvcrt;
-- tests touching the files the train changed: changed test files, and the test files
-  that import a changed module of ``src/localsr`` or name a changed script;
+- tests touching the files the train changed: changed test files, the test files named
+  after a changed module or script (``test_<stem>*.py``), and the files that import or name
+  it when there are at most MAX_IMPORTERS of them (a module half the suite imports would
+  turn the subset into the full suite);
 - known platform-sensitive files (``KNOWN``) and timing-ratio tests (an assert that
   compares two measured durations).
 
@@ -38,6 +40,8 @@ PLATFORM_RE = re.compile(
     r"|\b_?ON_WINDOWS\b|[\"']nt[\"']"
 )
 WIN_API_RE = re.compile(r"\bwinreg\b|\bmsvcrt\b")
+# Test files importing one changed module that are still run beside its own test_<stem> files.
+MAX_IMPORTERS = 8
 TIMER_CALLS = {"perf_counter", "monotonic", "perf_counter_ns", "monotonic_ns"}
 # A name a helper returned a duration in (``_h, _s, _f, seconds = decode_timed(...)``).
 DURATION_NAME_RE = re.compile(r"(seconds|elapsed|duration|_time|_secs?)$")
@@ -241,11 +245,21 @@ def select(root: Path, changed: list[str]) -> dict[str, list[str]]:
         patterns = _module_patterns(rel)
         if not patterns:
             continue
+        stem = Path(rel).stem
+        importers = []
         for path, test_rel in rels.items():
             if test_rel not in texts:
                 texts[test_rel] = path.read_text(encoding="utf-8", errors="replace")
-            if any(p.search(texts[test_rel]) for p in patterns):
-                whole.setdefault(test_rel, "touches " + rel)
+            named = re.fullmatch(rf"test_{re.escape(stem)}(_\w+)?\.py", path.name)
+            if named:
+                whole.setdefault(test_rel, "tests of " + rel)
+            elif any(p.search(texts[test_rel]) for p in patterns):
+                importers.append(test_rel)
+        # A widely imported module (image_io, the worker server) would pull in most of the suite;
+        # then only its own test files run here, and the full suite stays with ci.yml.
+        if len(importers) <= MAX_IMPORTERS:
+            for test_rel in importers:
+                whole.setdefault(test_rel, "imports " + rel)
 
     selected = sorted(whole)
     selected += sorted(i for i in ids if i.split("::", 1)[0] not in whole)

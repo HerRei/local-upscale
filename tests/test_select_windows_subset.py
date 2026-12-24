@@ -167,3 +167,19 @@ def test_serial_files_are_written_apart(tmp_path):
     assert alone.read_text() == "tests/test_other.py\n"
     assert "tests/test_other.py" not in out.read_text().splitlines()
     assert "tests/test_windows_paths.py" in out.read_text().splitlines()
+
+
+def test_a_widely_imported_module_selects_only_its_own_test_files(tmp_path):
+    root = tree(tmp_path)
+    write(root, "src/localsr/core/image_io.py", "")
+    write(root, "tests/test_image_io.py", "def test_own(): pass\n")
+    write(root, "tests/test_image_io_heif.py", "def test_own_too(): pass\n")
+    for n in range(subset.MAX_IMPORTERS + 1):
+        write(
+            root,
+            f"tests/test_user_{n}.py",
+            "from localsr.core import image_io\n\ndef test_u(): pass\n",
+        )
+    ids = subset.select(root, ["src/localsr/core/image_io.py"])["ids"]
+    assert {"tests/test_image_io.py", "tests/test_image_io_heif.py"} <= set(ids)
+    assert not [i for i in ids if i.startswith("tests/test_user_")]
