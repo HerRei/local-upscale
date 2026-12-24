@@ -49,5 +49,7 @@ NATTEN is an optional external runtime on NVIDIA and is not packaged.
 The Flash Q8 transformer is MIT and the FLUX.1-schnell VAE is Apache-2.0.
 
 Optional TAEF1 weights by Ollin Boer Bohan (MIT) are fetched separately from
-https://huggingface.co/madebyollin/taef1/tree/b1b2d00e9e440cfbf3dedb34266864da86016ceb.
+https://huggingface.co/madebyollin/taef1/tree/b1b2d00e9e440cfbf3dedb34266864da86016ceb
+(model card `license: mit`; MIT text: Copyright (c) 2023 Ollin Boer Bohan,
+https://github.com/madebyollin/taesd/blob/main/LICENSE).
 They use the Diffusers AutoencoderTiny architecture with FLUX latent scaling.

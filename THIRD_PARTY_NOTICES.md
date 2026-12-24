@@ -439,6 +439,10 @@ notice, not a replacement for their license texts.
   - TAEF1 (MIT, Ollin Boer Bohan), `diffusion_pytorch_model.safetensors` from the
     [pinned TAEF1 release](https://huggingface.co/madebyollin/taef1/tree/b1b2d00e9e440cfbf3dedb34266864da86016ceb),
     9,848,636 bytes, SHA-256 `47a6c2bff850da04b267cab70fe3553fef57255eb9a8e76852baa0a87850e54d`.
+    Its model card declares `license: mit`; the MIT text is TAESD's,
+    [Copyright (c) 2023 Ollin Boer Bohan](https://github.com/madebyollin/taesd/blob/main/LICENSE).
+  Model provenance is listed in
+  [model licenses](docs/model-licenses.md#kandinsky-imagesr-20-flash-kandinsky_imagesr_2_flash_q8--labs).
   See `src/localsr/image_models/kandinsky_sr/NOTICE.md`.
 - **SeedVR2 video integration** — vendored adapter code is covered by the included
   `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external. The SeedVR2 weights (Apache-2.0, ByteDance Seed; the 3B FP16 and FP8
