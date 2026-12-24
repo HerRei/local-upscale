@@ -21949,6 +21949,37 @@ describe('Kandinsky ImageSR', () => {
     expect(buttons[1].getAttribute('aria-label')).toMatch(/^Full detail, BF16/);
   });
 
+  it('shows no time beside Not on the CPU, even when the host has one (GUI R2 C2-11)', async () => {
+    const snapshot = kandinskySnapshot();
+    snapshot.capabilities.devices = snapshot.capabilities.devices.filter(
+      (device) => device.id === 'cpu',
+    );
+    snapshot.settings.device_id = 'cpu';
+    const estimate = {
+      seconds: 1800,
+      low: 1260,
+      high: 5400,
+      source: 'arch' as const,
+      measured_at: null,
+      parts: [],
+    };
+    api.modelTimes.mockImplementation(async () =>
+      (snapshot.catalog.photo_models ?? []).map((model) => ({
+        model_id: model.model_id,
+        estimate,
+      })),
+    );
+    try {
+      const user = await mountWith(snapshot);
+      const library = await openGreen2UpscalerLibrary(user);
+      const row = within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+      await waitFor(() => expect(row.textContent).toContain('Not on the CPU'));
+      expect(row.querySelector('.time')?.textContent?.trim()).toBe('');
+    } finally {
+      api.modelTimes.mockImplementation(async () => []);
+    }
+  });
+
   it('lists no such rows without the engine feature, for a video or for a fix', async () => {
     const user = await mountWith(kandinskySnapshot({ features: false }));
     let library = await openGreen2UpscalerLibrary(user);
