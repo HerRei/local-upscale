@@ -177,8 +177,22 @@ jobs:
             --app desktop/src-tauri/target/debug/localsr-next.exe `
             --native-driver "${{ steps.edgedriver.outputs.path }}" `
             --timeout-ms 300000 `
+            --keep-tmp `
             --report build/acceptance/windows-realapp-smoke.json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Edge WebDriver attaches through the DevToolsActivePort file WebView2 writes into its
+      # user data folder; when it reports none, show where WebView2 kept its data. The runner
+      # is thrown away, so the run keeps its profile (--keep-tmp) for this step.
+      - name: Show where WebView2 kept its data
+        if: failure()
+        run: |
+          $roots = @("desktop/src-tauri/target/debug", $env:TEMP, $env:LOCALAPPDATA) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+          foreach ($root in $roots) {
+            Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -in @('DevToolsActivePort', 'EBWebView', 'Local State') } |
+              ForEach-Object { "$($_.LastWriteTime.ToString('HH:mm:ss')) $($_.FullName)" }
+          }
+          Get-ChildItem -LiteralPath desktop/src-tauri/target/debug -Force | Select-Object Mode, Name | Format-Table -AutoSize | Out-String -Width 200
       - name: Save reports in the job log and summary
         if: always()
         run: |

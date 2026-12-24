@@ -176,3 +176,16 @@ def test_platform_acceptance_can_start_the_windows_real_webview_run_on_a_branch(
     assert job["if"] == "${{ inputs.windows_realapp }}"
     for other in ("windows", "linux-realapp"):
         assert "!inputs.windows_realapp" in workflow["jobs"][other]["if"]
+
+
+def test_the_real_app_smoke_seeds_the_settings_document_the_host_reads():
+    """Without schema_version the host takes the seeded file for unreadable, keeps it for
+    "Recover settings" and starts on defaults, so the smoke would test an unseeded app."""
+    import re
+
+    rust = (ROOT / "desktop/src-tauri/src/settings.rs").read_text(encoding="utf-8")
+    smoke = (ROOT / "desktop/realapp/smoke.mjs").read_text(encoding="utf-8")
+    host = re.search(r"^const SCHEMA_VERSION: u64 = (\d+);", rust, re.M)
+    seeded = re.search(r"^export const SETTINGS_SCHEMA_VERSION = (\d+);", smoke, re.M)
+    assert host and seeded and host.group(1) == seeded.group(1)
+    assert "schema_version: SETTINGS_SCHEMA_VERSION, ui: settings, recipes: []" in smoke

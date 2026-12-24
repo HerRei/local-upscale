@@ -311,6 +311,9 @@ export function checkDevDiagInvariants({
  * Seed an isolated XDG profile so the real app boots straight into the workspace
  * with trusted output directory and tiny custom NERVE safetensors model.
  */
+/** SCHEMA_VERSION in desktop/src-tauri/src/settings.rs (tests/test_ci_parity.py keeps them equal). */
+export const SETTINGS_SCHEMA_VERSION = 2;
+
 export function seedIsolatedProfile({ dataHome, cacheHome, modelPath, outputDir }) {
   const nextRoot = path.join(dataHome, 'LocalSR', 'next');
   fs.mkdirSync(nextRoot, { recursive: true });
@@ -340,8 +343,11 @@ export function seedIsolatedProfile({ dataHome, cacheHome, modelPath, outputDir 
     completion_sound: false,
     keep_awake: false,
   };
+  // The document the host reads (desktop/src-tauri/src/settings.rs): without schema_version
+  // it takes the file for unreadable, keeps it for "Recover settings" and starts on defaults.
+  const document = { schema_version: SETTINGS_SCHEMA_VERSION, ui: settings, recipes: [] };
   const settingsPath = path.join(nextRoot, 'settings.json');
-  fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
+  fs.writeFileSync(settingsPath, JSON.stringify(document, null, 2), 'utf8');
   return { nextRoot, settingsPath };
 }
 
@@ -588,8 +594,10 @@ function runSelfTest() {
     const cacheHome = path.join(tmp, 'cache');
     const { settingsPath } = seedIsolatedProfile({ dataHome, cacheHome, modelPath, outputDir });
     const saved = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-    assert.equal(saved.selected_model_id, '__custom__');
-    assert.equal(saved.output_scale, 2);
+    assert.equal(saved.schema_version, SETTINGS_SCHEMA_VERSION);
+    assert.deepEqual(saved.recipes, []);
+    assert.equal(saved.ui.selected_model_id, '__custom__');
+    assert.equal(saved.ui.output_scale, 2);
 
     const okCheck = checkDevDiagInvariants({
       hostReport: {
@@ -632,7 +640,7 @@ function runSelfTest() {
     fs.writeFileSync(appPath, '');
     const portable = seedPortableProfile({ appPath, modelPath, outputDir });
     assert.equal(portable.nextRoot, path.join(appDir, PORTABLE_DATA, 'next'));
-    assert.equal(JSON.parse(fs.readFileSync(portable.settingsPath, 'utf8')).custom_model_path, modelPath);
+    assert.equal(JSON.parse(fs.readFileSync(portable.settingsPath, 'utf8')).ui.custom_model_path, modelPath);
     assert.ok(fs.existsSync(path.join(appDir, PORTABLE_MARKER)));
     assert.ok(!fs.existsSync(path.join(appDir, PORTABLE_DATA, '.seed')));
     assert.throws(() => seedPortableProfile({ appPath, modelPath, outputDir }), /already exists/);
