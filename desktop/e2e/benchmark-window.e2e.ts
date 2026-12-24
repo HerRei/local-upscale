@@ -88,7 +88,8 @@ test('a model that is not downloaded is listed with an estimate and marked', asy
   const table = settings.getByRole('table', { name: 'How long models take on this computer' });
   await expect(table.getByRole('columnheader', { name: 'Source' })).toBeVisible();
   await expect(table.getByRole('rowheader', { name: /NAFNet/ })).toContainText('Not downloaded');
-  await expect(table.getByRole('rowheader', { name: /Quick Model/ })).not.toContainText(
+  // Rows carry the library's name for the catalog model, not the host's row name (D2-06).
+  await expect(table.getByRole('rowheader', { name: /LocalSR Photo S/ })).not.toContainText(
     'Not downloaded',
   );
 });
