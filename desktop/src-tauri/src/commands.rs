@@ -5103,7 +5103,13 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
                     "This engine cannot check the saved edit. Use the current engine or Upscale & restore.",
                 );
             }
-            if data["device"] == "cpu" && !crate::editing::request_runs_on_cpu(data) {
+            // FLUX.2 klein 4B on the CPU needs an engine with the CPU route.
+            let cpu_route =
+                crate::editing::has_cpu_fallback(data["model_id"].as_str().unwrap_or(""));
+            if data["device"] == "cpu"
+                && (!crate::editing::request_runs_on_cpu(data)
+                    || cpu_route && !has(crate::editing::CPU_FALLBACK_FEATURE))
+            {
                 return Some(
                     "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or Upscale & restore.",
                 );

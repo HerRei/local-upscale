@@ -689,6 +689,15 @@ impl<'a> Estimator<'a> {
                 }
             }
             "frame" => 38.0,
+            // FLUX.2 klein 4B on the CPU route (a PC with no GPU that can edit). Not measured
+            // yet: Mage-Flow's 96 s on an M1 Pro's eight performance cores, doubled for the
+            // four- to eight-core x86 CPUs of PCs without such a GPU, and scaled by the edit's
+            // pixels. The first finished edit replaces it.
+            "edit" if work.device == "cpu" && id.contains("flux2_klein") => {
+                let edge = f64::from(integer(request, "max_dimension", 512));
+                let seconds = if id.contains("q8") { 200.0 } else { 180.0 };
+                return seconds * (edge / 512.0).powi(2);
+            }
             "edit" if work.device == "cpu" => return 90.0,
             "edit" if id.contains("qwen") => {
                 let steps = integer(request, "steps", 40);

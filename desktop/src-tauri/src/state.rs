@@ -539,7 +539,13 @@ impl AppState {
         let (edit_models, edit_addons, edit_step_models) =
             crate::editing::setup_entries_in(&model_root)?;
         let edit = crate::editing::EditSetup {
-            models: edit_models,
+            models: crate::editing::on_this_computer(
+                edit_models,
+                &capabilities,
+                engine
+                    .as_ref()
+                    .map_or(&[][..], |engine| &engine.features[..]),
+            ),
             addons: edit_addons,
             step_models: edit_step_models,
             edit_kinds: crate::editing::bundled_edit_kinds()?.to_vec(),
