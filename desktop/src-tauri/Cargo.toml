@@ -79,6 +79,8 @@ security-framework-sys = "2.17"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
+# Already built for wry: the web view's web-process-terminated signal (webview_recovery.rs).
+webkit2gtk = { version = "3.1", features = ["v2_20"] }
 # Already built for other crates: statfs, to refuse a file over 4 GB on a FAT32 drive.
 libc = "0.2"
 
