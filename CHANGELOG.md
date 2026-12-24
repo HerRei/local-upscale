@@ -274,13 +274,6 @@
 
 ### Fixed
 
-- **Windows: bfloat16 CPU work no longer crashes on VMs that report Intel AMX without a tile
-  palette.** Some Azure virtual machines with Xeon Platinum 8573C (GitHub's hosted Windows
-  runners among them) advertise AMX in CPUID and XCR0 but report no tile palette, so oneDNN's
-  AMX kernels stopped the process with `0xc000001d` on the first bfloat16 matmul. LocalSR now
-  reads CPUID leaf 0x1D at start-up and, only on such a CPU, caps oneDNN at AVX-512 BF16
-  (`ONEDNN_MAX_CPU_ISA`, which a value you set still overrides). Real AMX CPUs and CPUs without
-  AMX are unchanged.
 - **Linux: system FFmpeg starts on newer distributions (#264).** LocalSR previously passed its
   own or the AppImage's library folders on `LD_LIBRARY_PATH` to a user-selected FFmpeg, causing
   FFmpeg on newer systems such as Fedora 45 (FFmpeg 9.0.2) to fail with "does not identify as
