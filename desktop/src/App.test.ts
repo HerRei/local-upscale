@@ -25733,6 +25733,41 @@ describe('video3 regressions', () => {
       api.saveSettings.mock.calls.some(([saved]) => (saved as UiSettings).content === 'old_video'),
     ).toBe(false);
   });
+
+  it('B2-04: a finished video keeps its export note on the status line over the GPU hint', async () => {
+    const clip = video('captions', true);
+    const snap = readySnapshot([clip]);
+    snap.settings.task = 'video';
+    snap.settings.device_id = 'cpu';
+    snap.capabilities.gpu_suggestion = { name: 'an AMD GPU', download: 'ROCm' };
+    snap.runtime.status_title = 'Complete';
+    snap.runtime.status_detail = 'Subtitles incompatible with MP4 were omitted.';
+    snap.runtime.last_output_path = '/out/captions_2x.mp4';
+    snap.jobs = [
+      {
+        id: 'job-1',
+        media_id: 'captions',
+        media_name: 'captions.mp4',
+        media_kind: 'video',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/captions_2x.mp4',
+        error: 'Subtitles incompatible with MP4 were omitted.',
+        created_at: 1,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(snap));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(snap));
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Complete'),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('.status-detail')?.textContent?.trim()).toBe(
+        'Subtitles incompatible with MP4 were omitted.',
+      ),
+    );
+  });
 });
 
 describe('Status line and row state after stops and damaged batches', () => {
