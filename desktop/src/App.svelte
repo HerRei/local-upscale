@@ -182,7 +182,7 @@
   import EngineManagerDialog from './EngineManagerDialog.svelte';
   import SetupScreen from './SetupScreen.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
-  import { createCrashReports } from './lib/crashReports';
+  import { createCrashReports, noticeCrashes } from './lib/crashReports';
   import { trackBenchmarkRun } from './lib/leaderboardShare';
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
@@ -5130,7 +5130,7 @@
         setupCrashReports = snapshot.settings.crash_reports ?? true;
         if (snapshot.settings.crash_reports) {
           await refreshCrashReports();
-          crashNotice.set($crashReports.length > 0);
+          crashNotice.set(noticeCrashes($crashReports).length > 0);
         }
         theme.apply(snapshot.settings);
         accent.apply(snapshot.settings);
