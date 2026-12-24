@@ -194,6 +194,7 @@ describe('Kandinsky ImageSR names', () => {
       'kandinsky_imagesr_2_q8',
       'kandinsky_imagesr_2_bf16',
       'kandinsky_imagesr_2_int8',
+      'kandinsky_imagesr_2_flash_q8',
     ]);
     expect(listedPhotoModels(catalog, 'denoise', features)).toHaveLength(3);
     expect(listedPhotoModels(catalog, 'upscale', ['image'])).toEqual([]);

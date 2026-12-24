@@ -644,8 +644,9 @@ def test_out_of_memory_advice_points_to_the_smaller_variant():
 
 
 def test_the_catalog_pins_both_variants_and_their_shared_vae():
-    kandinsky = [model for model in PHOTO_MODEL_CATALOG if model.engine_kind == "kandinsky_sr"]
-    # Lane 400 added the AMD-only INT8 ConvRot variant (tests/test_kandinsky_int8_convrot.py).
+    # The 4B family; Flash (tests/test_kandinsky_flash.py) is its own family. Lane 400 added
+    # the AMD-only INT8 ConvRot variant (tests/test_kandinsky_int8_convrot.py).
+    kandinsky = [model for model in PHOTO_MODEL_CATALOG if model.family == "kandinsky_imagesr_2"]
     assert [model.model_id for model in kandinsky] == [
         "kandinsky_imagesr_2_q8",
         "kandinsky_imagesr_2_bf16",

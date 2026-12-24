@@ -538,6 +538,7 @@ class PatchRunner:
             cancel_event=cancel_event,
             emit=self._collect,
             emit_preview=lambda _packet: None,
+            patch_preview=True,
         )
         self.source: _Source | None = None
         self.expected_source_id: dict[str, int] | None = None

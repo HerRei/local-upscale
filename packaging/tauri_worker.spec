@@ -349,6 +349,7 @@ hiddenimports = sorted(
             # FLUX VAE and reads its Q8_0 transformer with gguf; the engine imports them inside
             # functions, which the analysis also follows, so they are listed to stay explicit.
             "diffusers.models.autoencoders.autoencoder_kl",
+            "diffusers.models.autoencoders.autoencoder_tiny",
             "diffusers.models.transformers.transformer_kandinsky",
             "diffusers.schedulers.scheduling_flow_match_euler_discrete",
             "gguf",
@@ -436,6 +437,8 @@ analysis = Analysis(
         # explicitly supply a matching external wheel for the JIT paths, or use
         # the precompiled FlashVSR application cubin route without any compiler.
         "triton",
+        # Flash may use an already importable external NATTEN runtime, never a bundled one.
+        "natten",
         # Development-only diagnostics stay out of release worker bundles.
         "localsr.devdiag",
         *mlx_excludes,

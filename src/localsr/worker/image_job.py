@@ -1886,12 +1886,14 @@ class ImageJobRunner:
         save_pipeline: SavePipeline | None = None,
         overlap_save: bool = False,
         result_previews: Any = None,
+        patch_preview: bool = False,
     ) -> None:
         # Whether a stop keeps the finished tiles of the upscaling step (the host asks).
         self.keep_partial = keep_partial
         # Keeps a finished result's preview for the host's request (ResultPicturePreview).
         # The server's ResultPreviewService: the finished picture's preview goes there.
         self.result_previews = result_previews
+        self.patch_preview = patch_preview
         self.engine = engine
         self.model_adapter = model_adapter
         self.cancel_event = cancel_event
@@ -3035,10 +3037,22 @@ class ImageJobRunner:
                         factor,
                         network.tile_size,
                         reduce_overlap=getattr(network, "uses_mlx", False),
+                        pipeline=network,
                     )
                     next_plan = None
                     active_plan = getattr(network, "low_memory", None) or LowMemoryPlan()
                     try:
+                        fast_preview = (
+                            self.patch_preview
+                            and primary.params.get(kandinsky_sr.FAST_PREVIEW_DECODER_PARAM) is True
+                        )
+                        if fast_preview:
+                            network.use_fast_autoencoder(
+                                kandinsky_sr.fast_preview_decoder(
+                                    network, directory, self.cancel_event
+                                ),
+                                encode=False,
+                            )
                         _, total = kandinsky_sr.run_into(
                             network,
                             tensor,
@@ -3067,6 +3081,9 @@ class ImageJobRunner:
                         if candidate is None:
                             raise
                         next_plan = candidate
+                    finally:
+                        if fast_preview:
+                            network.use_fast_autoencoder(None)
                     # Release GPU tensors outside the except frame before reloading lighter plan.
                     del network
                     self.engine.release_model(str(directory))

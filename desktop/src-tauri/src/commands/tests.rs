@@ -12533,7 +12533,7 @@ mod kandinsky {
     }
 
     #[test]
-    fn the_catalog_lists_both_variants_as_photo_bundles_with_their_licences() {
+    fn the_catalog_lists_kandinsky_variants_as_photo_bundles_with_their_licences() {
         let catalog = crate::catalog::bundled_catalog().unwrap();
         let ids: Vec<_> = catalog
             .photo_models
@@ -12546,6 +12546,7 @@ mod kandinsky {
                 Q8,
                 "kandinsky_imagesr_2_bf16",
                 "kandinsky_imagesr_2_int8",
+                "kandinsky_imagesr_2_flash_q8",
                 crate::catalog::VOSR_MODEL_ID,
                 crate::catalog::RECOVER_MODEL_ID
             ]
@@ -12556,7 +12557,7 @@ mod kandinsky {
             .filter(|model| model.engine_kind == "kandinsky_sr")
         {
             assert_eq!(model.scales, [1, 2, 4]);
-            assert_eq!(model.parameters, [CREATIVITY_PARAM]);
+            assert_eq!(model.parameters, [CREATIVITY_PARAM, "fast_preview_decoder"]);
             assert_eq!(model.license_name, "MIT AND Apache-2.0");
             assert!(model.attribution_required);
             let parts: Vec<_> = model
@@ -12573,6 +12574,12 @@ mod kandinsky {
                 .filter(|model| model.family == "kandinsky_imagesr_2")
                 .count(),
             3
+        );
+        assert_eq!(
+            crate::catalog::bundles(&catalog)
+                .filter(|model| model.family == "kandinsky_imagesr_2_flash")
+                .count(),
+            1
         );
         let vosr = crate::catalog::photo_model(&catalog, crate::catalog::VOSR_MODEL_ID).unwrap();
         assert_eq!(vosr.scales, [2, 4]);

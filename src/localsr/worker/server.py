@@ -1022,13 +1022,16 @@ class WorkerServer:
                 if stop.is_set():
                     self._emit_prepare_progress(data, "skipped", 0.0, "Stopped")
                     return
+                from localsr.image_models.kandinsky_sr.flash import FlashConfig
                 from localsr.image_models.kandinsky_sr.mlx_cache import prepare as mlx_prepare
                 from localsr.image_models.kandinsky_sr.transformer import TransformerConfig
 
                 transformer_path, _ = kandinsky_sr.bundle_files(photo_model, verified_dir)
                 mlx_prepare(
                     transformer_path,
-                    config=TransformerConfig(),
+                    config=FlashConfig()
+                    if kandinsky_sr.is_flash(photo_model)
+                    else TransformerConfig(),
                     status=_on_status,
                     cancel_event=stop,
                 )
@@ -5669,6 +5672,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.vosr_sr",
     "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
+    "localsr.image_models.kandinsky_sr.flash",
     "localsr.image_models.kandinsky_sr.transformer",
     "localsr.video_models.flashvsr.mlx_cache",
     "localsr.video_models.kandinsky_vsr.engine",
@@ -5714,6 +5718,7 @@ def _model_imports() -> tuple[str, ...]:
         )
     return (
         "diffusers.models.autoencoders.autoencoder_kl",
+        "diffusers.models.autoencoders.autoencoder_tiny",
         "gguf",
         "localsr.core.diagnosis",
         "localsr.core.diagnosis_measures",

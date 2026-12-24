@@ -39,6 +39,8 @@ VAE_TILES_NOTE = (
     "memory; the result can differ slightly where those parts meet."
 )
 CREATIVITY_PARAM = "creativity"
+FAST_PREVIEW_DECODER_PARAM = "fast_preview_decoder"
+_taef1_download_lock = threading.Lock()
 GIB = 1024**3
 # Hashing a 4-8 GB bundle is local disk work; the limits only catch a drive that stopped
 # answering (the worker's BUNDLE_CHECK_SECONDS and BUNDLE_LOAD_SECONDS).
@@ -70,6 +72,15 @@ def photo_model(model_id: str) -> CatalogPhotoModel | None:
     """The catalog's Kandinsky ImageSR variant named ``model_id``, or None."""
     model = PHOTO_CATALOG_BY_ID.get(model_id)
     return model if model is not None and model.engine_kind == "kandinsky_sr" else None
+
+
+# The 2B Flash release (image_models/kandinsky_sr/flash.py) installs into its own directory.
+FLASH_FAMILY = "kandinsky_imagesr_2_flash"
+
+
+def is_flash(model: CatalogPhotoModel) -> bool:
+    """Whether ``model`` is a Flash variant: one shared latent, per-block widths."""
+    return model.family == FLASH_FAMILY
 
 
 def shown_name(model: CatalogPhotoModel) -> str:
@@ -273,6 +284,8 @@ def bundle_peak_bytes(
     sdpa_kind: str | None = None,
 ) -> int:
     """Measured peak memory for ``model`` on ``device_kind``."""
+    if is_flash(model):
+        return _flash_resident_need(model, device_kind, compute_dtype)
     if device_kind == "cuda" and compute_dtype is not None:
         from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan, _resident_need_bytes
 
@@ -403,6 +416,8 @@ def _smallest_cuda_plan_need_bytes(
         plan_need_bytes,
     )
 
+    if is_flash(model):
+        return _flash_resident_need(model, "cuda", compute_dtype)
     if resident_only(model):
         return _resident_need_bytes(
             *plan_ladder("cuda", quantized=True)[0],
@@ -750,6 +765,19 @@ def _choose_plan(
     return (plan if budget >= need else None), need
 
 
+def _flash_resident_need(model: CatalogPhotoModel, kind: str, compute_dtype: object) -> int:
+    """Conservative Flash working-set floor until device-specific real-photo sweeps."""
+    from localsr.core.cuda_precision import normalize_compute_dtype
+
+    # The MLX path uses one block at a time, but a complete latent and VAE patch.
+    if kind == "mps":
+        return MLX_MIN_BYTES
+    peak = model.peak_vram_bytes if kind == "cuda" else model.peak_memory_bytes
+    if normalize_compute_dtype(compute_dtype) == "fp32":
+        peak += 3 * GIB
+    return peak
+
+
 def choose_memory_plan(
     model: CatalogPhotoModel,
     device: str,
@@ -772,6 +800,20 @@ def choose_memory_plan(
     )
 
     kind = device.split(":", 1)[0]
+    if is_flash(model):
+        from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
+
+        need = _flash_resident_need(model, kind, compute_dtype)
+        if budget is None:
+            raise KandinskyRefused(_unreadable_memory_refusal(model, device, reason))
+        if budget < need:
+            refusal = {
+                "cuda": _graphics_memory_refusal,
+                "mps": _mac_memory_refusal,
+                "cpu": _host_memory_refusal,
+            }[kind]
+            raise KandinskyRefused(refusal(model, need, budget))
+        return MemoryChoice(LowMemoryPlan(), need, need, reason)
     peak = _resident_peak(model, kind)
     ladder = plan_ladder(kind, quantized=model.quantized)
     resident_need = _resident_need_bytes(
@@ -1185,10 +1227,16 @@ def preview_photo_plans(
             )
             continue
 
-        peak = _resident_peak(model, kind)
-        plan, need = _choose_plan(
-            model, budget, kind, peak=peak, compute_dtype=compute_name, sdpa_kind=sdpa_kind
-        )
+        if is_flash(model):
+            from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
+
+            need = _flash_resident_need(model, kind, compute_name)
+            plan = LowMemoryPlan() if budget >= need else None
+        else:
+            peak = _resident_peak(model, kind)
+            plan, need = _choose_plan(
+                model, budget, kind, peak=peak, compute_dtype=compute_name, sdpa_kind=sdpa_kind
+            )
         if plan is None:
             reason_code = (
                 "busy_gpu" if kind == "cuda" else "busy_mac" if kind == "mps" else "host_shortage"
@@ -1276,6 +1324,26 @@ def _bounded(name: str, limit: float, work, cancel_event, status):
         ) from error
 
 
+def fast_preview_decoder(pipeline, directory: Path, cancel_event: threading.Event | None):
+    """Load the optional decoder for a preview, from a separately verified cache file."""
+    from localsr.core.model_catalog import KANDINSKY_TAEF1, ModelDownloadCancelled, download_model
+    from localsr.image_models.kandinsky_sr.engine import load_taef1
+
+    store = ModelStore(directory.parent)
+    path = store.path_for(KANDINSKY_TAEF1)
+    with _taef1_download_lock:
+        if not store.is_installed(KANDINSKY_TAEF1):
+            try:
+                download_model(
+                    KANDINSKY_TAEF1, path, cancel_event=cancel_event, max_seconds=CHECK_SECONDS
+                )
+            except ModelDownloadCancelled as error:
+                raise InterruptedError("Cancelled downloading TAEF1.") from error
+        if not store.is_installed(KANDINSKY_TAEF1):
+            raise ValueError("TAEF1 failed verification.")
+    return load_taef1(path, pipeline.device, pipeline.vae_dtype)
+
+
 def verify_bundle(
     model: CatalogPhotoModel,
     supplied: str,
@@ -1353,7 +1421,7 @@ def next_oom_step_down_plan(
     cancel_event: threading.Event | None = None,
 ) -> Any | None:
     """Next lighter CUDA memory plan after an OOM on ``current_plan``, or ``None`` if unavailable."""
-    if admission.device.type != "cuda" or resident_only(model):
+    if admission.device.type != "cuda" or resident_only(model) or is_flash(model):
         return None
     if cancel_event is not None and cancel_event.is_set():
         return None
@@ -1538,6 +1606,7 @@ def load(
                     fallback_plan=fallback_plan,
                     cancel_event=cancel_event,
                     status=status,
+                    flash=is_flash(model),
                 ),
                 cancel_event,
                 status,
@@ -1574,6 +1643,7 @@ def load(
                     vae_dtype=admission.vae_dtype,
                     cancel_event=cancel_event,
                     plan=None if p.is_resident else p,
+                    flash=is_flash(model),
                 ),
                 cancel_event,
                 status,
@@ -1651,7 +1721,13 @@ class _TileBox:
 
 
 def tile_work_scale(
-    height: int, width: int, factor: int, tile_size: int, *, reduce_overlap: bool = False
+    height: int,
+    width: int,
+    factor: int,
+    tile_size: int,
+    *,
+    reduce_overlap: bool = False,
+    pipeline: Any = None,
 ) -> float:
     """How much of the picture one pixel of a reported tile box is worth.
 
@@ -1660,6 +1736,17 @@ def tile_work_scale(
     """
     from localsr.image_models.kandinsky_sr import plan_tiles
 
+    if getattr(pipeline, "flash", False):
+        plan = pipeline.plan(height, width, factor)
+        out_width, out_height = plan.output_width, plan.output_height
+        boxes = sum(
+            (min(left + plan.patch_width, out_width) - left)
+            * (min(top + plan.patch_height, out_height) - top)
+            for top in plan.tops
+            for left in plan.lefts
+            if plan.visible(top, left)
+        )
+        return out_width * out_height / boxes if boxes else 1.0
     plan = plan_tiles(height, width, factor, tile_size=tile_size, reduce_overlap=reduce_overlap)
     out_width, out_height = plan.output_width, plan.output_height
     boxes = sum(
@@ -1706,16 +1793,20 @@ def run_into(
     from localsr.image_models.kandinsky_sr import plan_tiles
 
     height, width = int(image.shape[-2]), int(image.shape[-1])
-    plan = plan_tiles(
-        height,
-        width,
-        factor,
-        tile_size=pipeline.tile_size,
-        reduce_overlap=getattr(pipeline, "uses_mlx", False),
-    )
+    if getattr(pipeline, "flash", False):
+        # One latent for the whole photo: its rows come at the end, one box per band.
+        plan = pipeline.plan(height, width, factor)
+        edges = [0, width * factor]
+    else:
+        plan = plan_tiles(
+            height,
+            width,
+            factor,
+            tile_size=pipeline.tile_size,
+            reduce_overlap=getattr(pipeline, "uses_mlx", False),
+        )
+        edges = [min(left * factor, width * factor) for left in plan.lefts] + [width * factor]
     finished: list[tuple[int, int, int, int]] = []
-
-    edges = [min(left * factor, width * factor) for left in plan.lefts] + [width * factor]
 
     def rows(done) -> None:
         _store_rows(target, done.top, done.pixels)
@@ -1756,6 +1847,12 @@ def out_of_memory_message(model: CatalogPhotoModel, device: str) -> str:
         where = "the GPU's memory"
     else:
         where = "the computer's memory"
+    if is_flash(model):
+        return (
+            f"{shown_name(model)} works on the whole photo at once and it did not fit in "
+            f"{where}. Close other programs, choose a smaller size, or use Kandinsky ImageSR "
+            "2.0 Q8, which works in tiles."
+        )
     advice = (
         "Close other programs and try again"
         if model.quantized

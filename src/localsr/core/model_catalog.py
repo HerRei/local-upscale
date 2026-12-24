@@ -2902,6 +2902,55 @@ _KANDINSKY_INT8_LICENSES = (
     _KANDINSKY_LICENSES[1],
 )
 
+# Kandinsky ImageSR 2.0 Flash (Labs): the 2B finetune. Immutable revision-pinned URLs: the Q8_0
+# transformer at kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF@4c1adf1eac12d9a48734c28583c834aa9fb77a6d;
+# size and SHA-256 are that revision's SHA256SUMS and LFS metadata. Its VAE is the 4B's FLUX.1-schnell
+# VAE (the same SHA-256 in kandinskylab/Kandinsky-ImageSR-2.0-Flash@18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6
+# SHA256SUMS). The configuration (flash_layout) is built into the engine (kandinsky_sr/flash.py).
+_KANDINSKY_FLASH_GGUF_BASE = (
+    "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/resolve/"
+    "4c1adf1eac12d9a48734c28583c834aa9fb77a6d"
+)
+_KANDINSKY_FLASH_LICENSES = (
+    ComponentLicense(
+        part="transformer",
+        license_name="MIT",
+        holder="Kandinsky Lab",
+        url=(
+            "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/blob/"
+            "4c1adf1eac12d9a48734c28583c834aa9fb77a6d/LICENSE"
+        ),
+    ),
+    _KANDINSKY_LICENSES[1],
+)
+# TAEF1, the optional tiny autoencoder with FLUX.1's latent API (madebyollin/taef1, MIT), pinned
+# at b1b2d00e9e440cfbf3dedb34266864da86016ceb; size and SHA-256 are that revision's LFS metadata.
+# Infrastructure like the detectors above: no bundle lists it (installed Kandinsky bundles stay
+# installed), and the engine fetches it on the first Kandinsky ImageSR job that asks for it,
+# through download_model's HTTPS, size, hash and atomic-install policy.
+KANDINSKY_TAEF1 = CatalogModel(
+    model_id="taef1",
+    name="TAEF1 (tiny FLUX.1 autoencoder)",
+    filename="taef1.safetensors",
+    description="Small autoencoder Kandinsky ImageSR can decode with instead of the FLUX VAE.",
+    size_bytes=9_848_636,
+    sha256="47a6c2bff850da04b267cab70fe3553fef57255eb9a8e76852baa0a87850e54d",
+    download_url=(
+        "https://huggingface.co/madebyollin/taef1/resolve/"
+        "b1b2d00e9e440cfbf3dedb34266864da86016ceb/diffusion_pytorch_model.safetensors"
+    ),
+    architecture="Tiny AutoEncoder (TAESD)",
+    native_scale=1,
+    purposes=(),
+    recommended_halo=0,
+    source_url="https://huggingface.co/madebyollin/taef1",
+    license_name="MIT",
+    author="Ollin Boer Bohan",
+    memory_factor=0.1,
+    time_factor=0.1,
+    commercial_use_status="allowed",
+    preset_eligible=False,
+)
 _VOSR_BASE = "https://huggingface.co/CSWRY/VOSR/resolve/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3"
 _VOSR_LICENSES = (
     ComponentLicense(
@@ -2972,7 +3021,7 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         quality_tier=QualityTier.ULTRA,
         speed_tier=0,
         scales=(1, 2, 4),
-        parameters=("creativity",),
+        parameters=("creativity", "fast_preview_decoder"),
         quantized=True,
         gpu_only=True,
         # Measured on an M1 Pro (16 GB): the process footprint peaked at 11.4 GB at x2.
@@ -3023,7 +3072,7 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         quality_tier=QualityTier.ULTRA,
         speed_tier=0,
         scales=(1, 2, 4),
-        parameters=("creativity",),
+        parameters=("creativity", "fast_preview_decoder"),
         quantized=False,
         gpu_only=True,
         # Not measured: the Q8 peak plus the 3.4 GiB the BF16 weights take more.
@@ -3085,6 +3134,49 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         licenses=_KANDINSKY_INT8_LICENSES,
         # AMD ROCm only: Apple GPUs and NVIDIA cards have no measured INT8 route (Q8 there).
         unsupported_backends=("mps", "cuda"),
+    ),
+    CatalogPhotoModel(
+        model_id="kandinsky_imagesr_2_flash_q8",
+        detail=ModelDetail.GENERATIVE,
+        name="Kandinsky ImageSR 2.0 Flash Q8 — Labs",
+        description=(
+            "Redraws a photo in one step, without a prompt, at the same size or enlarged 2× or 4×. "
+            "The 2B Flash transformer works on the whole latent image and may invent fine detail, "
+            "including changes to faces and lettering."
+        ),
+        summary="One-step diffusion for photos, 2B, Q8",
+        family="kandinsky_imagesr_2_flash",
+        engine_kind="kandinsky_sr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf",
+                size_bytes=2_198_999_776,
+                sha256="44cc74a132d8f06a570b2ec6954d8542772bf0b54e9314bf576a871991af80b9",
+                download_url=(
+                    f"{_KANDINSKY_FLASH_GGUF_BASE}/Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf"
+                    "?download=true"
+                ),
+            ),
+            _KANDINSKY_VAE,
+        ),
+        license_name="MIT AND Apache-2.0",
+        author="Kandinsky Lab",
+        source_url="https://github.com/kandinskylab/kandinsky-image-sr",
+        # The 16 GiB tier needs a completed real-photo measurement.
+        min_unified_memory_gb=24,
+        min_vram_gb=8,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(1, 2, 4),
+        parameters=("creativity", "fast_preview_decoder"),
+        quantized=True,
+        gpu_only=True,
+        peak_memory_bytes=int(11.5 * _GIB),
+        peak_vram_bytes=int(8.0 * _GIB),
+        licenses=_KANDINSKY_FLASH_LICENSES,
     ),
     CatalogPhotoModel(
         model_id="vosr_2",

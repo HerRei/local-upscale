@@ -46,7 +46,7 @@ test.describe('Kandinsky ImageSR', () => {
     await panel(page);
     const library = await openLibrary(page);
     await expect(library.getByText('Generative · Labs')).toBeVisible();
-    await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }).click();
+    await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }).click();
     await library
       .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /Q8/ })
@@ -151,7 +151,7 @@ test.describe('Kandinsky ImageSR', () => {
     });
     const before = await tops();
     const library = await openLibrary(page);
-    await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }).click();
+    await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }).click();
     await library
       .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /Q8/ })
@@ -219,7 +219,7 @@ test.describe('Kandinsky ImageSR', () => {
     await openApp(page, { ...kandinskySmall, settings: { ...ready.settings } });
     await panel(page);
     const library = await openLibrary(page);
-    const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ });
     await expect(familyRow).toHaveCount(1);
     await expect(familyRow.locator('.pill.bad')).toHaveText('Needs 4 GB GPU');
     await familyRow.click();

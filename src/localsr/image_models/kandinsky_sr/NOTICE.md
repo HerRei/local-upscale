@@ -39,3 +39,15 @@ https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF at revision
 Credits: Kandinsky ImageSR 2.0 (Kandinsky Lab); Kandinsky 5 (Kandinsky Lab, Diffusers
 integration by the Kandinsky Team and The HuggingFace Team); FLUX.1-schnell VAE (Black Forest
 Labs).
+
+Flash support is adapted from kandinsky-image-sr 1.2.0 (MIT, copyright 2026
+kandinskylab and gen-ai-team), the wheel in the Flash repository at
+`18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6`. LocalSR implements the per-block
+transformer layout, blocked sliding neighbourhood attention in PyTorch and MLX,
+shared latent, Hann-weighted VAE patches and wavelet colour correction.
+NATTEN is an optional external runtime on NVIDIA and is not packaged.
+The Flash Q8 transformer is MIT and the FLUX.1-schnell VAE is Apache-2.0.
+
+Optional TAEF1 weights by Ollin Boer Bohan (MIT) are fetched separately from
+https://huggingface.co/madebyollin/taef1/tree/b1b2d00e9e440cfbf3dedb34266864da86016ceb.
+They use the Diffusers AutoencoderTiny architecture with FLUX latent scaling.

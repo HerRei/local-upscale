@@ -2700,6 +2700,34 @@
                 onSee={() => seeFixOnPhoto('upscale')}
                 {radioGroupKeydown}
               />{/if}
+            {#if creativityShown && patchLink === 'photo'}
+              <div class="panel-row">
+                <div class="panel-key">
+                  <label class="panel-label" for="fast-preview-decoder">
+                    {$t('enhance.panel.fastPreviewDecoder.label')}
+                  </label>
+                  <HelpTip
+                    label={$t('enhance.panel.fastPreviewDecoder.label')}
+                    text={$t('enhance.panel.fastPreviewDecoder.tip')}
+                  />
+                </div>
+                <input
+                  id="fast-preview-decoder"
+                  class="switch"
+                  type="checkbox"
+                  role="switch"
+                  checked={settings.primary_params?.fast_preview_decoder === true}
+                  disabled={settingsLocked || Boolean(photoModelReason)}
+                  on:change={(event) =>
+                    updateSettings({
+                      primary_params: {
+                        ...settings.primary_params,
+                        fast_preview_decoder: event.currentTarget.checked,
+                      },
+                    })}
+                />
+              </div>
+            {/if}
             {#if videoTuningShown}<VideoTuning
                 primaryParams={settings.primary_params}
                 disabled={settingsLocked || Boolean(temporalUnavailableReason)}
