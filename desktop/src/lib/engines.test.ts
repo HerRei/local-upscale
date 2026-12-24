@@ -73,7 +73,10 @@ describe('engine helpers', () => {
     // No reason: nothing is ruled out.
     expect(
       nvidiaEngineBlocked(
-        { ...engines, recommendation: { ...engines.recommendation, cuda_unavailable_reason: null } },
+        {
+          ...engines,
+          recommendation: { ...engines.recommendation, cuda_unavailable_reason: null },
+        },
         'cuda',
       ),
     ).toBe(false);
