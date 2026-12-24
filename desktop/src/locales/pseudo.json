@@ -1600,6 +1600,7 @@
   "estimate.time.staleVersionTitle": "[Ɱëåšüŕëð öñ {{date}}, ƀëƒöŕë åñ üþðåţë. Ţĥë ƀëñçĥɱåŕķ ɱëåšüŕëš ïţ åĝåïñ. ~åëïöü~åëïöü~åëïöü~åë]",
   "estimate.time.thisComputer": "[ţĥïš çöɱþüţëŕ ~åëï]",
   "estimate.time.thisDevice": "[ţĥïš ðëṽïçë ~åë]",
+  "estimate.time.unitDay": "[ð ~]",
   "estimate.time.unitHour": "[ĥ ~]",
   "estimate.time.unitMinute": "[ɱïñ ~]",
   "estimate.time.unitSecond": "[š ~]",

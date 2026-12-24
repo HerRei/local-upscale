@@ -1,3 +1,4 @@
+import { timeAmount } from './format';
 import { translate, type Translator } from './i18n';
 import type { JobRecord, MediaItem, QueueSummary } from './types';
 
@@ -128,12 +129,14 @@ function formatSummaryDuration(seconds: number, tr: Translator): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
   if (seconds < 1) return tr('modelLibrary.duration.underOneSecondShort');
   const total = Math.round(seconds);
-  if (total < 60) return `${total} s`;
+  if (total < 60) return timeAmount(String(total), 's', tr);
   const totalMinutes = Math.round(total / 60);
-  if (totalMinutes < 60) return `${totalMinutes} min`;
+  if (totalMinutes < 60) return timeAmount(String(totalMinutes), 'min', tr);
   const hours = Math.floor(totalMinutes / 60);
   const mins = totalMinutes % 60;
-  return mins > 0 ? `${hours} h ${mins} min` : `${hours} h`;
+  return mins > 0
+    ? `${timeAmount(String(hours), 'h', tr)} ${timeAmount(String(mins), 'min', tr)}`
+    : timeAmount(String(hours), 'h', tr);
 }
 
 /**

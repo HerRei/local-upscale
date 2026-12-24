@@ -1,3 +1,5 @@
+import { timeAmount } from './format';
+
 export interface SyncDecision {
   seekTo: number | null;
   playbackRate: number;
@@ -36,7 +38,7 @@ export function synchronizationDecision(
 
 export function formatMediaTime(seconds: number, fractional = false): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
-  if (fractional) return `${seconds.toFixed(2)} s`;
+  if (fractional) return timeAmount(seconds.toFixed(2), 's');
   const rounded = Math.floor(seconds);
   return `${Math.floor(rounded / 60)}:${String(rounded % 60).padStart(2, '0')}`;
 }

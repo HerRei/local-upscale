@@ -1600,6 +1600,7 @@
   "estimate.time.staleVersionTitle": "Tooltip when a measurement predates a LocalSR/engine update.",
   "estimate.time.thisComputer": "Fallback computer phrase in rough/shared time estimate tooltips.",
   "estimate.time.thisDevice": "Fallback device phrase in time estimate tooltips and speed-probe errors.",
+  "estimate.time.unitDay": "Unit mark for days after a number in a shown time, such as 2 d 5 h.",
   "estimate.time.unitHour": "Unit mark for hours after a number in a shown time estimate, such as 1 h 20 min.",
   "estimate.time.unitMinute": "Unit mark for minutes after a number in a shown time estimate, such as 28 min.",
   "estimate.time.unitSecond": "Unit mark for seconds after a number in a shown time estimate, such as 40 s.",

@@ -554,10 +554,14 @@ function changeLine(plan: AutopilotPlan, context: SuggestionContext, tr: Transla
 function costLine(plan: AutopilotPlan, context: SuggestionContext, tr: Translator): string {
   const parts: string[] = [];
   if (context.addedSeconds !== undefined) {
+    const time = context.addedSeconds > 0 ? context.formatTime(context.addedSeconds) : '';
     parts.push(
       context.addedSeconds > 0
         ? tr('suggestions.cost.adds', {
-            time: context.formatTime(context.addedSeconds).replace('≈ ', 'about '),
+            // "≈ 3 min" reads "about 3 min" in a sentence, in the language of the window.
+            time: time.startsWith('≈ ')
+              ? tr('estimate.time.about', { duration: time.slice(2) })
+              : time,
           })
         : tr('suggestions.cost.noExtraTime'),
     );

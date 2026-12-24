@@ -1600,6 +1600,7 @@
   "estimate.time.staleVersionTitle": "Gemessen ({{date}}), vor einem Update. Der Benchmark misst es erneut.",
   "estimate.time.thisComputer": "diesen Computer",
   "estimate.time.thisDevice": "diesem Gerät",
+  "estimate.time.unitDay": "d",
   "estimate.time.unitHour": "h",
   "estimate.time.unitMinute": "min",
   "estimate.time.unitSecond": "s",

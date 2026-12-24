@@ -1,4 +1,4 @@
-import { formatRoughDuration } from './format';
+import { localTimeUnits, plainRoughDuration } from './format';
 import { translate, type Translator } from './i18n';
 import { formatDayMonth } from './i18n/format';
 import type { Estimate } from './types';
@@ -113,19 +113,7 @@ function roundedBound(value: number, direction: 'down' | 'up', frames: boolean):
   );
 }
 function duration(seconds: number, frames: boolean, tr: Translator): string {
-  return formatRoughDuration(seconds, frames, tr).replace(/^≈ /, '');
-}
-/** The unit marks of a shown duration in the language of the window ("min" is 分钟 in Chinese). */
-function localUnits(text: string, tr: Translator): string {
-  return text.replace(/\b(\d+(?:\.\d+)?) (s|min|h)\b/g, (_, n: string, unit: string) => {
-    const key =
-      unit === 's'
-        ? 'estimate.time.unitSecond'
-        : unit === 'min'
-          ? 'estimate.time.unitMinute'
-          : 'estimate.time.unitHour';
-    return `${n} ${tr(key)}`;
-  });
+  return plainRoughDuration(seconds, frames, tr).replace(/^≈ /, '');
 }
 function spokenDuration(text: string, underOneShort: string, tr: Translator): string {
   if (text === underOneShort) return tr('modelLibrary.duration.underOneSecondSpoken');
@@ -215,7 +203,7 @@ export function timeText(
   }
   const hasQualifier = isUpperBound || figure === underOneShort;
   // What is shown carries the language's unit marks; the spoken text below is built from `figure`.
-  const shownFigure = localUnits(figure, tr);
+  const shownFigure = localTimeUnits(figure, tr);
   const baseText =
     hasQualifier || options.form === 'foot'
       ? shownFigure
