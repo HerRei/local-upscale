@@ -1,11 +1,14 @@
-//! What the Linux host does when the window's web content process dies (GUI test R2 A2-01,
-//! A2-02). WebKitGTK then leaves an empty window and says nothing; Tauri only handles this on
-//! macOS (`on_web_content_process_terminate`).
+//! What the host does when the window's web content process dies: WebKitGTK on Linux (GUI test
+//! R2 A2-01, A2-02), WKWebView's WebContent process on macOS, WebView2's renderer on Windows
+//! (platform audit PA-03). Each then leaves an empty or error page; Tauri has a hook only on
+//! macOS (`on_web_content_process_terminate`), so Linux and Windows connect to the web view.
 //!
 //! - The first time, the host saves a crash report and reloads the page once.
 //! - If the reloaded page dies again within `RELOAD_WINDOW`, the host stops reloading and says
 //!   so in a native message: the same queue would only crash it again.
-//! - It then also remembers that this version's window crashed in a loop. The next start of the
+//! - On Windows, when WebView2's browser process itself ends, the page cannot be reloaded: the
+//!   host says to open LocalSR again.
+//! - On Linux it then also remembers that this version's window crashed in a loop. The next start of the
 //!   same version shows colour fonts in black and white (a fontconfig rule for this process and
 //!   the web process it starts), because a colour glyph (Fedora's COLRv1 emoji font with the
 //!   pinned WebKitGTK's Skia) is the crash we know, and a queued file name or a saved name
@@ -14,6 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// A crash this soon after the reload it caused counts as a loop.
@@ -24,13 +28,16 @@ const MARKER: &str = "webview-crash.json";
 const SAFE_FONTS_CONF: &str = "webview-safe-fonts.conf";
 const SYSTEM_FONTS_CONF: &str = "/etc/fonts/fonts.conf";
 
-/// Why the web process ended, as WebKitGTK reports it.
+/// Why the web process ended, as the web view reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Termination {
     Crashed,
     OutOfMemory,
     /// The host asked for it (`webkit_web_view_terminate_web_process`); nothing to recover.
     ByHost,
+    /// WebView2's browser process ended (Windows): the web view is gone, not only its page.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    BrowserExited,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,15 +46,28 @@ pub enum Response {
     Reload,
     /// Leave the page and tell the user why: it died again right after a reload.
     GiveUp,
+    /// Nothing can be reloaded; tell the user to open LocalSR again.
+    Restart,
 }
 
 /// Decides, crash by crash, whether to reload. Lives as long as the window.
 #[derive(Debug, Default)]
 pub struct CrashGuard {
     last_reload: Option<Instant>,
+    gave_up: bool,
 }
 
+/// The guard of the main window, the only web view LocalSR opens.
+static MAIN_WINDOW: Mutex<CrashGuard> = Mutex::new(CrashGuard::new());
+
 impl CrashGuard {
+    pub const fn new() -> Self {
+        Self {
+            last_reload: None,
+            gave_up: false,
+        }
+    }
+
     /// None for a termination that needs nothing (the host's own, or one during quit).
     pub fn on_termination(
         &mut self,
@@ -58,24 +78,70 @@ impl CrashGuard {
         if quitting || reason == Termination::ByHost {
             return None;
         }
+        if reason == Termination::BrowserExited {
+            self.gave_up = true;
+            return Some(Response::Restart);
+        }
         if self
             .last_reload
             .is_some_and(|at| now.saturating_duration_since(at) < RELOAD_WINDOW)
         {
+            self.gave_up = true;
             return Some(Response::GiveUp);
         }
         self.last_reload = Some(now);
+        self.gave_up = false;
         Some(Response::Reload)
+    }
+
+    /// Whether the host left the page empty on purpose: nothing else may reload it then.
+    pub fn gave_up(&self) -> bool {
+        self.gave_up
     }
 }
 
-pub fn report_message(reason: Termination) -> &'static str {
+/// Whether the main window's page was left empty after a crash loop (macOS's focus repaint
+/// must not reload it again).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn main_window_gave_up() -> bool {
+    MAIN_WINDOW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .gave_up()
+}
+
+/// The web view that runs the window's page on this system.
+const WEB_ENGINE: &str = if cfg!(target_os = "macos") {
+    "WKWebView"
+} else if cfg!(windows) {
+    "WebView2"
+} else {
+    "WebKitGTK"
+};
+
+pub fn report_message(reason: Termination) -> String {
     match reason {
-        Termination::Crashed => "The window's web content process crashed (WebKitGTK).",
+        Termination::Crashed => format!("The window's web content process crashed ({WEB_ENGINE})."),
         Termination::OutOfMemory => {
-            "The window's web content process went over its memory limit (WebKitGTK)."
+            format!("The window's web content process went over its memory limit ({WEB_ENGINE}).")
         }
-        Termination::ByHost => "The window's web content process was ended by LocalSR.",
+        Termination::ByHost => "The window's web content process was ended by LocalSR.".into(),
+        Termination::BrowserExited => {
+            format!("The window's browser process ended ({WEB_ENGINE}).")
+        }
+    }
+}
+
+/// What a WebView2 `ProcessFailed` event means for the window. The kinds are
+/// `COREWEBVIEW2_PROCESS_FAILED_KIND`: 0 browser process exited, 1 render process exited. The
+/// others (an unresponsive page, a frame's, the GPU's or a utility process) WebView2 handles
+/// by itself, or they leave the page running.
+#[cfg(any(windows, test))]
+pub fn webview2_termination(kind: i32) -> Option<Termination> {
+    match kind {
+        0 => Some(Termination::BrowserExited),
+        1 => Some(Termination::Crashed),
+        _ => None,
     }
 }
 
@@ -161,13 +227,21 @@ pub const SAFE_START_NOTICE: &str = "LocalSR's window stopped working twice in a
 To keep that from happening again, LocalSR shows emoji and other colour symbols in black and \
 white until the next update.";
 
-/// The English of `native.webviewCrash.reloaded` and `.gaveUp` (en.json).
+/// The English of `native.webviewCrash.reloaded`, `.gaveUp`, `.gaveUpReopen` and
+/// `.browserExited` (en.json).
 pub const RELOADED_MESSAGE: &str =
     "LocalSR's window stopped working, so LocalSR reloaded it. Your queue was not changed.";
+/// Linux: the next start uses the safe fonts (`apply_safe_start`).
 pub const GAVE_UP_MESSAGE: &str = "LocalSR's window stopped working again right after it was \
 reloaded, so LocalSR left it empty. Your queue was not changed. A colour emoji in a file name or \
 a text field can cause this. Quit LocalSR and open it again: it then shows emoji in black and \
 white until the next update.";
+/// macOS and Windows, which have no safe start.
+pub const GAVE_UP_REOPEN_MESSAGE: &str = "LocalSR's window stopped working again right after it \
+was reloaded, so LocalSR left it empty. Your queue was not changed. Quit LocalSR and open it \
+again.";
+pub const BROWSER_EXITED_MESSAGE: &str = "LocalSR's window stopped working and cannot be \
+reloaded. Your queue was not changed. Quit LocalSR and open it again.";
 
 /// Run before anything starts GTK, WebKitGTK or another thread: on a safe start, point
 /// fontconfig at the safe file. Returns the notice to show, on the first such start.
@@ -190,6 +264,42 @@ pub fn apply_safe_start(next_root: &Path) -> Option<String> {
     tell.then(|| SAFE_START_NOTICE.to_owned())
 }
 
+/// What the host does about one termination of the main window's web process: decide with
+/// the window's guard, keep a crash report, then reload (`reload`) or say why it did not.
+fn respond(
+    app: &tauri::AppHandle,
+    state: &crate::state::AppState,
+    reason: Termination,
+    reload: impl FnOnce(),
+) {
+    let quitting = state
+        .worker
+        .shutting_down
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let response = MAIN_WINDOW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_termination(reason, quitting, Instant::now());
+    let Some(response) = response else {
+        return;
+    };
+    let message = report_message(reason);
+    eprintln!("LocalSR: {message} ({response:?})");
+    let report = crate::crash_reports::CrashReport::new("web view", &message).with_job(state);
+    crate::crash_reports::record(state, report);
+    if response == Response::Reload {
+        reload();
+    }
+    // The next start of this version draws no colour glyphs (`apply_safe_start`).
+    #[cfg(target_os = "linux")]
+    if response == Response::GiveUp {
+        if let Err(error) = remember_loop(&state.paths.next_root, env!("CARGO_PKG_VERSION")) {
+            eprintln!("LocalSR could not note the window crash: {error}");
+        }
+    }
+    tell(app, state, response);
+}
+
 /// Watch the main window's web view for a dead web process.
 #[cfg(target_os = "linux")]
 pub fn watch_main_webview(app: &tauri::AppHandle, state: std::sync::Arc<crate::state::AppState>) {
@@ -201,7 +311,6 @@ pub fn watch_main_webview(app: &tauri::AppHandle, state: std::sync::Arc<crate::s
     };
     let app = app.clone();
     let _ = window.with_webview(move |platform| {
-        let guard = std::cell::RefCell::new(CrashGuard::default());
         platform
             .inner()
             .connect_web_process_terminated(move |webview, reason| {
@@ -210,57 +319,112 @@ pub fn watch_main_webview(app: &tauri::AppHandle, state: std::sync::Arc<crate::s
                     WebProcessTerminationReason::TerminatedByApi => Termination::ByHost,
                     _ => Termination::Crashed,
                 };
-                let quitting = state
-                    .worker
-                    .shutting_down
-                    .load(std::sync::atomic::Ordering::SeqCst);
-                let Some(response) =
-                    guard
-                        .borrow_mut()
-                        .on_termination(reason, quitting, Instant::now())
-                else {
-                    return;
-                };
-                eprintln!("LocalSR: {} ({response:?})", report_message(reason));
-                let report =
-                    crate::crash_reports::CrashReport::new("web view", report_message(reason))
-                        .with_job(&state);
-                crate::crash_reports::record(&state, report);
-                match response {
-                    Response::Reload => {
-                        webview.reload();
-                        tell(&app, &state, false);
-                    }
-                    Response::GiveUp => {
-                        if let Err(error) =
-                            remember_loop(&state.paths.next_root, env!("CARGO_PKG_VERSION"))
-                        {
-                            eprintln!("LocalSR could not note the window crash: {error}");
-                        }
-                        tell(&app, &state, true);
-                    }
-                }
+                respond(&app, &state, reason, || webview.reload());
             });
     });
 }
 
-#[cfg(target_os = "linux")]
-fn tell(app: &tauri::AppHandle, state: &crate::state::AppState, gave_up: bool) {
+/// Watch the main window's WebView2 for a renderer or browser process that ended.
+#[cfg(windows)]
+pub fn watch_main_webview(app: &tauri::AppHandle, state: std::sync::Arc<crate::state::AppState>) {
+    use tauri::Manager;
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND,
+        ProcessFailedEventHandler,
+    };
+
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let app = app.clone();
+    let _ = window.with_webview(move |platform| {
+        // SAFETY: `with_webview` runs this on the UI thread that owns the WebView2 objects,
+        // and the handler WebView2 calls back runs on that thread too.
+        let core = match unsafe { platform.controller().CoreWebView2() } {
+            Ok(core) => core,
+            Err(error) => {
+                eprintln!("LocalSR could not watch the window's web view: {error}");
+                return;
+            }
+        };
+        let handler = ProcessFailedEventHandler::create(Box::new(move |webview, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            unsafe { args.ProcessFailedKind(&mut kind)? };
+            if let Some(reason) = webview2_termination(kind.0) {
+                respond(&app, &state, reason, || {
+                    if let Some(webview) = &webview {
+                        if let Err(error) = unsafe { webview.Reload() } {
+                            eprintln!("LocalSR could not reload the window: {error}");
+                        }
+                    }
+                });
+            }
+            Ok(())
+        }));
+        let mut token = 0_i64;
+        if let Err(error) = unsafe { core.add_ProcessFailed(&handler, &mut token) } {
+            eprintln!("LocalSR could not watch the window's web view: {error}");
+        }
+    });
+}
+
+/// macOS: Tauri's `on_web_content_process_terminate` hook, for the WebContent process.
+#[cfg(target_os = "macos")]
+pub fn web_content_terminated(webview: &tauri::Webview) {
+    use tauri::Manager;
+
+    let reload = || {
+        if let Err(error) = webview.reload() {
+            eprintln!("LocalSR could not reload the window: {error}");
+        }
+    };
+    let app = webview.app_handle();
+    match app.try_state::<std::sync::Arc<crate::state::AppState>>() {
+        Some(state) => respond(app, &state, Termination::Crashed, reload),
+        // Before setup has made the state: nothing to report or say yet, the guard still holds.
+        None => {
+            let response = MAIN_WINDOW
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .on_termination(Termination::Crashed, false, Instant::now());
+            eprintln!(
+                "LocalSR: {} ({response:?})",
+                report_message(Termination::Crashed)
+            );
+            if response == Some(Response::Reload) {
+                reload();
+            }
+        }
+    }
+}
+
+/// The native message for `response`, in the window's language.
+pub fn notice(response: Response) -> (&'static str, &'static str) {
+    match response {
+        Response::Reload => ("native.webviewCrash.reloaded", RELOADED_MESSAGE),
+        Response::GiveUp if cfg!(target_os = "linux") => {
+            ("native.webviewCrash.gaveUp", GAVE_UP_MESSAGE)
+        }
+        Response::GiveUp => ("native.webviewCrash.gaveUpReopen", GAVE_UP_REOPEN_MESSAGE),
+        Response::Restart => ("native.webviewCrash.browserExited", BROWSER_EXITED_MESSAGE),
+    }
+}
+
+fn tell(app: &tauri::AppHandle, state: &crate::state::AppState, response: Response) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-    let strings = state.native_strings_snapshot();
-    let message = if gave_up {
-        strings.get("native.webviewCrash.gaveUp", GAVE_UP_MESSAGE)
-    } else {
-        strings.get("native.webviewCrash.reloaded", RELOADED_MESSAGE)
-    };
+    let (key, english) = notice(response);
+    let message = state.native_strings_snapshot().get(key, english).to_owned();
     app.dialog()
         .message(message)
         .title("LocalSR")
-        .kind(if gave_up {
-            MessageDialogKind::Error
-        } else {
+        .kind(if response == Response::Reload {
             MessageDialogKind::Warning
+        } else {
+            MessageDialogKind::Error
         })
         .show(|_| {});
 }
@@ -273,8 +437,72 @@ mod tests {
     fn the_native_messages_default_to_their_english_catalog_text() {
         let en: serde_json::Value =
             serde_json::from_str(include_str!("../../src/locales/en.json")).unwrap();
-        assert_eq!(en["native.webviewCrash.reloaded"], RELOADED_MESSAGE);
+        for response in [Response::Reload, Response::GiveUp, Response::Restart] {
+            let (key, english) = notice(response);
+            assert_eq!(en[key], english, "{key}");
+        }
         assert_eq!(en["native.webviewCrash.gaveUp"], GAVE_UP_MESSAGE);
+        assert_eq!(
+            en["native.webviewCrash.gaveUpReopen"],
+            GAVE_UP_REOPEN_MESSAGE
+        );
+    }
+
+    #[test]
+    fn a_reload_after_giving_up_clears_the_given_up_state() {
+        let start = Instant::now();
+        let mut guard = CrashGuard::new();
+        assert!(!guard.gave_up());
+        guard.on_termination(Termination::Crashed, false, start);
+        assert!(!guard.gave_up());
+        guard.on_termination(Termination::Crashed, false, start + Duration::from_secs(1));
+        assert!(guard.gave_up());
+        let later = start + RELOAD_WINDOW + Duration::from_secs(1);
+        assert_eq!(
+            guard.on_termination(Termination::Crashed, false, later),
+            Some(Response::Reload)
+        );
+        assert!(!guard.gave_up());
+    }
+
+    #[test]
+    fn a_lost_webview2_browser_process_asks_for_a_restart_and_reloads_nothing() {
+        let now = Instant::now();
+        let mut guard = CrashGuard::new();
+        assert_eq!(
+            guard.on_termination(Termination::BrowserExited, false, now),
+            Some(Response::Restart)
+        );
+        assert!(guard.gave_up());
+        assert_eq!(
+            guard.on_termination(Termination::BrowserExited, true, now),
+            None
+        );
+    }
+
+    #[test]
+    fn webview2_renderer_and_browser_exits_count_and_the_other_kinds_do_not() {
+        assert_eq!(webview2_termination(0), Some(Termination::BrowserExited));
+        assert_eq!(webview2_termination(1), Some(Termination::Crashed));
+        // Unresponsive, frame renderer, utility, sandbox helper, GPU, plugin, unknown.
+        for kind in 2..=9 {
+            assert_eq!(webview2_termination(kind), None, "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_report_names_this_systems_web_view() {
+        let engine = if cfg!(target_os = "macos") {
+            "WKWebView"
+        } else if cfg!(windows) {
+            "WebView2"
+        } else {
+            "WebKitGTK"
+        };
+        assert_eq!(
+            report_message(Termination::Crashed),
+            format!("The window's web content process crashed ({engine}).")
+        );
     }
 
     #[test]

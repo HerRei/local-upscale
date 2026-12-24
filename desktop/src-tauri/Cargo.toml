@@ -87,6 +87,9 @@ libc = "0.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 # Already in the dependency graph via tauri/rfd: predefined registry roots and RegGetValueW.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+# Already built for wry, at the version Tauri uses: WebView2's ProcessFailed event
+# (webview_recovery.rs). It must stay the version wry locks, or the controller types differ.
+webview2-com = "0.39.1"
 
 [dev-dependencies]
 jsonschema = { version = "0.63", default-features = false }

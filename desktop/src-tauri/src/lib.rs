@@ -106,7 +106,6 @@ mod update_storage;
 mod updates;
 mod verified_dir;
 mod video_preview;
-#[cfg(any(target_os = "linux", test))]
 mod webview_recovery;
 mod worker;
 
@@ -422,11 +421,10 @@ fn build_application(
         .on_webview_event(|webview, event| {
             grant_dropped_webview_paths(webview.app_handle(), event);
         });
+    // Reload once, then stop and say so if it dies again right away (webview_recovery.rs).
     #[cfg(target_os = "macos")]
-    let builder = builder.on_web_content_process_terminate(|webview| {
-        eprintln!("LocalSR webview content process terminated; reloading");
-        let _ = webview.reload();
-    });
+    let builder =
+        builder.on_web_content_process_terminate(webview_recovery::web_content_terminated);
     let builder = builder.setup(move |app| {
         let paths = paths::AppPaths::discover()?;
         // Before the queue is opened: its start marks running jobs interrupted and sweeps
@@ -489,7 +487,7 @@ fn build_application(
         #[cfg(target_os = "macos")]
         macos_window::configure_main_window(app.handle());
         fit_main_window(app.handle());
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         webview_recovery::watch_main_webview(app.handle(), state.clone());
         let startup_state = state.clone();
         let startup_app = app.handle().clone();
