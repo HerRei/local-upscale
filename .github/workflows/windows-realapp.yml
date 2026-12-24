@@ -105,7 +105,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip install --disable-pip-version-check --no-cache-dir -e '.[dev,video,face,package]'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Force build/acceptance | Out-Null
+          # As on Linux: the smoke runs no edit, so an empty runtime folder stands in for sd-cli.
+          New-Item -ItemType Directory -Force build/acceptance, .cache/edit-runtime | Out-Null
           python -m PyInstaller --noconfirm --clean --distpath build/acceptance/dist --workpath build/acceptance/pyinstaller packaging/tauri_worker.spec
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python packaging/smoke_worker.py build/acceptance/dist/engine/localsr-worker.exe
