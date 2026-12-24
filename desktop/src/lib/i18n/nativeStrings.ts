@@ -126,6 +126,9 @@ const PLAIN_NATIVE_KEYS: readonly MessageKey[] = [
   'native.dialog.saveCopyTitle',
   'native.dialog.sequenceFirstFrameTitle',
   'native.dialog.sequenceFolderTitle',
+  // Linux: the window's web content process crashed (webview_recovery.rs).
+  'native.webviewCrash.gaveUp',
+  'native.webviewCrash.reloaded',
 ];
 
 const TEMPLATE_NATIVE_KEYS: readonly MessageKey[] = [

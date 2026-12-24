@@ -1,0 +1,293 @@
+Skia in WebKitGTK reads 'COLR' v1 colour fonts through FreeType's FT_Get_Paint and
+FT_Get_Colorline_Stops. FreeType 2.13.0 changed two of the structs they fill, which it had
+marked experimental until then: FT_ColorStop.stop_offset went from FT_F2Dot14 to FT_Fixed
+(FreeType commit 117df36b, "[sfnt] Upgrade stop_offset to FT_Fixed from FT_F2Dot14") and
+FT_ColorStopIterator gained read_variable, so FT_ColorLine, the gradient paints and
+FT_COLR_Paint grew too. The AppImages build WebKitGTK against Ubuntu 22.04's FreeType 2.11.1
+headers but load the host's FreeType (linuxdeploy never bundles libfreetype). On a host with
+FreeType 2.13 or newer (Fedora, Arch, Ubuntu 24.04 and later) every gradient in a COLRv1 glyph
+made FreeType write past Skia's structs and Skia read the gradients at the wrong offsets; with
+Fedora's default emoji font (Noto-COLRv1.ttf) a glyph like U+1F39E aborted the web process in
+colrv1_configure_skpaint (libstdc++ "__n < this->size()" on the ColorStop vector). Chromium and
+Electron hit the same change on Arch (https://bugs.archlinux.org/task/77459) and were rebuilt.
+
+When compiled against FreeType headers older than 2.13, this checks the run-time version with
+FT_Library_Version and, on 2.13 or newer, hands FreeType structs in its own layout and copies
+the fields back; the read_variable flag rides in the top bit of num_color_stops, which the font
+stores as a uint16. With headers of 2.13 or newer, or a FreeType older than 2.13 at run time,
+the calls are the unchanged FreeType ones. It also refuses a stop index outside the colour line
+instead of indexing past the vector. Drop this patch when the build uses FreeType 2.13 headers
+or newer and the AppImage's floor has FreeType 2.13 or newer.
+
+Upstream Skia and WebKit have no such change: their builds use the FreeType they run with.
+This changes Skia code, so it is under Skia's licence (BSD-3-Clause,
+Source/ThirdParty/skia/LICENSE), like the file it changes.
+--- a/Source/ThirdParty/skia/src/ports/SkFontHost_FreeType_common.cpp
++++ b/Source/ThirdParty/skia/src/ports/SkFontHost_FreeType_common.cpp
+@@ -26,6 +26,7 @@
+ #include "src/core/SkTHash.h"
+ 
+ #include <algorithm>
++#include <cstring>
+ #include <optional>
+ #include <utility>
+ #include <vector>
+@@ -108,9 +109,190 @@
+ static_assert(sizeof(FT_Fixed) != sizeof(FT_F2Dot14));
+ constexpr float kColorStopShift =
+     sizeof(FT_ColorStop::stop_offset) == sizeof(FT_F2Dot14) ? 1 << 14 : 1 << 16;
++
++// FreeType 2.13.0 changed two 'COLR' v1 structs it had marked experimental: FT_ColorStop's
++// stop_offset became FT_Fixed (FreeType commit 117df36b) and FT_ColorStopIterator gained
++// read_variable. FT_ColorLine, the three gradient paints and FT_COLR_Paint grew with them.
++// When this file is compiled against older headers (Ubuntu 22.04 has 2.11.1) and runs with
++// FreeType 2.13 or newer, FT_Get_Paint and FT_Get_Colorline_Stops write past the structs they
++// are given and the gradient fields land at other offsets: memory corruption on any colour
++// gradient glyph, e.g. in Noto Color Emoji's COLRv1 font. So in that case, call FreeType with
++// its own layout and copy the result into the header's structs.
++#if FREETYPE_MAJOR == 2 && FREETYPE_MINOR < 13
++#define SK_FREETYPE_COLRV1_ABI_213_SHIM
++namespace {
++struct FT213ColorStopIterator {
++    FT_UInt num_color_stops;
++    FT_UInt current_color_stop;
++    FT_Byte* p;
++    FT_Bool read_variable;
++};
++struct FT213ColorLine {
++    FT_PaintExtend extend;
++    FT213ColorStopIterator color_stop_iterator;
++};
++struct FT213ColorStop {
++    FT_Fixed stop_offset;
++    FT_ColorIndex color;
++};
++struct FT213PaintLinearGradient {
++    FT213ColorLine colorline;
++    FT_Vector p0;
++    FT_Vector p1;
++    FT_Vector p2;
++};
++struct FT213PaintRadialGradient {
++    FT213ColorLine colorline;
++    FT_Vector c0;
++    FT_Pos r0;
++    FT_Vector c1;
++    FT_Pos r1;
++};
++struct FT213PaintSweepGradient {
++    FT213ColorLine colorline;
++    FT_Vector center;
++    FT_Fixed start_angle;
++    FT_Fixed end_angle;
++};
++struct FT213COLRPaint {
++    FT_PaintFormat format;
++    union {
++        FT_PaintColrLayers colr_layers;
++        FT_PaintGlyph glyph;
++        FT_PaintSolid solid;
++        FT213PaintLinearGradient linear_gradient;
++        FT213PaintRadialGradient radial_gradient;
++        FT213PaintSweepGradient sweep_gradient;
++        FT_PaintTransform transform;
++        FT_PaintTranslate translate;
++        FT_PaintScale scale;
++        FT_PaintRotate rotate;
++        FT_PaintSkew skew;
++        FT_PaintComposite composite;
++        FT_PaintColrGlyph colr_glyph;
++    } u;
++};
++static_assert(sizeof(FT213COLRPaint) >= sizeof(FT_COLR_Paint));
++
++// The header's iterator has no read_variable. A colour line has at most 65535 stops (a uint16
++// in the font), so the flag travels in the top bit of num_color_stops.
++constexpr FT_UInt kColorStopReadVariableBit = 1u << 31;
++
++bool freetype_has_213_colrv1_abi(FT_Face face) {
++    FT_Int major = 0, minor = 0, patch = 0;
++    if (face && face->glyph) {
++        FT_Library_Version(face->glyph->library, &major, &minor, &patch);
++    }
++    return major > 2 || (major == 2 && minor >= 13);
++}
++
++void copy_colorline(const FT213ColorLine& from, FT_ColorLine* to) {
++    to->extend = from.extend;
++    to->color_stop_iterator.num_color_stops =
++        from.color_stop_iterator.num_color_stops |
++        (from.color_stop_iterator.read_variable ? kColorStopReadVariableBit : 0);
++    to->color_stop_iterator.current_color_stop = from.color_stop_iterator.current_color_stop;
++    to->color_stop_iterator.p = from.color_stop_iterator.p;
++}
++}  // namespace
+ #endif
+ 
+ namespace {
++// FT_Get_Paint, whichever 'COLR' v1 ABI the FreeType at run time has.
++bool colrv1_get_paint(FT_Face face, FT_OpaquePaint opaquePaint, FT_COLR_Paint* paint) {
++#ifdef SK_FREETYPE_COLRV1_ABI_213_SHIM
++    if (freetype_has_213_colrv1_abi(face)) {
++        FT213COLRPaint paint213;
++        memset(&paint213, 0, sizeof(paint213));
++        if (!FT_Get_Paint(face, opaquePaint, reinterpret_cast<FT_COLR_Paint*>(&paint213))) {
++            return false;
++        }
++        paint->format = paint213.format;
++        switch (paint213.format) {
++            case FT_COLR_PAINTFORMAT_LINEAR_GRADIENT: {
++                const FT213PaintLinearGradient& from = paint213.u.linear_gradient;
++                FT_PaintLinearGradient& to = paint->u.linear_gradient;
++                copy_colorline(from.colorline, &to.colorline);
++                to.p0 = from.p0;
++                to.p1 = from.p1;
++                to.p2 = from.p2;
++                break;
++            }
++            case FT_COLR_PAINTFORMAT_RADIAL_GRADIENT: {
++                const FT213PaintRadialGradient& from = paint213.u.radial_gradient;
++                FT_PaintRadialGradient& to = paint->u.radial_gradient;
++                copy_colorline(from.colorline, &to.colorline);
++                to.c0 = from.c0;
++                to.r0 = from.r0;
++                to.c1 = from.c1;
++                to.r1 = from.r1;
++                break;
++            }
++            case FT_COLR_PAINTFORMAT_SWEEP_GRADIENT: {
++                const FT213PaintSweepGradient& from = paint213.u.sweep_gradient;
++                FT_PaintSweepGradient& to = paint->u.sweep_gradient;
++                copy_colorline(from.colorline, &to.colorline);
++                to.center = from.center;
++                to.start_angle = from.start_angle;
++                to.end_angle = from.end_angle;
++                break;
++            }
++            default:
++                // Every other paint has the same layout in both versions.
++                memcpy(&paint->u, &paint213.u, sizeof(paint->u));
++                break;
++        }
++        return true;
++    }
++#endif
++    return FT_Get_Paint(face, opaquePaint, paint);
++}
++
++FT_UInt colrv1_color_stop_count(const FT_ColorStopIterator& iterator) {
++#ifdef SK_FREETYPE_COLRV1_ABI_213_SHIM
++    return iterator.num_color_stops & ~kColorStopReadVariableBit;
++#else
++    return iterator.num_color_stops;
++#endif
++}
++
++// FT_Get_Colorline_Stops, whichever 'COLR' v1 ABI the FreeType at run time has. Gives the stop's
++// offset along the gradient and its colour.
++bool colrv1_next_color_stop(FT_Face face, FT_ColorStopIterator* iterator,
++                            SkScalar* offset, FT_ColorIndex* color) {
++#ifdef SK_FREETYPE_COLRV1_ABI_213_SHIM
++    if (freetype_has_213_colrv1_abi(face)) {
++        FT213ColorStopIterator iterator213;
++        memset(&iterator213, 0, sizeof(iterator213));
++        iterator213.num_color_stops = colrv1_color_stop_count(*iterator);
++        iterator213.current_color_stop = iterator->current_color_stop;
++        iterator213.p = iterator->p;
++        iterator213.read_variable = (iterator->num_color_stops & kColorStopReadVariableBit) != 0;
++        FT213ColorStop stop213;
++        memset(&stop213, 0, sizeof(stop213));
++        if (!FT_Get_Colorline_Stops(face, reinterpret_cast<FT_ColorStop*>(&stop213),
++                                    reinterpret_cast<FT_ColorStopIterator*>(&iterator213))) {
++            return false;
++        }
++        iterator->current_color_stop = iterator213.current_color_stop;
++        iterator->p = iterator213.p;
++        *offset = stop213.stop_offset / static_cast<float>(1 << 16);
++        *color = stop213.color;
++        return true;
++    }
++#endif
++    FT_ColorStop stop;
++    if (!FT_Get_Colorline_Stops(face, &stop, iterator)) {
++        return false;
++    }
++    *offset = stop.stop_offset / kColorStopShift;
++    *color = stop.color;
++    return true;
++}
++}  // namespace
++#endif
++
++namespace {
+ using SkUniqueFTSize = std::unique_ptr<FT_SizeRec, SkFunctionObject<FT_Done_Size>>;
+ 
+ FT_Pixel_Mode compute_pixel_mode(SkMask::Format format) {
+@@ -612,7 +794,7 @@
+                                                const FT_ColorStopIterator& colorStopIterator,
+                                                std::vector<SkScalar>& stops,
+                                                std::vector<SkColor4f>& colors) -> bool {
+-        const FT_UInt colorStopCount = colorStopIterator.num_color_stops;
++        const FT_UInt colorStopCount = colrv1_color_stop_count(colorStopIterator);
+         if (colorStopCount == 0) {
+             return false;
+         }
+@@ -626,13 +808,18 @@
+         std::vector<ColorStop> colorStopsSorted;
+         colorStopsSorted.resize(colorStopCount);
+ 
+-        FT_ColorStop ftStop;
++        SkScalar ftStopOffset;
++        FT_ColorIndex ftStopColor;
+         FT_ColorStopIterator mutable_color_stop_iterator = colorStopIterator;
+-        while (FT_Get_Colorline_Stops(face, &ftStop, &mutable_color_stop_iterator)) {
++        while (colrv1_next_color_stop(face, &mutable_color_stop_iterator,
++                                      &ftStopOffset, &ftStopColor)) {
+             FT_UInt index = mutable_color_stop_iterator.current_color_stop - 1;
++            if (index >= colorStopCount) {
++                return false;
++            }
+             ColorStop& skStop = colorStopsSorted[index];
+-            skStop.pos = ftStop.stop_offset / kColorStopShift;
+-            FT_UInt16& palette_index = ftStop.color.palette_index;
++            skStop.pos = ftStopOffset;
++            FT_UInt16& palette_index = ftStopColor.palette_index;
+             if (palette_index == kForegroundColorPaletteIndex) {
+                 skStop.color = SkColor4f::FromColor(foregroundColor);
+             } else if (palette_index >= palette.size()) {
+@@ -640,7 +827,7 @@
+             } else {
+                 skStop.color = SkColor4f::FromColor(palette[palette_index]);
+             }
+-            skStop.color.fA *= SkColrV1AlphaToFloat(ftStop.color.alpha);
++            skStop.color.fA *= SkColrV1AlphaToFloat(ftStopColor.alpha);
+         }
+ 
+         std::stable_sort(colorStopsSorted.begin(), colorStopsSorted.end(),
+@@ -1241,7 +1428,7 @@
+     SK_AT_SCOPE_EXIT(activePaints->remove(opaquePaint));
+ 
+     FT_COLR_Paint paint;
+-    if (!FT_Get_Paint(face, opaquePaint, &paint)) {
++    if (!colrv1_get_paint(face, opaquePaint, &paint)) {
+         return false;
+     }
+ 
+@@ -1265,7 +1452,7 @@
+             // drawPath() + SkPaint directly which is faster than setting a
+             // clipPath() followed by a drawPaint().
+             FT_COLR_Paint fillPaint;
+-            if (!FT_Get_Paint(face, paint.u.glyph.paint, &fillPaint)) {
++            if (!colrv1_get_paint(face, paint.u.glyph.paint, &fillPaint)) {
+                 return false;
+             }
+             if (fillPaint.format == FT_COLR_PAINTFORMAT_SOLID ||
+@@ -1441,7 +1628,7 @@
+     SK_AT_SCOPE_EXIT(activePaints->remove(opaquePaint));
+ 
+     FT_COLR_Paint paint;
+-    if (!FT_Get_Paint(face, opaquePaint, &paint)) {
++    if (!colrv1_get_paint(face, opaquePaint, &paint)) {
+         return false;
+     }
+ 

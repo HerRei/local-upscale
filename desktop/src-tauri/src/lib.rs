@@ -106,6 +106,8 @@ mod update_storage;
 mod updates;
 mod verified_dir;
 mod video_preview;
+#[cfg(any(target_os = "linux", test))]
+mod webview_recovery;
 mod worker;
 
 use std::{
@@ -242,16 +244,19 @@ pub fn run() {
     }
 
     crash_reports::install_hook();
-    let mut token_problem = None;
+    let mut early_notices = Vec::new();
     if let Ok(paths) = paths::AppPaths::discover() {
         let enabled = settings::load(&paths).0.crash_reports;
         crash_reports::configure_hook(&paths, enabled);
         crash_reports::cleanup(&paths);
+        // After the window crashed in a loop: this start draws no colour glyphs.
+        #[cfg(target_os = "linux")]
+        early_notices.extend(webview_recovery::apply_safe_start(&paths.next_root));
         // The plugins copy this token into their run files (`plugin_token.rs`); without it
         // they cannot work, which the window says once.
         if paths.portable_copy.is_none() {
             if let Err(error) = plugin_token::ensure(&paths.next_root) {
-                token_problem = Some(format!(
+                early_notices.push(format!(
                     "LocalSR could not make the key its Lightroom and Photoshop plugins use, in {}: {error}. The plugins will report a missing key until it can.",
                     paths.next_root.display()
                 ));
@@ -277,7 +282,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     macos_window::disable_state_restoration("com.localsr.desktop.next");
 
-    let application = match build_application(initial_args, cwd, parsed.smoke_test, token_problem) {
+    let application = match build_application(initial_args, cwd, parsed.smoke_test, early_notices) {
         Ok(application) => application,
         Err(error) if hand_off::is_hand_off_failure(&error) => {
             recover_from_failed_hand_off(&error, restarted)
@@ -386,7 +391,7 @@ fn build_application(
     initial_args: Vec<OsString>,
     initial_cwd: PathBuf,
     smoke_test: bool,
-    token_problem: Option<String>,
+    early_notices: Vec<String>,
 ) -> tauri::Result<tauri::App> {
     let context = app_context();
     let builder = tauri::Builder::default();
@@ -447,8 +452,8 @@ fn build_application(
             &app.package_info().version.to_string(),
         );
         worker::take_previous_gpu_crash(&state);
-        if let Some(problem) = token_problem.clone() {
-            state.add_startup_notice(problem);
+        for notice in early_notices.clone() {
+            state.add_startup_notice(notice);
         }
         let policy = launch_policy();
         let initial_intents =
@@ -484,6 +489,8 @@ fn build_application(
         #[cfg(target_os = "macos")]
         macos_window::configure_main_window(app.handle());
         fit_main_window(app.handle());
+        #[cfg(target_os = "linux")]
+        webview_recovery::watch_main_webview(app.handle(), state.clone());
         let startup_state = state.clone();
         let startup_app = app.handle().clone();
         tauri::async_runtime::spawn_blocking(move || {

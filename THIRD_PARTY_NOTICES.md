@@ -1542,10 +1542,14 @@ litigation is filed.
 
 The Linux AppImages bundle WebKitGTK (`libwebkit2gtk-4.1`, `libjavascriptcoregtk-4.1`,
 `WebKitWebProcess`, `WebKitNetworkProcess` and the injected bundle) built by LocalSR's CI,
-unmodified except for the build fix in `packaging/linux/webkitgtk-gcc12-angle.patch`, from the
-upstream release tarball pinned by version and SHA-256 in `packaging/linux/webkitgtk.json`
+unmodified except for two patches: the ANGLE build fix in
+`packaging/linux/webkitgtk-gcc12-angle.patch` and the Skia fix in
+`packaging/linux/webkitgtk-skia-colrv1-freetype-abi.patch`, which reads COLRv1 colour fonts
+safely when the host's FreeType is 2.13 or newer (it changes Skia code and is under Skia's
+BSD-3-Clause licence, `Source/ThirdParty/skia/LICENSE`, which the AppImage carries). The build
+uses the upstream release tarball pinned by version and SHA-256 in `packaging/linux/webkitgtk.json`
 (<https://webkitgtk.org/releases/>), with `scripts/build_webkitgtk.sh` on Ubuntu 22.04. Each
-AppImage's corresponding-source bundle holds that tarball, the patch, the build script and its
+AppImage's corresponding-source bundle holds that tarball, the patches, the build script and its
 CMake options, and WebKit's licence texts under `extra-sources/webkitgtk/`. Tauri's AppImage
 bundler then rewrites the path prefix `/usr` to `././` inside the bundled `libwebkit*` files, so
 they find their helper processes inside the AppImage (Tauri CLI 2.13.0,

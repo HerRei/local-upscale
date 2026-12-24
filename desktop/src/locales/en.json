@@ -2514,6 +2514,8 @@
   "native.tray.waitingZero": "No files waiting",
   "native.tray.waiting_one": "{{count}} file waiting",
   "native.tray.waiting_other": "{{count}} files waiting",
+  "native.webviewCrash.gaveUp": "LocalSR's window stopped working again right after it was reloaded, so LocalSR left it empty. Your queue was not changed. A colour emoji in a file name or a text field can cause this. Quit LocalSR and open it again: it then shows emoji in black and white until the next update.",
+  "native.webviewCrash.reloaded": "LocalSR's window stopped working, so LocalSR reloaded it. Your queue was not changed.",
   "notices.linuxMenu.addFailed": "Could not add to applications menu",
   "notices.linuxMenu.removeFailed": "Could not remove from applications menu",
   "notices.openDownloadPageFailed": "Could not open the download page",

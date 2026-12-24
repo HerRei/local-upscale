@@ -1,0 +1,384 @@
+//! What the Linux host does when the window's web content process dies (GUI test R2 A2-01,
+//! A2-02). WebKitGTK then leaves an empty window and says nothing; Tauri only handles this on
+//! macOS (`on_web_content_process_terminate`).
+//!
+//! - The first time, the host saves a crash report and reloads the page once.
+//! - If the reloaded page dies again within `RELOAD_WINDOW`, the host stops reloading and says
+//!   so in a native message: the same queue would only crash it again.
+//! - It then also remembers that this version's window crashed in a loop. The next start of the
+//!   same version shows colour fonts in black and white (a fontconfig rule for this process and
+//!   the web process it starts), because a colour glyph (Fedora's COLRv1 emoji font with the
+//!   pinned WebKitGTK's Skia) is the crash we know, and a queued file name or a saved name
+//!   pattern would draw it again on every start. The next update starts normally again.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// A crash this soon after the reload it caused counts as a loop.
+pub const RELOAD_WINDOW: Duration = Duration::from_secs(60);
+/// In the profile's `next` folder: which version's window crashed in a loop.
+const MARKER: &str = "webview-crash.json";
+/// In the profile's `next` folder: the fontconfig file the safe start uses.
+const SAFE_FONTS_CONF: &str = "webview-safe-fonts.conf";
+const SYSTEM_FONTS_CONF: &str = "/etc/fonts/fonts.conf";
+
+/// Why the web process ended, as WebKitGTK reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Termination {
+    Crashed,
+    OutOfMemory,
+    /// The host asked for it (`webkit_web_view_terminate_web_process`); nothing to recover.
+    ByHost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Response {
+    /// Reload the page and tell the user it was reloaded.
+    Reload,
+    /// Leave the page and tell the user why: it died again right after a reload.
+    GiveUp,
+}
+
+/// Decides, crash by crash, whether to reload. Lives as long as the window.
+#[derive(Debug, Default)]
+pub struct CrashGuard {
+    last_reload: Option<Instant>,
+}
+
+impl CrashGuard {
+    /// None for a termination that needs nothing (the host's own, or one during quit).
+    pub fn on_termination(
+        &mut self,
+        reason: Termination,
+        quitting: bool,
+        now: Instant,
+    ) -> Option<Response> {
+        if quitting || reason == Termination::ByHost {
+            return None;
+        }
+        if self
+            .last_reload
+            .is_some_and(|at| now.saturating_duration_since(at) < RELOAD_WINDOW)
+        {
+            return Some(Response::GiveUp);
+        }
+        self.last_reload = Some(now);
+        Some(Response::Reload)
+    }
+}
+
+pub fn report_message(reason: Termination) -> &'static str {
+    match reason {
+        Termination::Crashed => "The window's web content process crashed (WebKitGTK).",
+        Termination::OutOfMemory => {
+            "The window's web content process went over its memory limit (WebKitGTK)."
+        }
+        Termination::ByHost => "The window's web content process was ended by LocalSR.",
+    }
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct Marker {
+    /// The app version whose window crashed again right after a reload.
+    safe_fonts_for: String,
+    /// Whether a start has told the user about the safe start yet.
+    #[serde(default)]
+    told: bool,
+}
+
+fn read_marker(next_root: &Path) -> Option<Marker> {
+    serde_json::from_slice(&std::fs::read(next_root.join(MARKER)).ok()?).ok()
+}
+
+/// After a crash loop: the next start of this version uses the safe fonts.
+pub fn remember_loop(next_root: &Path, version: &str) -> std::io::Result<()> {
+    let marker = Marker {
+        safe_fonts_for: version.to_owned(),
+        told: false,
+    };
+    std::fs::write(
+        next_root.join(MARKER),
+        serde_json::to_vec(&marker).map_err(std::io::Error::other)?,
+    )
+}
+
+/// Whether this start of `version` uses the safe fonts, and whether it should say so (the first
+/// such start only). A marker from another version is removed: an update may have fixed it.
+pub fn safe_start(next_root: &Path, version: &str) -> (bool, bool) {
+    let Some(mut marker) = read_marker(next_root) else {
+        return (false, false);
+    };
+    if marker.safe_fonts_for != version {
+        let _ = std::fs::remove_file(next_root.join(MARKER));
+        let _ = std::fs::remove_file(next_root.join(SAFE_FONTS_CONF));
+        return (false, false);
+    }
+    let tell = !marker.told;
+    if tell {
+        marker.told = true;
+        if let Ok(bytes) = serde_json::to_vec(&marker) {
+            let _ = std::fs::write(next_root.join(MARKER), bytes);
+        }
+    }
+    (true, tell)
+}
+
+/// The fontconfig file of a safe start: the configuration in use, without colour fonts.
+pub fn safe_fonts_conf(base: &str) -> String {
+    let base = base
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        "<?xml version=\"1.0\"?>\n\
+         <!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n\
+         <!-- Written by LocalSR after its window crashed twice in a row: colour fonts stay off\n     \
+         until the next LocalSR version. -->\n\
+         <fontconfig>\n  \
+         <include ignore_missing=\"yes\">{base}</include>\n  \
+         <selectfont>\n    \
+         <rejectfont>\n      \
+         <pattern><patelt name=\"color\"><bool>true</bool></patelt></pattern>\n    \
+         </rejectfont>\n  \
+         </selectfont>\n\
+         </fontconfig>\n"
+    )
+}
+
+/// The configuration the safe one includes: the user's `FONTCONFIG_FILE` if it is absolute,
+/// otherwise the system's.
+pub fn base_fonts_conf(configured: Option<&std::ffi::OsStr>) -> String {
+    configured
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .and_then(|path| path.to_str().map(str::to_owned))
+        .unwrap_or_else(|| SYSTEM_FONTS_CONF.to_owned())
+}
+
+pub const SAFE_START_NOTICE: &str = "LocalSR's window stopped working twice in a row last time. \
+To keep that from happening again, LocalSR shows emoji and other colour symbols in black and \
+white until the next update.";
+
+/// The English of `native.webviewCrash.reloaded` and `.gaveUp` (en.json).
+pub const RELOADED_MESSAGE: &str =
+    "LocalSR's window stopped working, so LocalSR reloaded it. Your queue was not changed.";
+pub const GAVE_UP_MESSAGE: &str = "LocalSR's window stopped working again right after it was \
+reloaded, so LocalSR left it empty. Your queue was not changed. A colour emoji in a file name or \
+a text field can cause this. Quit LocalSR and open it again: it then shows emoji in black and \
+white until the next update.";
+
+/// Run before anything starts GTK, WebKitGTK or another thread: on a safe start, point
+/// fontconfig at the safe file. Returns the notice to show, on the first such start.
+#[cfg(target_os = "linux")]
+pub fn apply_safe_start(next_root: &Path) -> Option<String> {
+    let (safe, tell) = safe_start(next_root, env!("CARGO_PKG_VERSION"));
+    if !safe {
+        return None;
+    }
+    let path = next_root.join(SAFE_FONTS_CONF);
+    let configured = std::env::var_os("FONTCONFIG_FILE");
+    // A second start would include its own file.
+    let configured = configured.filter(|value| Path::new(value) != path);
+    let conf = safe_fonts_conf(&base_fonts_conf(configured.as_deref()));
+    if let Err(error) = std::fs::write(&path, conf) {
+        eprintln!("LocalSR could not write {}: {error}", path.display());
+        return None;
+    }
+    std::env::set_var("FONTCONFIG_FILE", &path);
+    tell.then(|| SAFE_START_NOTICE.to_owned())
+}
+
+/// Watch the main window's web view for a dead web process.
+#[cfg(target_os = "linux")]
+pub fn watch_main_webview(app: &tauri::AppHandle, state: std::sync::Arc<crate::state::AppState>) {
+    use tauri::Manager;
+    use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
+
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let app = app.clone();
+    let _ = window.with_webview(move |platform| {
+        let guard = std::cell::RefCell::new(CrashGuard::default());
+        platform
+            .inner()
+            .connect_web_process_terminated(move |webview, reason| {
+                let reason = match reason {
+                    WebProcessTerminationReason::ExceededMemoryLimit => Termination::OutOfMemory,
+                    WebProcessTerminationReason::TerminatedByApi => Termination::ByHost,
+                    _ => Termination::Crashed,
+                };
+                let quitting = state
+                    .worker
+                    .shutting_down
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                let Some(response) =
+                    guard
+                        .borrow_mut()
+                        .on_termination(reason, quitting, Instant::now())
+                else {
+                    return;
+                };
+                eprintln!("LocalSR: {} ({response:?})", report_message(reason));
+                let report =
+                    crate::crash_reports::CrashReport::new("web view", report_message(reason))
+                        .with_job(&state);
+                crate::crash_reports::record(&state, report);
+                match response {
+                    Response::Reload => {
+                        webview.reload();
+                        tell(&app, &state, false);
+                    }
+                    Response::GiveUp => {
+                        if let Err(error) =
+                            remember_loop(&state.paths.next_root, env!("CARGO_PKG_VERSION"))
+                        {
+                            eprintln!("LocalSR could not note the window crash: {error}");
+                        }
+                        tell(&app, &state, true);
+                    }
+                }
+            });
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn tell(app: &tauri::AppHandle, state: &crate::state::AppState, gave_up: bool) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+    let strings = state.native_strings_snapshot();
+    let message = if gave_up {
+        strings.get("native.webviewCrash.gaveUp", GAVE_UP_MESSAGE)
+    } else {
+        strings.get("native.webviewCrash.reloaded", RELOADED_MESSAGE)
+    };
+    app.dialog()
+        .message(message)
+        .title("LocalSR")
+        .kind(if gave_up {
+            MessageDialogKind::Error
+        } else {
+            MessageDialogKind::Warning
+        })
+        .show(|_| {});
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_native_messages_default_to_their_english_catalog_text() {
+        let en: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/locales/en.json")).unwrap();
+        assert_eq!(en["native.webviewCrash.reloaded"], RELOADED_MESSAGE);
+        assert_eq!(en["native.webviewCrash.gaveUp"], GAVE_UP_MESSAGE);
+    }
+
+    #[test]
+    fn the_first_crash_reloads_and_a_crash_right_after_the_reload_gives_up() {
+        let start = Instant::now();
+        let mut guard = CrashGuard::default();
+        assert_eq!(
+            guard.on_termination(Termination::Crashed, false, start),
+            Some(Response::Reload)
+        );
+        assert_eq!(
+            guard.on_termination(Termination::Crashed, false, start + Duration::from_secs(2)),
+            Some(Response::GiveUp)
+        );
+        // It keeps giving up while the crashes come that fast; the reload time does not move.
+        assert_eq!(
+            guard.on_termination(
+                Termination::OutOfMemory,
+                false,
+                start + Duration::from_secs(59)
+            ),
+            Some(Response::GiveUp)
+        );
+    }
+
+    #[test]
+    fn a_crash_long_after_the_reload_reloads_again() {
+        let start = Instant::now();
+        let mut guard = CrashGuard::default();
+        assert_eq!(
+            guard.on_termination(Termination::Crashed, false, start),
+            Some(Response::Reload)
+        );
+        let later = start + RELOAD_WINDOW;
+        assert_eq!(
+            guard.on_termination(Termination::Crashed, false, later),
+            Some(Response::Reload)
+        );
+        assert_eq!(
+            guard.on_termination(Termination::Crashed, false, later + Duration::from_secs(1)),
+            Some(Response::GiveUp)
+        );
+    }
+
+    #[test]
+    fn the_hosts_own_termination_and_one_during_quit_need_nothing() {
+        let now = Instant::now();
+        let mut guard = CrashGuard::default();
+        assert_eq!(guard.on_termination(Termination::ByHost, false, now), None);
+        assert_eq!(guard.on_termination(Termination::Crashed, true, now), None);
+        // Neither counted as a reload.
+        assert_eq!(
+            guard.on_termination(Termination::Crashed, false, now),
+            Some(Response::Reload)
+        );
+    }
+
+    #[test]
+    fn a_crash_loop_makes_the_next_start_of_that_version_safe_and_tells_once() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(safe_start(dir.path(), "0.8.0"), (false, false));
+        remember_loop(dir.path(), "0.8.0").unwrap();
+        assert_eq!(safe_start(dir.path(), "0.8.0"), (true, true));
+        assert_eq!(safe_start(dir.path(), "0.8.0"), (true, false));
+        // Another loop tells again.
+        remember_loop(dir.path(), "0.8.0").unwrap();
+        assert_eq!(safe_start(dir.path(), "0.8.0"), (true, true));
+    }
+
+    #[test]
+    fn another_version_starts_normally_and_drops_the_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        remember_loop(dir.path(), "0.8.0").unwrap();
+        std::fs::write(dir.path().join(SAFE_FONTS_CONF), "old").unwrap();
+        assert_eq!(safe_start(dir.path(), "0.8.1"), (false, false));
+        assert!(!dir.path().join(MARKER).exists());
+        assert!(!dir.path().join(SAFE_FONTS_CONF).exists());
+        assert_eq!(safe_start(dir.path(), "0.8.0"), (false, false));
+    }
+
+    #[test]
+    fn a_damaged_marker_starts_normally() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(MARKER), "{not json").unwrap();
+        assert_eq!(safe_start(dir.path(), "0.8.0"), (false, false));
+    }
+
+    #[test]
+    fn the_safe_fonts_file_includes_the_configuration_in_use_and_rejects_colour_fonts() {
+        assert_eq!(base_fonts_conf(None), "/etc/fonts/fonts.conf");
+        assert_eq!(
+            base_fonts_conf(Some(std::ffi::OsStr::new("relative.conf"))),
+            "/etc/fonts/fonts.conf"
+        );
+        assert_eq!(
+            base_fonts_conf(Some(std::ffi::OsStr::new("/nix/store/a&b/fonts.conf"))),
+            "/nix/store/a&b/fonts.conf"
+        );
+        let conf = safe_fonts_conf("/nix/store/a&b/fonts.conf");
+        assert!(conf
+            .contains("<include ignore_missing=\"yes\">/nix/store/a&amp;b/fonts.conf</include>"));
+        assert!(conf.contains(
+            "<rejectfont>\n      <pattern><patelt name=\"color\"><bool>true</bool></patelt></pattern>"
+        ));
+        assert!(conf.starts_with("<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig"));
+    }
+}
