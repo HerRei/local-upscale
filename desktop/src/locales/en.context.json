@@ -2514,6 +2514,8 @@
   "native.tray.waitingZero": "System tray second status line when zero jobs are waiting in the queue.",
   "native.tray.waiting_one": "System tray second status line when one job is waiting in the queue. {{count}} is the queued job count.",
   "native.tray.waiting_other": "System tray second status line when multiple jobs are waiting in the queue. {{count}} is the queued job count.",
+  "native.webviewCrash.gaveUp": "Native Linux message when the window's web content crashed again right after LocalSR reloaded it; LocalSR stops reloading and the next start shows colour emoji in black and white.",
+  "native.webviewCrash.reloaded": "Native Linux message after the window's web content crashed and LocalSR reloaded the page once.",
   "notices.linuxMenu.addFailed": "Modal error title when creating the Linux applications menu entry fails.",
   "notices.linuxMenu.removeFailed": "Modal error title when removing the Linux applications menu entry fails.",
   "notices.openDownloadPageFailed": "Modal error title when opening the download page from the GPU download notice fails.",
