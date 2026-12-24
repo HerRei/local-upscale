@@ -236,12 +236,12 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     expect(downloadBtn.disabled).toBe(true);
 
     const checkbox = within(detail).getByRole('checkbox', {
-      name: /I reviewed the FLUX Kommunity v1\.0, including its content-filtering, output-review and AI-disclosure duties \(Section 2\.e\) and its restrictions \(Section 4\), and accept it\./,
+      name: /I reviewed the FLUX Kommunity License v1\.0, including its content-filtering, output-review and AI-disclosure duties \(Section 2\.e\) and its restrictions \(Section 4\), and accept it\./,
     });
     await user.click(checkbox);
     expect(downloadBtn.disabled).toBe(false);
 
-    await user.click(within(detail).getByRole('button', { name: 'FLUX Kommunity v1.0 ↗' }));
+    await user.click(within(detail).getByRole('button', { name: 'FLUX Kommunity License v1.0 ↗' }));
     expect(openLicense).toHaveBeenCalledWith('flux3_image_klein_q4_k_m');
 
     await user.click(downloadBtn);
