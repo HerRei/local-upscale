@@ -132,14 +132,14 @@ export function queueTiming(
   const runRate = (item: JobRecord) =>
     throughput && positive(item.work_units) ? throughput.rate(item.work_key) : null;
   const activeRate = runRate(active);
-  const activeLength = activeRate === null ? null : activeRate * active.work_units;
+  const activeLength = activeRate === null ? null : activeRate * (active.work_units ?? 0);
   const activeLeft =
     activeLength === null
       ? currentSeconds
       : Math.max(activeLength * 0.05, activeLength - throughput!.activeSeconds());
   const queueDurations = queued.map((item, index) => {
     const rate = runRate(item);
-    return rate === null ? durations[index] : rate * item.work_units;
+    return rate === null ? durations[index] : rate * (item.work_units ?? 0);
   });
   const unknownItems =
     queueDurations.filter((value) => value === null).length + Number(activeLeft === null);
