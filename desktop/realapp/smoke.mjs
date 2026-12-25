@@ -535,6 +535,21 @@ export function describeJobs(snap) {
   return `worker=${runtime.worker} active_job_id=${runtime.active_job_id || '-'} status_title=${runtime.status_title || '-'} jobs=[${jobs}]`;
 }
 
+// select_media updates the host at once, but the window picks the selection up from its next
+// snapshot. A Start click before that runs the previously selected photo again.
+async function selectMediaInWindow(driver, id) {
+  await driver.invokeTauri('select_media', { id });
+  await pollUntil(
+    `window selection of media ${id}`,
+    async () =>
+      driver.executeSync(
+        `return Boolean(document.querySelector('.media-row.selected[data-media-id="' + CSS.escape(arguments[0]) + '"]'));`,
+        [id],
+      ),
+    { timeoutMs: 30_000 },
+  );
+}
+
 async function pollUntil(description, fn, { timeoutMs = 60_000, intervalMs = 250 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let lastError = null;
@@ -759,7 +774,7 @@ async function runRealAppSmoke(opts) {
 
     assert.equal(readySnapshot.small.width, 32, 'smoke-input.png width must be 32');
     assert.equal(readySnapshot.small.height, 32, 'smoke-input.png height must be 32');
-    await driver.invokeTauri('select_media', { id: readySnapshot.small.id });
+    await selectMediaInWindow(driver, readySnapshot.small.id);
 
     const domHealth = await pollUntil(
       'preview rendered in DOM without startup failure',
@@ -867,7 +882,7 @@ async function runRealAppSmoke(opts) {
     assert.equal(rejectedBadMedia, true, 'add_media with nonexistent/ungranted path must fail cleanly');
 
     // 3b. Cancel mid-flight on the larger 256x256 PNG and confirm clean recovery.
-    await driver.invokeTauri('select_media', { id: readySnapshot.large.id });
+    await selectMediaInWindow(driver, readySnapshot.large.id);
     const startedCancelFlow = await driver.executeSync(`
       const btn =
         document.querySelector('button.start.scope-one:not(:disabled)') ||
