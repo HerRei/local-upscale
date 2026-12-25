@@ -104,13 +104,22 @@ def gpu_name_key(name: str) -> str:
     return " ".join(_TRADEMARKS.sub("", _ROUTE_TAG.sub("", name or "")).split()).casefold()
 
 
+class _ProbeIssue(str):
+    def __new__(cls, error: Exception):
+        from .memory_errors import is_device_out_of_memory
+
+        issue = super().__new__(cls, first_line(error))
+        issue.reason = "init_failed" if is_device_out_of_memory(error) else "unsupported"
+        return issue
+
+
 def kernel_probe(torch_module: Any, device: str) -> str | None:
     """Run one tiny kernel on ``device`` and read it back: None when it works, otherwise
     the first line of the error. A GPU the build has no code for fails here."""
     try:
         value = torch_module.ones(8, device=device).add_(1).sum().item()
     except Exception as error:  # noqa: BLE001 - every failure means the route cannot run
-        return first_line(error)
+        return _ProbeIssue(error)
     return None if value == 16 else f"kernel check returned {value!r}, expected 16"
 
 
@@ -167,7 +176,15 @@ def checked_devices(
         issue = _watched_probe(device_id, name, driver, probe, notes)
         if issue is not None:
             logger.warning("%s cannot run on %s: %s", ROUTE_NAMES.get(route, route), name, issue)
-            losses.append(RouteLoss(route, "unsupported", device_id, name, issue))
+            from .memory_errors import is_device_out_of_memory
+
+            if isinstance(issue, _ProbeIssue):
+                reason = issue.reason
+            else:
+                reason = (
+                    "init_failed" if is_device_out_of_memory(RuntimeError(issue)) else "unsupported"
+                )
+            losses.append(RouteLoss(route, reason, device_id, name, str(issue)))
             continue
         usable.append(entry)
     return usable, losses
@@ -247,9 +264,12 @@ def _same_gpu(loss: RouteLoss, candidates: list[dict]) -> dict | None:
     return None
 
 
-def fallback_notice(losses: list[RouteLoss], devices: list[dict]) -> dict | None:
-    """What the app says when a native route was lost: the first loss, and the DirectML
-    device of the same GPU that takes the work (the CPU when there is none)."""
+def fallback_notice(
+    losses: list[RouteLoss], devices: list[dict], device_choice: dict | None = None
+) -> dict | None:
+    """Report the GPU that lost its native route and the device Automatic selected."""
+    from . import hardware
+
     if not losses:
         return None
     loss = losses[0]
@@ -257,17 +277,31 @@ def fallback_notice(losses: list[RouteLoss], devices: list[dict]) -> dict | None
         # The route still serves another GPU, and Automatic takes that one: no note.
         return None
     directml = [device for device in devices if device.get("type") == "directml"]
-    target = _same_gpu(loss, directml)
-    if target is None and loss.device_name is None:
+    lost_gpu = _same_gpu(loss, directml)
+    if lost_gpu is None and not loss.device_name:
         # The runtime did not start and no GPU of its vendor is visible: nothing was lost.
         return None
+    if device_choice is None and devices:
+        device_choice = hardware.select_automatic_device(devices)
+    chosen_id = device_choice.get("device_id") if isinstance(device_choice, dict) else None
+    if not chosen_id:
+        chosen_id = lost_gpu["id"] if lost_gpu else "cpu"
+    chosen = next((d for d in devices if d.get("id") == chosen_id), None)
+    if chosen is None or chosen.get("type") == "cpu" or chosen_id == "cpu":
+        fallback_id, fallback_name = "cpu", "CPU"
+    else:
+        fallback_id = str(chosen["id"])
+        if chosen.get("type") == "directml":
+            fallback_name = f"{display(chosen['name'])} (DirectML)"
+        else:
+            fallback_name = hardware._device_display_label(str(chosen.get("name") or fallback_id))
     notice: dict[str, Any] = {
         "route": loss.route,
         "route_name": ROUTE_NAMES.get(loss.route, loss.route),
         "reason": loss.reason,
-        "device_name": display(loss.device_name or target["name"]),
-        "fallback_device_id": target["id"] if target is not None else "cpu",
-        "fallback_name": f"{display(target['name'])} (DirectML)" if target is not None else "CPU",
+        "device_name": display(loss.device_name or lost_gpu["name"]),
+        "fallback_device_id": fallback_id,
+        "fallback_name": fallback_name,
     }
     if loss.detail:
         notice["detail"] = loss.detail

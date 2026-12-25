@@ -136,8 +136,8 @@ def test_failed_level_zero_start_falls_back_to_directml(windows_xpu_engine):
     notice = report["gpu_fallback"]
     assert notice["reason"] == "init_failed"
     assert notice["detail"] == "ZE_RESULT_ERROR_UNINITIALIZED"
-    # The Intel adapter, not the larger NVIDIA one.
-    assert notice["fallback_device_id"] == "directml:1"
+    assert notice["fallback_device_id"] == report["device_choice"]["device_id"] == "directml:0"
+    assert notice["fallback_name"] == "NVIDIA GeForce RTX 3060 (DirectML)"
     assert notice["device_name"] == "Intel Arc A770 Graphics"
 
 
@@ -405,3 +405,67 @@ def test_packaged_probe_refuses_an_xpu_engine_without_directml(windows_xpu_engin
 
     with pytest.raises(RuntimeError, match="lacks its DirectML fallback"):
         _packaged_xpu_probe(monkeypatch, ["CPUExecutionProvider"])
+
+
+def test_failed_integrated_xpu_reports_discrete_choice(windows_xpu_engine):
+    windows_xpu_engine(
+        _fake_xpu([UHD_620]),
+        ["NVIDIA GeForce RTX 3060", UHD_620],
+        probe=lambda _: "PI_ERROR_INVALID_BINARY",
+    )
+    report = hardware.get_capability_report()
+    notice = report["gpu_fallback"]
+    assert notice["device_name"] == "Intel UHD Graphics 620"
+    assert notice["fallback_device_id"] == report["device_choice"]["device_id"] == "directml:0"
+    assert notice["fallback_name"] == "NVIDIA GeForce RTX 3060 (DirectML)"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        torch.OutOfMemoryError("allocation failed"),
+        RuntimeError("XPU out of memory. Tried to allocate 64 MiB"),
+    ],
+)
+def test_kernel_probe_preserves_oom_reason(error, tmp_path):
+    def fail(*args, **kwargs):
+        raise error
+
+    issue = gpu_fallback.kernel_probe(SimpleNamespace(ones=fail), "xpu:0")
+    assert isinstance(issue, str) and issue == str(error)
+    _, [loss] = gpu_fallback.checked_devices(
+        "xpu",
+        [0],
+        lambda _: {"name": UHD_620},
+        lambda _: issue,
+        notes=gpu_guard.CrashNotes(tmp_path),
+    )
+    assert loss.reason == "init_failed"
+    assert type(loss.detail) is str
+
+
+@pytest.mark.parametrize(
+    ("issue", "reason"),
+    [
+        ("XPU out of memory. Tried to allocate 64 MiB", "init_failed"),
+        ("PI_ERROR_INVALID_BINARY", "unsupported"),
+    ],
+)
+def test_probe_failure_reason(windows_xpu_engine, issue, reason):
+    windows_xpu_engine(_fake_xpu([UHD_620]), [UHD_620], probe=lambda _: issue)
+    assert hardware.get_capability_report()["gpu_fallback"]["reason"] == reason
+
+
+def test_failed_xpu_reports_cpu_when_directml_is_slower(windows_xpu_engine, monkeypatch):
+    windows_xpu_engine(_fake_xpu([UHD_620]), [UHD_620], probe=lambda _: "PI_ERROR_INVALID_BINARY")
+    monkeypatch.setattr(
+        hardware,
+        "_read_verdicts",
+        lambda: {
+            "timing": {"accepted": True, "device_id": "directml:0", "gpu_ms": 200, "cpu_ms": 100}
+        },
+    )
+    report = hardware.get_capability_report()
+    notice = report["gpu_fallback"]
+    assert notice["fallback_device_id"] == report["device_choice"]["device_id"] == "cpu"
+    assert notice["fallback_name"] == "CPU"

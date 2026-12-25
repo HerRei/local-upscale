@@ -1530,3 +1530,85 @@ def test_macos_obtainable_memory_reads_the_kernel_without_programs(monkeypatch):
     gib = 1024**3
     assert got is not None and reclaimable - gib / 4 <= got <= total
     assert got <= reclaimable + hardware.MACOS_SWAP_CEILING + gib / 4
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "is_available",
+        "device_count",
+        "get_device_properties",
+        "device",
+        "mem_get_info",
+        "name",
+        "empty",
+    ],
+)
+def test_windows_rocm_query_failure_preserves_directml(monkeypatch, tmp_path, query):
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
+    monkeypatch.setattr(hardware.sys, "platform", "win32")
+    monkeypatch.setattr(hardware.torch.version, "hip", "7.17")
+    monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: False)
+    monkeypatch.setattr(hardware.torch, "xpu", SimpleNamespace(is_available=lambda: False))
+    monkeypatch.setattr(hardware, "cpu_brand", lambda: "CPU")
+    monkeypatch.setattr(hardware, "_detect_qnn", lambda *_: None)
+    monkeypatch.setattr(hardware, "_detect_openvino", lambda *_: None)
+    monkeypatch.setattr(hardware, "_npu_hint", lambda: None)
+    monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * 1024**3, 8 * 1024**3))
+    monkeypatch.setattr(hardware, "_system_pressure_snapshot", lambda *_: {})
+    monkeypatch.setattr("localsr.core.media_bridge.media_capabilities", lambda: {})
+    name = "AMD Radeon RX 7900 XTX"
+    monkeypatch.setattr(
+        "localsr.core.windows_adapters.directml_adapters",
+        lambda **kwargs: [{"vendor_id": 0x1002, "name": name}],
+    )
+    props = SimpleNamespace(name=name, gcnArchName="gfx1100", major=11, minor=0)
+    cuda = SimpleNamespace(
+        is_available=lambda: True,
+        device_count=lambda: 1,
+        get_device_properties=lambda _: props,
+        device=lambda _: nullcontext(),
+        mem_get_info=lambda _: (8 * 1024**3, 16 * 1024**3),
+    )
+    monkeypatch.setattr(hardware.torch, "cuda", cuda)
+
+    def fail(*args):
+        raise RuntimeError("hipErrorUnknown")
+
+    if query == "empty":
+        cuda.device_count = lambda: 0
+    elif query == "name":
+        monkeypatch.setattr(hardware, "_resolve_rocm_device_name", fail)
+    else:
+        monkeypatch.setattr(cuda, query, fail)
+
+    def detect(devices, *_):
+        devices.append(
+            {
+                "id": "directml:0",
+                "type": "directml",
+                "name": f"{name} (DirectML)",
+                "total_memory": 16 * 1024**3,
+            }
+        )
+
+    monkeypatch.setattr(hardware, "_detect_directml", detect)
+    report = hardware.get_capability_report()
+    assert [d["id"] for d in report["devices"]] == ["directml:0", "cpu"]
+    assert report["device_choice"]["device_id"] == "directml:0"
+    notice = report["gpu_fallback"]
+    assert (notice["route"], notice["reason"], notice["detail"]) == (
+        "rocm",
+        "init_failed",
+        "torch.cuda found no HIP device" if query == "empty" else "hipErrorUnknown",
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Intel Graphics (Intel XPU, integrated)", "Intel Arc A770 Graphics (Intel XPU, discrete)"],
+)
+def test_xpu_display_label_retains_route(name):
+    raw = name.replace("Intel", "Intel(R)", 1)
+    assert hardware.clean_device_name(raw) == name.split(" (Intel XPU")[0]
+    assert hardware._device_display_label(raw) == name

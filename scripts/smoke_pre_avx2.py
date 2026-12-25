@@ -55,10 +55,17 @@ def check_engine(completed: subprocess.CompletedProcess, report: Path) -> list[s
     except (OSError, ValueError):
         return [f"no report from the engine: {output[-2000:]}"]
     problems = []
-    capability = data.get("processor", {}).get("torch_cpu_capability")
-    if capability not in {"DEFAULT", None}:
+    processor = data.get("processor") if isinstance(data, dict) else None
+    if not isinstance(processor, dict):
+        processor = {}
+    capability = processor.get("torch_cpu_capability")
+    if not isinstance(capability, str) or not capability.strip():
+        problems.append("no PyTorch CPU capability in the report")
+    elif capability != "DEFAULT":
         problems.append(f"PyTorch saw {capability}: the run was not on a processor without AVX2")
-    if data.get("processor", {}).get("numpy_avx2"):
+    if not isinstance(processor.get("numpy_avx2"), bool):
+        problems.append("no NumPy AVX2 check in the report")
+    elif processor["numpy_avx2"]:
         problems.append("NumPy saw AVX2: the run was not on a processor without AVX2")
     return problems
 

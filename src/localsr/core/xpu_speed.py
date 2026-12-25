@@ -82,18 +82,44 @@ def slower_than_cpu(verdict: dict | None) -> bool | None:
     """True or False from a stored entry, None when there is none to go by."""
     if not isinstance(verdict, dict) or verdict.get("accepted") is not True:
         return None
+    slower = verdict.get("slower_than_cpu")
+    if isinstance(slower, bool):
+        return slower
     gpu_ms, cpu_ms = verdict.get("gpu_ms"), verdict.get("cpu_ms")
+    if isinstance(gpu_ms, bool) or isinstance(cpu_ms, bool):
+        return None
     if not isinstance(gpu_ms, int | float) or not isinstance(cpu_ms, int | float):
         return None
     return gpu_ms > cpu_ms
 
 
-def record(store, key: str, device: dict, architecture: str, gpu_ms: float, cpu_ms: float):
+def record(
+    store,
+    key: str,
+    device: dict,
+    architecture: str,
+    gpu_ms: float,
+    cpu_ms: float,
+    *,
+    driver: str | None = None,
+):
     """Store a timing the way the ONNX checks do, so the automatic choice reads it."""
+    from .gpu_guard import current_app_version
+
+    if driver is None:
+        if isinstance(device.get("driver"), str):
+            driver = device["driver"]
+        elif isinstance(key, str) and key.startswith("xpu-speed|"):
+            parts = key.split("|")
+            if len(parts) >= 7:
+                driver = parts[2]
     store.put(
         key,
         {
             "accepted": True,
+            "driver": driver,
+            "app_version": current_app_version(),
+            "xpu_runtime": str(getattr(torch.version, "xpu", "") or ""),
             "reason": "timed against the CPU",
             "gpu_ms": round(gpu_ms, 1),
             "cpu_ms": round(cpu_ms, 1),

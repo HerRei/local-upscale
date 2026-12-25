@@ -464,6 +464,54 @@ def test_openvino_integrated_gpu_caps_runtime_tile_size(
     assert out_frame.shape == (3, 256, 256)
     assert frame_sizes and set(frame_sizes) == {128}
 
+    from types import SimpleNamespace
+
+    from localsr.core import benchmark_v4
+
+    prepared = []
+    monkeypatch.setattr(
+        _DummyDescriptor,
+        "prepare_tiles",
+        lambda self, tile_size, *args, **kwargs: prepared.append(tile_size),
+    )
+    benchmark_v4.score_frame(
+        engine,
+        img,
+        model_info,
+        SimpleNamespace(tile_size=256),
+        torch.device("cpu"),
+        threading.Event(),
+    )
+    assert prepared and set(prepared) == {256}
+    frame_sizes.clear()
+    engine.process_frame(
+        img_tensor=img,
+        model_info=model_info,
+        tile_size=256,
+        halo=16,
+        cancel_event=threading.Event(),
+        progress_callback=lambda _done, _total, size: frame_sizes.append(size),
+        safe_memory=False,
+        pinned_tile=True,
+    )
+    assert frame_sizes and set(frame_sizes) == {256}
+    igpu_sizes.clear()
+    writer = engine.process_image(
+        img_data={"tensor": img},
+        model_info=model_info,
+        model_path="span_x4.pth",
+        device_str="openvino:igpu",
+        precision_str="fp32",
+        tile_size=256,
+        halo=16,
+        cancel_event=threading.Event(),
+        progress_callback=lambda _done, _total, size: igpu_sizes.append(size),
+        safe_memory=False,
+        pinned_tile=True,
+    )
+    writer.cleanup()
+    assert igpu_sizes and set(igpu_sizes) == {256}
+
     # Discrete OpenVINO GPU keeps the requested 256 px tile size.
     dgpu_sizes: list[int] = []
     writer = engine.process_image(
