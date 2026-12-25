@@ -1499,6 +1499,20 @@ def select_cuda_restoration_tile_size(
     return requested_tile_size if requested_tile_size > 0 else _CUDA_RESTORE_DEFAULT_TILE
 
 
+def _nvidia_fp16_is_slow(device_index: int | None) -> bool:
+    """Whether this NVIDIA card's FP16 is slower than its FP32 (cuda_policy.fp16_is_fast)."""
+    if getattr(torch.version, "hip", None):
+        return False
+    try:
+        index = torch.cuda.current_device() if device_index is None else device_index
+        properties = torch.cuda.get_device_properties(index)
+    except (RuntimeError, AssertionError, AttributeError, TypeError, ValueError):
+        return False
+    from .cuda_policy import fp16_is_fast
+
+    return not fp16_is_fast((int(properties.major), int(properties.minor)))
+
+
 def resolve_precision(
     precision_str: str,
     device_type: str,
@@ -1524,6 +1538,9 @@ def resolve_precision(
     """
     if device_type == "cpu":
         return torch.float32, False
+    if device_type == "cuda" and _nvidia_fp16_is_slow(device_index):
+        # A GeForce GTX 10xx (Pascal sm_61) runs FP16 at 1/64 of its FP32 rate.
+        half_supported = False
     if precision_str == "fp16":
         return (torch.float16 if half_supported else torch.float32), False
     if precision_str == "auto":

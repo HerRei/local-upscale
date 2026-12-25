@@ -118,6 +118,20 @@ def targets() -> list[dict]:
     by_id = {entry["id"]: entry for entry in entries}
     for entry in entries:
         _check_system_package(entry, by_id)
+        # previous_release_files.py: a new edition's review_on_new diff starts from the list of
+        # a published edition of the same platform that ships the shared files.
+        baseline = by_id.get(entry.get("review_baseline", entry["id"]))
+        if "review_baseline" in entry and (
+            baseline is None
+            or baseline is entry
+            or "review_baseline" in baseline
+            or baseline.get("engine_target")
+            or any(baseline[key] != entry[key] for key in ("platform", "architecture"))
+        ):
+            raise ValueError(
+                f"{entry['id']}: review_baseline must name another native target of the same "
+                "platform and architecture without a review_baseline of its own"
+            )
     keys = [platform_key(entry) for entry in entries]
     if len(set(keys)) != len(keys):
         raise ValueError("two release targets share an update platform key")
@@ -349,6 +363,7 @@ def download_table(release_version: str) -> str:
     listed = version_tuple >= (0, 7, 0)
     has_win_arm64 = version_tuple >= (0, 8, 0) and "windows-arm64-qnn" in entries
     has_linux_xpu = version_tuple >= (0, 8, 0) and "linux-x86_64-xpu" in entries
+    has_linux_cuda12 = version_tuple >= (0, 8, 0) and "linux-x86_64-cuda12-legacy" in entries
     has_macos_intel = version_tuple >= (0, 8, 0) and "macos-x86_64-cpu" in entries
     has_win_rocm = version_tuple >= (0, 8, 0) and "windows-x86_64-rocm" in entries
     main_rows = [
@@ -388,6 +403,16 @@ def download_table(release_version: str) -> str:
         ),
         ("Linux, AMD", f"all `{package('linux-x86_64-rocm')}.part-*` files, joined"),
         ("Linux, NVIDIA", f"all `{package('linux-x86_64-cuda')}.part-*` files, joined"),
+        *(
+            [
+                (
+                    "Linux, NVIDIA GTX 10 series, Tesla P100, V100 or Titan V (Pascal and Volta, Labs)",
+                    f"`{package('linux-x86_64-cuda12-legacy')}` (or all `.part-*` files, joined)",
+                )
+            ]
+            if has_linux_cuda12
+            else []
+        ),
         *(
             [
                 (

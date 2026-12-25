@@ -459,7 +459,7 @@ def test_spec_swaps_the_library_and_drops_the_wheels_eula_metadata() -> None:
     assert "LOCALSR_NVSHMEM_BUILD" in text
     assert "build_nvshmem.rewrite_binaries" in text
     assert "build_nvshmem.licence_datas" in text
-    assert "build_nvshmem.REPLACED_DISTRIBUTION" in text
+    assert "build_nvshmem.replaced_distribution(" in text
     assert "build_nvshmem.is_replaced_metadata" in text
     # The swap comes after Analysis, where dependency analysis has added the top-level copy.
     assert text.index("build_nvshmem.rewrite_binaries") > text.index("analysis = Analysis(")

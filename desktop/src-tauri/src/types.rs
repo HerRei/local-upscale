@@ -2484,6 +2484,15 @@ impl EngineRecommendation {
     }
 }
 
+/// Whether an NVIDIA engine may not run here, given the recommendation's fallback: with
+/// the main CUDA engine ruled out, only the engine recommended instead runs. That is the
+/// CUDA 12 (Legacy) engine on the Pascal and Volta cards its edition runs, so it stays
+/// allowed then; and it is ruled out with the main one everywhere else.
+pub(crate) fn nvidia_backend_blocked(backend: &str, cuda_fallback: Option<&str>) -> bool {
+    matches!(backend, "cuda" | "cuda12")
+        && cuda_fallback.is_some_and(|fallback| fallback != backend)
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EngineCatalogEntry {
     pub backend: String,

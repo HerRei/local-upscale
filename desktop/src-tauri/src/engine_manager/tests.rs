@@ -4540,6 +4540,16 @@ fn linux_xpu_backend_is_supported_parsed_normalized_and_inferred() {
     );
     assert!(graphics_backend("xpu"));
     assert!(backend_sort_rank("xpu") < backend_sort_rank("cpu"));
+    // The Linux CUDA 12 (Legacy) edition's engine (Pascal and Volta).
+    assert!(backend_supported_on_os("linux", "cuda12"));
+    assert!(!backend_supported_on_os("windows", "cuda12"));
+    assert_eq!(normalized_manifest_backend("CUDA12").unwrap(), "cuda12");
+    assert_eq!(
+        infer_backend_from_id("linux-x86_64-cuda12-legacy-0123456789ab").as_deref(),
+        Some("cuda12")
+    );
+    assert!(graphics_backend("cuda12"));
+    assert!(backend_sort_rank("cuda12") < backend_sort_rank("rocm"));
 
     let base_url = "http://127.0.0.1:1";
     let version = "0.8.0-beta";
@@ -4667,4 +4677,21 @@ fn an_unnamed_bundled_backend_is_mps_only_on_apple_silicon() {
     assert_eq!(default_bundled_backend("macos", "x86_64"), "cpu");
     assert_eq!(default_bundled_backend("windows", "x86_64"), "cpu");
     assert_eq!(default_bundled_backend("linux", "x86_64"), "cpu");
+}
+
+#[test]
+fn the_tensorrt_pack_needs_a_fast_fp16_card_and_never_comes_to_the_cuda_12_edition() {
+    let device = |device_type: &str, supports_fp16: bool| crate::types::DeviceInfo {
+        id: format!("{device_type}:0"),
+        device_type: device_type.into(),
+        supports_fp16,
+        ..Default::default()
+    };
+    let v100 = [device("cpu", false), device("cuda", true)];
+    assert!(nvidia_pack_hardware_for(&v100, "cuda"));
+    assert!(nvidia_pack_hardware_for(&v100, ""));
+    assert!(!nvidia_pack_hardware_for(&v100, "cuda12"));
+    // A GTX 1080's FP16 is slow (supports_fp16 false): no pack in any edition.
+    assert!(!nvidia_pack_hardware_for(&[device("cuda", false)], "cuda"));
+    assert!(!nvidia_pack_hardware_for(&[device("rocm", true)], "rocm"));
 }

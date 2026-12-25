@@ -4048,6 +4048,79 @@ fn older_nvidia_skips_installed_and_bundled_cuda_and_runs_a_verified_fallback() 
 }
 
 #[test]
+fn the_cuda_12_legacy_host_runs_its_engine_on_pascal_and_volta_and_falls_back_below() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let legacy = HostEngine {
+        compiled_id: "linux-x86_64-cuda12-legacy-080",
+        backend: "cuda12",
+        os: "linux",
+        arch: "x86_64",
+        store: false,
+        cuda_fallback: None,
+    };
+    let bundled = engine_beside_the_app(root.path(), Some(legacy.compiled_id));
+    let launch = |host: &HostEngine<'_>| {
+        verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), host)
+    };
+    // Pascal or Volta: the main CUDA engine is ruled out, the CUDA 12 one is the one to use.
+    let pascal = HostEngine {
+        cuda_fallback: Some("cuda12"),
+        ..legacy
+    };
+    for host in [&legacy, &pascal] {
+        assert!(host.allows_backend("cuda12"));
+        assert_eq!(launch(host).choice, Some((bundled.clone(), None)));
+        assert_eq!(chosen_backend_for_host(&paths, host), "cuda12");
+    }
+    assert!(!pascal.allows_backend("cuda") && legacy.allows_backend("cuda"));
+    assert!(engine_id_allows_start(
+        &paths,
+        &pascal,
+        "linux-x86_64-cuda12-legacy-079"
+    ));
+    assert!(!engine_id_allows_start(
+        &paths,
+        &pascal,
+        "linux-x86_64-cuda-080"
+    ));
+
+    // Kepler or Maxwell, or a driver before 525: the CPU engine, never the bundled CUDA 12 one.
+    let kepler = HostEngine {
+        cuda_fallback: Some("cpu"),
+        ..legacy
+    };
+    assert!(!kepler.allows_backend("cuda12"));
+    assert!(!engine_id_allows_start(
+        &paths,
+        &kepler,
+        "linux-x86_64-cuda12-legacy-079"
+    ));
+    assert_eq!(launch(&kepler).choice, None);
+    assert_eq!(chosen_backend_for_host(&paths, &kepler), "cpu");
+    let cpu_id = "linux-x86_64-cpu-080";
+    engine_from_a_0_6_update(&paths.next_root, cpu_id, "cpu", "linux");
+    crate::engine_files::test_signing::write_list_on(
+        &paths.next_root,
+        cpu_id,
+        &test_engine_files(&paths.next_root, cpu_id),
+        "linux",
+        "x86_64",
+    );
+    assert_eq!(launch(&kepler).choice.unwrap().1.as_deref(), Some(cpu_id));
+
+    // The main CUDA host on Pascal keeps its CPU fallback and never starts a CUDA 12 engine.
+    let main = HostEngine {
+        compiled_id: "linux-x86_64-cuda-080",
+        backend: "cuda",
+        cuda_fallback: Some("cpu"),
+        ..legacy
+    };
+    assert!(!main.allows_backend("cuda") && !main.allows_backend("cuda12"));
+    assert!(main.allows_backend("cpu") && main.allows_backend("rocm"));
+}
+
+#[test]
 fn a_windows_cuda_host_runs_the_engine_its_own_installer_put_beside_it() {
     // A manual reinstall of 0.7.0 over a copy whose active engine is an older list-less
     // download: the installer's engine is this host's, and it runs.

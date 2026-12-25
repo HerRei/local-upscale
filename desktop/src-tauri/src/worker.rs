@@ -5293,6 +5293,7 @@ pub(crate) fn start_after_file_list(state: &Arc<AppState>, app: Option<&AppHandl
 fn backend_name(backend: &str) -> &'static str {
     match backend {
         "cuda" => "NVIDIA CUDA",
+        "cuda12" => "NVIDIA CUDA 12",
         "rocm" => "AMD ROCm",
         "xpu" => "Intel XPU",
         "directml" => "DirectML",

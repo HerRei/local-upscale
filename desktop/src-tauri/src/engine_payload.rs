@@ -86,7 +86,7 @@ pub fn parse_manifest(manifest: &[u8]) -> io::Result<ParsedManifest> {
         // scripts/prepare_engine_payload.py BACKENDS: one per edition's engine.
         || !matches!(
             manifest.backend.as_str(),
-            "CUDA" | "ROCM" | "CPU" | "MPS" | "DIRECTML" | "XPU" | "QNN"
+            "CUDA" | "CUDA12" | "ROCM" | "CPU" | "MPS" | "DIRECTML" | "XPU" | "QNN"
         )
         || manifest.parts.is_empty()
         || manifest.parts.len() > 64

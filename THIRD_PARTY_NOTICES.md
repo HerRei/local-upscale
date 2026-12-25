@@ -58,12 +58,15 @@ notice, not a replacement for their license texts.
   `5da8505887d0fa7fe963445fd58852707fda34adfeb65af25c99d152bab285bd`).
 - **PyTorch / TorchVision** — PyTorch 2.15.0 (BSD-3-Clause, PyTorch contributors) and
   TorchVision 0.29.2 (BSD-3-Clause, Soumith Chintala) on macOS arm64, Windows and Linux CPU/CUDA;
-  Linux ROCm ships PyTorch 2.13.0+rocm7.2 and TorchVision 0.28.0; the Intel Mac (macOS x86-64
+  Linux ROCm ships PyTorch 2.13.0+rocm7.2 and TorchVision 0.28.0; the Linux CUDA 12 (Legacy)
+  Labs edition ships PyTorch 2.14.1+cu126 and TorchVision 0.29.1+cu126; the Intel Mac (macOS x86-64
   Labs) edition ships PyTorch 2.2.2 and TorchVision 0.17.2. Their wheels also carry
   file-level third-party notices (flattened under `torch-*.dist-info/licenses/third-party/` in
   the frozen worker and copied into the corresponding-source bundle).
   [PyTorch 2.15.0](https://github.com/pytorch/pytorch/blob/v2.15.0/LICENSE)
   [TorchVision 0.29.2](https://github.com/pytorch/vision/blob/v0.29.2/LICENSE)
+  [PyTorch 2.14.1](https://github.com/pytorch/pytorch/blob/v2.14.1/LICENSE)
+  [TorchVision 0.29.1](https://github.com/pytorch/vision/blob/v0.29.1/LICENSE)
   [PyTorch 2.2.2](https://github.com/pytorch/pytorch/blob/v2.2.2/LICENSE)
   [TorchVision 0.17.2](https://github.com/pytorch/vision/blob/v0.17.2/LICENSE)
 - **Core ML conversion (macOS)** — coremltools is BSD-3-Clause (Apple Inc.). The macOS worker
@@ -103,6 +106,14 @@ notice, not a replacement for their license texts.
   `nvidia/nvshmem/`, and the source tarball with the build
   recipe is in the package's source bundle (`extra-sources/nvshmem/`). No
   NVIDIA driver is included.
+  The Linux CUDA 12 (Legacy) Labs edition ships the same kinds of NVIDIA libraries from PyTorch
+  2.14.1's CUDA 12.6 wheels (CUDA Runtime 12.6.77, cuBLAS 12.6.4.1, cuFFT 11.3.0.4, cuRAND
+  10.3.7.77, cuSOLVER 11.7.1.2, cuSPARSE 12.5.4.2, NVRTC and nvJitLink 12.6.85, CUPTI 12.6.80,
+  cuFile 1.11.1.6, TorchVision 0.29.1's nvJPEG 12.3.3.54, cuDNN 9.10.2.21, cuSPARSELt 0.7.1,
+  NCCL 2.29.3, the last BSD-3-Clause as above) under the same terms; its NVSHMEM host library is LocalSR's build of the
+  same Apache-2.0 NVSHMEM 3.7.2 source with NVIDIA's CUDA 12.6 compiler
+  (`packaging/linux/nvshmem-cu12.json`), in place of the `nvidia-nvshmem-cu12` wheel's binary. The
+  files and their basis are listed in `docs/licensing-nvidia.md` ("CUDA 12 (Legacy) edition").
   `packaging/nvidia/redistributables.json` records the basis for each library.
   The Linux CUDA dependency resolver also installs NVIDIA CUDA CCCL 13.3.5.0.6
   (NVIDIA Corporation, CUDA Toolkit EULA, Linux x86-64 wheel, 4,113,651 bytes,
