@@ -959,8 +959,15 @@ def test_system_export_keeps_the_soundtrack_as_the_worker_runs_it(
     info = bridge.system.probe(output)
     # Apple players refuse HEVC tagged hev1, the tag a remux from a codec context writes.
     assert info["video"]["codec"] == fourcc
-    # AAC is copied; FLAC is copied into MP4, and QuickTime, which cannot hold it, gets PCM.
-    expected = "aac" if sound == "aac" else "lpcm" if container == "mov" else "flac"
+    # AAC is copied unchanged; FLAC (from a system-decoded source) goes to the helper's
+    # AAC encoder via ``mux`` instead of being remuxed as FLAC-in-MP4 or LPCM-in-MOV.
+    expected = (
+        "aac"
+        if sound == "aac" or bridge.system.muxes_soundtracks
+        else "lpcm"
+        if container == "mov"
+        else "flac"
+    )
     assert info["audio"]["codec"] == expected and info["audio"]["decodable"]
     video_end = float(frames[-1].timestamp + frames[-1].duration - frames[0].timestamp)
     with av.open(output) as result:

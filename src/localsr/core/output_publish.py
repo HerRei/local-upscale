@@ -12,6 +12,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
@@ -42,6 +43,15 @@ class DiscardOnStop:
             return False
         keep = self._keep() if callable(self._keep) else bool(self._keep)
         return not keep
+
+    def wait(self, timeout: float = 0.1) -> bool:
+        if self.is_set():
+            return True
+        if self._cancel.is_set():
+            if timeout > 0:
+                time.sleep(timeout)
+            return self.is_set()
+        return self._cancel.wait(timeout) and self.is_set()
 
 
 def _normalize_macos_root_alias(path: Path) -> Path:
