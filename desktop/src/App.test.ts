@@ -21608,6 +21608,26 @@ describe('Dust & scratches', () => {
     expect(sizeText()).toBe('2 px');
   });
 
+  it('[ and ] typed with Option (Mac German/Swiss/French) or AltGr (Windows Ctrl+Alt) change the size too', async () => {
+    await painting();
+    expect(sizeText()).toBe('4 px');
+    // Option+6 / Option+5 on a German or Swiss Mac layout.
+    await press(']', { altKey: true });
+    expect(sizeText()).toBe('5 px');
+    await press('[', { altKey: true });
+    expect(sizeText()).toBe('4 px');
+    // AltGr arrives as Ctrl+Alt on Windows.
+    await press(']', { ctrlKey: true, altKey: true });
+    expect(sizeText()).toBe('5 px');
+    await press('[', { ctrlKey: true, altKey: true });
+    expect(sizeText()).toBe('4 px');
+    // ⌘[ / ⌘] and Ctrl+[ / Ctrl+] stay free for the menus.
+    await press(']', { metaKey: true });
+    await press(']', { ctrlKey: true });
+    await press(']', { metaKey: true, altKey: true });
+    expect(sizeText()).toBe('4 px');
+  });
+
   it('Undo, ⌘Z and ⇧⌘Z take strokes off and put them back; Undo is off with nothing to take', async () => {
     const { user, canvas } = await painting();
     const undoButton = () =>

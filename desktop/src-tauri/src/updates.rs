@@ -6461,7 +6461,7 @@ fn restart_service() -> AppResult<bool> {
         {
             // A normal child relaunch is killed when a systemd service's main
             // process exits. Ask the user manager to restart this exact unit.
-            let status = std::process::Command::new("systemctl")
+            let status = crate::host_open::host_command("systemctl")
                 .args(["--user", "--no-block", "restart", unit])
                 .status()?;
             if status.success() {

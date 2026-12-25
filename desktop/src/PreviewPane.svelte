@@ -2229,6 +2229,14 @@
       onPaint(event.shiftKey ? redo(paintHistory) : undo(paintHistory));
     } else if (event.ctrlKey && key === 'y') {
       onPaint(redo(paintHistory));
+    } else if (
+      (event.key === '[' || event.key === ']') &&
+      !event.metaKey &&
+      (!event.ctrlKey || event.altKey)
+    ) {
+      // German, Swiss and French Mac layouts type [ ] with Option, Windows ones with AltGr
+      // (Ctrl+Alt); ⌘[ and Ctrl+[ stay free.
+      onPaintSize(stepBrush(brush, event.key, paintImage));
     } else if (command || event.altKey) {
       return false;
     } else if (key === 'n') {
@@ -2239,8 +2247,6 @@
       paintMode = 'paint';
     } else if (key === 'e') {
       paintMode = 'erase';
-    } else if (event.key === '[' || event.key === ']') {
-      onPaintSize(stepBrush(brush, event.key, paintImage));
     } else if (event.key === 'Escape') {
       if (event.defaultPrevented) return false;
       // An open popover of the bar (Find marks) takes this Escape and closes.
