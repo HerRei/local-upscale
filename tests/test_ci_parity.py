@@ -1,0 +1,229 @@
+"""CI parity between the release legs (platform audit 24 Dec: PA-34, PA-35, PA-36).
+
+Each leg runs the checks the others run: the DirectML probe without its skip, the
+standard-user install, the older-release upgrade check, the AppImage metadata of the Labs
+AppImages, a user FFmpeg for the Windows tests, and a real WebView2 run of the app.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
+
+
+def _workflow(name: str) -> dict:
+    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+
+
+def _on(workflow: dict) -> dict:
+    # PyYAML reads the bare key `on` as True.
+    return workflow.get("on", workflow.get(True))
+
+
+def _step(steps: list[dict], name: str) -> dict:
+    matches = [step for step in steps if step.get("name") == name]
+    assert len(matches) == 1, f"expected one step named {name!r}, found {len(matches)}"
+    return matches[0]
+
+
+WINDOWS_LEGS = ("CPU", "DirectML", "CUDA")
+
+
+def _runs_on_leg(condition: str | None, backend: str) -> bool:
+    """Whether a step `if:` made only of `matrix.backend == '<X>'` terms selects `backend`."""
+    if condition is None:
+        return True
+    text = condition.replace("${{", "").replace("}}", "")
+    legs = {leg for leg in (*WINDOWS_LEGS, "AMD-ROCm") if f"matrix.backend == '{leg}'" in text}
+    assert legs, f"unexpected step condition: {condition!r}"
+    return backend in legs
+
+
+def test_the_directml_leg_probes_its_adapters_in_the_installed_package_smoke():
+    steps = _workflow("windows-installers.yml")["jobs"]["installer"]["steps"]
+    build = _step(steps, "Build, verify and smoke-test the installer")["run"]
+    assert "LOCALSR_SKIP_DIRECTML_PROBE" not in build
+    # The probe still runs under the smoke test's own timeout.
+    assert "smoke_tauri_installer.py --backend" in build and "--timeout 1800" in build
+
+
+@pytest.mark.parametrize("backend", WINDOWS_LEGS)
+def test_every_windows_leg_installs_as_a_standard_user(backend):
+    steps = _workflow("windows-installers.yml")["jobs"]["installer"]["steps"]
+    step = _step(steps, "Install as a standard user without administrator rights")
+    assert _runs_on_leg(step.get("if"), backend)
+    assert "New-LocalUser" in step["run"]
+
+
+def test_the_windows_cpu_leg_runs_the_older_release_upgrade_check():
+    steps = _workflow("windows-installers.yml")["jobs"]["installer"]["steps"]
+    for name in (
+        "Compute older-release upgrade probe cache key",
+        "Restore compiled older-release upgrade probes",
+    ):
+        step = _step(steps, name)
+        assert _runs_on_leg(step.get("if"), "CPU"), name
+        assert _runs_on_leg(step.get("if"), "CUDA"), name
+    save = _step(steps, "Save compiled older-release upgrade probes")["if"]
+    assert "matrix.backend == 'CPU'" in save and "matrix.backend == 'CUDA'" in save
+    check = _step(steps, "Update from older releases with their own update code")["run"]
+    upgrade, installers = check.split('if ("${{ matrix.backend }}" -ne "CUDA")')
+    # CPU and CUDA run upgrade_check.py with the tags older_releases_for() gives (no --from).
+    assert 'if ("${{ matrix.backend }}" -ne "DirectML")' in upgrade
+    assert "scripts/upgrade_check.py" in upgrade and "--from" not in upgrade
+    # CPU and DirectML still install over published installers; the newest older release
+    # comes from the same list, not from a tag written into the workflow.
+    assert "upgrade_check.older_releases_for(" in installers
+    assert "--update-from $installers[$latest]" in installers
+
+
+@pytest.mark.parametrize("backend", ["CPU", "AMD-ROCm"])
+def test_the_linux_rocm_leg_runs_the_older_release_upgrade_steps(backend):
+    steps = _workflow("linux-appimages.yml")["jobs"]["appimage"]["steps"]
+    for name in (
+        "Compute older-release upgrade probe cache key",
+        "Restore compiled older-release upgrade probes",
+        "Update from older releases with their own update code",
+    ):
+        assert _runs_on_leg(_step(steps, name).get("if"), backend), name
+    save = _step(steps, "Save compiled older-release upgrade probes")["if"]
+    assert f"matrix.backend == '{backend}'" in save
+    check = _step(steps, "Update from older releases with their own update code")
+    assert "scripts/upgrade_check.py" in check["run"]
+    # Progress shows while the check runs, not in one block when it ends.
+    assert check["env"]["PYTHONUNBUFFERED"] == "1"
+
+
+def test_the_cpu_leg_checks_every_older_release_and_rocm_the_oldest_and_newest():
+    import re
+    import subprocess
+    import sys
+
+    steps = _workflow("linux-appimages.yml")["jobs"]["appimage"]["steps"]
+    run = _step(steps, "Update from older releases with their own update code")["run"]
+    branch = run[run.index('if [ "${{ matrix.backend }}" = "AMD-ROCm" ]') : run.index("fi\n")]
+    assert 'from=(--from "${ends[0]}" --from "${ends[1]}")' in branch
+    assert run.rstrip().endswith('"${from[@]}"')
+    assert run.index("from=()") < run.index("if [")
+    picker = re.search(r'python -c "([^"]+)"', branch).group(1)
+    picker = picker.replace("${{ matrix.id }}", "linux-x86_64-rocm")
+    out = subprocess.run(
+        [sys.executable, "-c", picker], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split()
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import upgrade_check
+
+    every = upgrade_check.older_releases_for("linux-x86_64-rocm")
+    assert out == [every[0], every[-1]] and len(every) > 2
+
+
+def test_the_rocm_upgrade_check_has_room_and_keeps_the_packages():
+    steps = _workflow("linux-appimages.yml")["jobs"]["appimage"]["steps"]
+    names = [step.get("name") for step in steps]
+    room = _step(steps, "Make room for the ROCm upgrade check")
+    assert room["if"] == "matrix.backend == 'AMD-ROCm'"
+    assert names.index("Make room for the ROCm upgrade check") < names.index(
+        "Update from older releases with their own update code"
+    )
+    lines = room["run"][room["run"].index("rm -rf") :].splitlines()
+    command = []
+    for line in lines:
+        command.append(line)
+        if not line.rstrip().endswith("\\"):
+            break
+    removed = " ".join(command)
+    assert "/mnt/lsr/build/*" in removed
+    for kept in ("/mnt/lsr/out", "/mnt/lsr/venv", "/mnt/lsr/apt-source-cache", "probe-cache"):
+        assert kept not in removed, kept
+
+
+def test_the_labs_appimages_carry_the_tier_a_metadata():
+    steps = _workflow("linux-appimages.yml")["jobs"]["appimage-labs"]["steps"]
+    build = _step(steps, "Build, verify and smoke-test the Labs AppImage")["run"]
+    for key in (
+        "X-AppImage-Homepage",
+        "X-AppImage-Name",
+        "X-AppImage-Version",
+        "X-AppImage-Arch",
+        "X-AppImage-UpdateURL",
+    ):
+        assert key in build, key
+    assert 'test -z "$("$ARTIFACT" --appimage-updateinformation)"' in build
+
+
+def test_test_windows_installs_the_pinned_ffmpeg_and_refuses_ffmpeg_skips():
+    steps = _workflow("ci.yml")["jobs"]["test-windows"]["steps"]
+    names = [step.get("name") for step in steps]
+    install = _step(steps, "Install the pinned FFmpeg for the user-FFmpeg tests")
+    # The full build (libsvtav1 for the HDR fixtures), and the real binaries ahead of
+    # Chocolatey's shims, which a cancel would stop without stopping FFmpeg.
+    assert "choco install ffmpeg-full --version=9.0.1" in install["run"]
+    assert "GITHUB_PATH" in install["run"]
+    assert names.index(install["name"]) < names.index("Run the Python test suite")
+    run = _step(steps, "Run the Python test suite")["run"]
+    assert "--junitxml" in run and "user-installed ffmpeg" in run
+
+
+def test_the_windows_real_webview_run_starts_only_by_hand_while_it_is_red():
+    # Red at WebDriver session creation (DEFERRED.md T50): no nightly run, no tag run,
+    # until it passes. Turn the schedule and the v* tags back on with that fix.
+    workflow = _workflow("windows-realapp.yml")
+    on = _on(workflow)
+    assert set(on) == {"workflow_dispatch", "workflow_call"}
+    job = workflow["jobs"]["windows-realapp"]
+    assert job["runs-on"].startswith("windows-")
+    smoke = "\n".join(str(step.get("run", "")) for step in job["steps"])
+    assert "cargo install tauri-driver" in smoke
+    assert "desktop/realapp/smoke.mjs --portable" in smoke
+    assert "--native-driver" in smoke
+    assert "--features tauri/custom-protocol,devdiag" in smoke.replace('"', "")
+    # A nightly run checks out the release branch, not the default branch.
+    plan = "\n".join(str(step.get("run", "")) for step in workflow["jobs"]["plan"]["steps"])
+    assert "release/v" in plan and "LOCALSR_NIGHTLY_REF" in plan
+    # The worker is frozen from PyPI's PyAV (x264/x265) under the private-build opt-out, so
+    # nothing built here may leave the runner.
+    freeze = _step(job["steps"], "Install the CPU Python environment and freeze the worker")
+    assert freeze["env"]["LOCALSR_PRIVATE_PREVIEW_MEDIA"] == "1"
+    uses = [
+        str(step.get("uses", "")) for steps in workflow["jobs"].values() for step in steps["steps"]
+    ]
+    assert not any("upload-artifact" in use for use in uses)
+
+
+def test_platform_acceptance_can_start_the_windows_real_webview_run_on_a_branch():
+    workflow = _workflow("platform-acceptance.yml")
+    assert "windows_realapp" in _on(workflow)["workflow_dispatch"]["inputs"]
+    job = workflow["jobs"]["windows-realapp"]
+    assert job["uses"] == "./.github/workflows/windows-realapp.yml"
+    assert job["if"] == "${{ inputs.windows_realapp }}"
+    for other in ("windows", "linux-realapp"):
+        assert "!inputs.windows_realapp" in workflow["jobs"][other]["if"]
+    # The Linux real-app worker is frozen from PyPI's PyAV too, under the same opt-out, so
+    # nothing built in this workflow may leave the runner.
+    linux = workflow["jobs"]["linux-realapp"]["steps"]
+    freeze = _step(linux, "Install CPU Python environment and freeze worker")
+    assert freeze["env"]["LOCALSR_PRIVATE_PREVIEW_MEDIA"] == "1"
+    uses = [
+        str(step.get("uses", ""))
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+    ]
+    assert not any("upload-artifact" in use for use in uses)
+
+
+def test_the_real_app_smoke_seeds_the_settings_document_the_host_reads():
+    """Without schema_version the host takes the seeded file for unreadable, keeps it for
+    "Recover settings" and starts on defaults, so the smoke would test an unseeded app."""
+    import re
+
+    rust = (ROOT / "desktop/src-tauri/src/settings.rs").read_text(encoding="utf-8")
+    smoke = (ROOT / "desktop/realapp/smoke.mjs").read_text(encoding="utf-8")
+    host = re.search(r"^const SCHEMA_VERSION: u64 = (\d+);", rust, re.M)
+    seeded = re.search(r"^export const SETTINGS_SCHEMA_VERSION = (\d+);", smoke, re.M)
+    assert host and seeded and host.group(1) == seeded.group(1)
+    assert "schema_version: SETTINGS_SCHEMA_VERSION, ui: settings, recipes: []" in smoke

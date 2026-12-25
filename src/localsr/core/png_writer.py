@@ -343,9 +343,29 @@ def _libdeflate() -> ctypes.CDLL | None:
     return _LIBDEFLATE or None
 
 
+_DEFLATE_MODULE: Any = False
+
+
+def _deflate_module() -> Any:
+    """The ``deflate`` wheel (libdeflate statically linked, MIT), or None without it.
+
+    Every packaged build ships this wheel, so this is the path a release takes; the ctypes
+    loader above stays for development hosts that have a system libdeflate instead.
+    """
+    global _DEFLATE_MODULE
+    if _DEFLATE_MODULE is False:
+        try:
+            import deflate
+
+            _DEFLATE_MODULE = deflate if hasattr(deflate, "zlib_compress") else None
+        except ImportError:
+            _DEFLATE_MODULE = None
+    return _DEFLATE_MODULE
+
+
 def libdeflate_available() -> bool:
     """Whether libdeflate is loadable for single-shot zlib strip compression (TIFF)."""
-    return _libdeflate() is not None
+    return _deflate_module() is not None or _libdeflate() is not None
 
 
 def _libdeflate_zlib_compress(data: bytes, level: int) -> bytes:
@@ -370,21 +390,39 @@ def _libdeflate_zlib_compress(data: bytes, level: int) -> bytes:
     return output.raw[:written]
 
 
+def _zlib_ng_or_zlib(data: bytes, level: int) -> bytes:
+    """One zlib stream in the zlib-ng binding (Linux and Windows, where Pillow keeps its own
+    zlib-ng inside its module), else in Python's classic zlib."""
+    module = _zlib_ng()
+    if module is not None:
+        return module.compress(data, level)
+    return zlib.compress(data, level)
+
+
 def zlib_compress(data: bytes, level: int = 6) -> bytes:
     """Standard zlib-wrapped deflate using libdeflate (when available for TIFF strips),
-    falling back to Pillow's zlib-ng and then Python's stdlib zlib."""
+    falling back to Pillow's zlib-ng library, then the zlib-ng binding and then Python's
+    stdlib zlib."""
     if fast_export_enabled("LOCALSR_LIBDEFLATE") and libdeflate_available():
         # libdeflate level 1 matches zlib-ng level 2-3 file sizes at 1.58-2.14x higher speed
         # on 8-bit and 16-bit predictor=2 TIFF strips.
         ld_level = 1 if level <= 3 else min(12, max(1, int(level)))
+        module = _deflate_module()
+        if module is not None:
+            try:
+                return bytes(module.zlib_compress(data, ld_level))
+            except Exception:  # noqa: BLE001 - fall back to the other encoders
+                global _DEFLATE_MODULE
+                _DEFLATE_MODULE = None
         try:
-            return _libdeflate_zlib_compress(data, ld_level)
+            if _libdeflate() is not None:
+                return _libdeflate_zlib_compress(data, ld_level)
         except OSError:
             global _LIBDEFLATE
             _LIBDEFLATE = None
     library = _native()
     if library is None:
-        return zlib.compress(data, level)
+        return _zlib_ng_or_zlib(data, level)
     stream = _ZStream()
     version = library.zlibVersion()
     if library.deflateInit2_(
@@ -392,7 +430,7 @@ def zlib_compress(data: bytes, level: int = 6) -> bytes:
     ):
         global _NATIVE
         _NATIVE = None
-        return zlib.compress(data, level)
+        return _zlib_ng_or_zlib(data, level)
     try:
         capacity = int(library.deflateBound(ctypes.byref(stream), len(data))) + 64
         output = ctypes.create_string_buffer(capacity)

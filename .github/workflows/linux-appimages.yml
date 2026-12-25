@@ -656,9 +656,23 @@ jobs:
 
       # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
       # of older releases, built from their tags, must accept this release's engine package,
-      # and this host must record and start the engine they install.
+      # and this host must record and start the engine they install. The ROCm leg runs it too:
+      # its engine comes as split parts (updates.rs), a path the CPU AppImage never takes, and
+      # it is cheaper than CUDA's. Both legs build the same probes, so they share the cache.
+      - name: Make room for the ROCm upgrade check
+        if: matrix.backend == 'AMD-ROCm'
+        run: |
+          # The ROCm build leaves about 33 GB free; the check unpacks this engine and, for each
+          # chunk-capable release, that release's engine. The packages, reports and caches it
+          # needs stay (/mnt/lsr/out, the venv, the apt source cache).
+          df -h / /mnt
+          rm -rf /mnt/lsr/build/* /mnt/lsr/wheelhouses /mnt/lsr/pip /mnt/lsr/lgpl-media \
+            /mnt/lsr/vulkan-sdk /mnt/lsr/extra-sources "$CARGO_TARGET_DIR/release/bundle"
+          find /mnt/lsr/tmp -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          df -h / /mnt
+
       - name: Compute older-release upgrade probe cache key
-        if: matrix.backend == 'CPU'
+        if: matrix.backend == 'CPU' || matrix.backend == 'AMD-ROCm'
         id: upgrade-cache-key
         run: |
           python - << 'PY' >> "$GITHUB_OUTPUT"
@@ -682,7 +696,7 @@ jobs:
       # (as in windows-installers.yml): with a single cache step nothing was saved when the job
       # ran out of time. A partial set is saved under <key>-partial-<run>.
       - name: Restore compiled older-release upgrade probes
-        if: matrix.backend == 'CPU'
+        if: matrix.backend == 'CPU' || matrix.backend == 'AMD-ROCm'
         id: upgrade-probe-restore
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -693,18 +707,29 @@ jobs:
             ${{ steps.upgrade-cache-key.outputs.restore }}
 
       - name: Update from older releases with their own update code
-        if: matrix.backend == 'CPU'
+        if: matrix.backend == 'CPU' || matrix.backend == 'AMD-ROCm'
         id: upgrade-check
         # Leaves time for the probe cache save and the uploads within the job's limit.
         timeout-minutes: 240
+        env:
+          PYTHONUNBUFFERED: "1"
         run: |
+          from=()
+          if [ "${{ matrix.backend }}" = "AMD-ROCm" ]; then
+            # The CPU leg updates from every older release on this OS with the same update
+            # code. The ROCm leg updates from the oldest and the newest of them: all 13 did not
+            # finish in the 240 minutes left after its build (run 51631112929).
+            mapfile -t ends < <(python -c "import sys; sys.path.insert(0, 'scripts'); import upgrade_check; r = upgrade_check.older_releases_for('${{ matrix.id }}'); print(r[0]); print(r[-1])")
+            from=(--from "${ends[0]}" --from "${ends[1]}")
+          fi
           python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload /mnt/lsr/out \
             --work /mnt/lsr/upgrade-check --cargo-target /mnt/lsr/cargo-old \
-            --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed --prune-cargo-target
+            --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed --prune-cargo-target \
+            "${from[@]}"
 
       - name: Save compiled older-release upgrade probes
         if: >-
-          always() && matrix.backend == 'CPU'
+          always() && (matrix.backend == 'CPU' || matrix.backend == 'AMD-ROCm')
           && steps.upgrade-cache-key.outputs.key != ''
           && steps.upgrade-probe-restore.outputs.cache-hit != 'true'
           && (steps.upgrade-check.outcome == 'success' || steps.upgrade-check.outcome == 'failure')
@@ -1059,6 +1084,28 @@ jobs:
           python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
             --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
             --report "/mnt/lsr/out/$NAME.offline-window.json"
+          # The same AppImage metadata the Tier A AppImages carry (AppImageHub and the
+          # update tools read it).
+          python - /mnt/lsr/extract/squashfs-root "$VERSION" "${{ matrix.architecture }}" <<'PY'
+          import sys
+          from pathlib import Path
+
+          appdir = Path(sys.argv[1])
+          version = sys.argv[2]
+          desktops = sorted(appdir.glob("*.desktop"))
+          assert desktops, f"no root .desktop file in {appdir}"
+          expected = {
+              "X-AppImage-Homepage": "https://localsr.com",
+              "X-AppImage-Name": "LocalSR",
+              "X-AppImage-Version": version,
+              "X-AppImage-Arch": sys.argv[3],
+              "X-AppImage-UpdateURL": "https://github.com/HerRei/local-upscale/releases",
+          }
+          for desktop in desktops:
+              lines = desktop.read_text(encoding="utf-8").splitlines()
+              for key, value in expected.items():
+                  assert f"{key}={value}" in lines, f"missing {key}={value} in {desktop}"
+          PY
           sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/deb-src.list
           test -s /etc/apt/sources.list.d/deb-src.list
           # The binaries come from the release, -updates and -security pockets, so the exact
@@ -1098,6 +1145,9 @@ jobs:
           rm -rf /mnt/lsr/extract /mnt/lsr/source
           cd /mnt/lsr/out
           sha256sum "$NAME" > "$NAME.sha256"
+          # Only the single-file CPU AppImage carries zsync update information; a Labs
+          # AppImage updates through the app, as the CUDA and ROCm ones do.
+          test -z "$("$ARTIFACT" --appimage-updateinformation)"
           if [ "$(stat -c %s "$NAME")" -gt 2000000000 ]; then
             split --bytes=1900M --numeric-suffixes=1 --suffix-length=4 "$NAME" "$NAME.part-"
             rm "$NAME"

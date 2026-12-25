@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * T4: Linux real-app GUI smoke harness (tauri-driver + WebKitWebDriver under Xvfb).
+ * T4: real-app GUI smoke harness: tauri-driver with WebKitWebDriver under Xvfb on Linux, and
+ * with Microsoft Edge WebDriver against WebView2 on Windows.
  *
  * Exercises three real-app flows against a devdiag-instrumented LocalSR binary
  * bundled with its frozen Python engine, using zero external npm dependencies
@@ -17,6 +18,15 @@
  *   xvfb-run -a node desktop/realapp/smoke.mjs \
  *     --app desktop/src-tauri/target/debug/localsr-next \
  *     --report build/acceptance/linux-realapp-smoke.json
+ *
+ * Windows (WebView2): Windows takes the account's folders from the shell, not from the
+ * environment, so the profile is isolated as a portable copy instead: the harness writes the
+ * LocalSR-portable.txt marker and a seeded LocalSR-Data folder beside the app and removes both
+ * at the end (it refuses to start if either is already there).
+ *   node desktop/realapp/smoke.mjs --portable \
+ *     --app desktop/src-tauri/target/debug/localsr-next.exe \
+ *     --native-driver C:\\path\\to\\msedgedriver.exe \
+ *     --report build/acceptance/windows-realapp-smoke.json
  *
  * Self-test (verifies pure fixture, PNG, and invariant helpers without a GUI):
  *   node desktop/realapp/smoke.mjs --self-test
@@ -301,6 +311,9 @@ export function checkDevDiagInvariants({
  * Seed an isolated XDG profile so the real app boots straight into the workspace
  * with trusted output directory and tiny custom NERVE safetensors model.
  */
+/** SCHEMA_VERSION in desktop/src-tauri/src/settings.rs (tests/test_ci_parity.py keeps them equal). */
+export const SETTINGS_SCHEMA_VERSION = 2;
+
 export function seedIsolatedProfile({ dataHome, cacheHome, modelPath, outputDir }) {
   const nextRoot = path.join(dataHome, 'LocalSR', 'next');
   fs.mkdirSync(nextRoot, { recursive: true });
@@ -330,9 +343,58 @@ export function seedIsolatedProfile({ dataHome, cacheHome, modelPath, outputDir 
     completion_sound: false,
     keep_awake: false,
   };
+  // The document the host reads (desktop/src-tauri/src/settings.rs): without schema_version
+  // it takes the file for unreadable, keeps it for "Recover settings" and starts on defaults.
+  const document = { schema_version: SETTINGS_SCHEMA_VERSION, ui: settings, recipes: [] };
   const settingsPath = path.join(nextRoot, 'settings.json');
-  fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf8');
+  fs.writeFileSync(settingsPath, JSON.stringify(document, null, 2), 'utf8');
   return { nextRoot, settingsPath };
+}
+
+/** The marker and data folder of a portable copy (desktop/src-tauri/src/portable_copy.rs). */
+export const PORTABLE_MARKER = 'LocalSR-portable.txt';
+export const PORTABLE_DATA = 'LocalSR-Data';
+
+/**
+ * Make the app beside `appPath` a portable copy with a seeded profile: the marker, and
+ * LocalSR-Data/next/settings.json (a portable copy keeps `next` directly in its data folder).
+ * Refuses to touch a folder that already holds either, so a real copy is never overwritten.
+ */
+export function seedPortableProfile({ appPath, modelPath, outputDir }) {
+  const appDir = path.dirname(appPath);
+  const marker = path.join(appDir, PORTABLE_MARKER);
+  const data = path.join(appDir, PORTABLE_DATA);
+  for (const existing of [marker, data]) {
+    if (fs.existsSync(existing)) {
+      throw new Error(`Refusing to seed a portable profile: ${existing} already exists`);
+    }
+  }
+  fs.writeFileSync(marker, 'LocalSR real-app smoke test\n', 'utf8');
+  // seedIsolatedProfile puts `next` under <dataHome>/LocalSR; a portable copy has it under data.
+  const nextRoot = path.join(data, 'next');
+  const seeded = seedIsolatedProfile({
+    dataHome: path.join(data, '.seed'),
+    cacheHome: path.join(data, 'cache'),
+    modelPath,
+    outputDir,
+  });
+  fs.mkdirSync(nextRoot, { recursive: true });
+  const settingsPath = path.join(nextRoot, 'settings.json');
+  fs.renameSync(seeded.settingsPath, settingsPath);
+  fs.rmSync(path.join(data, '.seed'), { recursive: true, force: true });
+  return {
+    nextRoot,
+    settingsPath,
+    cleanup: () => {
+      // WebView2's helper processes can hold the web data for a moment after the app quits.
+      try {
+        fs.rmSync(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
+        fs.rmSync(marker, { force: true });
+      } catch (error) {
+        console.warn(`Could not remove the portable profile beside the app: ${error.message}`);
+      }
+    },
+  };
 }
 
 function readDevDiagSinkEvents(nextRoot) {
@@ -466,6 +528,28 @@ class WebDriverClient {
   }
 }
 
+export function describeJobs(snap) {
+  if (!snap) return 'none';
+  const jobs = (snap.jobs ?? []).map((j) => `${j.id}:${j.media_id}:${j.status}`).join(', ');
+  const runtime = snap.runtime ?? {};
+  return `worker=${runtime.worker} active_job_id=${runtime.active_job_id || '-'} status_title=${runtime.status_title || '-'} jobs=[${jobs}]`;
+}
+
+// select_media updates the host at once, but the window picks the selection up from its next
+// snapshot. A Start click before that runs the previously selected photo again.
+async function selectMediaInWindow(driver, id) {
+  await driver.invokeTauri('select_media', { id });
+  await pollUntil(
+    `window selection of media ${id}`,
+    async () =>
+      driver.executeSync(
+        `return Boolean(document.querySelector('.media-row.selected[data-media-id="' + CSS.escape(arguments[0]) + '"]'));`,
+        [id],
+      ),
+    { timeoutMs: 30_000 },
+  );
+}
+
 async function pollUntil(description, fn, { timeoutMs = 60_000, intervalMs = 250 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let lastError = null;
@@ -488,6 +572,8 @@ function parseArgs(argv) {
     port: Number(process.env.TAURI_DRIVER_PORT || 4444),
     driverBin: process.env.TAURI_DRIVER_BIN || 'tauri-driver',
     driverUrl: process.env.TAURI_DRIVER_URL || '',
+    nativeDriver: process.env.TAURI_NATIVE_DRIVER || '',
+    portable: false,
     report: '',
     timeoutMs: Number(process.env.LOCALSR_REALAPP_TIMEOUT_MS || 120_000),
     keepTmp: false,
@@ -499,6 +585,8 @@ function parseArgs(argv) {
     else if (arg === '--port') opts.port = Number(argv[++i]);
     else if (arg === '--driver-bin') opts.driverBin = argv[++i];
     else if (arg === '--driver-url') opts.driverUrl = argv[++i];
+    else if (arg === '--native-driver') opts.nativeDriver = argv[++i];
+    else if (arg === '--portable') opts.portable = true;
     else if (arg === '--report') opts.report = argv[++i];
     else if (arg === '--timeout-ms') opts.timeoutMs = Number(argv[++i]);
     else if (arg === '--keep-tmp') opts.keepTmp = true;
@@ -528,8 +616,10 @@ function runSelfTest() {
     const cacheHome = path.join(tmp, 'cache');
     const { settingsPath } = seedIsolatedProfile({ dataHome, cacheHome, modelPath, outputDir });
     const saved = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-    assert.equal(saved.selected_model_id, '__custom__');
-    assert.equal(saved.output_scale, 2);
+    assert.equal(saved.schema_version, SETTINGS_SCHEMA_VERSION);
+    assert.deepEqual(saved.recipes, []);
+    assert.equal(saved.ui.selected_model_id, '__custom__');
+    assert.equal(saved.ui.output_scale, 2);
 
     const okCheck = checkDevDiagInvariants({
       hostReport: {
@@ -565,7 +655,28 @@ function runSelfTest() {
     assert.equal(leakedCheck.ok, false);
     assert.ok(leakedCheck.violations.some((v) => v.includes('privacy leak')));
     assert.ok(leakedCheck.violations.some((v) => v.includes('M1 violation')));
-    console.log('PASS: desktop/realapp/smoke.mjs --self-test (fixtures, PNG verifier, devdiag invariants)');
+
+    assert.equal(
+      describeJobs({
+        runtime: { worker: 'ready', active_job_id: '', status_title: 'Ready' },
+        jobs: [{ id: 'j-2', media_id: 'm-large', status: 'queued' }],
+      }),
+      'worker=ready active_job_id=- status_title=Ready jobs=[j-2:m-large:queued]',
+    );
+    assert.equal(describeJobs(null), 'none');
+    const appDir = path.join(tmp, 'app');
+    fs.mkdirSync(appDir);
+    const appPath = path.join(appDir, 'localsr-next.exe');
+    fs.writeFileSync(appPath, '');
+    const portable = seedPortableProfile({ appPath, modelPath, outputDir });
+    assert.equal(portable.nextRoot, path.join(appDir, PORTABLE_DATA, 'next'));
+    assert.equal(JSON.parse(fs.readFileSync(portable.settingsPath, 'utf8')).ui.custom_model_path, modelPath);
+    assert.ok(fs.existsSync(path.join(appDir, PORTABLE_MARKER)));
+    assert.ok(!fs.existsSync(path.join(appDir, PORTABLE_DATA, '.seed')));
+    assert.throws(() => seedPortableProfile({ appPath, modelPath, outputDir }), /already exists/);
+    portable.cleanup();
+    assert.deepEqual(fs.readdirSync(appDir), ['localsr-next.exe']);
+    console.log('PASS: desktop/realapp/smoke.mjs --self-test (fixtures, PNG verifier, devdiag invariants, portable profile)');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -597,7 +708,10 @@ async function runRealAppSmoke(opts) {
     width: 256,
     height: 256,
   });
-  const { nextRoot } = seedIsolatedProfile({ dataHome, cacheHome, modelPath, outputDir });
+  const profile = opts.portable
+    ? seedPortableProfile({ appPath, modelPath, outputDir })
+    : seedIsolatedProfile({ dataHome, cacheHome, modelPath, outputDir });
+  const { nextRoot } = profile;
 
   let driverProc = null;
   let driverLogs = '';
@@ -605,7 +719,8 @@ async function runRealAppSmoke(opts) {
   const driver = new WebDriverClient(driverUrl);
   const startedAt = Date.now();
   const report = {
-    suite: 'T4-linux-realapp-smoke',
+    suite: `T4-${process.platform === 'win32' ? 'windows' : 'linux'}-realapp-smoke`,
+    portable: opts.portable,
     app: appPath,
     passed: false,
     flows: {},
@@ -615,7 +730,9 @@ async function runRealAppSmoke(opts) {
 
   try {
     if (!opts.driverUrl) {
-      driverProc = spawn(opts.driverBin, ['--port', String(opts.port)], {
+      const driverArgs = ['--port', String(opts.port)];
+      if (opts.nativeDriver) driverArgs.push('--native-driver', opts.nativeDriver);
+      driverProc = spawn(opts.driverBin, driverArgs, {
         env: {
           ...process.env,
           XDG_DATA_HOME: dataHome,
@@ -657,7 +774,7 @@ async function runRealAppSmoke(opts) {
 
     assert.equal(readySnapshot.small.width, 32, 'smoke-input.png width must be 32');
     assert.equal(readySnapshot.small.height, 32, 'smoke-input.png height must be 32');
-    await driver.invokeTauri('select_media', { id: readySnapshot.small.id });
+    await selectMediaInWindow(driver, readySnapshot.small.id);
 
     const domHealth = await pollUntil(
       'preview rendered in DOM without startup failure',
@@ -765,7 +882,7 @@ async function runRealAppSmoke(opts) {
     assert.equal(rejectedBadMedia, true, 'add_media with nonexistent/ungranted path must fail cleanly');
 
     // 3b. Cancel mid-flight on the larger 256x256 PNG and confirm clean recovery.
-    await driver.invokeTauri('select_media', { id: readySnapshot.large.id });
+    await selectMediaInWindow(driver, readySnapshot.large.id);
     const startedCancelFlow = await driver.executeSync(`
       const btn =
         document.querySelector('button.start.scope-one:not(:disabled)') ||
@@ -781,10 +898,12 @@ async function runRealAppSmoke(opts) {
     await sleep(100);
     await driver.invokeTauri('cancel_jobs', { keepPartial: false });
 
+    let lastCancelSnap = null;
     const settledAfterCancel = await pollUntil(
       'cancel/recovery settlement',
       async () => {
         const snap = await driver.invokeTauri('get_snapshot');
+        lastCancelSnap = snap;
         if (snap.runtime?.active_job_id) return null;
         const job = (snap.jobs ?? []).find(
           (j) => j.media_id === readySnapshot.large.id && TERMINAL_JOB_STATUSES.has(j.status),
@@ -793,7 +912,9 @@ async function runRealAppSmoke(opts) {
         return { job, snap };
       },
       { timeoutMs: opts.timeoutMs },
-    );
+    ).catch((error) => {
+      throw new Error(`${error.message}; last snapshot: ${describeJobs(lastCancelSnap)}`);
+    });
     assert.equal(
       settledAfterCancel.snap.runtime.worker,
       'ready',
@@ -851,6 +972,7 @@ async function runRealAppSmoke(opts) {
     }
     if (!opts.keepTmp) {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+      profile.cleanup?.();
     }
   }
 

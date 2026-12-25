@@ -300,6 +300,26 @@ def verify_windows(path: Path, architecture: str, smoke_report: Path | None) -> 
     }
     if edit_report is not None:
         report["edit_runtime"] = edit_report
+    if "edit_runtime" in evidence:
+        # The smoke report saw the installed engine's _internal folder.
+        deflate = evidence.get("deflate_extension")
+        if not isinstance(deflate, list):
+            raise ValueError("Windows smoke report has no deflate extension evidence")
+        found = require_deflate_extension(
+            [str(item.get("path", "")) for item in deflate if isinstance(item, dict)], path.name
+        )
+        for item in deflate:
+            if isinstance(item, dict) and item.get("architecture") != architecture:
+                mismatches.append(
+                    {
+                        "role": "deflate",
+                        "path": item.get("path"),
+                        "actual": item.get("architecture"),
+                        "expected": architecture,
+                    }
+                )
+        report["deflate_extension"] = found
+        report["result"] = "PASS" if not mismatches else "FAIL"
     if mismatches:
         raise ValueError(f"Windows NSIS payload architecture verification failed: {mismatches}")
     return report
@@ -355,6 +375,7 @@ def verify_deb_tree(
         desktop_execs[desktop_file.name] = exec_program
     mismatches = [] if actual == architecture else [{"actual": actual, "expected": architecture}]
     edit_report = _verify_tree_edit_runtimes(tree, "linux", architecture)
+    deflate = _tree_deflate_report(tree, artifact_name or tree.name)
     report: dict[str, object] = {
         "schema_version": 1,
         "artifact": artifact_name or tree.name,
@@ -368,6 +389,8 @@ def verify_deb_tree(
     }
     if edit_report is not None:
         report["edit_runtime"] = edit_report
+    if deflate is not None:
+        report["deflate_extension"] = deflate
     if mismatches:
         raise ValueError(f"/usr/bin/{host.name} is {actual}, expected {architecture}")
     return report
@@ -404,6 +427,26 @@ def _find_squashfs_offset(path: Path) -> int | None:
     except OSError:
         return None
     return offset if magic == b"hsqs" else None
+
+
+def _verify_appimage_deflate(path: Path) -> list[str] | None:
+    """The deflate extension inside an AppImage with a frozen engine (unsquashfs listing)."""
+    offset = _find_squashfs_offset(path)
+    if offset is None:
+        return None
+    unsquashfs = shutil.which("unsquashfs")
+    if not unsquashfs:
+        raise RuntimeError(f"unsquashfs is required to verify the engine inside {path.name}")
+    listing = subprocess.run(
+        [unsquashfs, "-l", "-o", str(offset), str(path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    files = [line.strip() for line in listing if line.strip()]
+    if not any("/_internal/" in name or name.endswith("/_internal") for name in files):
+        return None
+    return require_deflate_extension(files, path.name)
 
 
 def _verify_appimage_edit_runtime(path: Path, architecture: str) -> dict[str, object] | None:
@@ -484,11 +527,14 @@ def verify(
     else:
         raise ValueError(f"unsupported platform: {platform}")
     edit_report: dict[str, object] | None = None
+    deflate: list[str] | None = None
     if actual == architecture:
         if app_tree is not None:
             edit_report = _verify_tree_edit_runtimes(app_tree, "linux", architecture)
+            deflate = _tree_deflate_report(app_tree, path.name)
         else:
             edit_report = _verify_appimage_edit_runtime(path, architecture)
+            deflate = _verify_appimage_deflate(path)
     report: dict[str, object] = {
         "schema_version": 1,
         "artifact": path.name,
@@ -501,6 +547,8 @@ def verify(
     }
     if edit_report is not None:
         report["edit_runtime"] = edit_report
+    if deflate is not None:
+        report["deflate_extension"] = deflate
     if report["result"] != "PASS":
         raise ValueError(f"{path.name} is {actual}, expected {architecture}")
     return report

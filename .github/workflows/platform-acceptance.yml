@@ -14,6 +14,11 @@ on:
         type: string
         required: false
         default: ""
+      windows_realapp:
+        description: Run only the Windows real-app smoke in WebView2 (windows-realapp.yml) instead of the acceptance jobs
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -34,8 +39,15 @@ jobs:
     with:
       installer_run: ${{ inputs.installer_run != '' && inputs.installer_run || '50975842872' }}
 
+  # The nightly and release-tag Windows real-app smoke (OD-17), started by hand on a branch.
+  windows-realapp:
+    if: ${{ inputs.windows_realapp }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-realapp.yml
+
   windows:
-    if: ${{ !inputs.windows_real_checks }}
+    if: ${{ !inputs.windows_real_checks && !inputs.windows_realapp }}
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -127,7 +139,7 @@ jobs:
           }
 
   linux-realapp:
-    if: ${{ !inputs.windows_real_checks }}
+    if: ${{ !inputs.windows_real_checks && !inputs.windows_realapp }}
     name: Linux real-app smoke (T4)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -169,7 +181,11 @@ jobs:
           toolchain: stable
       - name: Install tauri-driver
         run: cargo install tauri-driver --locked
+      # As in windows-realapp.yml: PyPI's PyAV carries x264/x265, which the spec's codec-policy
+      # gate refuses; this worker never leaves the runner (no step uploads an artifact).
       - name: Install CPU Python environment and freeze worker
+        env:
+          LOCALSR_PRIVATE_PREVIEW_MEDIA: "1"
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir \
             torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
@@ -184,7 +200,9 @@ jobs:
       - name: Build devdiag-instrumented window and Tauri host
         run: |
           npm --prefix desktop ci
-          npm --prefix desktop exec -- vite build --mode devdiag
+          # npm runs `exec` in the caller's folder, not the --prefix one, so vite runs from
+          # desktop/ to find its index.html.
+          (cd desktop && npm exec -- vite build --mode devdiag)
           python scripts/check_release_has_no_devdiag.py window desktop/dist --expect-present
           cargo build --manifest-path desktop/src-tauri/Cargo.toml --locked \
             --features "tauri/custom-protocol,devdiag"

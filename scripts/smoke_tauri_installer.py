@@ -310,6 +310,13 @@ def record_windows_payload_architectures(
             "present": False,
             "path": edit_dir.relative_to(root).as_posix(),
         }
+    if internal_dir.is_dir():
+        # The deflate wheel's extension (libdeflate for TIFF strips, png_writer.py), which
+        # verify_tauri_release_package.py requires in every frozen engine.
+        package_arch["deflate_extension"] = [
+            {"path": item.relative_to(root).as_posix(), "architecture": read_pe_arch(item)}
+            for item in sorted((internal_dir / "deflate").glob("_deflate*.pyd"))
+        ]
     payload["package_architecture"] = package_arch
     report.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
