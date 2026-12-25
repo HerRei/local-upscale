@@ -1701,13 +1701,9 @@ def test_plan_matches_route(request, tmp_path, runtime, audio, route, container)
     warnings: list[str] = []
     output = route_export(request, tmp_path, route, container, source, warnings)
     # Only a track no program of the route can keep is left out: the system codecs cannot
-    # read Matroska. The bundled route copies MP4's AAC into Matroska under its own tag
-    # (GUI test R2 B2-03; it used to be refused by its MP4 tag and left out).
-    lost = (
-        not aac_decodable(source)
-        and route in {"stream-cli", "master-system"}
-        and audio == "aac-mkv"
-    )
+    # read Matroska. The bundled and streamed-system routes copy AAC into the output
+    # container without decoding it (stream-cli copies native MP4/MOV audio losslessly).
+    lost = not aac_decodable(source) and route == "master-system" and audio == "aac-mkv"
     tracks = audio_tracks(output)
     if lost:
         assert tracks == [] and warned_no_sound(warnings)
@@ -3217,3 +3213,48 @@ def test_native_picture_route_keeps_surround_and_language(tmp_path, bridge):
         channel.name for channel in av.AudioLayout("5.1").channels
     ]
     assert notes == []
+
+
+def test_macos_stream_export_mixed_aac_and_flac_keeps_aac_and_muxes_flac(tmp_path, bridge, runtime):
+    """W2-S04 / W2-S13 / W2-S15 end-to-end on the real macOS helper (both installed and
+    no-decoders runtimes): Track 0 AAC stays bit-exact (including priming packets) while
+    Track 1 FLAC is encoded to AAC by localsr-media with both languages preserved."""
+    from test_video_timing import ffmpeg
+
+    assert bridge.system.muxes_soundtracks
+    frames = source_frames(make_vfr(tmp_path / "source.mp4"))
+    aac_src = aac_tone(tmp_path / "track0.mp4", seconds=2.5)
+    flac_src = make_tone(tmp_path / "track1.mkv")
+    mixed = tmp_path / "mixed.mkv"
+    ffmpeg(
+        "-i",
+        aac_src,
+        "-i",
+        flac_src,
+        "-map",
+        "0:a:0",
+        "-map",
+        "1:a:0",
+        "-c:a",
+        "copy",
+        "-metadata:s:a:0",
+        "language=eng",
+        "-metadata:s:a:1",
+        "language=deu",
+        mixed,
+    )
+    with av.open(str(mixed)) as src:
+        orig_aac = [bytes(p) for p in src.demux(src.streams.audio[0]) if p.dts is not None]
+
+    output = worker_export(tmp_path, bridge, "hevc", "mp4", mixed, frames)
+    with av.open(output) as result:
+        assert len(result.streams.audio) == 2
+        assert [s.metadata.get("language") for s in result.streams.audio] == ["eng", "deu"]
+        out_aac = [bytes(p) for p in result.demux(result.streams.audio[0]) if p.dts is not None]
+        # Track 0 AAC packets are copied verbatim from source without re-encoding.
+        assert out_aac and out_aac == orig_aac[: len(out_aac)]
+        if result.streams.audio[1].codec_context is not None:
+            assert result.streams.audio[1].codec_context.name == "aac"
+    info = bridge.system.probe(output)
+    assert info["video"]["codec"] == "hvc1"
+    assert info["audio"]["codec"] == "aac" and info["audio"]["decodable"]

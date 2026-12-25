@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import av
 import pytest
-from test_external_ffmpeg import ffprobe_streams
+from test_external_ffmpeg import ffprobe_streams, user_ffmpeg
 
 import localsr
 from localsr.core import external_ffmpeg as external
@@ -21,7 +21,10 @@ def test_tested_package_comes_from_this_worktree():
 
 @pytest.fixture(scope="module")
 def encoder():
-    return external.load_external_ffmpeg(shutil.which("ffmpeg"))
+    binary = shutil.which("ffmpeg")
+    if not binary:
+        return user_ffmpeg.__wrapped__()
+    return external.load_external_ffmpeg(binary)
 
 
 def make_source(folder, encoder, video="libx264", audio="aac", ext="mp4"):
@@ -53,13 +56,17 @@ def make_source(folder, encoder, video="libx264", audio="aac", ext="mp4"):
     return source
 
 
-def packets(path):
+def packets(path, index=0):
     with av.open(str(path)) as c:
-        return [bytes(p) for p in c.demux(c.streams.audio[0]) if p.dts is not None]
+        return [bytes(p) for p in c.demux(c.streams.audio[index]) if p.dts is not None]
+
+
+def codecs(path):
+    return [s["codec_name"] for s in ffprobe_streams(path) if s["codec_type"] == "audio"]
 
 
 def codec(path):
-    return next(s["codec_name"] for s in ffprobe_streams(path) if s["codec_type"] == "audio")
+    return codecs(path)[0]
 
 
 def export(
@@ -298,3 +305,48 @@ def test_avi_adpcm_keeps_bundled_plan_and_converts_for_external_mp4(tmp_path, en
     assert external.plan_source(str(source), "mp4") == external.SourcePlan(True, False)
     output = export(source, encoder, "mp4", "stream")
     assert codec(output) == "aac"
+
+
+@pytest.mark.parametrize("route", ["stream", "stream10", "master"])
+@pytest.mark.parametrize("container", ["mp4", "mov"])
+@pytest.mark.parametrize("non_native", ["flac", "libopus"])
+def test_mixed_multitrack_copies_native_track_and_transcodes_non_native_track(
+    tmp_path, encoder, route, container, non_native
+):
+    """W2-S14: multi-track external FFmpeg exports emit per-stream -c:a:<idx> so a native
+    track stays bit-exact copy while a non-native sibling transcodes cleanly."""
+    mixed = tmp_path / f"mixed_{non_native}.mp4"
+    subprocess.run(
+        [
+            encoder.path,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x96:rate=25:duration=1.2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=731:sample_rate=48000:duration=1.2",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "libx264",
+            "-c:a:0",
+            "aac",
+            "-b:a:0",
+            "128k",
+            "-c:a:1",
+            non_native,
+            str(mixed),
+        ],
+        check=True,
+    )
+    output = export(mixed, encoder, container, route)
+    assert codecs(output) == ["aac", "aac" if container == "mp4" else "pcm_s16le"]
+    assert packets(output, 0) == packets(mixed, 0)

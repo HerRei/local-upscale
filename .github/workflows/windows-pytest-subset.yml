@@ -63,6 +63,28 @@ jobs:
             --serial tests/test_png_writer.py `
             --out "$env:RUNNER_TEMP\subset-ids.txt" --serial-out "$env:RUNNER_TEMP\subset-serial.txt"
           exit $LASTEXITCODE
+      # The user-FFmpeg tests (streamed export through the user's own ffmpeg) skip without
+      # one. The full build of the same FFmpeg 9.0.1 as platform-acceptance.yml: the HDR
+      # fixtures need libsvtav1, which the essentials build lacks. Chocolatey's bin folder holds
+      # shims that start the real ffmpeg.exe as a child, so a cancel would stop the shim and
+      # leave FFmpeg writing; the tests get the real binaries' folder first in PATH.
+      - name: Install the pinned FFmpeg for the user-FFmpeg tests
+        id: ffmpeg
+        if: ${{ !cancelled() }}
+        run: |
+          choco install ffmpeg-full --version=9.0.1 --yes --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $real = Get-ChildItem -Path "$env:ChocolateyInstall\lib\ffmpeg-full" -Recurse -Filter ffmpeg.exe |
+            Select-Object -First 1
+          if (-not $real) { throw "No ffmpeg.exe in the ffmpeg-full package" }
+          $bin = $real.DirectoryName
+          if (-not (Test-Path -LiteralPath (Join-Path $bin 'ffprobe.exe'))) { throw "No ffprobe.exe beside $($real.FullName)" }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $bin 'ffmpeg.exe') -hide_banner -version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & (Join-Path $bin 'ffmpeg.exe') -hide_banner -encoders | Select-String -Pattern 'libsvtav1|libopus|libx264|libx265'
+          & (Join-Path $bin 'ffprobe.exe') -hide_banner -version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install the Python test environment
         # The same environment as ci.yml's Test Windows X64 job.
         run: |

@@ -1386,7 +1386,7 @@ class SystemCodecs:
         return paths[0] if paths else None
 
     @classmethod
-    def _master_audios(
+    def _master_audios_with_languages(
         cls,
         source: Path,
         wav: Path,
@@ -1397,21 +1397,23 @@ class SystemCodecs:
         layout: Callable[[int, int], str] | None = None,
         start_seconds: Fraction | float | None = None,
         max_seconds: float | None = None,
-    ) -> list[Path]:
-        """Decode the master's decodable audio tracks to 16-bit PCM WAV files, aligned to
-        the video's start. ``layout(rate, channels)`` names each file's channel layout
-        (see :meth:`wav_layout`); without it, mono stays mono and the rest is stereo."""
+        stream_indices: set[int] | None = None,
+    ) -> list[tuple[int, Path, str | None]]:
+        """Decode the master's decodable audio tracks to 16-bit PCM WAV files, returning
+        ``(stream_index, wav_path, language)`` only for tracks that produced audio samples."""
         import av
 
         with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
-            indices = [
-                stream.index
+            selected = [
+                (stream.index, stream.metadata.get("language"))
                 for stream in master.streams
-                if stream.type == "audio" and stream_decodable(stream)
+                if stream.type == "audio"
+                and stream_decodable(stream)
+                and (stream_indices is None or stream.index in stream_indices)
             ]
             if limit > 0:
-                indices = indices[:limit]
-            if not indices:
+                selected = selected[:limit]
+            if not selected:
                 return []
             if start_seconds is not None:
                 video_start = Fraction(start_seconds)
@@ -1422,12 +1424,12 @@ class SystemCodecs:
                     if video is not None
                     else Fraction(0)
                 )
-        written_paths: list[Path] = []
-        for index in indices:
+        written_tracks: list[tuple[int, Path, str | None]] = []
+        for index, language in selected:
             target = (
                 wav
-                if not written_paths
-                else wav.with_name(f"{wav.stem}.{len(written_paths)}{wav.suffix}")
+                if not written_tracks
+                else wav.with_name(f"{wav.stem}.{len(written_tracks)}{wav.suffix}")
             )
             out = cls._decode_audio_stream(
                 source,
@@ -1440,8 +1442,40 @@ class SystemCodecs:
                 max_seconds=max_seconds,
             )
             if out is not None:
-                written_paths.append(out)
-        return written_paths
+                written_tracks.append((index, out, language))
+        return written_tracks
+
+    @classmethod
+    def _master_audios(
+        cls,
+        source: Path,
+        wav: Path,
+        cancel_event: threading.Event | None,
+        *,
+        limit: int = 0,
+        windows: bool = False,
+        layout: Callable[[int, int], str] | None = None,
+        start_seconds: Fraction | float | None = None,
+        max_seconds: float | None = None,
+        stream_indices: set[int] | None = None,
+    ) -> list[Path]:
+        """Decode the master's decodable audio tracks to 16-bit PCM WAV files, aligned to
+        the video's start. ``layout(rate, channels)`` names each file's channel layout
+        (see :meth:`wav_layout`); without it, mono stays mono and the rest is stereo."""
+        return [
+            path
+            for _, path, _ in cls._master_audios_with_languages(
+                source,
+                wav,
+                cancel_event,
+                limit=limit,
+                windows=windows,
+                layout=layout,
+                start_seconds=start_seconds,
+                max_seconds=max_seconds,
+                stream_indices=stream_indices,
+            )
+        ]
 
     @staticmethod
     def _decode_audio_stream(
@@ -1560,7 +1594,12 @@ class SystemCodecs:
         return wav
 
 
-def downmix_note(source: Path, system: SystemCodecs | None = None) -> str | None:
+def downmix_note(
+    source: Path,
+    system: SystemCodecs | None = None,
+    *,
+    stream_indices: set[int] | None = None,
+) -> str | None:
     """The note for a source whose decoded tracks reach ``system``'s AAC encoder with
     fewer channels than they have (see :meth:`SystemCodecs.wav_layout`); without a
     helper, as stereo."""
@@ -1571,7 +1610,9 @@ def downmix_note(source: Path, system: SystemCodecs | None = None) -> str | None
             tracks = [
                 (int(stream.rate or 48000), stream.codec_context.layout.nb_channels)
                 for stream in master.streams
-                if stream.type == "audio" and stream_decodable(stream)
+                if stream.type == "audio"
+                and stream_decodable(stream)
+                and (stream_indices is None or stream.index in stream_indices)
             ]
     except (av.FFmpegError, OSError):
         return None

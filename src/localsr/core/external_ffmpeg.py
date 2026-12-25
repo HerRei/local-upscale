@@ -692,22 +692,57 @@ def _container_hdr_setparams(source: str) -> str:
         return ""
 
 
-def _container_audio_copyable(path: Path, container: str, *, via_mkv: bool = False) -> bool:
+def _container_audio_copy_flags(path: Path, container: str, *, via_mkv: bool = False) -> list[bool]:
     import av
 
     from .media_codecs import native_player_audio_copy_supported, stream_copy_supported
 
     try:
         if not path.is_file():
-            return False
+            return []
         with av.open(str(path), options={"protocol_whitelist": "file"}) as source:
-            return bool(source.streams.audio) and all(
+            return [
                 (not via_mkv or stream_copy_supported(stream, "mkv"))
                 and native_player_audio_copy_supported(stream, container)
                 for stream in source.streams.audio
-            )
+            ]
     except (av.FFmpegError, OSError):
-        return False
+        return []
+
+
+def _container_audio_copyable(path: Path, container: str, *, via_mkv: bool = False) -> bool:
+    flags = _container_audio_copy_flags(path, container, via_mkv=via_mkv)
+    return bool(flags) and all(flags)
+
+
+def _audio_codec_args(
+    container: str,
+    encoders: set[str] | frozenset[str],
+    *,
+    copy_flags: list[bool] | tuple[bool, ...] | None = None,
+    copy_audio: bool = False,
+) -> list[str]:
+    """Build ``-c:a`` (or per-stream ``-c:a:<idx>``) codec arguments for ``container``."""
+    if container not in {"mp4", "mov"}:
+        return ["-c:a", "copy"]
+    if copy_flags:
+        if all(copy_flags):
+            return ["-c:a", "copy"]
+        if any(copy_flags):
+            args: list[str] = []
+            for idx, should_copy in enumerate(copy_flags):
+                if should_copy or (container == "mp4" and "aac" not in encoders):
+                    args.extend([f"-c:a:{idx}", "copy"])
+                elif container == "mp4":
+                    args.extend([f"-c:a:{idx}", "aac", f"-b:a:{idx}", "192k"])
+                else:
+                    args.extend([f"-c:a:{idx}", "pcm_s16le"])
+            return args
+    if copy_audio:
+        return ["-c:a", "copy"]
+    if container == "mp4":
+        return ["-c:a", "aac", "-b:a", "192k"] if "aac" in encoders else ["-c:a", "copy"]
+    return ["-c:a", "pcm_s16le"]
 
 
 def _intermediate_audio_copyable(path: str, output_container: str) -> bool:
@@ -715,7 +750,13 @@ def _intermediate_audio_copyable(path: str, output_container: str) -> bool:
 
 
 def _intermediate_arguments(
-    source: str, destination: Path, *, video: bool, frames: int = 0, copy_audio: bool = False
+    source: str,
+    destination: Path,
+    *,
+    video: bool,
+    frames: int = 0,
+    copy_audio: bool = False,
+    audio_copy_flags: list[bool] | tuple[bool, ...] | None = None,
 ):
     base = ["-i", _file(source), "-map_metadata", "0", "-map_chapters", "-1", "-dn"]
     if video:
@@ -740,9 +781,20 @@ def _intermediate_arguments(
     if frames:
         return [*base, "-frames:v", str(frames), "-an", "-sn", "-f", "matroska", _file(destination)]
     tail = ["-copyts", "-f", "matroska", _file(destination)]
+    if audio_copy_flags and any(audio_copy_flags) and not all(audio_copy_flags):
+        mixed = [
+            arg
+            for idx, should_copy in enumerate(audio_copy_flags)
+            for arg in (f"-c:a:{idx}", "copy" if should_copy else "flac")
+        ]
+        codec_attempts = [mixed, ["-c:a", "flac"]]
+    elif copy_audio or (audio_copy_flags and all(audio_copy_flags)):
+        codec_attempts = [["-c:a", "copy"], ["-c:a", "flac"]]
+    else:
+        codec_attempts = [["-c:a", "flac"]]
     return [
-        [*base, "-map", "0:a?", "-c:a", codec, *subtitles, *tail]
-        for codec in (("copy", "flac") if copy_audio else ("flac",))
+        [*base, "-map", "0:a?", *audio_args, *subtitles, *tail]
+        for audio_args in codec_attempts
         for subtitles in (["-map", "0:s?", "-c:s", "copy"], ["-sn"])
     ]
 
@@ -799,13 +851,18 @@ def decodable_source(
             # Undecodable streams expose no dimensions; FFmpeg itself reports
             # an exhausted disk. Refuse obviously insufficient space up front.
             ensure_free_space(directory, 2_000_000_000, "a lossless copy of the source video")
-        copy_audio = (
-            not decode_audio
-            and not plan.audio_needs_conversion
-            and _intermediate_audio_copyable(path, output_container)
+        copy_audio = not decode_audio and _intermediate_audio_copyable(path, output_container)
+        audio_copy_flags = (
+            None
+            if copy_audio or decode_audio
+            else _container_audio_copy_flags(Path(path), output_container, via_mkv=True)
         )
         attempts = _intermediate_arguments(
-            path, intermediate, video=not plan.video_decodable, copy_audio=copy_audio
+            path,
+            intermediate,
+            video=not plan.video_decodable,
+            copy_audio=copy_audio,
+            audio_copy_flags=audio_copy_flags,
         )
         if time_window is not None:
             start, length = time_window
@@ -1239,6 +1296,7 @@ def stream_output(
     on_draining=None,
     hevc_tag="hvc1",
     copy_audio: bool = False,
+    audio_copy_flags: list[bool] | tuple[bool, ...] | None = None,
 ):
     """Encode the timestamped raw Matroska or high-depth NUT input. ``hevc_tag``
     ``hev1`` keeps the parameter sets in the MP4/MOV samples, as Matroska keeps them."""
@@ -1273,12 +1331,9 @@ def stream_output(
     if hdr_format:
         sdr_tags = (*_HDR_COLOR[hdr_format], "tv")
     quicktime = container in {"mp4", "mov"}
-    audio = ["-c:a", "copy"]
-    if not copy_audio:
-        if container == "mp4" and "aac" in ffmpeg.encoders:
-            audio = ["-c:a", "aac", "-b:a", "192k"]
-        elif container == "mov":
-            audio = ["-c:a", "pcm_s16le"]
+    audio = _audio_codec_args(
+        container, ffmpeg.encoders, copy_flags=audio_copy_flags, copy_audio=copy_audio
+    )
     subtitles = ["-c:s", "mov_text" if quicktime else "copy"]
     muxer = ["-f", container, "-movflags", "+faststart"] if quicktime else ["-f", "matroska"]
     try:
@@ -1414,12 +1469,11 @@ def mux_streamed_auxiliary(
         preferred, fallback = ["-c:a", "pcm_s16le"], copy
     if container == "mp4" and "aac" not in ffmpeg.encoders:
         preferred, fallback = copy, aac
-    if (
-        container in {"mp4", "mov"}
-        and not reencode_audio
-        and _container_audio_copyable(Path(auxiliary), container)
-    ):
-        preferred, fallback = ["-c:a", "copy"], aac if container == "mp4" else ["-c:a", "pcm_s16le"]
+    if container in {"mp4", "mov"} and not reencode_audio:
+        copy_flags = _container_audio_copy_flags(Path(auxiliary), container)
+        if any(copy_flags):
+            preferred = _audio_codec_args(container, ffmpeg.encoders, copy_flags=copy_flags)
+            fallback = aac if container == "mp4" else ["-c:a", "pcm_s16le"]
     muxer = ["-f", container, "-movflags", "+faststart"] if quicktime else ["-f", "matroska"]
     head = [
         "-copyts",
@@ -1619,12 +1673,11 @@ def transcode_output(
     if container == "mov":
         preferred, fallback = ["-c:a", "pcm_s16le"], ["-c:a", "copy"]
 
-    if (
-        container in {"mp4", "mov"}
-        and not reencode_audio
-        and _container_audio_copyable(Path(source), container)
-    ):
-        preferred, fallback = ["-c:a", "copy"], aac if container == "mp4" else ["-c:a", "pcm_s16le"]
+    if container in {"mp4", "mov"} and not reencode_audio:
+        copy_flags = _container_audio_copy_flags(Path(source), container)
+        if any(copy_flags):
+            preferred = _audio_codec_args(container, ffmpeg.encoders, copy_flags=copy_flags)
+            fallback = aac if container == "mp4" else ["-c:a", "pcm_s16le"]
     last_error: ExternalFFmpegError | None = None
     # Only a hardware encoder that failed while exporting is noted, not one the probe
     # ruled out: builds list nvenc, qsv, amf and mf whether or not the GPU exists.

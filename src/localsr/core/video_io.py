@@ -1354,25 +1354,43 @@ def _copies_surround(path: Path | None, container_format: str) -> bool:
         return False
 
 
+def _all_native_player_audio_copyable(path: Path | None, container_format: str) -> bool:
+    """Whether every audio track in ``path`` can travel unchanged into ``container_format``
+    and play in native MP4/MOV players."""
+    if path is None or not Path(path).is_file():
+        return False
+    from .media_codecs import native_player_audio_copy_supported
+
+    try:
+        with av.open(str(path), options={"protocol_whitelist": "file"}) as source:
+            audio = list(source.streams.audio)
+            return bool(audio) and all(
+                native_player_audio_copy_supported(stream, container_format) for stream in audio
+            )
+    except (av.FFmpegError, OSError):
+        return False
+
+
 def _helper_muxes_stream_audio(
     path: Path | None,
     system,
     container_format: str,
     *,
     reencode_audio: bool = False,
+    plan_out: list[tuple[set[int], set[int]]] | None = None,
 ) -> bool:
-    """Whether ``_system_stream_export`` should encode ``path``'s soundtracks to AAC via
-    ``system.mux_soundtracks`` instead of remuxing them with PyAV.
+    """Whether ``_system_stream_export`` should encode one or more of ``path``'s soundtracks
+    to AAC via ``system.mux_soundtracks`` instead of remuxing everything with PyAV.
 
-    Used when the helper supports ``mux`` and AAC encoding for every decodable track, and
-    the soundtrack would otherwise be copied as FLAC/Opus or transcoded by PyAV instead of
-    copied unchanged as native compressed MP4/MOV audio (AAC, AC-3, MP3, ALAC).
+    When ``plan_out`` is given and this returns ``True``, appends ``(copy_indices,
+    helper_indices)`` so native-player copyable sibling tracks travel unchanged while
+    non-native decodable tracks are encoded by the helper.
     """
     if path is None or not Path(path).is_file() or not getattr(system, "muxes_soundtracks", False):
         return False
     if not reencode_audio and _copies_surround(path, container_format):
         return False
-    from .media_codecs import MOV_COPY_AUDIO
+    from .media_codecs import native_player_audio_copy_supported
     from .system_codecs import WAV_LAYOUT_CHANNELS
 
     try:
@@ -1380,33 +1398,53 @@ def _helper_muxes_stream_audio(
             audio = list(source.streams.audio)
             if not audio:
                 return False
-            # Keep PyAV remux when an undecodable track (such as AAC on the shipped runtime)
-            # can be copied unchanged, so track order and undecodable AAC tracks stay intact.
-            if any(
-                not stream_decodable(stream) and stream_copy_supported(stream, container_format)
-                for stream in audio
-            ):
+            copy_indices: set[int] = set()
+            helper_streams = []
+            for stream in audio:
+                if not reencode_audio and native_player_audio_copy_supported(
+                    stream, container_format
+                ):
+                    copy_indices.add(stream.index)
+                elif stream_decodable(stream):
+                    helper_streams.append(stream)
+            if not helper_streams:
                 return False
-            decodable = [stream for stream in audio if stream_decodable(stream)]
-            if not decodable:
-                return False
-            # Already-native MP4/MOV compressed/ALAC tracks travel unchanged unless re-encode
-            # was requested.
-            if not reencode_audio and all(
-                stream.codec_context.name in MOV_COPY_AUDIO
-                and stream_copy_supported(stream, container_format)
-                for stream in decodable
-            ):
-                return False
-            for stream in decodable:
+            for stream in helper_streams:
                 rate = int(stream.rate or 48000)
                 channels = int(stream.codec_context.layout.nb_channels or 2)
                 layout = system.wav_layout(rate, channels)
                 if not system.can_encode_audio(rate, WAV_LAYOUT_CHANNELS[layout]):
                     return False
+            if plan_out is not None:
+                plan_out.append((copy_indices, {stream.index for stream in helper_streams}))
             return True
     except (av.FFmpegError, OSError):
         return False
+
+
+def _stream_remuxes_sound(
+    audio_source: str | Path | None,
+    system,
+    container_format: str,
+    *,
+    keep_partial: bool | Callable[[], bool],
+    reencode_audio: bool,
+) -> bool:
+    """Whether ``_system_stream_export`` attaches sound after encoding the picture (by PyAV
+    remux and/or ``system.mux_soundtracks``) rather than feeding WAVs to ``encode_frames``."""
+    if bool(keep_partial):
+        return True
+    if audio_source is None or reencode_audio:
+        return False
+    audio_path = Path(audio_source)
+    if _copies_surround(audio_path, container_format) or _all_native_player_audio_copyable(
+        audio_path, container_format
+    ):
+        return True
+    plan: list[tuple[set[int], set[int]]] = []
+    return _helper_muxes_stream_audio(
+        audio_path, system, container_format, reencode_audio=False, plan_out=plan
+    ) and bool(plan[0][0])
 
 
 def _system_stream_export(
@@ -1433,9 +1471,12 @@ def _system_stream_export(
     """Pipe restored frames to the system encoder while the next ones are restored."""
     final = _owned_output_temporary(destination, "external", temporary_directory)
     can_keep_partial = bool(keep_partial)
-    # Surround that travels unchanged is remuxed afterwards, as a kept part's sound is.
-    remux_sound = can_keep_partial or (
-        audio_source is not None and _copies_surround(Path(audio_source), container_format)
+    remux_sound = _stream_remuxes_sound(
+        audio_source,
+        system,
+        container_format,
+        keep_partial=keep_partial,
+        reencode_audio=reencode_audio,
     )
     stopped = False
     last_end = 0.0
@@ -1480,14 +1521,30 @@ def _system_stream_export(
                 warnings.warn(omitted, stacklevel=2)
     muxed = _owned_output_temporary(destination, "mux", temporary_directory)
     try:
+        wav_languages: list[str | None] | None = None
         with tempfile.TemporaryDirectory(
             prefix="localsr-media-", dir=temporary_directory or destination.parent
         ) as scratch:
-            wav = (
-                system.source_audio(Path(audio_source), Path(scratch) / "audio.wav", cancel_event)
-                if audio_source and not remux_sound
-                else None
-            )
+            if audio_source and not remux_sound:
+                if hasattr(system, "_master_audios_with_languages"):
+                    decoded_tracks = system._master_audios_with_languages(
+                        Path(audio_source),
+                        Path(scratch) / "audio.wav",
+                        cancel_event,
+                        windows=getattr(system, "label", None) == "Windows",
+                        layout=getattr(system, "wav_layout", None),
+                    )
+                    wav_paths = [path for _, path, _ in decoded_tracks]
+                    wav_languages = [language for _, _, language in decoded_tracks]
+                    wav = (
+                        wav_paths[0] if len(wav_paths) == 1 else (wav_paths if wav_paths else None)
+                    )
+                else:
+                    wav = system.source_audio(
+                        Path(audio_source), Path(scratch) / "audio.wav", cancel_event
+                    )
+            else:
+                wav = None
             if wav and note_callback is not None:
                 from .system_codecs import downmix_note
 
@@ -1514,7 +1571,12 @@ def _system_stream_export(
             from .mp4_language import set_audio_languages
             from .system_codecs import decoded_audio_languages
 
-            set_audio_languages(final, decoded_audio_languages(Path(audio_source)))
+            set_audio_languages(
+                final,
+                wav_languages
+                if wav_languages is not None
+                else decoded_audio_languages(Path(audio_source)),
+            )
         if stopped:
             destination = partial_destination(destination, float(last_end))
         final_cancel_event = (
@@ -1525,13 +1587,23 @@ def _system_stream_export(
         source = Path(audio_source) if audio_source else None
         subtitles = Path(subtitle_source) if subtitle_source else None
         remux_subtitles_only = not remux_sound
+        keep_priming = normalize_container(container_format) in {"mp4", "mov"}
         if remux_sound:
+            mux_plan: list[tuple[set[int], set[int]]] = []
             if _helper_muxes_stream_audio(
-                source, system, container_format, reencode_audio=reencode_audio
+                source,
+                system,
+                container_format,
+                reencode_audio=reencode_audio,
+                plan_out=mux_plan,
             ):
                 assert source is not None
+                copy_indices, helper_indices = mux_plan[0]
                 with av.open(str(source), options={"protocol_whitelist": "file"}) as audio_src:
-                    omitted = _omitted_audio_warning(audio_src.streams.audio, None)
+                    omitted = _omitted_audio_warning(
+                        audio_src.streams.audio,
+                        container_format if copy_indices else None,
+                    )
                 if omitted:
                     if warning_callback:
                         warning_callback(omitted)
@@ -1543,31 +1615,90 @@ def _system_stream_export(
                 with tempfile.TemporaryDirectory(
                     prefix="localsr-media-", dir=temporary_directory or destination.parent
                 ) as scratch:
-                    wavs = system._master_audios(
-                        source,
-                        Path(scratch) / "audio.wav",
-                        final_cancel_event,
-                        windows=getattr(system, "label", None) == "Windows",
-                        layout=getattr(system, "wav_layout", None),
-                        start_seconds=origin,
-                        max_seconds=video_seconds if video_seconds > 0 else None,
-                    )
-                    if wavs:
-                        from .mp4_language import set_audio_languages
-                        from .system_codecs import decoded_audio_languages, downmix_note
+                    if hasattr(system, "_master_audios_with_languages"):
+                        decoded_tracks = system._master_audios_with_languages(
+                            source,
+                            Path(scratch) / "audio.wav",
+                            final_cancel_event,
+                            windows=getattr(system, "label", None) == "Windows",
+                            layout=getattr(system, "wav_layout", None),
+                            start_seconds=origin,
+                            max_seconds=video_seconds if video_seconds > 0 else None,
+                            stream_indices=helper_indices,
+                        )
+                        wavs = [path for _, path, _ in decoded_tracks]
+                        mux_languages = [language for _, _, language in decoded_tracks]
+                    else:
+                        from .system_codecs import decoded_audio_languages
 
-                        if note_callback is not None and (note := downmix_note(source, system)):
-                            note_callback(note)
-                        system.mux_soundtracks(
+                        wavs = system._master_audios(
+                            source,
+                            Path(scratch) / "audio.wav",
+                            final_cancel_event,
+                            windows=getattr(system, "label", None) == "Windows",
+                            layout=getattr(system, "wav_layout", None),
+                            start_seconds=origin,
+                            max_seconds=video_seconds if video_seconds > 0 else None,
+                        )
+                        decoded_tracks = [(idx, path, None) for idx, path in enumerate(wavs)]
+                        mux_languages = decoded_audio_languages(source)
+                    from .mp4_language import set_audio_languages
+                    from .system_codecs import downmix_note
+
+                    if not copy_indices:
+                        if wavs:
+                            if note_callback is not None and (
+                                note := downmix_note(source, system, stream_indices=helper_indices)
+                            ):
+                                note_callback(note)
+                            system.mux_soundtracks(
+                                final,
+                                wavs,
+                                muxed,
+                                container=container_format,
+                                cancel_event=final_cancel_event,
+                            )
+                            set_audio_languages(muxed, mux_languages)
+                            final, muxed = muxed, final
+                        remux_subtitles_only = True
+                    else:
+                        replaced_map: dict[int, int | None] = {idx: None for idx in helper_indices}
+                        aac_temp: Path | None = None
+                        if wavs:
+                            if note_callback is not None and (
+                                note := downmix_note(source, system, stream_indices=helper_indices)
+                            ):
+                                note_callback(note)
+                            aac_temp = Path(scratch) / f"helper-aac{muxed.suffix}"
+                            system.mux_soundtracks(
+                                final,
+                                wavs,
+                                aac_temp,
+                                container=container_format,
+                                cancel_event=final_cancel_event,
+                            )
+                            set_audio_languages(aac_temp, mux_languages)
+                            for ordinal, (src_idx, _, _) in enumerate(decoded_tracks):
+                                replaced_map[src_idx] = ordinal
+                        copied = _remux_source_streams(
                             final,
-                            wavs,
+                            source,
                             muxed,
-                            container=container_format,
+                            container_format=container_format,
+                            subtitle_source=subtitles if subtitles != source else None,
+                            reencode_audio=reencode_audio,
+                            warning_callback=warning_callback,
+                            note_callback=note_callback,
+                            source_start_seconds=float(origin or 0),
+                            force_audio_transcode=stopped,
+                            cut_packet_durations=stopped,
+                            keep_priming=keep_priming,
+                            replacement_audio=(aac_temp, replaced_map),
                             cancel_event=final_cancel_event,
                         )
-                        set_audio_languages(muxed, decoded_audio_languages(source))
-                        final, muxed = muxed, final
-                remux_subtitles_only = True
+                        if copied:
+                            final, muxed = muxed, final
+                        remux_subtitles_only = False
             elif (source is not None and source.is_file()) or (
                 subtitles is not None and subtitles.is_file()
             ):
@@ -1583,6 +1714,7 @@ def _system_stream_export(
                     source_start_seconds=float(origin or 0),
                     force_audio_transcode=stopped,
                     cut_packet_durations=stopped,
+                    keep_priming=keep_priming,
                     cancel_event=final_cancel_event,
                 )
                 if copied:
@@ -2138,15 +2270,15 @@ def _user_stream_export(
                 "mov" if late_light is not None and container_format == "mkv" else container_format
             )
             audio_streams = [stream for _, stream in tracks if stream.type == "audio"]
-            copy_audio = (
-                not reencode_audio
-                and auxiliary_path is None
-                and bool(audio_streams)
-                and all(
+            audio_copy_flags = (
+                [
                     native_player_audio_copy_supported(stream, stream_container)
                     for stream in audio_streams
-                )
+                ]
+                if not reencode_audio and auxiliary_path is None and audio_streams
+                else []
             )
+            copy_audio = bool(audio_copy_flags) and all(audio_copy_flags)
             user_ffmpeg.stream_output(
                 ffmpeg,
                 final,
@@ -2155,6 +2287,7 @@ def _user_stream_export(
                 video_codec=video_codec,
                 container=stream_container,
                 copy_audio=copy_audio,
+                audio_copy_flags=audio_copy_flags or None,
                 hevc_tag="hev1" if late_light is not None and container_format == "mkv" else "hvc1",
                 crf=crf,
                 width=width,
@@ -2368,8 +2501,19 @@ def _external_export(
     )
     # Where this route copies the source's audio unchanged; None where it decodes it.
     if streamed:
-        # A kept part's soundtrack is remuxed afterwards; otherwise the helper takes PCM.
-        copy_container = container_format if keep_partial else None
+        # Remuxed soundtracks (keep_partial or whole-clip native copy) keep copyable tracks
+        # intact; otherwise the helper takes PCM.
+        copy_container = (
+            container_format
+            if _stream_remuxes_sound(
+                original_audio_source,
+                system,
+                container_format,
+                keep_partial=keep_partial,
+                reencode_audio=bool(master_options.get("reencode_audio", False)),
+            )
+            else None
+        )
     else:
         # The user's FFmpeg reads the master's audio as it is; the system encoder, as PCM.
         copy_container = (
@@ -2768,13 +2912,25 @@ class _MasterSoundtrack:
             from .mp4_language import set_audio_languages
             from .system_codecs import decoded_audio_languages, downmix_note
 
-            wavs = system._master_audios(
-                tracks,
-                Path(scratch) / "audio.wav",
-                cancel_event,
-                windows=system.label == "Windows",
-                layout=system.wav_layout,
-            )
+            if hasattr(system, "_master_audios_with_languages"):
+                decoded_tracks = system._master_audios_with_languages(
+                    tracks,
+                    Path(scratch) / "audio.wav",
+                    cancel_event,
+                    windows=system.label == "Windows",
+                    layout=system.wav_layout,
+                )
+                wavs = [path for _, path, _ in decoded_tracks]
+                wav_languages = [language for _, _, language in decoded_tracks]
+            else:
+                wavs = system._master_audios(
+                    tracks,
+                    Path(scratch) / "audio.wav",
+                    cancel_event,
+                    windows=system.label == "Windows",
+                    layout=system.wav_layout,
+                )
+                wav_languages = decoded_audio_languages(tracks)
             sounded = picture
             if wavs:
                 if self.note_callback is not None and (note := downmix_note(tracks, system)):
@@ -2783,7 +2939,7 @@ class _MasterSoundtrack:
                 system.mux_soundtracks(
                     picture, wavs, sounded, container=container_format, cancel_event=cancel_event
                 )
-                set_audio_languages(sounded, decoded_audio_languages(tracks))
+                set_audio_languages(sounded, wav_languages)
             # The helper takes only the decoded sound; the captions are remuxed after it,
             # and the remux names what the export's container cannot hold (T23).
             if _has_subtitle_streams(tracks) and _remux_source_streams(
@@ -3743,6 +3899,7 @@ def _remux_source_streams(
     copy_audio: bool = True,
     include_source_audio: bool = True,
     keep_priming: bool = False,
+    replacement_audio: tuple[Path | None, dict[int, int | None]] | None = None,
 ) -> bool:
     """Interleave encoded video and compatible source audio/subtitles.
 
@@ -3750,10 +3907,14 @@ def _remux_source_streams(
     is left out (with a warning) instead of copied.
     ``include_source_audio`` false: ``video_path`` already carries the output audio (for
     example from the system encoder), so its audio tracks are preserved and only subtitle
-    streams are remuxed from the source."""
+    streams are remuxed from the source.
+    ``replacement_audio``: optional ``(aac_path, {source_stream_index: aac_ordinal | None})``
+    substituting helper-encoded AAC tracks in place of non-native source tracks while keeping
+    native sibling tracks bit-exact in original order."""
     video_container = None
     source_container = None
     subtitle_container = None
+    replacement_container = None
     output_container = None
     try:
         video_container = av.open(str(video_path), options={"protocol_whitelist": "file"})
@@ -3766,6 +3927,15 @@ def _remux_source_streams(
             subtitle_container = av.open(
                 str(subtitle_source), options={"protocol_whitelist": "file"}
             )
+        replaced_map: dict[int, int | None] = {}
+        replacement_streams: list = []
+        if replacement_audio is not None:
+            replacement_path, replaced_map = replacement_audio
+            if replacement_path is not None and replacement_path.is_file():
+                replacement_container = av.open(
+                    str(replacement_path), options={"protocol_whitelist": "file"}
+                )
+                replacement_streams = list(replacement_container.streams.audio)
         video_in = next(
             (stream for stream in video_container.streams if stream.type == "video"), None
         )
@@ -3787,7 +3957,14 @@ def _remux_source_streams(
             for stream in (subtitle_container or source_container).streams
             if stream.type == "subtitle"
         ]
-        if include_source_audio and not reencode_audio:
+        if include_source_audio and replacement_audio is not None:
+            audio_inputs = [
+                stream
+                for stream in audio_inputs
+                if stream.index in replaced_map
+                or audio_stream_usable(stream, container_format if copy_audio else None)
+            ]
+        elif include_source_audio and not reencode_audio:
             audio_warning = _audio_compatibility_warning(
                 source_container, container_format, copy_audio=copy_audio
             )
@@ -3822,11 +3999,21 @@ def _remux_source_streams(
         for stream in video_audio_inputs:
             video_audio_outputs[stream.index] = add_copied_stream(output_container, stream)
         auxiliary_outputs: dict[int, object] = {}
+        replacement_outputs: dict[int, object] = {}
         subtitle_outputs: dict[int, object] = {}
         converted_subtitles: dict[int, tuple[object, object]] = {}
         converted_audio: dict[int, object] = {}
         audio_notes: list[str] = []
         for stream in audio_inputs:
+            if stream.index in replaced_map:
+                ordinal = replaced_map[stream.index]
+                if ordinal is None or ordinal >= len(replacement_streams):
+                    continue
+                rep_stream = replacement_streams[ordinal]
+                rep_out = add_copied_stream(output_container, rep_stream)
+                copy_stream_tags(rep_out, stream)
+                replacement_outputs[rep_stream.index] = rep_out
+                continue
             # A track without a decoder is copied; a stop cuts it in the packet the video
             # ends in instead of at the exact sample.
             if stream_decodable(stream) and (
@@ -3931,7 +4118,15 @@ def _remux_source_streams(
             if subtitle_container is not None
             else []
         )
-        if not selected_aux and not selected_subs and not converted_audio:
+        selected_replacements = [
+            stream for stream in replacement_streams if stream.index in replacement_outputs
+        ]
+        if (
+            not selected_aux
+            and not selected_subs
+            and not converted_audio
+            and not selected_replacements
+        ):
             output_container.close()
             output_container = None
             try:
@@ -3970,18 +4165,28 @@ def _remux_source_streams(
                     packet.stream = video_audio_outputs[packet.stream.index]
                 yield packet
 
-        def copied_packets(container, streams, outputs, sub_converters):
+        def copied_packets(
+            container,
+            streams,
+            outputs,
+            sub_converters,
+            *,
+            start=source_start_seconds,
+            end=source_end_seconds,
+            cut=cut_packet_durations,
+            priming=keep_priming,
+        ):
             if not streams:
                 return
             iterator = container.demux(*streams)
             while (
                 packet := _next_trimmed_packet(
                     iterator,
-                    source_start_seconds,
-                    source_end_seconds,
+                    start,
+                    end,
                     cancel_event,
-                    cut_packet_durations,
-                    keep_priming=keep_priming,
+                    cut,
+                    keep_priming=priming,
                 )
             ) is not None:
                 if packet.stream.index in subrip_indices and packet.stream.type == "subtitle":
@@ -4014,6 +4219,16 @@ def _remux_source_streams(
             ),
             copied_packets(
                 subtitle_container, selected_subs, subtitle_outputs, separate_converted_subtitles
+            ),
+            copied_packets(
+                replacement_container,
+                selected_replacements,
+                replacement_outputs,
+                {},
+                start=0.0,
+                end=float("inf"),
+                cut=False,
+                priming=True,
             ),
         ]
         iterators.extend(
@@ -4051,7 +4266,13 @@ def _remux_source_streams(
     except (av.FFmpegError, ValueError, OSError) as error:
         raise VideoStageError("audio/subtitle remux", str(error)) from error
     finally:
-        for container in (output_container, subtitle_container, source_container, video_container):
+        for container in (
+            output_container,
+            replacement_container,
+            subtitle_container,
+            source_container,
+            video_container,
+        ):
             if container is not None:
                 try:
                     container.close()

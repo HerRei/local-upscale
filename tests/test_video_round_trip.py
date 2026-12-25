@@ -541,10 +541,9 @@ def test_round_trip_macos_prores_hq_and_prores_422_mov(tmp_path: Path, macos_bri
     _assert_bt709_limited(std_video, allow_missing_range=True)
     _assert_frame_count(std_video)
     std_audio = _stream_of(std_info, "audio")
-    # Whole-clip macOS streamed ProRes with keep_partial=True muxes PCM to AAC via the helper
-    # (v4+), or remuxes via PyAV to pcm_s16le in MOV on older helpers without mux support.
-    expected_audio = "aac" if macos_bridge.system.muxes_soundtracks else "pcm_s16le"
-    assert std_audio["codec_name"] == expected_audio
+    # Whole-clip macOS streamed ProRes copies native MOV PCM unchanged via PyAV remux
+    # (native_player_audio_copy_supported), matching external FFmpeg MOV exports.
+    assert std_audio["codec_name"] == "pcm_s16le"
     assert std_audio["sample_rate"] == str(SAMPLE_RATE)
 
 
