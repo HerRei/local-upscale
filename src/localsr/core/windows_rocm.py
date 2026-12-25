@@ -13,7 +13,6 @@ DirectML from the next start on.
 from __future__ import annotations
 
 import logging
-import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -48,15 +47,6 @@ _TORCH_PRELOADS = (
     "hipdnn",
     "rocm-openblas",
 )
-
-
-def is_windows_rocm(torch_module: Any = None, platform: str | None = None) -> bool:
-    """Whether this engine is the Windows ROCm edition (a HIP Torch on Windows)."""
-    if (platform or sys.platform) != "win32":
-        return False
-    if torch_module is None:
-        import torch as torch_module
-    return bool(getattr(getattr(torch_module, "version", None), "hip", None))
 
 
 def arch_supported(raw_arch: str | None) -> bool:

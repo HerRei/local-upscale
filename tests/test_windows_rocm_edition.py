@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from localsr.core import gpu_guard, hardware, windows_rocm
+from localsr.core import gpu_fallback, gpu_guard, hardware, windows_rocm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -33,7 +33,7 @@ def windows_rocm_engine(monkeypatch, tmp_path):
     """A Windows ROCm engine on a machine whose HIP devices and DirectML adapters are given."""
     state = {"hip": [], "hip_started": True, "directml": [], "adapters": []}
     monkeypatch.setattr(hardware.sys, "platform", "win32")
-    monkeypatch.setattr(windows_rocm.sys, "platform", "win32")
+    monkeypatch.setattr(gpu_fallback.sys, "platform", "win32")
     monkeypatch.setattr(hardware.torch.version, "hip", "7.17.26434")
     monkeypatch.setattr(hardware.torch.version, "cuda", None)
     monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: False)
@@ -230,7 +230,6 @@ def test_a_missing_kernel_is_a_hip_failure_too(windows_rocm_engine):
 def test_a_hip_error_inside_the_engine_says_directml_takes_the_next_run(
     windows_rocm_engine, monkeypatch
 ):
-    from localsr.core import gpu_fallback
     from localsr.core.inference import InferenceEngine
     from localsr.worker import server
 
@@ -265,7 +264,7 @@ def test_other_failures_and_other_editions_record_nothing(windows_rocm_engine, m
     assert notes.active_crash("cuda:0") is None
     # As does the Linux ROCm edition.
     monkeypatch.setattr(hardware.torch.version, "hip", "7.2")
-    monkeypatch.setattr(windows_rocm.sys, "platform", "linux")
+    monkeypatch.setattr(gpu_fallback.sys, "platform", "linux")
     assert server._note_device_lost(RuntimeError("illegal memory access"), "cuda:0") is True
     assert notes.active_crash("cuda:0") is None
 
