@@ -425,11 +425,7 @@ def _run(
         def watch_cancel():
             while process.poll() is None:
                 if cancel_event is not None and cancel_event.is_set():
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
+                    stop_child(process)
                     return
                 time.sleep(0.1)
 
