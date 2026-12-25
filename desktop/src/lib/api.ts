@@ -106,6 +106,8 @@ export interface ChosenMediaFolder {
   resultsLeftOut?: number;
   queueRunning?: boolean;
   question?: AddFolderQuestion;
+  /** The chosen folder. */
+  folder?: string;
 }
 
 export async function chooseMediaFolder(): Promise<ChosenMediaFolder | null> {
@@ -123,6 +125,7 @@ export async function chooseMediaFolder(): Promise<ChosenMediaFolder | null> {
   }
   if ('media_ids' in result) {
     return {
+      folder: selection,
       mediaIds: result.media_ids,
       mode: result.mode,
       outputDirectory: result.output_directory,
@@ -146,6 +149,12 @@ export async function chooseOutputDirectory(
     'choose_output_directory',
     forStart ? { current, forStart: true } : { current },
   );
+}
+
+/** The bytes a job may use in a picked output folder when they are under 1 GB, else null. */
+export async function outputFolderRoom(path: string): Promise<number | null> {
+  if (!isTauri()) return null;
+  return invoke<number | null>('output_folder_room', { path });
 }
 
 export async function chooseModelDirectory(current: string): Promise<string | null> {

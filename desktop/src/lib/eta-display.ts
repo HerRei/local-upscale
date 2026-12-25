@@ -1,5 +1,5 @@
 import { localTimeUnits } from './format';
-import { queueTiming } from './queue-timing';
+import { QueueThroughput, queueTiming } from './queue-timing';
 import type { AppSnapshot } from './types';
 
 /**
@@ -181,6 +181,8 @@ export class EtaDisplay {
   private elapsedAt = 0;
   private readonly countdown = new EtaCountdown();
   private readonly labels = new Map<string, EtaLabel>();
+  /** How fast this queue run gets through whole jobs, for the whole-queue time. */
+  readonly throughput = new QueueThroughput();
 
   /** Take what the snapshot says now; `now` is when it arrived. */
   observe(job: string, raw: number, elapsed: number, now: number): void {
@@ -235,8 +237,9 @@ export function etaView(snapshot: AppSnapshot, display: EtaDisplay, now: number)
     runtime.elapsed_seconds,
     now,
   );
+  display.throughput.observe(snapshot.jobs, runtime.active_job_id, now);
   const live = display.live(now);
-  const timing = queueTiming(snapshot, live);
+  const timing = queueTiming(snapshot, live, undefined, display.throughput);
   const job = display.label('job', live.remaining);
   return {
     job,

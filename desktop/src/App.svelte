@@ -124,6 +124,7 @@
     disambiguateCompareLabels,
     outputGroups,
     resultDetails,
+    resultQualityName,
     pickKey,
     toggleSlotOutcome,
     swapSlots,
@@ -648,7 +649,8 @@
         meta: result
           ? [
               result.partial ? $t('unfinished.label') : '',
-              result.ui?.quality,
+              // `Best`, as the Outputs rows say, not the stored `best` (A2-17).
+              resultQualityName(result.ui?.quality, $t),
               result.scale ? `${result.scale}×` : '',
               result.elapsed_seconds ? formatDuration(result.elapsed_seconds) : '',
             ]
@@ -2692,12 +2694,14 @@
   $: newMedia = runnableMedia.filter((media) => !runMedia.has(media.id));
   // What the status bar adds to the engine's phase text while a picture is processed: the model,
   // the live frame and a note for an HDR source shown as SDR.
+  // In a job of several steps the model of the step that runs is named (A2-08).
+  $: runningStepName = statusText.runningStepModelName(snapshot, activeJob, $t);
   $: jobWhat = activeJob?.kind
     ? activeJob.kind === 'edit'
       ? activeJob.label
         ? $t('app.edit.jobLabel', { label: activeJob.label })
         : $t('statusBar.action.edit')
-      : (activeJob.model_name ?? activeJob.model_label ?? '')
+      : runningStepName || (activeJob.model_name ?? activeJob.model_label ?? '')
     : '';
   $: activityModel = jobWhat
     ? jobWhat
@@ -3209,11 +3213,11 @@
   let panelNote = '';
   let panelNoteDuringRun = false;
   let panelNoteTimer: ReturnType<typeof setTimeout> | undefined;
-  function notePanelStatus(text: string, duringRun = false): void {
+  function notePanelStatus(text: string, duringRun = false, milliseconds = 3000): void {
     panelNote = text;
     panelNoteDuringRun = duringRun;
     clearTimeout(panelNoteTimer);
-    panelNoteTimer = setTimeout(() => (panelNote = ''), 3000);
+    panelNoteTimer = setTimeout(() => (panelNote = ''), milliseconds);
   }
   let settingsHistory: SettingsHistory = createHistory();
   $: if (
@@ -3615,10 +3619,26 @@
           : '',
       )
     : undefined;
+  // This photo's newest run failed after the result in view was made: the view says that it
+  // is an earlier result, not what the failed run made (A2-04).
+  $: showingEarlier = Boolean(
+    selectedImage &&
+    choice.showing !== ORIGINAL &&
+    !showingStepLabel &&
+    selectedLatestJob?.media_id === selectedImage.id &&
+    selectedLatestJob.status === 'failed' &&
+    (resultRows.find((row) => row.job_id === choice.showing)?.completed_at ?? 0) <
+      selectedLatestJob.created_at,
+  );
   $: showingSide =
     showingSideRaw && showingStepLabel
       ? { ...showingSideRaw, label: showingStepLabel }
-      : showingSideRaw;
+      : showingSideRaw && showingEarlier
+        ? {
+            ...showingSideRaw,
+            label: $t('viewer.results.earlier', { label: showingSideRaw.label }),
+          }
+        : showingSideRaw;
   $: againstSide =
     selectedImage && choice.against !== ORIGINAL
       ? describeSide(
@@ -7481,6 +7501,9 @@
 
   async function addDroppedMedia(paths: string[], position?: api.FileDropPosition): Promise<void> {
     clearActionError();
+    // A drop answers an open question with Cancel first: a Clear asked about the list as it
+    // was must not take the files just dropped with it (A2-15).
+    if (modalConfirm) closeModal();
     if (canDropEditReference && pointOverComposer(position)) {
       try {
         await api.addEditReferences(paths);
@@ -7508,6 +7531,10 @@
               folderScanNote = $t('app.folderScan.resultsLeftOut', {
                 count: reply.results_left_out,
               });
+            } else if (!reply.media_ids.length) {
+              // Only the folder's own files are added: one with photos only in folders inside
+              // it said nothing at all (A2-11).
+              folderScanNote = $t('app.folderScan.nothingInFolder', { name: folderName(path) });
             }
           }
         } catch (folderError) {
@@ -7581,6 +7608,12 @@
   }
 
   let folderScanNote = '';
+  /** The last part of a folder path, with either separator. */
+  const folderName = (path: string): string =>
+    path
+      .replace(/[\\/]+$/, '')
+      .split(/[\\/]/)
+      .pop() || path;
   function openFolderQuestion(
     question: AddFolderQuestion,
     duringRun: boolean,
@@ -7664,7 +7697,9 @@
       }
       folderScanNote = folder.resultsLeftOut
         ? $t('app.folderScan.resultsLeftOut', { count: folder.resultsLeftOut })
-        : '';
+        : folder.mediaIds && !folder.mediaIds.length && folder.folder
+          ? $t('app.folderScan.nothingInFolder', { name: folderName(folder.folder) })
+          : '';
       if (folder.mediaIds) {
         if (!folder.mediaIds.length) return;
         duringRun ||= Boolean(folder.queueRunning) || runBusy;
@@ -7747,6 +7782,10 @@
     try {
       const path = await api.chooseOutputDirectory(settings.output_directory);
       if (path) updateSettings({ output_directory: path });
+      // A small or nearly full drive is named at the pick, not first at the start (A2-12).
+      const room = path ? await api.outputFolderRoom(path) : null;
+      if (room !== null)
+        notePanelStatus($t('app.output.lowRoom', { size: formatBytes(room) }), false, 10000);
     } catch (error) {
       reportError($t('app.error.chooseFolder'), error);
     }
@@ -10997,8 +11036,9 @@
         savedCopyTimer = setTimeout(clearSavedCopyNote, 20_000);
       }
     } catch (error) {
+      // The host's sentence names the folder that failed; this names what was copied (A2-13).
       reportError($t('app.error.saveCopy'), error, {
-        context: path ? `File: ${path}` : undefined,
+        context: path ? `Copy of: ${path}` : undefined,
       });
     } finally {
       savingResultCopy = false;
@@ -11899,7 +11939,11 @@
         : startWanted
           ? { kind: 'start', media_ids: startWanted.mediaIds, input: startWanted.input }
           : null,
-    costCount: estimateSelection.length,
+    // The host counts what Start would queue: a photo it skips is not in the time (A2-06).
+    costCount:
+      settings.task === 'edit'
+        ? estimateSelection.length
+        : ($startAnswer?.jobs ?? estimateSelection.length),
     repairFacts,
     removeFacts,
     textFacts,

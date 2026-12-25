@@ -1455,7 +1455,7 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
     expect(actions.openSettings).toHaveBeenCalledWith('benchmark');
   });
 
-  it('renders measured, anchor, arch and job states as plain measured with no button', () => {
+  it('renders measured and job times as measured, anchor and arch as estimate, with no button (R1-04)', () => {
     const sources: Array<NonNullable<EnhancePanelView['startAnswer']>> = [
       answer(240),
       { ...answer(240), source: 'job', whole_job: true },
@@ -1475,7 +1475,9 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
       },
       { ...answer(240), source: 'arch' },
     ];
-    for (const startAnswer of sources) {
+    // A time taken from another model or from the architecture was not measured (R1-04).
+    const words = ['measured', 'measured', 'estimate', 'estimate'];
+    for (const [index, startAnswer] of sources.entries()) {
       cleanup();
       const { view } = makeView();
       render(EnhancePanel, {
@@ -1486,8 +1488,8 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
       expect(within(footRow).queryByRole('button')).toBeNull();
       expect(footRow.textContent).not.toContain('·');
       expect(footRow.querySelector('.foot-cost-value')?.textContent?.trim()).toBe('4 min');
-      expect(footRow.querySelector('.foot-cost-word')?.textContent?.trim()).toBe('measured');
-      expect(footRow.querySelector('.visually-hidden')?.textContent).toContain('measured');
+      expect(footRow.querySelector('.foot-cost-word')?.textContent?.trim()).toBe(words[index]);
+      expect(footRow.querySelector('.visually-hidden')?.textContent).toContain(words[index]);
     }
   });
 

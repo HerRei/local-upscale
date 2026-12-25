@@ -22,6 +22,7 @@
     containerPatch,
     imageFormatChoices,
     imageQualityName,
+    isRawName,
     outputFormatPatch,
     photoBitDepthPatch,
     photoDepthRow,
@@ -102,6 +103,8 @@
   $: transparent = setsAlpha(settings);
   $: savedFormat = savedPhotoFormat(settings);
   $: photoDepth = photoDepthRow(settings, selectedMedia);
+  $: dngFallback =
+    savedFormat === 'dng' && selectedMedia?.kind === 'image' && !isRawName(selectedMedia.path);
   $: qualityName = imageQualityName(savedFormat);
   $: photoDepthOptions = [
     { value: 'auto' as PhotoBitDepth, label: $t('settings.general.previewPatch.auto') },
@@ -256,6 +259,10 @@
           </option>{/each}
       </select>
     </div>
+    {#if dngFallback}
+      <!-- DNG holds camera RAW photos only: the open photo is saved as a 16-bit TIFF (A2-16). -->
+      <p class="model-description">{$t('output.format.tipDng')}</p>
+    {/if}
     {#if photoDepth.shown}
       <div class="field-row">
         <span class="label-with-tip">

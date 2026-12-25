@@ -73,6 +73,9 @@ pub struct Estimate {
     pub class_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub improve: Option<Improve>,
+    /// How many jobs this time covers: the files Start would queue, without those it skips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -130,6 +133,9 @@ fn classes() -> &'static SpeedClasses {
             .expect("bundled speed classes")
     })
 }
+
+/// How far past the largest measured run a whole-job time may be scaled.
+const WHOLE_JOB_STRETCH: f64 = 4.0;
 
 #[derive(Clone)]
 pub(crate) struct WorkRun {
@@ -468,6 +474,7 @@ impl Estimate {
             device_name,
             class_name,
             improve: None,
+            jobs: None,
         }
     }
 
@@ -1007,6 +1014,12 @@ impl<'a> Estimator<'a> {
             &media.hdr_format,
         );
         let runs = self.runs.get(&key)?;
+        // Runs of much less work are mostly fixed cost: their rate would multiply that cost by
+        // the size of this photo (A2-06). The stage rates answer for it instead.
+        let largest = runs.iter().map(|r| r.units).fold(0.0, f64::max);
+        if units > largest * WHOLE_JOB_STRETCH {
+            return None;
+        }
         let samples: Vec<_> = runs.iter().map(|r| (r.units, r.seconds)).collect();
         let (rate, spread) = crate::queue_timing::typical_rate_and_spread(&samples)?;
         let seconds = rate * units;
@@ -1226,6 +1239,7 @@ pub(crate) fn for_jobs(
     let Some(mut estimate) = Estimate::sum(parts) else {
         return Ok(None);
     };
+    estimate.jobs = Some(items.len());
     drop(db);
     let blocked = if queued {
         Some(crate::speed_probe::Block::QueueBusy)
