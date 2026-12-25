@@ -1317,6 +1317,7 @@ def _onnx_route(device_str: str):
             persist=device.get("driver") is not None,
             device=device_str,
             kind=kind,
+            integrated=bool(device.get("integrated", False)),
         )
     if kind == "qnn":
         from .hardware import display_name
@@ -1348,6 +1349,31 @@ def _onnx_route(device_str: str):
             backend_path=str(device.get("backend_path") or ""),
         )
     return None
+
+
+def _cap_openvino_integrated_tile_size(model, tile_size: int) -> int:
+    """Cap OpenVINO integrated Intel GPU tile sizes to prevent Linux i915 fence hangs."""
+    route = getattr(getattr(model, "model", None), "route", None)
+    if (
+        route is None
+        or getattr(route, "provider", None) != "OpenVINOExecutionProvider"
+        or getattr(route, "kind", None) != "GPU"
+        or not getattr(route, "integrated", False)
+    ):
+        return tile_size
+    from .hardware import OPENVINO_INTEGRATED_MAX_TILE
+
+    raw = os.environ.get("LOCALSR_OPENVINO_IGPU_MAX_TILE", "").strip()
+    if raw:
+        try:
+            cap = int(raw)
+        except ValueError:
+            cap = OPENVINO_INTEGRATED_MAX_TILE
+        if cap <= 0:
+            return tile_size
+    else:
+        cap = OPENVINO_INTEGRATED_MAX_TILE
+    return min(tile_size, cap)
 
 
 _ACCELERATORS = frozenset({"mps", "cuda", "xpu"})
@@ -2100,6 +2126,9 @@ class InferenceEngine:
 
                 accelerate_restoration_model(model, architecture)
             fast_cnn.optimize_model(model, architecture)
+            from .xpu_group_norm import configure_xpu_group_norm
+
+            configure_xpu_group_norm(model, enabled=(device.type == "xpu"))
             if use_tensorrt:
                 from . import nvidia_pack
 
@@ -3254,6 +3283,7 @@ class InferenceEngine:
                 workload="video",
                 safe_memory=safe_memory,
             )
+            chosen = _cap_openvino_integrated_tile_size(model, chosen)
             # The bound is never under 64 px, so a smaller tile needs no probe.
             if device.type == "cpu" and self._torch_route and chosen > 64 and not pinned_tile:
                 bound = cpu_tile_bound(
@@ -3750,6 +3780,7 @@ class InferenceEngine:
             workload="photo",
             safe_memory=safe_memory,
         )
+        current_tile_size = _cap_openvino_integrated_tile_size(model, current_tile_size)
         min_tile_size = min(current_tile_size, 64) if safe_memory else 4
 
         if self._torch_route and getattr(model, "fixed_input_shape", None) is None:

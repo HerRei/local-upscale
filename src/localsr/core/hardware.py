@@ -326,6 +326,9 @@ def _system_memory() -> tuple[int, int]:
     return total, available
 
 
+OPENVINO_INTEGRATED_MAX_TILE = 128
+
+
 def _recommended_tiles(free_memory: int) -> list[int]:
     gib = free_memory / (1024**3)
     if gib < 2:
@@ -337,6 +340,23 @@ def _recommended_tiles(free_memory: int) -> list[int]:
     if gib < 12:
         return [64, 128, 192, 256]
     return [64, 128, 192, 256, 320, 384, 512]
+
+
+def _xpu_memory(free: int, total: int, available_ram: int, *, integrated: bool) -> tuple[int, int]:
+    """Derive ``(total, free)`` bytes for an Intel XPU device.
+
+    On integrated Intel GPUs (e.g. Arrow Lake-S), Level Zero's ``mem_get_info``
+    reports the shared RAM ceiling as ``total`` (~28 GiB) but only its current
+    pool free space as ``free`` (~1.4 GiB), collapsing tile sizing to ``[64]``.
+    Use half of available system RAM (capped by ``total`` when reported) as a
+    floor, matching unified-memory / OpenVINO iGPU budgeting.
+    """
+    total_bytes = int(total)
+    free_bytes = int(free)
+    if integrated:
+        shared_free = max(free_bytes, available_ram // 2)
+        free_bytes = min(total_bytes, shared_free) if total_bytes > 0 else shared_free
+    return total_bytes, free_bytes
 
 
 def mps_usable() -> bool:
@@ -499,7 +519,15 @@ def get_memory_snapshot(device_id: str) -> dict:
         _, _, raw_index = device_id.partition(":")
         index = int(raw_index or 0)
         free, total = torch.xpu.mem_get_info(index)
-        device_total, device_free = int(total), int(free)
+        props_fn = getattr(torch.xpu, "get_device_properties", None)
+        integrated = (
+            bool(getattr(props_fn(index), "is_integrated_gpu", False))
+            if callable(props_fn)
+            else False
+        )
+        device_total, device_free = _xpu_memory(
+            int(free), int(total), available_ram, integrated=integrated
+        )
         device_allocated = max(0, device_total - device_free)
 
     snapshot = {
@@ -832,10 +860,10 @@ def get_capability_report() -> dict:
 
     if gpu_fallback.applies() and _xpu_build():
         # Windows XPU edition: each GPU must run a probe kernel.
-        devices.extend(_checked_xpu_devices(route_losses))
+        devices.extend(_checked_xpu_devices(route_losses, available_ram))
     elif hasattr(torch, "xpu") and torch.xpu.is_available():
         for index in range(torch.xpu.device_count()):
-            devices.append(_xpu_device(index))
+            devices.append(_xpu_device(index, available_ram))
 
     if sys.platform == "win32":
         _detect_directml(devices, total_ram, available_ram)
@@ -888,24 +916,29 @@ def _xpu_build() -> bool:
     return "+xpu" in str(torch.__version__) or bool(getattr(torch.version, "xpu", None))
 
 
-def _xpu_device(index: int) -> dict[str, Any]:
+def _xpu_device(index: int, available_ram: int = 0) -> dict[str, Any]:
     free, total = torch.xpu.mem_get_info(index)
     properties = torch.xpu.get_device_properties(index)
     integrated = bool(getattr(properties, "is_integrated_gpu", False))
+    total_bytes, free_bytes = _xpu_memory(
+        int(free), int(total), available_ram, integrated=integrated
+    )
     kind = "integrated" if integrated else "discrete"
     return {
         "id": f"xpu:{index}",
         "type": "xpu",
         "name": f"{properties.name} (Intel XPU, {kind})",
-        "total_memory": int(total),
-        "free_memory": int(free),
+        "total_memory": total_bytes,
+        "free_memory": free_bytes,
         "supports_fp16": bool(getattr(properties, "has_fp16", False)),
-        "recommended_tile_sizes": _recommended_tiles(int(free)),
+        "recommended_tile_sizes": _recommended_tiles(free_bytes),
         "is_integrated": integrated,
     }
 
 
-def _checked_xpu_devices(losses: list[gpu_fallback.RouteLoss]) -> list[dict]:
+def _checked_xpu_devices(
+    losses: list[gpu_fallback.RouteLoss], available_ram: int = 0
+) -> list[dict]:
     """The XPU devices that run a kernel; the rest go to ``losses`` with the reason."""
     try:
         count = torch.xpu.device_count() if torch.xpu.is_available() else 0
@@ -918,7 +951,7 @@ def _checked_xpu_devices(losses: list[gpu_fallback.RouteLoss]) -> list[dict]:
     usable, lost = gpu_fallback.checked_devices(
         "xpu",
         range(count),
-        _xpu_device,
+        lambda index: _xpu_device(index, available_ram),
         lambda device_id: gpu_fallback.kernel_probe(torch, device_id),
         fingerprint=device_driver_fingerprint,
     )
@@ -1547,6 +1580,14 @@ def _detect_openvino(devices: list[dict], available_ram: int) -> None:
         budget = available_ram // 2
         if not integrated and device["total_memory"]:
             budget = min(budget, device["total_memory"])
+        recommended = _recommended_tiles(budget)
+        if integrated:
+            # Integrated Intel GPUs on Linux i915 hit kernel fence timeouts on
+            # 256+ px OpenVINO tiles (Arrow Lake-S 8086:7d67 hung at 256 px and
+            # passed cleanly at 128 px).
+            recommended = [
+                size for size in recommended if size <= OPENVINO_INTEGRATED_MAX_TILE
+            ] or [64]
         devices.append(
             {
                 "id": f"openvino:{device['key']}",
@@ -1556,7 +1597,7 @@ def _detect_openvino(devices: list[dict], available_ram: int) -> None:
                 "free_memory": budget,
                 # The route runs FP32 so its results match the CPU's.
                 "supports_fp16": False,
-                "recommended_tile_sizes": _recommended_tiles(budget),
+                "recommended_tile_sizes": recommended,
                 "is_integrated": integrated,
             }
         )

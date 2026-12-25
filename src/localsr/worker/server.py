@@ -710,6 +710,15 @@ _STICKY_GPU_ERROR_FRAGMENTS = (
     # every later kernel launch fails the same way.
     "invalid device function",
     "invaliddevicefunction",
+    # Level Zero / SYCL / OpenCL kernel or module build failures leave Intel's
+    # libze_intel_gpu.so runtime poisoned so the next job in the same worker can segfault.
+    "bf conversion instruction not supported",
+    "backend compiler failed build",
+    "ze_result_error_module_build_failure",
+    "pi_error_build_program_failure",
+    "ur_result_error_program_build_failure",
+    "cl_build_program_failure",
+    "native api failed",
 )
 
 
