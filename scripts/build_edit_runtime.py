@@ -62,6 +62,9 @@ ARCHIVE_NOTICES = {
     "sd-master-f036d77-bin-win-rocm-10.1.0-x64.zip": frozenset(
         {"boringssl.txt", "libwebm.txt", "libwebp.txt"}
     ),
+    "sd-master-f036d77-bin-win-vulkan-x64.zip": frozenset(
+        {"boringssl.txt", "ggml.txt", "libwebm.txt", "libwebp.txt", "stable-diffusion.cpp.txt"}
+    ),
     "cudart-sd-bin-win-cu12-x64.zip": frozenset(),
 }
 
