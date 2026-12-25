@@ -2552,3 +2552,303 @@ def test_linux_rocm_engine_gfx906_rocblas_library_is_reviewed(tmp_path: Path) ->
         [tmp_path], platform_name="linux", manifest=gate.load_manifest(MANIFEST_PATH)
     )
     assert report["unmatched"] == [f"{library}/TensileLibrary_Type_SS_gfx1201.co"], report
+
+
+# All 123 non-`-dev` Ubuntu 22.04 runtime dpkg packages observed across the 5 CI AppImages
+# (`cpu`, `cuda`, `rocm`, `xpu`, `cuda12-legacy` in runs 51668413575 and 51749092149).
+_CI_UBUNTU_RUNTIME_PACKAGES = (
+    "dconf-gsettings-backend",
+    "glib-networking",
+    "ibverbs-providers",
+    "libapparmor1",
+    "libappindicator3-1",
+    "libasyncns0",
+    "libatk-bridge2.0-0",
+    "libatk1.0-0",
+    "libatomic1",
+    "libatspi2.0-0",
+    "libavahi-client3",
+    "libavahi-common3",
+    "libblkid1",
+    "libbrotli1",
+    "libbsd0",
+    "libbz2-1.0",
+    "libcairo-gobject2",
+    "libcairo2",
+    "libcap2",
+    "libcolord2",
+    "libcups2",
+    "libdatrie1",
+    "libdb5.3",
+    "libdbus-1-3",
+    "libdbusmenu-glib4",
+    "libdbusmenu-gtk3-4",
+    "libdeflate0",
+    "libdw1",
+    "libelf1",
+    "libenchant-2-2",
+    "libepoxy0",
+    "libevdev2",
+    "libffi8",
+    "libflac8",
+    "libgcrypt20",
+    "libgdk-pixbuf-2.0-0",
+    "libglib2.0-0",
+    "libgnutls30",
+    "libgraphene-1.0-0",
+    "libgraphite2-3",
+    "libgssapi-krb5-2",
+    "libgstreamer-gl1.0-0",
+    "libgstreamer-plugins-base1.0-0",
+    "libgstreamer1.0-0",
+    "libgtk-3-0",
+    "libgudev-1.0-0",
+    "libharfbuzz-icu0",
+    "libhogweed6",
+    "libhyphen0",
+    "libibverbs1",
+    "libicu70",
+    "libidn2-0",
+    "libjpeg-turbo8",
+    "libk5crypto3",
+    "libkeyutils1",
+    "libkrb5-3",
+    "libkrb5support0",
+    "liblcms2-2",
+    "liblz4-1",
+    "liblzma5",
+    "libmanette-0.2-0",
+    "libmd0",
+    "libmount1",
+    "libmpg123-0",
+    "libnettle8",
+    "libnghttp2-14",
+    "libnl-3-200",
+    "libnl-route-3-200",
+    "libogg0",
+    "libopus0",
+    "liborc-0.4-0",
+    "libp11-kit0",
+    "libpango-1.0-0",
+    "libpangocairo-1.0-0",
+    "libpangoft2-1.0-0",
+    "libpcre2-8-0",
+    "libpcre3",
+    "libpixman-1-0",
+    "libpng16-16",
+    "libproxy1v5",
+    "libpsl5",
+    "libpulse0",
+    "libquadmath0",
+    "librdmacm1",
+    "librsvg2-2",
+    "librsvg2-common",
+    "libseccomp2",
+    "libsecret-1-0",
+    "libselinux1",
+    "libsndfile1",
+    "libsoup-3.0-0",
+    "libsqlite3-0",
+    "libsystemd0",
+    "libtasn1-6",
+    "libthai0",
+    "libtheora0",
+    "libudev1",
+    "libunistring2",
+    "libunwind8",
+    "libvorbis0a",
+    "libvorbisenc2",
+    "libvpx7",
+    "libwebp7",
+    "libwebpdemux2",
+    "libwebpmux3",
+    "libxau6",
+    "libxcb-randr0",
+    "libxcb-render0",
+    "libxcb-shm0",
+    "libxcomposite1",
+    "libxcursor1",
+    "libxdamage1",
+    "libxdmcp6",
+    "libxext6",
+    "libxfixes3",
+    "libxi6",
+    "libxinerama1",
+    "libxkbcommon0",
+    "libxml2",
+    "libxrandr2",
+    "libxrender1",
+    "libxslt1.1",
+    "libzstd1",
+)
+
+
+def test_ubuntu_host_rule_rejects_dev_packages_and_accepts_all_123_runtime_packages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any *-dev dpkg package (such as libwmf-dev's io-wmf.a or unversioned -dev .so links)
+    must be rejected by the dpkg gate, while all 123 reviewed runtime Ubuntu packages pass."""
+    import verify_shipped_binaries as gate
+
+    assert len(_CI_UBUNTU_RUNTIME_PACKAGES) == 123
+    for runtime_pkg in _CI_UBUNTU_RUNTIME_PACKAGES:
+        assert not gate.FORBIDDEN_DPKG_PACKAGES.search(runtime_pkg), runtime_pkg
+    for dev_pkg in (
+        "libwmf-dev",
+        "libgdk-pixbuf-2.0-dev",
+        "libglib2.0-dev",
+        "libpango1.0-dev",
+        "librsvg2-dev",
+        "libwebkit2gtk-4.1-dev",
+    ):
+        assert gate.FORBIDDEN_DPKG_PACKAGES.search(dev_pkg), dev_pkg
+
+    appdir = _clean_linux_tree(tmp_path / "appdir")
+    dev_owned = {
+        "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/io-wmf.a": (
+            "libwmf-dev",
+            b"!<arch>\n" + b"\x00" * 60,
+        ),
+        "usr/lib/libgdk_pixbuf-2.0.so": ("libgdk-pixbuf-2.0-dev", ELF_MAGIC),
+        "usr/lib/libgio-2.0.so": ("libglib2.0-dev", ELF_MAGIC),
+        "usr/lib/libgobject-2.0.so": ("libglib2.0-dev", ELF_MAGIC),
+        "usr/lib/libpango-1.0.so": ("libpango1.0-dev", ELF_MAGIC),
+        "usr/lib/libpangocairo-1.0.so": ("libpango1.0-dev", ELF_MAGIC),
+        "usr/lib/libpangoft2-1.0.so": ("libpango1.0-dev", ELF_MAGIC),
+        "usr/lib/librsvg-2.so": ("librsvg2-dev", ELF_MAGIC),
+    }
+    runtime_owned = {
+        "usr/lib/libgdk_pixbuf-2.0.so.0": "libgdk-pixbuf-2.0-0",
+        "usr/lib/libgio-2.0.so.0": "libglib2.0-0",
+        "usr/lib/libgobject-2.0.so.0": "libglib2.0-0",
+        "usr/lib/libpango-1.0.so.0": "libpango-1.0-0",
+        "usr/lib/libpangocairo-1.0.so.0": "libpangocairo-1.0-0",
+        "usr/lib/libpangoft2-1.0.so.0": "libpangoft2-1.0-0",
+        "usr/lib/librsvg-2.so.2": "librsvg2-2",
+        "usr/lib/libdb-5.3.so": "libdb5.3",
+        "usr/lib/libevdev.so.2": "libevdev2",
+        "usr/lib/libgudev-1.0.so.0": "libgudev-1.0-0",
+        "usr/lib/libudev.so.1": "libudev1",
+    }
+    system_map: dict[str, str] = {}
+    for rel, (pkg, payload) in dev_owned.items():
+        _write(appdir / rel, payload)
+        system_map[f"/usr/lib/x86_64-linux-gnu/{rel[len('usr/lib/') :]}"] = pkg
+    for rel, pkg in runtime_owned.items():
+        _write(appdir / rel, ELF_MAGIC)
+        system_map[f"/usr/lib/x86_64-linux-gnu/{rel[len('usr/lib/') :]}"] = pkg
+
+    def fake_dpkg(command, **kwargs):
+        if command[:2] == ["dpkg", "-S"] and command[2] in system_map:
+            cand = command[2]
+            return gate.subprocess.CompletedProcess(
+                command, 0, f"{system_map[cand]}:amd64: {cand}\n", ""
+            )
+        return gate.subprocess.CompletedProcess(command, 1, "", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_dpkg)
+    manifest = gate.load_manifest(MANIFEST_PATH)
+
+    bad = gate.verify_trees([appdir], platform_name="linux", manifest=manifest, verify_dpkg=True)
+    assert not bad["passed"]
+    assert sorted(bad["unmatched"]) == sorted(dev_owned)
+
+    for rel in dev_owned:
+        (appdir / rel).unlink()
+    good = gate.verify_trees([appdir], platform_name="linux", manifest=manifest, verify_dpkg=True)
+    assert good["passed"], good
+    assert good["host_packages"] == runtime_owned
+
+
+def test_macos_intel_and_arm64_release_mode_passes_with_empty_previous_files(
+    tmp_path: Path,
+) -> None:
+    """L6/R6: release_macos_intel.sh runs verify_shipped_binaries.py without --preview and
+    with previous_release_files.py's empty baseline ({'files': []}). Both Intel Mac (x86_64,
+    libiomp5.dylib + onnxruntime 1.23.2) and Apple silicon (arm64, onnxruntime 1.32.0) must
+    pass release mode cleanly while still flagging unreviewed future versions."""
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+
+    def populate_common(root: Path) -> Path:
+        tree = _clean_macos_tree(root)
+        _write(tree / "Contents/Resources/LICENSE", (ROOT / "LICENSE").read_bytes())
+        _write(
+            tree / "Contents/Resources/THIRD_PARTY_NOTICES.md",
+            (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+        )
+        _write(
+            tree / "Contents/Resources/engine/_internal/onnxruntime/ThirdPartyNotices.txt",
+            b"ONNX Runtime ThirdPartyNotices\n",
+        )
+        return tree
+
+    # 1. Post-collapse Intel Mac bundle (top-level libiomp5.dylib + functorch copy + ORT 1.23.2).
+    intel_collapsed = populate_common(tmp_path / "intel-collapsed")
+    for rel in (
+        "Contents/Resources/engine/_internal/libiomp5.dylib",
+        "Contents/Resources/engine/_internal/functorch/.dylibs/libiomp5.dylib",
+        "Contents/Resources/engine/_internal/onnxruntime/capi/libonnxruntime.1.23.2.dylib",
+        "Contents/Resources/engine/_internal/onnxruntime/capi/onnxruntime_pybind11_state.so",
+        "Contents/Resources/engine/_internal/rawpy/.dylibs/libraw_r.23.0.0.dylib",
+    ):
+        _write(intel_collapsed / rel, MACHO_MAGIC)
+
+    # 2. Pre-collapse Intel Mac bundle (torch/lib/libiomp5.dylib + functorch copy + ORT 1.23.2).
+    intel_uncollapsed = populate_common(tmp_path / "intel-uncollapsed")
+    for rel in (
+        "Contents/Resources/engine/_internal/torch/lib/libiomp5.dylib",
+        "Contents/Resources/engine/_internal/functorch/.dylibs/libiomp5.dylib",
+        "Contents/Resources/engine/_internal/onnxruntime/capi/libonnxruntime.1.23.2.dylib",
+        "Contents/Resources/engine/_internal/onnxruntime/capi/onnxruntime_pybind11_state.so",
+    ):
+        _write(intel_uncollapsed / rel, MACHO_MAGIC)
+
+    # 3. Apple silicon arm64 bundle (ORT 1.32.0).
+    arm64_tree = populate_common(tmp_path / "macos-arm64")
+    for rel in (
+        "Contents/Resources/engine/_internal/onnxruntime/capi/libonnxruntime.1.32.0.dylib",
+        "Contents/Resources/engine/_internal/onnxruntime/capi/onnxruntime_pybind11_state.so",
+    ):
+        _write(arm64_tree / rel, MACHO_MAGIC)
+
+    for tree in (intel_collapsed, intel_uncollapsed, arm64_tree):
+        report = gate.verify_trees(
+            [tree],
+            platform_name="macos",
+            manifest=manifest,
+            preview=False,
+            previous_files=set(),
+            check_notices=True,
+            repo_root=tree,
+        )
+        assert report["new_review_required"] == [], (tree.name, report["new_review_required"])
+        assert report["warnings"] == [], (tree.name, report["warnings"])
+        assert report["passed"] is True, (tree.name, report)
+
+    # Cross-check against locked macOS versions so a future bump requires review.
+    assert _locked("macos-x86_64-cpu.txt", "onnxruntime") == "1.23.2"
+    assert _locked("macos-x86_64-cpu.txt", "torch") == "2.2.2"
+    uv_lock = (ROOT / "uv.lock").read_text(encoding="utf-8")
+    assert 'name = "onnxruntime"\nversion = "1.32.0"' in uv_lock
+
+    # An unreviewed future ONNX Runtime version on macOS still fails closed in release mode.
+    _write(
+        intel_collapsed
+        / "Contents/Resources/engine/_internal/onnxruntime/capi/libonnxruntime.1.99.0.dylib",
+        MACHO_MAGIC,
+    )
+    future = gate.verify_trees(
+        [intel_collapsed],
+        platform_name="macos",
+        manifest=manifest,
+        preview=False,
+        previous_files=set(),
+        check_notices=True,
+        repo_root=intel_collapsed,
+    )
+    assert not future["passed"]
+    assert [item["file"] for item in future["new_review_required"]] == [
+        "engine/_internal/onnxruntime/capi/libonnxruntime.1.99.0.dylib"
+    ]

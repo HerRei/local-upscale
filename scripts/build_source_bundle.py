@@ -245,6 +245,7 @@ def git_archive(commit: str, destination: Path) -> None:
             ["git", "-C", str(ROOT), "archive", "--format=tar.gz", "--prefix=localsr/", commit],
             check=True,
             stdout=handle,
+            stderr=sys.stderr,
         )
 
 
@@ -385,9 +386,19 @@ def fetch_source_package(source: str, version: str, staging: Path) -> str:
     (gcc-12 12.3.0-1ubuntu1~22.04.4 in RC2). Fails the build when none of them has it.
     """
     spec = f"{source}={version}"
+    # main() emits its JSON report on stdout (redirected by CI to *-source-and-notices.tar.gz.json),
+    # so apt-get's progress and NOTICE lines must go to stderr rather than inherited stdout.
     downloaded = subprocess.run(
-        ["apt-get", "source", "--download-only", spec], cwd=staging, check=False
+        ["apt-get", "source", "--download-only", spec],
+        cwd=staging,
+        capture_output=True,
+        text=True,
+        check=False,
     )
+    for stream_name in ("stdout", "stderr"):
+        chunk = getattr(downloaded, stream_name, None)
+        if chunk:
+            print(chunk, end="" if chunk.endswith("\n") else "\n", file=sys.stderr, flush=True)
     if downloaded.returncode == 0:
         return "apt"
     print(f"apt has no source for {spec}; trying Launchpad", file=sys.stderr, flush=True)

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
+import os
 import re
 import sys
 import tomllib
@@ -1921,3 +1923,94 @@ def test_fetch_extra_sources_gives_up_after_the_last_attempt(tmp_path, monkeypat
     with pytest.raises(urllib.error.URLError):
         fetch_extra_sources._download(request, partial, attempts=2, sleep=lambda _s: None)
     assert not partial.exists()
+
+
+def test_build_source_bundle_main_stdout_is_valid_json_when_apt_get_prints_to_stdout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """CI run 51668413575: linux-appimages.yml redirects build_source_bundle.py stdout to
+    *-source-and-notices.tar.gz.json. When apt-get source misses the cache and prints
+    progress/NOTICE lines to its stdout, stdout of build_source_bundle.py must still be
+    strictly valid JSON (with apt-get's progress redirected to stderr)."""
+    appdir = tmp_path / "squashfs-root"
+    (appdir / "usr/lib").mkdir(parents=True)
+    (appdir / "usr/lib/librdmacm.so.1").write_bytes(b"\x7fELF" + bytes(60))
+
+    archive_bytes = b"rdma-core upstream source archive bytes\n"
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    dsc_text = (
+        "Source: rdma-core\n"
+        "Version: 39.0-1\n"
+        "Checksums-Sha256:\n"
+        f" {archive_sha} {len(archive_bytes)} rdma-core_39.0.orig.tar.gz\n"
+    )
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    dpkg_py = (
+        "import sys\n"
+        "if sys.argv[1] == '-S':\n"
+        "    print('librdmacm1:amd64: /usr/lib/x86_64-linux-gnu/librdmacm.so.1')\n"
+        "    raise SystemExit(0)\n"
+        "if sys.argv[1] == '-s':\n"
+        "    print('Package: librdmacm1\\nSource: rdma-core\\nVersion: 39.0-1\\n')\n"
+        "    raise SystemExit(0)\n"
+        "raise SystemExit(2)\n"
+    )
+    apt_py = (
+        "from pathlib import Path\n"
+        "import sys\n"
+        "sys.stdout.write(\n"
+        "    'Reading package lists...\\n'\n"
+        "    \"NOTICE: 'rdma-core' packaging is maintained in the 'Git' version control system\\n\"\n"
+        "    'Need to get 1881 kB of source archives.\\n'\n"
+        ")\n"
+        "sys.stdout.flush()\n"
+        f"Path('rdma-core_39.0.orig.tar.gz').write_bytes({archive_bytes!r})\n"
+        f"Path('rdma-core_39.0-1.dsc').write_text({dsc_text!r}, encoding='utf-8')\n"
+        "raise SystemExit(0)\n"
+    )
+    for tool_name, body in (("dpkg", dpkg_py), ("apt-get", apt_py)):
+        if sys.platform == "win32":
+            py_file = fake_bin / f"{tool_name}.py"
+            py_file.write_text(body, encoding="utf-8")
+            (fake_bin / f"{tool_name}.cmd").write_text(
+                f'@"{sys.executable}" "{py_file}" %*\r\n', encoding="utf-8"
+            )
+        else:
+            script = fake_bin / tool_name
+            script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+            script.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(
+        build_source_bundle,
+        "git_archive",
+        lambda _commit, destination: destination.write_bytes(b"git-archive-stub"),
+    )
+    # Flush any prior fd output before invoking main().
+    capfd.readouterr()
+
+    out_dir = tmp_path / "source-out"
+    cache_dir = tmp_path / "apt-cache"
+    rc = build_source_bundle.main(
+        [
+            "--inventory",
+            str(appdir),
+            "--output",
+            str(out_dir),
+            "--commit",
+            "HEAD",
+            "--apt-sources",
+            "--apt-source-cache",
+            str(cache_dir),
+        ]
+    )
+    captured = capfd.readouterr()
+    assert rc == 0
+    parsed = json.loads(captured.out)
+    assert parsed["components"]["ubuntu-source-packages"] == ["rdma-core=39.0-1"]
+    assert "Reading package lists..." not in captured.out
+    assert "Reading package lists..." in captured.err
