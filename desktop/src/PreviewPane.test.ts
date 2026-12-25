@@ -445,6 +445,8 @@ it('keeps the current source frame below completed tiles and rejects stale sourc
   );
   source(1, 'late-frame-two');
   expect(container.querySelector('.source-image')?.getAttribute('src')).toContain('frame-three');
+  // GUI test R2 B2-12: the live frame is labelled, in the step label's place.
+  expect(container.querySelector('.step-label')?.textContent).toBe('Live preview');
 });
 
 it('shows overlapping SeedVR2 regions over the source without inventing a HAT grid', async () => {
@@ -4650,6 +4652,69 @@ describe('section clip with prior unfinished video result', () => {
     );
   });
 
+  it('fits a finished video above its switch and playback note, not under them (GUI test R2 B2-08)', async () => {
+    const api = await import('./lib/api');
+    vi.spyOn(api, 'isTauri').mockReturnValue(true);
+    vi.spyOn(api, 'listenVideoComparisonProgress').mockResolvedValue(() => {});
+    vi.spyOn(api, 'cancelVideoComparison').mockResolvedValue();
+    vi.spyOn(api, 'prepareVideoComparison').mockResolvedValue({
+      original_url: 'asset://localhost/orig.mp4',
+      enhanced_url: 'asset://localhost/enh.mp4',
+      playback_note: 'Compatible playback copy',
+    });
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    // The well ends at y 600; the video bar is 40 px tall, the note starts at y 490.
+    const box = (top: number, bottom: number) =>
+      ({
+        width: 800,
+        height: bottom - top,
+        top,
+        left: 0,
+        right: 800,
+        bottom,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('video-hud')) return box(560, 600);
+      if (this.classList.contains('playback-note')) return box(490, 516);
+      if (this.classList.contains('comparison-view-pill')) return box(520, 546);
+      return box(0, 600);
+    });
+    const clip: MediaItem = {
+      id: 'v-fit',
+      path: '/fixture/clip43.mp4',
+      name: 'clip43.mp4',
+      kind: 'video',
+      width: 640,
+      height: 480,
+      fps: 24,
+      frame_count: 48,
+      duration_seconds: 2,
+      preview_data_url: 'data:image/jpeg;base64,first',
+      probe_status: 'ready',
+      error: '',
+      selected: true,
+    };
+    const view = render(PreviewPane, {
+      selectedMedia: clip,
+      resultPreview: '',
+      completedVideoOutput: '/fixture/done43.mp4',
+      videoFps: 24,
+    });
+    await waitFor(() => expect(view.container.querySelectorAll('video')).toHaveLength(2));
+    const well = view.container.querySelector('.canvas-well') as HTMLElement;
+    await waitFor(() => expect(view.container.querySelector('.playback-note')).toBeTruthy());
+    await waitFor(() => expect(well.style.getPropertyValue('--video-hud-room')).toBe('50px'));
+    // 600 - 490 = 110 px under the note's top; the bar's 50 px are already outside the
+    // picture, so the picture gives up the other 60 px and a 6 px gap.
+    await waitFor(() => expect(well.style.getPropertyValue('--video-overlay-room')).toBe('66px'));
+  });
+
   it('video comparison shows hold-M hint once, peeks Enhanced from Original, and keeps Space as play/pause', async () => {
     const api = await import('./lib/api');
     vi.spyOn(api, 'isTauri').mockReturnValue(true);
@@ -5703,14 +5768,21 @@ describe('Expand mode gives the photo room', () => {
     expect(screen.queryAllByRole('slider')).toHaveLength(0);
     expect(screen.queryByText(/Drag an edge outward/)).toBeNull();
   });
-  it('hides the frame while a result is in view and brings it back on Original', async () => {
+  it('shows the Original on entering Expand with a result, hides the frame on Split and brings it back on Original (GUI R2 C2-07)', async () => {
     const { view } = await mountExpand({
       expandActive: true,
       resultPreview: 'data:image/png;base64,result',
       showingLabel: 'FLUX.2 klein 4B',
     });
     await tick();
-    expect(view.container.querySelector('.expand-stage')).toBeNull();
+    await waitFor(() => expect(view.container.querySelector('.expand-stage')).not.toBeNull());
+    expect(
+      (screen.getByRole('radio', { name: 'Original' }) as HTMLInputElement).getAttribute(
+        'aria-checked',
+      ),
+    ).toBe('true');
+    await fireEvent.click(screen.getByRole('radio', { name: 'Split' }));
+    await waitFor(() => expect(view.container.querySelector('.expand-stage')).toBeNull());
     await fireEvent.click(screen.getByRole('radio', { name: 'Original' }));
     await waitFor(() => expect(view.container.querySelector('.expand-stage')).not.toBeNull());
     expect(screen.getAllByRole('slider')).toHaveLength(4);

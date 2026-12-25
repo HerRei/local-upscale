@@ -193,8 +193,10 @@ export function cpuFasterNote(
 }
 
 /**
- * The note under Hardware when this edition's own GPU route (Windows Intel XPU) cannot run
- * on this computer and Automatic uses DirectML on the same GPU (or the CPU) instead.
+ * The note under Hardware when this edition's own GPU route (Windows Intel XPU or AMD ROCm)
+ * cannot run on this computer and Automatic uses DirectML on the same GPU (or the CPU)
+ * instead. A crash of the route during a job is the Automatic skip note instead
+ * (`autoSkippedCrashedNote`). Empty when the route still serves another GPU.
  */
 export function gpuFallbackNote(
   capabilities: Pick<CapabilityInfo, 'gpu_fallback'>,
@@ -209,9 +211,6 @@ export function gpuFallbackNote(
   };
   if (fallback.reason === 'init_failed') {
     return tr('settings.performance.hardware.gpuFallbackStartNote', values);
-  }
-  if (fallback.reason === 'crashed' || fallback.reason === 'runtime_error') {
-    return tr('settings.performance.hardware.gpuFallbackStoppedNote', values);
   }
   return tr('settings.performance.hardware.gpuFallbackNote', values);
 }
@@ -305,6 +304,12 @@ export function cpuHint(
             ? tr('hardware.cpuHint.intelGraphics')
             : name;
     // R1-01: the download the GPU needs is the one running, so the hint names what keeps it away.
+    // PA-02: ROCm has no code for this card, so no download helps.
+    if (gpu.unusable === 'arch')
+      return {
+        text: tr('hardware.cpuHint.rocmUnsupported', { device, arch: gpu.arch ?? '' }),
+        downloads: false,
+      };
     if (gpu.unusable === 'kfd')
       return { text: tr('hardware.cpuHint.rocmNoAccess', { device }), downloads: false };
     if (gpu.unusable)

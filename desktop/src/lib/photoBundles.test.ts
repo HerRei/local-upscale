@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
 import {
   CREATIVITY_DEFAULT,
+  FLASH_FEATURE,
+  FLASH_LABS_FEATURE,
   PHOTO_BUNDLE_FEATURE,
   creativityLabel,
   creativityNote,
@@ -57,6 +59,44 @@ describe('photo bundles', () => {
       'cannot run Kandinsky ImageSR 2.0 Q8',
     );
     expect(photoModelUnavailable(q8, null, mac, 'mps')?.reason).toContain('engine has started');
+  });
+
+  it('say that Flash is off in Labs while its switch is off', () => {
+    const flash = catalog.photo_models!.find(
+      (model) => model.model_id === 'kandinsky_imagesr_2_flash_q8',
+    )!;
+    const mac = capabilities(32, [device('mps', 24)]);
+    expect(
+      photoModelUnavailable(
+        flash,
+        { features: [PHOTO_BUNDLE_FEATURE, FLASH_LABS_FEATURE] },
+        mac,
+        'mps',
+      ),
+    ).toEqual({
+      reason:
+        'Kandinsky ImageSR 2.0 Flash is a Labs experiment. Turn it on in Settings › Labs, or choose another model.',
+      tag: 'Off in Labs',
+    });
+    // An engine that cannot run Flash says so; with the switch on, the memory rules apply.
+    expect(photoModelUnavailable(flash, engine, mac, 'mps')?.reason).toContain('cannot run');
+    expect(
+      photoModelUnavailable(
+        flash,
+        { features: [PHOTO_BUNDLE_FEATURE, FLASH_FEATURE, FLASH_LABS_FEATURE] },
+        mac,
+        'mps',
+      ),
+    ).toBeUndefined();
+    const mac16 = capabilities(16, [device('mps', 11)]);
+    expect(
+      photoModelUnavailable(
+        flash,
+        { features: [PHOTO_BUNDLE_FEATURE, FLASH_FEATURE] },
+        mac16,
+        'mps',
+      )?.tag,
+    ).toBe(`Needs ${flash.min_unified_memory_gb} GB memory`);
   });
 
   it('follow the memory the engine admits from on each device', () => {
@@ -196,6 +236,17 @@ describe('Kandinsky ImageSR names', () => {
       'kandinsky_imagesr_2_int8',
     ]);
     expect(listedPhotoModels(catalog, 'denoise', features)).toHaveLength(3);
+    // Flash (Labs) is listed only while its switch is on; the marker alone lists nothing.
+    const offInLabs = [PHOTO_BUNDLE_FEATURE, FLASH_LABS_FEATURE];
+    expect(listedPhotoModels(catalog, 'upscale', offInLabs)).toHaveLength(3);
+    const flashOn = [PHOTO_BUNDLE_FEATURE, FLASH_FEATURE, FLASH_LABS_FEATURE];
+    expect(listedPhotoModels(catalog, 'upscale', flashOn).map((model) => model.model_id)).toEqual([
+      'kandinsky_imagesr_2_q8',
+      'kandinsky_imagesr_2_bf16',
+      'kandinsky_imagesr_2_int8',
+      'kandinsky_imagesr_2_flash_q8',
+    ]);
+    expect(listedPhotoModels(catalog, 'denoise', flashOn)).toHaveLength(4);
     expect(listedPhotoModels(catalog, 'upscale', ['image'])).toEqual([]);
     expect(listedPhotoModels(catalog, 'video', features)).toEqual([]);
     expect(listedPhotoModels(catalog, 'edit', features)).toEqual([]);

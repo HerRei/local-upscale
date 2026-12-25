@@ -1131,7 +1131,7 @@ def test_catalog_offers_open_defaults_and_gates_flux3_behind_explicit_license_ac
         "flux3_image_klein_q8_0",
     ]
     for m in gated_bundles:
-        assert m["license_name"] == "FLUX Kommunity v1.0"
+        assert m["license_name"] == "FLUX Kommunity License v1.0"
         assert m["commercial_use_allowed"] is False
         assert m["default_steps"] == 16
         assert m["cfg_scale"] == 1.0

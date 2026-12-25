@@ -23,10 +23,17 @@
   import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { backendDetail } from './lib/backendText';
-  import { isIntelMacEdition } from './lib/buildEdition';
+  import { isIntelMacEdition, isWindowsArmLabsEdition } from './lib/buildEdition';
   import { createAccentController } from './lib/accent';
   import { layoutFor } from './lib/layoutMode';
-  import { activeLocale, formatNumber, getLocale, setLocalePreference, t } from './lib/i18n';
+  import {
+    activeLocale,
+    formatNumber,
+    getLocale,
+    setLocalePreference,
+    t,
+    type MessageKey,
+  } from './lib/i18n';
   import { benchmarkRuntimeDetail } from './lib/benchmarkStatus';
   import { buildNativeStrings } from './lib/i18n/nativeStrings';
   import { createThemeController } from './lib/theme';
@@ -117,6 +124,7 @@
     disambiguateCompareLabels,
     outputGroups,
     resultDetails,
+    resultQualityName,
     pickKey,
     toggleSlotOutcome,
     swapSlots,
@@ -144,6 +152,7 @@
     jobCountText,
     mediaInRun,
     photoJobLabel,
+    queueFailureNote,
     queueMatch,
     queueRunSince,
     queueSummary,
@@ -182,7 +191,7 @@
   import EngineManagerDialog from './EngineManagerDialog.svelte';
   import SetupScreen from './SetupScreen.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
-  import { createCrashReports } from './lib/crashReports';
+  import { createCrashReports, noticeCrashes } from './lib/crashReports';
   import { trackBenchmarkRun } from './lib/leaderboardShare';
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
@@ -196,6 +205,7 @@
     editGpuDevice,
     editPreviewChoice,
     editPreviewFit,
+    editOnCpuRoute,
     editRunsOnCpu,
     EDIT_PREVIEW_FEATURE,
     type EditMemoryPreview,
@@ -344,11 +354,13 @@
   import { choosePhotoBundleForPreset, chooseVideoBundleForPreset } from './lib/hardwarePreset';
   import {
     contentFromAutopilot,
+    contentIsManual,
     guessContentFromMetadata,
     guessContentFromPreviewUrl,
     hasAvailableAstroModel,
     loadManualContent,
     saveManualContent,
+    SHARED_MANUAL_CONTENT_KEY,
   } from './lib/contentGuess';
   import {
     hidesVideoSteps,
@@ -471,6 +483,7 @@
     writeBenchmarkAdded,
   } from './lib/benchmarkPrefs';
   import { createHostNotices } from './lib/hostNotices';
+  import { integrationSummary } from './lib/integrations';
 
   const emptyBatchJobIds: string[] = [];
   let snapshot: AppSnapshot = demoSnapshot();
@@ -636,7 +649,8 @@
         meta: result
           ? [
               result.partial ? $t('unfinished.label') : '',
-              result.ui?.quality,
+              // `Best`, as the Outputs rows say, not the stored `best` (A2-17).
+              resultQualityName(result.ui?.quality, $t),
               result.scale ? `${result.scale}×` : '',
               result.elapsed_seconds ? formatDuration(result.elapsed_seconds) : '',
             ]
@@ -1141,6 +1155,20 @@
     });
   }
 
+  // The setup screen closes with focus on its Done button, which is gone: move focus to the main
+  // window's first control instead of the page (GUI round 2, D2-17).
+  function focusMainAfterSetup(): void {
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const candidates = document.querySelectorAll<HTMLElement>(
+      '.app-shell :is(a[href], button, input, select, textarea, [tabindex]):not(:disabled):not([tabindex="-1"])',
+    );
+    for (const candidate of candidates) {
+      candidate.focus();
+      if (document.activeElement === candidate) return;
+    }
+  }
+
   async function finishSetup(choices: {
     appearance: UiSettings['appearance'];
     colourBlind: boolean;
@@ -1182,6 +1210,7 @@
       };
       setupFinishedInSession = true;
       themeForRefresh(snapshot.settings);
+      void tick().then(focusMainAfterSetup);
       if (choices.checkAtLaunch) {
         void (async () => {
           try {
@@ -1886,6 +1915,9 @@
       previews?.find((entry) => entry.reason === 'mac_minimum') ??
       previews?.[0];
     if (alternative && first?.smaller_size) return backendDetail(first.message, $t);
+    // The device, not the memory, rules this model out: no "won't fit right now" before it.
+    if (first?.reason === 'unsupported_device' && first.model_id === model?.model_id)
+      return backendDetail(first.message, $t);
     if (alternative && model)
       return $t('app.edit.blockWontFit', {
         model: model.name,
@@ -1910,6 +1942,18 @@
       return $t('modelSizes.emptyWithAlternative', {
         alternative: $t('enhance.panel.task.upscaleAndRestore'),
       });
+    // Nothing chosen, and no model the engine picks by itself can run on this hardware (a PC
+    // without a supported GPU, or a card below every minimum). Labs and licence-gated models
+    // run only when chosen in the library, so none is named here. Once a default model runs on
+    // the CPU, the engine admits it (`automatic` with a plan) and this line no longer shows.
+    if (
+      !model &&
+      previews?.length &&
+      !previews.some(
+        (entry) => entry.automatic && !['unsupported_device', 'gpu_minimum'].includes(entry.reason),
+      )
+    )
+      return $t('app.edit.blockNoDefaultModel');
     if (first?.reason === 'runtime') return backendDetail(first.message, $t);
     if (first?.reason === 'mac_minimum') {
       const minimum = previews
@@ -1928,24 +1972,27 @@
         backendDetail(first.message.replace(/ About [^.]+(?:\.\d+)? GB is free now\.$/, ''), $t) +
         ` ${$t('app.edit.useFix')}`
       );
-    return [backendDetail(first?.message ?? '', $t), $t('app.edit.blockCloseOtherApps')]
-      .filter(Boolean)
-      .join(' ');
+    // A message that already says what to do ("… check again, or use …") stands alone.
+    const detail = backendDetail(first?.message ?? '', $t);
+    if (/check again/i.test(first?.message ?? '')) return detail;
+    return [detail, $t('app.edit.blockCloseOtherApps')].filter(Boolean).join(' ');
   }
 
   $: editPlanNote =
     hasEditPreview && activeEditPreview?.plan
       ? runBusy
         ? $t('app.edit.blockChecksAtStart')
-        : !settings.edit_max_dimension && editSizeShown < activeEditPreview.ceiling
-          ? $t('app.edit.planUsingSize', { px: editSizeShown })
-          : editRunsOnCpu(editModel)
-            ? $t('app.edit.planCpuSlow')
-            : activeEditPreview.device.startsWith('cuda') &&
-                activeEditPreview.plan.offload &&
-                editModel?.quantization === 'Q2_K'
-              ? $t('app.edit.planOffloadSlower')
-              : ''
+        : editOnCpuRoute(editModel)
+          ? $t('app.edit.planCpuFallback', { model: editFamilyLabel(editModel?.family ?? '') })
+          : !settings.edit_max_dimension && editSizeShown < activeEditPreview.ceiling
+            ? $t('app.edit.planUsingSize', { px: editSizeShown })
+            : editRunsOnCpu(editModel)
+              ? $t('app.edit.planCpuSlow')
+              : activeEditPreview.device.startsWith('cuda') &&
+                  activeEditPreview.plan.offload &&
+                  editModel?.quantization === 'Q2_K'
+                ? $t('app.edit.planOffloadSlower')
+                : ''
       : '';
   function editBlockMemoryMessage(
     model: EditModel,
@@ -1999,8 +2046,17 @@
       kleins[0]
     );
   })();
-  $: expandNeedsModel =
-    expandModelBlocked && expandModelChoice
+  // FLUX.2 klein runs on an Apple, NVIDIA or AMD GPU only (`image_edit.edit_device_supports`):
+  // on a computer without one, Expand says so once instead of offering a model that can't run.
+  $: expandDeviceBlocked = Boolean(
+    expandModeNow &&
+    expandModelChoice &&
+    !expandModelChoice.cpu_only &&
+    !(editProbeDevice && editGpuDevice(editProbeDevice)),
+  );
+  $: expandNeedsModel = expandDeviceBlocked
+    ? { text: $t('startReasons.expandNeedsGpu'), action: '', use: () => {} }
+    : expandModelBlocked && expandModelChoice
       ? {
           text: $t('startReasons.expandNeedsModel', {
             family: editFamilyLabel(expandModelChoice.family),
@@ -2013,9 +2069,11 @@
           use: () => useEditModel(expandModelChoice!),
         }
       : null;
+  // Without a GPU for Expand its one line stands alone: no model's memory note or alternative.
+  $: editBlockShown = expandDeviceBlocked ? '' : editBlockReason;
   // References stay for Change and are not sent with an expand: they block nothing there.
   $: editReferenceReason = expandModeNow
-    ? (expandModelBlocked ? (expandNeedsModel?.text ?? '') : '') ||
+    ? (expandModelBlocked || expandDeviceBlocked ? (expandNeedsModel?.text ?? '') : '') ||
       (expandMaskBlock ? $t('expand.panel.maskBlocks') : '')
     : editReferenceReasonBase;
   $: editInstructionReady = expandModeNow
@@ -2122,6 +2180,7 @@
   $: chosenPhotoModel =
     settings.task === 'upscale' ? photoModel(snapshot, settings.selected_model_id) : undefined;
   $: intelMacEdition = isIntelMacEdition(snapshot.build);
+  $: windowsArmEdition = isWindowsArmLabsEdition(snapshot.build);
   $: photoModelReason = chosenPhotoModel
     ? (photoModelUnavailable(
         chosenPhotoModel,
@@ -2490,7 +2549,10 @@
     settings.task === 'video'
       ? $t('app.nothingToRun.video')
       : paintOnlyWork
-        ? $t('app.nothingToRun.paintMarks')
+        ? // Remove objects alone speaks of what should go, not of marks (GUI R2 C2-15).
+          (settings.step_stages ?? []).some((stage) => stage.step === REPAIR_STEP)
+          ? $t('app.nothingToRun.paintMarks')
+          : $t('app.nothingToRun.paintRemove')
         : $t('app.nothingToRun.photo');
   $: modelReady =
     settings.task === 'edit'
@@ -2625,16 +2687,21 @@
   // (waiting, running, finished, failed or cancelled) is not offered again.
   let runSince: number | null = null;
   $: runSince = queueRunSince(snapshot.jobs, runSince, cancelling);
+  // When the last run began: kept after it ends, for the failed photo under its summary (A2-14).
+  let lastRunSince: number | null = null;
+  $: if (runSince !== null) lastRunSince = runSince;
   $: runMedia = mediaInRun(snapshot.jobs, runSince);
   $: newMedia = runnableMedia.filter((media) => !runMedia.has(media.id));
   // What the status bar adds to the engine's phase text while a picture is processed: the model,
   // the live frame and a note for an HDR source shown as SDR.
+  // In a job of several steps the model of the step that runs is named (A2-08).
+  $: runningStepName = statusText.runningStepModelName(snapshot, activeJob, $t);
   $: jobWhat = activeJob?.kind
     ? activeJob.kind === 'edit'
       ? activeJob.label
         ? $t('app.edit.jobLabel', { label: activeJob.label })
         : $t('statusBar.action.edit')
-      : (activeJob.model_name ?? activeJob.model_label ?? '')
+      : runningStepName || (activeJob.model_name ?? activeJob.model_label ?? '')
     : '';
   $: activityModel = jobWhat
     ? jobWhat
@@ -2817,23 +2884,54 @@
   $: removeGenBlockQueue = firstRemoveGenerative(removeGenerativeActive, queueSelection);
   $: removeGenBlockOne = firstRemoveGenerative(removeGenerativeActive, selectedOnly);
   $: removeGenBlockAll = firstRemoveGenerative(removeGenerativeActive, queueableMedia);
-  $: removeProblemQueue = removeGenBlockQueue?.remove_generative
-    ? generativeTooLargeTitle(removeGenBlockQueue.remove_generative, $t)
-    : '';
-  $: removeProblemOne = removeGenBlockOne?.remove_generative
-    ? generativeTooLargeTitle(removeGenBlockOne.remove_generative, $t)
-    : '';
-  $: removeProblemAll = removeGenBlockAll?.remove_generative
-    ? generativeTooLargeTitle(removeGenBlockAll.remove_generative, $t)
-    : '';
+  // Paint over every pixel leaves no fill anything to take from: refused before the start, in
+  // the engine's words (GUI R2 C2-05). The host's share of the largest painted object is 1 then.
+  $: removeWholeActive =
+    (settings.task === 'upscale' || settings.task === 'denoise') && Boolean(removeEntry);
+  function firstRemoveWhole(active: boolean, items: readonly MediaItem[]): MediaItem | undefined {
+    if (!active) return undefined;
+    return items.find(
+      (media) => media.kind === 'image' && (media.remove_generative?.share ?? 0) >= 1,
+    );
+  }
+  $: removeWholeText = $t('backend.detail.removeWholePhoto');
+  $: removeWholeQueue = firstRemoveWhole(removeWholeActive, queueSelection);
+  $: removeWholeOne = firstRemoveWhole(removeWholeActive, selectedOnly);
+  $: removeWholeAll = firstRemoveWhole(removeWholeActive, queueableMedia);
+  $: removeProblemQueue = removeWholeQueue
+    ? removeWholeText
+    : removeGenBlockQueue?.remove_generative
+      ? generativeTooLargeTitle(removeGenBlockQueue.remove_generative, $t)
+      : '';
+  $: removeProblemOne = removeWholeOne
+    ? removeWholeText
+    : removeGenBlockOne?.remove_generative
+      ? generativeTooLargeTitle(removeGenBlockOne.remove_generative, $t)
+      : '';
+  $: removeProblemAll = removeWholeAll
+    ? removeWholeText
+    : removeGenBlockAll?.remove_generative
+      ? generativeTooLargeTitle(removeGenBlockAll.remove_generative, $t)
+      : '';
   $: removeGenFootMedia = scopeChoice
     ? (removeGenBlockAll ?? removeGenBlockOne)
     : removeGenBlockQueue;
-  $: removeGenerativeNote = removeGenFootMedia
+  $: removeWholeFootMedia = scopeChoice ? (removeWholeAll ?? removeWholeOne) : removeWholeQueue;
+  $: removeWholeNote = removeWholeFootMedia
     ? scopeChoice || queueSelection.length > 1
-      ? $t('app.queue.removeGenTooLargeNamed', { name: removeGenFootMedia.name })
-      : $t('app.queue.removeGenTooLarge')
+      ? $t('backend.format.namedDetail', {
+          name: removeWholeFootMedia.name,
+          detail: removeWholeText,
+        })
+      : removeWholeText
     : '';
+  $: removeGenerativeNote = removeWholeNote
+    ? ''
+    : removeGenFootMedia
+      ? scopeChoice || queueSelection.length > 1
+        ? $t('app.queue.removeGenTooLargeNamed', { name: removeGenFootMedia.name })
+        : $t('app.queue.removeGenTooLarge')
+      : '';
   $: canQueue = queueReady && !sizeProblemQueue && !removeProblemQueue && allReady(queueSelection);
   $: canStart = !snapshot.runtime.active_job_id && canQueue;
   // The one picture the selection names, and the batch the task could take: the two scopes
@@ -3042,7 +3140,7 @@
   $: addNeeds =
     queueReady || cancelling
       ? ''
-      : editBlockReason ||
+      : editBlockShown ||
         editReferenceReason ||
         videoFormatBlockReason ||
         (!modelReady && modelBlockReason
@@ -3115,11 +3213,11 @@
   let panelNote = '';
   let panelNoteDuringRun = false;
   let panelNoteTimer: ReturnType<typeof setTimeout> | undefined;
-  function notePanelStatus(text: string, duringRun = false): void {
+  function notePanelStatus(text: string, duringRun = false, milliseconds = 3000): void {
     panelNote = text;
     panelNoteDuringRun = duringRun;
     clearTimeout(panelNoteTimer);
-    panelNoteTimer = setTimeout(() => (panelNote = ''), 3000);
+    panelNoteTimer = setTimeout(() => (panelNote = ''), milliseconds);
   }
   let settingsHistory: SettingsHistory = createHistory();
   $: if (
@@ -3521,10 +3619,26 @@
           : '',
       )
     : undefined;
+  // This photo's newest run failed after the result in view was made: the view says that it
+  // is an earlier result, not what the failed run made (A2-04).
+  $: showingEarlier = Boolean(
+    selectedImage &&
+    choice.showing !== ORIGINAL &&
+    !showingStepLabel &&
+    selectedLatestJob?.media_id === selectedImage.id &&
+    selectedLatestJob.status === 'failed' &&
+    (resultRows.find((row) => row.job_id === choice.showing)?.completed_at ?? 0) <
+      selectedLatestJob.created_at,
+  );
   $: showingSide =
     showingSideRaw && showingStepLabel
       ? { ...showingSideRaw, label: showingStepLabel }
-      : showingSideRaw;
+      : showingSideRaw && showingEarlier
+        ? {
+            ...showingSideRaw,
+            label: $t('viewer.results.earlier', { label: showingSideRaw.label }),
+          }
+        : showingSideRaw;
   $: againstSide =
     selectedImage && choice.against !== ORIGINAL
       ? describeSide(
@@ -3822,7 +3936,7 @@
         : entry.job_id === snapshot.runtime.active_job_id && activeJobMediaId === selectedMedia?.id;
     }),
   );
-  $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()));
+  $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()), $t);
   $: resultActionsVisible = Boolean(
     selectedOutputPath &&
     !selectedCancelled &&
@@ -3935,14 +4049,23 @@
         ? $t('app.patch.stabiliseCompareNote')
         : '';
   $: videoResultId = completedVideoOutput ? videoChoice.showing : '';
+  // An edit's result: the expanded or edited size, times the scale of Upscale the result.
+  $: editResultScale = settings.then_upscale ? thenScaleFor(settings.then_scale) : 1;
   $: outputDimensions = selectedMedia
     ? settings.task === 'edit'
-      ? $t('app.output.edited', {
-          dims: (editMasked
-            ? [selectedMedia.width, selectedMedia.height]
-            : editDimensions(selectedMedia.width, selectedMedia.height, editSizeShown)
-          ).join(' × '),
-        })
+      ? editExpandNow
+        ? (({ newWidth, newHeight }) =>
+            `${formatNumber(newWidth * editResultScale)} × ${formatNumber(newHeight * editResultScale)}`)(
+            expandSizeLine(selectedMedia, editExpandNow),
+          )
+        : $t('app.output.edited', {
+            dims: (editMasked
+              ? [selectedMedia.width, selectedMedia.height]
+              : editDimensions(selectedMedia.width, selectedMedia.height, editSizeShown)
+            )
+              .map((side) => side * editResultScale)
+              .join(' × '),
+          })
       : restoring
         ? $t('app.output.originalSize', {
             dims: `${selectedMedia.width} × ${selectedMedia.height}`,
@@ -4023,7 +4146,10 @@
     hasEditPreview && settings.task === 'edit'
       ? {
           ...settings,
-          edit_model_id: editModel?.model_id ?? '',
+          // A refused choice keeps its row, so the block names a model the row shows and the
+          // menu can change (GUI R2 C2-04); Start stays held by the block.
+          edit_model_id:
+            (editModel ?? (editBlockReason ? editPreferredModel : undefined))?.model_id ?? '',
           edit_max_dimension: editSizeShown,
         }
       : !plansRaw && settings.step_stages?.some((stage) => stage.step === 'raw_denoise')
@@ -4196,6 +4322,10 @@
   $: queueEndSummary =
     queueSummarySig && queueSummarySig !== dismissedQueueSummarySig
       ? queueSummary(snapshot.runtime.queue_summary, $t)
+      : '';
+  $: queueEndFailure =
+    queueEndSummary && snapshot.runtime.queue_summary?.failed
+      ? queueFailureNote(snapshot.jobs, lastRunSince, $t)
       : '';
   $: holdFootEstimateCleared = Boolean(queueEndSummary);
   function dismissQueueEndSummary(): void {
@@ -4454,7 +4584,10 @@
     !videoFormatBlockReason &&
     (!usingTemporalVideo || !temporalUnavailableReason) &&
     !photoModelReason &&
-    (settings.task !== 'edit' || !editBlockReason);
+    // "Download …, then edit/expand" only while the edit could start once the files are in. A
+    // Change prompt may still be typed during the download; an expand needs its size first.
+    (settings.task !== 'edit' ||
+      (!editBlockReason && !editReferenceReason && (!expandModeNow || editInstructionReady)));
   $: canPrepare =
     prepareReady && !sizeProblemQueue && !removeProblemQueue && allReady(queueSelection);
   $: canPrepareOne = prepareReady && !sizeProblemOne && !removeProblemOne && allReady(selectedOnly);
@@ -4924,6 +5057,8 @@
     $t,
   );
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
+  // The download line's "then …": an expand says expand, not edit (GUI R2 C2-16).
+  $: prepareVerb = expandModeNow ? $t('startReasons.verbExpand') : startVerb;
   $: allPhrase = startReasons.allPhrase({ startVerb, queueableMedia, settings }, $t);
   $: lockReason = startReasons.lockReason({ cancelling }, $t);
   $: headBlockReason = startReasons.headBlockReason(
@@ -4938,7 +5073,7 @@
   );
   $: tailBlockReason = startReasons.tailBlockReason(
     {
-      editBlockReason,
+      editBlockReason: editBlockShown,
       editReferenceReason,
       videoFormatBlockReason,
       settings,
@@ -5128,7 +5263,7 @@
         setupCrashReports = snapshot.settings.crash_reports ?? true;
         if (snapshot.settings.crash_reports) {
           await refreshCrashReports();
-          crashNotice.set($crashReports.length > 0);
+          crashNotice.set(noticeCrashes($crashReports).length > 0);
         }
         theme.apply(snapshot.settings);
         accent.apply(snapshot.settings);
@@ -5926,17 +6061,25 @@
   }
 
   let manualContentByMediaId = loadManualContent();
-  let contentAutoByMediaId = new Map<string, { content: UiSettings['content']; reason: string }>();
+  // The reason is kept as a key and translated when shown, so a language switch re-translates it.
+  let contentAutoByMediaId = new Map<
+    string,
+    { content: UiSettings['content']; reasonKey: MessageKey | '' }
+  >();
   let lastAutoContentKey = '';
   let lastPixelContentKey = '';
 
-  function applyAutoContent(mediaId: string, guessed: UiSettings['content'], reason: string): void {
-    if (manualContentByMediaId.has(mediaId)) return;
+  function applyAutoContent(
+    mediaId: string,
+    guessed: UiSettings['content'],
+    reasonKey: MessageKey | '',
+  ): void {
     if (selectedMedia?.id !== mediaId) return;
+    if (contentIsManual(manualContentByMediaId, selectedMedia)) return;
     if (workLocked || !settings.task || settings.task === 'edit') return;
     if (guessed === 'astro' && settings.task === 'upscale' && selectedMedia.own_settings) return;
     const nextMap = new Map(contentAutoByMediaId);
-    nextMap.set(mediaId, { content: guessed, reason });
+    nextMap.set(mediaId, { content: guessed, reasonKey });
     contentAutoByMediaId = nextMap;
     if (settings.content !== guessed) {
       sessionPicks = clearedOn(sessionPicks, { type: 'content' });
@@ -5958,11 +6101,12 @@
   $: contentAuto = Boolean(
     (settings.auto_detect_content ?? true) &&
     selectedMedia &&
-    !manualContentByMediaId.has(selectedMedia.id) &&
+    !contentIsManual(manualContentByMediaId, selectedMedia) &&
     contentAutoEntry &&
     contentAutoEntry.content === settings.content,
   );
-  $: contentAutoReason = contentAuto ? (contentAutoEntry?.reason ?? '') : '';
+  $: contentAutoReason =
+    contentAuto && contentAutoEntry?.reasonKey ? $t(contentAutoEntry.reasonKey) : '';
 
   // Automatically guess Content whenever a new media item opens, its metadata
   // arrives, or Autopilot reports a detected domain (never overriding manual picks).
@@ -5973,7 +6117,7 @@
     !workLocked &&
     settings.task &&
     settings.task !== 'edit' &&
-    !manualContentByMediaId.has(selectedMedia.id)
+    !contentIsManual(manualContentByMediaId, selectedMedia)
   ) {
     const apContent = contentFromAutopilot(snapshot.runtime.autopilot, selectedMedia.id);
     const key = [
@@ -5990,14 +6134,10 @@
     if (key !== lastAutoContentKey) {
       lastAutoContentKey = key;
       if (apContent) {
-        applyAutoContent(selectedMedia.id, apContent, $t('app.content.detectedBySuggest'));
+        applyAutoContent(selectedMedia.id, apContent, 'app.content.detectedBySuggest');
       } else {
-        const meta = guessContentFromMetadata(
-          selectedMedia,
-          { models: snapshot.catalog.models },
-          $t,
-        );
-        applyAutoContent(selectedMedia.id, meta.content, meta.reason);
+        const meta = guessContentFromMetadata(selectedMedia, { models: snapshot.catalog.models });
+        applyAutoContent(selectedMedia.id, meta.content, meta.reasonKey);
         if (meta.confidence === 'default' && selectedMedia.preview_data_url) {
           const pxKey = `${selectedMedia.id}|${selectedMedia.preview_data_url.slice(0, 96)}`;
           if (pxKey !== lastPixelContentKey) {
@@ -6006,9 +6146,9 @@
             const targetKind = selectedMedia.kind;
             void guessContentFromPreviewUrl(selectedMedia.preview_data_url, targetKind).then(
               (pixelGuess) => {
-                if (!pixelGuess || manualContentByMediaId.has(targetId)) return;
-                if (selectedMedia?.id !== targetId) return;
-                applyAutoContent(targetId, pixelGuess.content, pixelGuess.reason);
+                if (!pixelGuess || selectedMedia?.id !== targetId) return;
+                if (contentIsManual(manualContentByMediaId, selectedMedia)) return;
+                applyAutoContent(targetId, pixelGuess.content, pixelGuess.reasonKey);
               },
             );
           }
@@ -6098,6 +6238,11 @@
     if (selectedMedia) {
       const nextManual = new Map(manualContentByMediaId);
       nextManual.set(selectedMedia.id, content);
+      // A pick for the shared settings holds for every file that uses them.
+      if (!selectedMedia.own_settings && settings.task !== 'edit') {
+        nextManual.delete(SHARED_MANUAL_CONTENT_KEY);
+        nextManual.set(SHARED_MANUAL_CONTENT_KEY, content);
+      }
       manualContentByMediaId = nextManual;
       saveManualContent(nextManual);
     }
@@ -6256,6 +6401,10 @@
     fix = settings.fix_stages.at(-1)?.fix,
     select?: string,
   ): void {
+    // From Expand with a model that cannot expand, the library opens on the one that can
+    // (GUI R2 C2-10).
+    if (slot === 'edit' && !select && expandModelBlocked && expandModelChoice)
+      select = expandModelChoice.model_id;
     // Restore's model is the fix itself, so with a chip on it is chosen like one.
     libraryContext =
       slot === 'fix' || ((slot === 'primary' || slot === 'try') && restoring && fix)
@@ -6370,7 +6519,7 @@
 
   function downloadModels(
     models: (CatalogModel | CatalogVideoModel | EditModel | undefined)[],
-    thenText = startVerb,
+    thenText = prepareVerb,
   ): Promise<boolean> {
     return modelDownloads.downloadModels(models, thenText);
   }
@@ -6405,7 +6554,7 @@
     if (chosen === null) return;
     const targetStages = forBatch ? allDownloads.stages : downloads.stages;
     const targets = targetStages.flatMap((stage) => stageTargets(stage));
-    const label = thenText ?? (scopeChoice && settings.batch_mode ? allPhrase : startVerb);
+    const label = thenText ?? (scopeChoice && settings.batch_mode ? allPhrase : prepareVerb);
     // What the click was for. The panel stays open during the download (another model may be
     // chosen), so the start afterwards runs only if the task, the scope and the pictures are
     // still these; otherwise the status line asks for Start.
@@ -6527,7 +6676,7 @@
       }
       if (batch ? canPrepareAll : canPrepareOne) {
         finishStartAttempt(attempt);
-        await prepareAndStart(batch ? allPhrase : startVerb, pressedAt, batch);
+        await prepareAndStart(batch ? allPhrase : prepareVerb, pressedAt, batch);
       } else {
         handedOffToStart = true;
         await start(undefined, [], undefined, undefined, false, undefined, pressedAt, {
@@ -7278,6 +7427,15 @@
     pairChoices = { ...pairChoices, [selectedImage.id]: chooseTarget(choice, side, target) };
   }
 
+  // Entering Expand with two saved results in view shows the Original once, framed (C2-07).
+  let expandOriginalFor = '';
+  $: {
+    const key = expandModeNow && selectedImage && pairMode ? selectedImage.id : '';
+    if (key !== expandOriginalFor) {
+      expandOriginalFor = key;
+      if (key) showExpandOriginal();
+    }
+  }
   /** Expand's shape or size changed while a result is in view: the Original comes back, framed. */
   function showExpandOriginal(): void {
     if (!selectedImage || !pairMode || choice.showing === ORIGINAL) return;
@@ -7343,6 +7501,9 @@
 
   async function addDroppedMedia(paths: string[], position?: api.FileDropPosition): Promise<void> {
     clearActionError();
+    // A drop answers an open question with Cancel first: a Clear asked about the list as it
+    // was must not take the files just dropped with it (A2-15).
+    if (modalConfirm) closeModal();
     if (canDropEditReference && pointOverComposer(position)) {
       try {
         await api.addEditReferences(paths);
@@ -7370,6 +7531,10 @@
               folderScanNote = $t('app.folderScan.resultsLeftOut', {
                 count: reply.results_left_out,
               });
+            } else if (!reply.media_ids.length) {
+              // Only the folder's own files are added: one with photos only in folders inside
+              // it said nothing at all (A2-11).
+              folderScanNote = $t('app.folderScan.nothingInFolder', { name: folderName(path) });
             }
           }
         } catch (folderError) {
@@ -7443,6 +7608,12 @@
   }
 
   let folderScanNote = '';
+  /** The last part of a folder path, with either separator. */
+  const folderName = (path: string): string =>
+    path
+      .replace(/[\\/]+$/, '')
+      .split(/[\\/]/)
+      .pop() || path;
   function openFolderQuestion(
     question: AddFolderQuestion,
     duringRun: boolean,
@@ -7526,7 +7697,9 @@
       }
       folderScanNote = folder.resultsLeftOut
         ? $t('app.folderScan.resultsLeftOut', { count: folder.resultsLeftOut })
-        : '';
+        : folder.mediaIds && !folder.mediaIds.length && folder.folder
+          ? $t('app.folderScan.nothingInFolder', { name: folderName(folder.folder) })
+          : '';
       if (folder.mediaIds) {
         if (!folder.mediaIds.length) return;
         duringRun ||= Boolean(folder.queueRunning) || runBusy;
@@ -7609,6 +7782,10 @@
     try {
       const path = await api.chooseOutputDirectory(settings.output_directory);
       if (path) updateSettings({ output_directory: path });
+      // A small or nearly full drive is named at the pick, not first at the start (A2-12).
+      const room = path ? await api.outputFolderRoom(path) : null;
+      if (room !== null)
+        notePanelStatus($t('app.output.lowRoom', { size: formatBytes(room) }), false, 10000);
     } catch (error) {
       reportError($t('app.error.chooseFolder'), error);
     }
@@ -8764,6 +8941,15 @@
     if (shouldDownload && targets.length > 0) {
       await downloadPatchTargets(targets, tryOffline);
     }
+  }
+
+  /** The paint bar's Preview: the square of the paint, and what it needs downloaded, as the
+   * status bar's "Download …, then preview" does (GUI R2 C2-06). */
+  async function previewRemovalAndDownload(): Promise<void> {
+    const targets = patchNeedsDownload && !offline ? [...patchDownloads.targets] : [];
+    await previewRemoval();
+    await tick();
+    if (targets.length > 0 && patchOn) await downloadPatchTargets(targets);
   }
 
   // P on a square whose models are not downloaded asks first, with the size (every time).
@@ -10503,7 +10689,7 @@
     clearActionError();
     try {
       integration = await api.integrationStatus();
-      showModal($t('integrations.title'), integration.summary, 'integrations');
+      showModal($t('integrations.title'), integrationSummary(integration, $t), 'integrations');
     } catch (error) {
       reportError($t('integrations.title'), error);
     }
@@ -10513,7 +10699,7 @@
     clearActionError();
     try {
       integration = install ? await api.installIntegrations() : await api.uninstallIntegrations();
-      modalMessage = integration.summary;
+      modalMessage = integrationSummary(integration, $t);
     } catch (error) {
       reportError($t('integrations.title'), error);
     }
@@ -10850,8 +11036,9 @@
         savedCopyTimer = setTimeout(clearSavedCopyNote, 20_000);
       }
     } catch (error) {
+      // The host's sentence names the folder that failed; this names what was copied (A2-13).
       reportError($t('app.error.saveCopy'), error, {
-        context: path ? `File: ${path}` : undefined,
+        context: path ? `Copy of: ${path}` : undefined,
       });
     } finally {
       savingResultCopy = false;
@@ -10981,6 +11168,13 @@
         try {
           await api.clearMedia();
           mediaSettingsWrites.clear();
+          // The files a shared Content pick was for are gone; new ones are guessed again.
+          if (manualContentByMediaId.has(SHARED_MANUAL_CONTENT_KEY)) {
+            const nextManual = new Map(manualContentByMediaId);
+            nextManual.delete(SHARED_MANUAL_CONTENT_KEY);
+            manualContentByMediaId = nextManual;
+            saveManualContent(nextManual);
+          }
           await refresh();
         } catch (error) {
           reportError($t('app.clearList.failed'), error);
@@ -11672,9 +11866,9 @@
     editRuntime,
     editingDevice,
     editSupported,
-    editBlockReason,
-    editPlanNote,
-    editAlternativeText,
+    editBlockReason: editBlockShown,
+    editPlanNote: expandDeviceBlocked ? '' : editPlanNote,
+    editAlternativeText: expandDeviceBlocked ? '' : editAlternativeText,
     expandNeedsModel,
     editPreviews: visibleEditPreviews,
     editMemoryPreview: hasEditPreview
@@ -11707,6 +11901,7 @@
     canTryOthers,
     customModelNeedsOptIn,
     intelMacEdition,
+    windowsArmEdition,
     licenseReviewModel,
     preparing,
     hasNothingToRun,
@@ -11714,6 +11909,7 @@
     disabledStartReason,
     temporalUnavailableReason,
     removeGenerativeNote,
+    removeWholeNote,
     chosenPhotoModel,
     photoModelReason,
     photoPlans,
@@ -11743,7 +11939,11 @@
         : startWanted
           ? { kind: 'start', media_ids: startWanted.mediaIds, input: startWanted.input }
           : null,
-    costCount: estimateSelection.length,
+    // The host counts what Start would queue: a photo it skips is not in the time (A2-06).
+    costCount:
+      settings.task === 'edit'
+        ? estimateSelection.length
+        : ($startAnswer?.jobs ?? estimateSelection.length),
     repairFacts,
     removeFacts,
     textFacts,
@@ -11800,6 +12000,7 @@
     downloadFailureLine,
     effectiveStatusTitle,
     queueEndSummary,
+    queueEndFailure,
     queuedCount,
     activityDetail: panelNoteDuringRun && panelNote ? panelNote : activityDetail,
     downloadedNote,
@@ -11901,7 +12102,11 @@
     expand:
       editExpandNow && selectedMedia
         ? {
-            ...expandSizeLine(selectedMedia, editExpandNow),
+            ...((line) => ({
+              ...line,
+              newWidth: line.newWidth * editResultScale,
+              newHeight: line.newHeight * editResultScale,
+            }))(expandSizeLine(selectedMedia, editExpandNow)),
             tryAnotherSeed: expandTryAnother ? expandNextSeed : null,
           }
         : null,
@@ -12157,7 +12362,9 @@
           removeModelMissing={removeGan && !removeGan.installed
             ? formatBytes(removeGan.size_bytes)
             : ''}
-          onRemovePreview={removePreviewOffered ? () => void previewRemoval() : undefined}
+          onRemovePreview={removePreviewOffered
+            ? () => void previewRemovalAndDownload()
+            : undefined}
           {removePreviewBlocked}
           {removeFindOffered}
           removeFindStatus={openStampSearch.status}

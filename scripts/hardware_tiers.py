@@ -89,6 +89,9 @@ DISCRETE_VRAM_TIERS_GB = (2, 3, 4, 6, 8, 10, 11, 12, 16, 20, 22, 24)
 DISCRETE_RAM_TIERS_GB = (8, 16, 32)
 APPLE_UNIFIED_TIERS_GB = (8, 16, 18, 24, 32, 36, 48, 64)
 CPU_RAM_TIERS_GB = (8, 16, 32, 64)
+# Intel Macs on macOS 14+: 8 GB (2018-2020 MacBook Air, base Mac mini), 16 and 32 GB.
+INTEL_MAC_RAM_TIERS_GB = (8, 16, 32)
+INTEL_MAC_NO_EDIT = "Not in the Intel Mac edition"
 
 # Desktop UI mirrors (desktop/src/lib/modelTime.ts, editing.ts, fixRows.ts, neuralEngine.ts).
 M1_PRO_MPS_S_PER_OUTPUT_MP = 0.8337
@@ -128,6 +131,8 @@ class MachineProfile:
     has_mlx: bool = False
     has_torch_25: bool = True
     has_diffusers_42: bool = True
+    # The build bundles the native editing runtime (sd-cli); the Intel Mac edition leaves it out.
+    edit_runtime: bool = True
 
     @property
     def total_memory_bytes(self) -> int:
@@ -412,6 +417,28 @@ def build_machine_profiles() -> list[MachineProfile]:
             )
         )
 
+    # Intel Mac edition (macos-x86_64-cpu, Labs): the CPU with PyTorch 2.2.2, the last torch
+    # with Intel Mac wheels; no Metal, Neural Engine or MLX, and no editing runtime.
+    for ram in INTEL_MAC_RAM_TIERS_GB:
+        avail = _idle_free_ram(ram)
+        profiles.append(
+            MachineProfile(
+                machine_id=f"intel-mac-ram{ram}g",
+                backend="cpu",
+                device_id="cpu",
+                device_name="Intel Core i7 (CPU, Intel Mac edition)",
+                vram_gb=float(ram),
+                free_vram_gb=avail,
+                ram_gb=ram,
+                free_ram_gb=avail,
+                unified=False,
+                is_integrated=False,
+                has_torch_25=False,
+                has_diffusers_42=False,
+                edit_runtime=False,
+            )
+        )
+
     return profiles
 
 
@@ -593,7 +620,10 @@ def estimate_bundle_time(
         secs = round(max(5.0, base * mult), 1)
         return secs, f"~{secs:g} s (12 MP)"
     if kind == "edit":
-        if cpu_only or "mage_flow" in mid:
+        if cpu_only and "flux2_klein" in mid:
+            # FLUX.2 klein 4B on the CPU route, before a measured run (modelTime.ts).
+            base = 210.0 if "q8" in mid else 180.0
+        elif cpu_only or "mage_flow" in mid:
             base = 90.0
         elif "flux2_klein" in mid:
             base = (95.0 if "q8" in mid else 65.0) * mult
@@ -1184,6 +1214,9 @@ def _eval_photo_bundle(
                 cuda_bf16=True,
                 ram_free=profile.free_ram_bytes,
                 mps_free=budget,
+                # The preview's reference result (preview_photo_plans' default); Flash's need
+                # grows with the result, the 4B's tiles do not.
+                output_shape=(4096, 4096),
             )
             admitted = True
         except kandinsky_sr.KandinskyRefused as exc:
@@ -1467,10 +1500,12 @@ def _eval_edit_model(
     default_edit_id: str,
     preview: dict,
 ) -> AuditRow:
-    model: dict = entry.raw
+    # FLUX.2 klein 4B on a computer with no GPU that can edit runs on the CPU, as the host
+    # lists it (editing.rs::on_this_computer) and the engine plans it (edit_memory.on_device).
+    model: dict = edit_memory.on_device(entry.raw, profile.device_id)
     addon = speed_addon(model["family"], "lightning")
     quick = addon is not None
-    offered = preview["plan"] is not None
+    offered = preview["plan"] is not None and profile.edit_runtime
     fit_label = "Fits this computer" if offered else preview["reason"]
     notes = []
     admitted = False
@@ -1478,7 +1513,10 @@ def _eval_edit_model(
     plan_need = None
     host_need = None
     refusal = preview["message"]
-    if _can_edit_device(profile) or model.get("cpu_only"):
+    if not profile.edit_runtime:
+        # The engine lists no edit feature, so the app offers no Edit task at all.
+        fit_label = refusal = INTEL_MAC_NO_EDIT
+    elif _can_edit_device(profile) or model.get("cpu_only"):
         memory = _make_edit_memory(profile)
         if model.get("cpu_only"):
             from dataclasses import replace
@@ -1644,6 +1682,8 @@ def run_audit(profiles: list[MachineProfile] | None = None) -> list[AuditRow]:
             (entry["model_id"] for entry in edits.values() if entry["automatic"] and entry["plan"]),
             "",
         )
+        if not profile.edit_runtime:
+            default_edit = ""
         default_dereflect = _dereflect_default_ui(profile)
 
         for entry in entries:

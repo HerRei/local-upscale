@@ -394,6 +394,10 @@ pub fn stage_started(state: &AppState, data: &Value) {
     }
 }
 
+/// The smallest stage, in output megapixels (a 512 x 512 px result), whose job timing is
+/// kept as a speed. Whole-job times still learn from every photo.
+pub(crate) const MIN_JOB_SAMPLE_OUT_MP: f64 = 0.25;
+
 pub fn stage_completed(state: &AppState, data: &Value) -> crate::error::AppResult<()> {
     let (Some(job), Some(index)) = (data["job_id"].as_str(), data["stage_index"].as_u64()) else {
         return Ok(());
@@ -408,6 +412,12 @@ pub fn stage_completed(state: &AppState, data: &Value) -> crate::error::AppResul
         return Ok(());
     };
     if !timing.units.is_finite() || timing.units <= 0.0 {
+        return Ok(());
+    }
+    // A small photo's stage is mostly fixed cost (loading the tile, starting the model), so
+    // its seconds per megapixel say nothing about a real photo: a 1 x 1 px photo measured
+    // thousands of times slower and set the time of the next big one (A2-06).
+    if timing.unit == "out_mp" && timing.units < MIN_JOB_SAMPLE_OUT_MP {
         return Ok(());
     }
     let Some(message) = lock(&state.database)?.job_request(job)? else {

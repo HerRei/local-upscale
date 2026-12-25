@@ -110,6 +110,7 @@
   } from './lib/plan';
   import {
     CREATIVITY_PARAM,
+    FAST_PREVIEW_DECODER_PARAM,
     creativityOf,
     listedPhotoModels,
     photoModelNeeds,
@@ -340,6 +341,7 @@
     canTryOthers,
     customModelNeedsOptIn,
     intelMacEdition = false,
+    windowsArmEdition = false,
     licenseReviewModel,
     preparing,
     hasNothingToRun,
@@ -347,6 +349,7 @@
     disabledStartReason = '',
     temporalUnavailableReason,
     removeGenerativeNote = '',
+    removeWholeNote = '',
     chosenPhotoModel,
     photoModelReason,
     photoPlans = {},
@@ -672,7 +675,7 @@
           $t,
         )
       : null;
-  $: facts = mediaFacts(selectedMedia);
+  $: facts = mediaFacts(selectedMedia, $t);
   $: hasEditMask = engineFeatures.includes('edit_mask');
   $: hasEditRefs = engineFeatures.includes('edit_references');
   $: editRefModelLimit =
@@ -883,7 +886,11 @@
       form: 'foot',
       count: costCount,
       kind:
-        settings.task === 'edit' ? $t('estimate.time.kindEdits') : $t('estimate.time.kindPhotos'),
+        settings.task === 'edit'
+          ? $t('estimate.time.kindEdits')
+          : settings.task === 'video'
+            ? $t('estimate.time.kindVideos')
+            : $t('estimate.time.kindPhotos'),
       deviceName: activeDevice?.name,
       modelName: (id) => modelDisplayName(snapshot, id, true, $t),
       benchmarkRunning: costBenchmarkRunning,
@@ -1482,6 +1489,9 @@
   $: creativityShown =
     Boolean(primaryStage?.photoModel) &&
     Boolean(primaryStage?.photoModel?.parameters?.includes(CREATIVITY_PARAM));
+  $: fastPreviewDecoderShown =
+    Boolean(primaryStage?.photoModel) &&
+    Boolean(primaryStage?.photoModel?.parameters?.includes(FAST_PREVIEW_DECODER_PARAM));
   $: creativityFacts = primaryStage?.photoModel
     ? [
         $t('common.labs'),
@@ -1716,12 +1726,14 @@
               role="radio"
               aria-checked={settings.task === 'edit'}
               tabindex={settings.task === 'edit' ? 0 : -1}
-              disabled={selectedMedia?.kind === 'video' || intelMacEdition}
+              disabled={selectedMedia?.kind === 'video' || intelMacEdition || windowsArmEdition}
               title={intelMacEdition
                 ? $t('common.notInIntelMacEdition')
-                : selectedMedia?.kind === 'video'
-                  ? $t('enhance.panel.task.editPhotosOnly')
-                  : undefined}
+                : windowsArmEdition
+                  ? $t('common.notInWindowsArmEdition')
+                  : selectedMedia?.kind === 'video'
+                    ? $t('enhance.panel.task.editPhotosOnly')
+                    : undefined}
               class:active={settings.task === 'edit'}
               on:keydown={radioGroupKeydown}
               on:click={() => setTask('edit')}
@@ -2555,7 +2567,7 @@
                       bind:open={customOpen}
                     >
                       <svelte:fragment slot="trigger">
-                        {$t('modelLibrary.context.custom')}
+                        {$t('enhance.panel.size.custom')}
                       </svelte:fragment>
                       {#if settings.target_size}
                         <TargetSize
@@ -2700,6 +2712,33 @@
                 onSee={() => seeFixOnPhoto('upscale')}
                 {radioGroupKeydown}
               />{/if}
+            {#if fastPreviewDecoderShown && patchLink === 'photo'}
+              <div class="panel-row panel-switch-row">
+                <div class="panel-key">
+                  <label class="panel-label" for="fast-preview-decoder">
+                    {$t('enhance.panel.fastPreviewDecoder.label')}
+                  </label><HelpTip
+                    label={$t('enhance.panel.fastPreviewDecoder.label')}
+                    text={$t('enhance.panel.fastPreviewDecoder.tip')}
+                  />
+                </div>
+                <input
+                  id="fast-preview-decoder"
+                  class="switch"
+                  type="checkbox"
+                  role="switch"
+                  checked={settings.primary_params?.fast_preview_decoder === true}
+                  disabled={settingsLocked || Boolean(photoModelReason)}
+                  on:change={(event) =>
+                    updateSettings({
+                      primary_params: {
+                        ...settings.primary_params,
+                        fast_preview_decoder: event.currentTarget.checked,
+                      },
+                    })}
+                />
+              </div>
+            {/if}
             {#if videoTuningShown}<VideoTuning
                 primaryParams={settings.primary_params}
                 disabled={settingsLocked || Boolean(temporalUnavailableReason)}
@@ -3266,7 +3305,11 @@
               {#each plan.filter((stage) => stage.kind !== 'edit_addon' && stage.kind !== 'expand_addon') as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
                 {@const name = stage.editModel
                   ? stage.editModel.cpu_only && editPreviews
-                    ? $t('enhance.panel.edit.mageFlowCpu', { model: 'Mage-Flow' })
+                    ? $t('enhance.panel.edit.mageFlowCpu', {
+                        model: stage.editModel.cpu_fallback
+                          ? editFamilyLabel(stage.editModel.family)
+                          : 'Mage-Flow',
+                      })
                     : editFamilyLabel(stage.editModel.family)
                   : stage.custom !== undefined
                     ? (customModels(settings).find(
@@ -3616,6 +3659,8 @@
         <InlineMessage tone="warning" class="inline-warning" message={nothingToRunReason} />
       {:else if unpaintedNote}
         <InlineMessage tone="warning" class="inline-warning" message={unpaintedNote} />
+      {/if}{#if removeWholeNote}
+        <InlineMessage tone="warning" class="inline-warning" message={removeWholeNote} />
       {/if}{#if removeGenerativeNote}
         <InlineMessage
           tone="warning"
@@ -3687,9 +3732,13 @@
       {/if}{#if expandNeedsModel}
         <InlineMessage tone="warning" class="inline-warning">
           {expandNeedsModel.text}
-          <button class="link-button" type="button" on:click={expandNeedsModel.use}>
-            {expandNeedsModel.action}
-          </button>
+          {#if expandNeedsModel.action}<button
+              class="link-button"
+              type="button"
+              on:click={expandNeedsModel.use}
+            >
+              {expandNeedsModel.action}
+            </button>{/if}
         </InlineMessage>
       {/if}{#if editMaskSofter}
         <InlineMessage
@@ -3705,7 +3754,7 @@
           message={$t('enhance.panel.plan.errorMessage')}
           onTryAgain={retryPlan}
         />
-      {:else if disabledStartReason && !hasNothingToRun && !removeGenerativeNote && !formatWarning && !(usingTemporalVideo && temporalUnavailableReason) && !photoModelReason && !(settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible) && !(!fixPlanSupported && snapshot.engine) && !editNote && !expandNeedsModel}
+      {:else if disabledStartReason && !hasNothingToRun && !removeGenerativeNote && !removeWholeNote && !formatWarning && !(usingTemporalVideo && temporalUnavailableReason) && !photoModelReason && !(settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible) && !(!fixPlanSupported && snapshot.engine) && !editNote && !expandNeedsModel}
         <InlineMessage tone="warning" class="inline-warning" message={disabledStartReason} />
       {/if}{#if settings.task !== 'edit' && planState.status !== 'error'}
         <Popover
@@ -4221,6 +4270,8 @@
   }
   .upscale-model-row .try-others {
     margin-top: var(--space-1);
+    /* One link, nothing to clamp: hidden overflow cut its focus ring to two bars (D2-21). */
+    overflow: visible;
   }
   .upscale-model-row .try-others .link-button {
     padding-block: 0;

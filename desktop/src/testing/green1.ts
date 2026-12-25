@@ -127,7 +127,9 @@ export async function pickKandinskyQ8(user: User): Promise<void> {
   const library = screen.queryByRole('button', { name: /^Upscale model/ })
     ? await openUpscalerLibrary(user)
     : await openRestoreLibrary(user);
-  await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+  await user.click(
+    within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }),
+  );
   await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
 }

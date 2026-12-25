@@ -1,9 +1,11 @@
 """Disabled-by-default Windows AMD ROCm detection and fallback policy stub.
 
 This module implements the detection, per-architecture gating, and fallback ladder
-(``ROCm Windows -> DirectML -> CPU``) designed in ``155-win-amd/DESIGN.md``.
-It is strictly disabled by default and makes no changes to existing runtime selection
-unless ``LOCALSR_EXPERIMENTAL_WIN_ROCM=1`` is set explicitly.
+(``ROCm Windows -> DirectML -> CPU``) designed in ``155-win-amd/DESIGN.md``, for the
+measurement script ``scripts/probe_win_rocm.py``. It is strictly disabled by default and
+makes no changes to existing runtime selection unless ``LOCALSR_EXPERIMENTAL_WIN_ROCM=1``
+is set explicitly. The shipped Windows ROCm edition (windows-x86_64-rocm) does not use it:
+its GPU targets and DirectML fallback are in ``windows_rocm.py``.
 """
 
 from __future__ import annotations

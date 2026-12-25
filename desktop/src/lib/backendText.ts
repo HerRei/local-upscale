@@ -81,6 +81,9 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'Use Fix.': 'backend.detail.useFix',
   'Close GPU apps or use Per frame.': 'backend.detail.closeGpuAppsOrPerFrame',
   'Use Faithful.': 'backend.detail.useFaithful',
+  'Choose a smaller scale or Kandinsky ImageSR 2.0 Q8, which works in tiles.':
+    'backend.detail.flashSmallerOrTiles',
+  'Choose Kandinsky ImageSR 2.0 Q8, which works in tiles.': 'backend.detail.flashTiles',
   'Use Per frame.': 'backend.detail.usePerFrame',
   'Pick it under Change…, then retry.': 'backend.detail.pickEditAlternative',
   'Choose a smaller model or Per frame.': 'backend.detail.smallerModelOrPerFrame',
@@ -127,6 +130,8 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'Loading VOSR 2.0': 'backend.detail.loadingVosr',
   'Recover is a Labs experiment. Turn it on in Settings › Labs, or choose another model.':
     'modelLibrary.photoBundle.unavail.recoverLabsOff',
+  'Kandinsky ImageSR 2.0 Flash is a Labs experiment. Turn it on in Settings › Labs, or choose another model.':
+    'modelLibrary.photoBundle.unavail.flashLabsOff',
   'Recover has no preview patch: it loads its model for each photo. Start the job to see it.':
     'backend.detail.recoverNoPatch',
   'The LZW TIFF was read at 8 bits.': 'backend.detail.lzwTiffRead8Bit',
@@ -167,6 +172,7 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
     'backend.detail.extraAudio',
   "This video's audio uses a format LocalSR does not include, so the enhanced video will have no sound.":
     'backend.detail.noAudio',
+  'No space was left on the disk to finish writing.': 'backend.detail.diskFullWriting',
   'Editing cancelled.': 'backend.detail.editCancelled',
   'Text encoder and VAE ran on the CPU.': 'backend.detail.editBothCpu',
   'VAE ran on the GPU; text encoder ran on the CPU.': 'backend.detail.editVaeGpu',
@@ -247,6 +253,10 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'This model needs an Apple or NVIDIA/AMD GPU.': 'backend.detail.editGpu',
   'Memory pressure is high. Close other apps and check again, or use Fix.':
     'backend.detail.editPressure',
+  'Leave part of the photo unpainted: Remove objects fills the painted area from the rest of the photo.':
+    'backend.detail.removeWholePhoto',
+  // Engines before 0.8.0 RC3 sent this, with the stage in front, for the same mask.
+  'Classic fill needs some unmasked pixels in the window.': 'backend.detail.removeWholePhoto',
   'Too little VRAM is free. Close GPU apps and check again.': 'backend.detail.editGpuMemory',
   'Low-memory editing supports 512 px only.': 'backend.detail.editStagedSize',
   'This staged plan supports 512 px.': 'backend.detail.editStagedSize',
@@ -507,6 +517,38 @@ const patterns: readonly DetailPattern[] = [
     params: (m) => ({ program: m[1] }),
   },
   {
+    pattern: /^Subtitles incompatible with (.+) were omitted\.$/,
+    key: 'backend.format.subtitlesOmitted',
+    params: (m) => ({ format: m[1] }),
+  },
+  {
+    pattern: /^Bitmap subtitles cannot be stored in (.+) and were omitted\.$/,
+    key: 'backend.format.bitmapSubtitlesOmitted',
+    params: (m) => ({ format: m[1] }),
+  },
+  {
+    pattern:
+      /^The disk ran out of room while the sound and captions were added, so the video was saved without them\. Adding them needs about (.+) more free space\.$/,
+    key: 'backend.format.muxDiskFull',
+    params: (m) => ({ size: m[1] }),
+  },
+  {
+    pattern: /^No space was left on the disk to write in "(.+)" \((.+) free\)\.$/,
+    key: 'backend.format.diskFullIn',
+    params: (m) => ({ folder: m[1], free: m[2] }),
+  },
+  {
+    pattern: /^No space was left on the disk to write in "(.+)"\.$/,
+    key: 'backend.format.diskFullInFolder',
+    params: (m) => ({ folder: m[1] }),
+  },
+  {
+    pattern:
+      /^Not enough free disk space in "(.+)": about (.+) is needed, but only (.+) is free, and (.+) must stay free so the computer keeps working\.$/,
+    key: 'backend.format.diskRefusal',
+    params: (m) => ({ folder: m[1], needed: m[2], free: m[3], reserve: m[4] }),
+  },
+  {
     pattern: /^(.+) does not run on the Neural Engine, so it runs on the Apple GPU\.$/,
     key: 'backend.format.routeCoremlGpu',
     params: (m) => ({ model: m[1] }),
@@ -674,6 +716,12 @@ const patterns: readonly DetailPattern[] = [
     params: (m) => ({ gb: decimal(m[1]) }),
   },
   {
+    pattern:
+      /^remove stage \([^)]*\) failed: Classic fill needs some unmasked pixels in the window\.$/,
+    key: 'backend.detail.removeWholePhoto',
+    params: () => ({}),
+  },
+  {
     pattern: /^Needs ([\d.]+) GB GPU\.$/,
     key: 'backend.format.editGpuNeeds',
     params: (m) => ({ gb: decimal(m[1]) }),
@@ -694,7 +742,7 @@ const patterns: readonly DetailPattern[] = [
     params: (m) => ({ gb: decimal(m[1]) }),
   },
   {
-    pattern: /^(Edit|Mage-Flow) needs about ([\d.]+) GB of free RAM\.$/,
+    pattern: /^(Edit|Mage-Flow|FLUX\.2 klein 4B) needs about ([\d.]+) GB of free RAM\.$/,
     key: 'backend.format.editHostMemory',
     params: (m, tr) => ({
       name: m[1] === 'Edit' ? tr('statusBar.action.edit') : m[1],
@@ -757,6 +805,18 @@ const patterns: readonly DetailPattern[] = [
       /^Testing (.+) in a separate process before its first use \(once per graphics driver\)\.$/,
     key: 'backend.format.routeTesting',
     params: (m) => ({ device: m[1] }),
+  },
+  // The engine reads a model file before its step. Its own sentence names the file and the
+  // time limit from the first second; it reads as plain progress until it is slow (A2-08).
+  {
+    pattern: /^Reading (?:.+)\. (\d|1[0-4]) s so far; the job stops in \d+ s if it is not ready\.$/,
+    key: 'backend.format.readingModel',
+    params: () => ({}),
+  },
+  {
+    pattern: /^Reading (?:.+)\. (\d+) s so far; the job stops in (\d+) s if it is not ready\.$/,
+    key: 'backend.format.readingModelSlow',
+    params: (m) => ({ elapsed: decimal(m[1]), left: decimal(m[2]) }),
   },
   {
     pattern: /^(\d+) s so far; the job stops in (\d+) s if the test is not finished\.$/,

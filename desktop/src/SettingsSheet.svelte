@@ -45,6 +45,7 @@
   import { plainError } from './lib/plainError';
   import { hardwareChoices, hardwarePreferencePatch, selectedHardware } from './lib/neuralEngine';
   import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
+  import { editGpuDevice } from './lib/editing';
   import { trashName } from './lib/outputFormats';
   import { privacyCopy } from './lib/privacyCopy';
   import type {
@@ -244,17 +245,28 @@
   $: photoRecoverShown = Boolean(
     snapshot?.engine?.features.includes('image_seedvr2_recover_labs') || settings.photo_recover,
   );
+  // The host lists the marker wherever the engine runs Kandinsky ImageSR 2.0 Flash.
+  $: photoFlashShown = Boolean(
+    snapshot?.engine?.features.includes('image_kandinsky_sr_flash_labs') || settings.photo_flash,
+  );
   // The host lists the marker wherever the engine runs Live ×2 (Apple silicon with Core ML).
   $: liveVideoShown = Boolean(
     snapshot?.engine?.features.includes('video_live_ane_labs') || settings.live_video,
   );
   $: expandShown = Boolean(snapshot?.engine?.features.includes('edit_expand') || settings.expand);
+  // Recover and Expand run on an Apple, NVIDIA or AMD GPU only: without one their switch says
+  // so (GUI R2 C2-12). The hardware sentence names what this platform has.
+  $: labsGpuHere = (capabilities?.devices ?? []).some(editGpuDevice);
+  $: photoRecoverNeeds = isMac
+    ? $t('settings.labs.photoRecover.needsMac')
+    : $t('settings.labs.photoRecover.needsGpu');
   $: if (
     section === 'labs' &&
     (suggestionsAvailable ||
       settings.suggestions ||
       hardwareVideoShown ||
       photoRecoverShown ||
+      photoFlashShown ||
       liveVideoShown ||
       expandShown)
   )
@@ -264,6 +276,7 @@
     Boolean(settings.suggestions) ||
     hardwareVideoShown ||
     photoRecoverShown ||
+    photoFlashShown ||
     liveVideoShown ||
     expandShown ||
     labsKept;
@@ -1850,6 +1863,8 @@
               </label>
               <p class="setting-desc" id="settings-photo-recover-desc">
                 {$t('settings.labs.photoRecover.desc')}
+                {photoRecoverNeeds}{#if !labsGpuHere}
+                  {$t('settings.labs.noGpuHere')}{/if}
               </p>
             </div>
             <input
@@ -1861,6 +1876,28 @@
               aria-describedby="settings-photo-recover-desc"
               checked={settings.photo_recover ?? false}
               on:change={(event) => savePreference('photo_recover', event.currentTarget.checked)}
+            />
+          </div>
+        {/if}
+        {#if photoFlashShown}
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-photo-flash">
+                {$t('settings.labs.photoFlash.label')}
+              </label>
+              <p class="setting-desc" id="settings-photo-flash-desc">
+                {$t('settings.labs.photoFlash.desc')}
+              </p>
+            </div>
+            <input
+              id="settings-photo-flash"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-label={$t('settings.labs.photoFlash.label')}
+              aria-describedby="settings-photo-flash-desc"
+              checked={settings.photo_flash ?? false}
+              on:change={(event) => savePreference('photo_flash', event.currentTarget.checked)}
             />
           </div>
         {/if}
@@ -1939,7 +1976,8 @@
                 {$t('settings.labs.expand.label')}
               </label>
               <p class="setting-desc" id="settings-expand-desc">
-                {$t('settings.labs.expand.desc')}
+                {$t('settings.labs.expand.desc')}{#if !labsGpuHere}
+                  {$t('settings.labs.noGpuHere')}{/if}
               </p>
             </div>
             <input

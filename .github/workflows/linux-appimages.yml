@@ -298,15 +298,25 @@ jobs:
           name: nvshmem-jammy
           path: /mnt/lsr/nvshmem
 
+      # The ROCm torch wheel has no rocBLAS GEMM library for gfx906 (Radeon VII); the ROCm worker
+      # ships Fedora 44's gfx906 files, checked against packaging/linux/rocblas-gfx906.json.
+      - name: Fetch the gfx906 rocBLAS library for the ROCm worker
+        if: matrix.backend == 'AMD-ROCm'
+        run: python scripts/fetch_rocblas_gfx906.py fetch /mnt/lsr/rocblas-gfx906
+
       - name: Build, verify and smoke-test the AppImage
         env:
           # The CUDA worker ships NVSHMEM built from source in place of the wheel's (tauri_worker.spec).
           LOCALSR_NVSHMEM_BUILD: ${{ matrix.backend == 'CUDA' && '/mnt/lsr/nvshmem' || '' }}
+          LOCALSR_ROCBLAS_GFX906: ${{ matrix.backend == 'AMD-ROCm' && '/mnt/lsr/rocblas-gfx906' || '' }}
         run: |
           set -o pipefail
           python scripts/build_tauri_preview.py --skip-checks --bundles appimage
           if [ "${{ matrix.backend }}" = CUDA ]; then
             build/tauri-preview/worker-dist/engine/localsr-worker --check-cuda-arch
+          fi
+          if [ "${{ matrix.backend }}" = AMD-ROCm ]; then
+            python scripts/fetch_rocblas_gfx906.py check build/tauri-preview/worker-dist/engine/_internal/rocblas-gfx906
           fi
           BUNDLE="$CARGO_TARGET_DIR/release/bundle/appimage"
           SOURCE=$(find "$BUNDLE" -maxdepth 1 -type f -name '*.AppImage')
@@ -397,7 +407,7 @@ jobs:
           # The binaries come from the release, -updates and -security pockets, so the exact
           # source versions need all three (build_source_bundle.py falls back to Launchpad for
           # versions the archive has superseded since the runner image was built).
-          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
           for pocket in "$codename" "$codename-updates" "$codename-security"; do
             grep -Eq "^deb-src( \[[^]]*\])? [^ ]+ $pocket( |$)" /etc/apt/sources.list.d/deb-src.list ||
               { echo "deb-src lacks the $pocket pocket" >&2; exit 1; }
@@ -948,7 +958,7 @@ jobs:
           # The binaries come from the release, -updates and -security pockets, so the exact
           # source versions need all three (build_source_bundle.py falls back to Launchpad for
           # versions the archive has superseded since the runner image was built).
-          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
           for pocket in "$codename" "$codename-updates" "$codename-security"; do
             grep -Eq "^deb-src( \[[^]]*\])? [^ ]+ $pocket( |$)" /etc/apt/sources.list.d/deb-src.list ||
               { echo "deb-src lacks the $pocket pocket" >&2; exit 1; }

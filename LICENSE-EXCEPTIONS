@@ -54,7 +54,8 @@ LocalSR grant you additional permission to convey the resulting work:
   Interface (PTI), Thread Composability Manager, OpenMP runtime, and the other
   oneAPI runtime libraries that PyTorch is built with, OpenVINO, and the Intel
   NPU compiler;
-- Microsoft: DirectML;
+- Microsoft: DirectML, and the Microsoft Visual C++ runtime libraries
+  (vcruntime140, msvcp140, vcomp140, concrt140) as distributed by Microsoft;
 - AMD: ROCm and HIP, including the HIP runtime for Windows;
 
 and the vendors' driver libraries that these runtimes load. These runtimes and

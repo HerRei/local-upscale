@@ -68,10 +68,14 @@ pub struct Estimate {
     pub zero_extra: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+    /// A hardware class id from `Estimator::hardware`; the window shows it in the user's language.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub improve: Option<Improve>,
+    /// How many jobs this time covers: the files Start would queue, without those it skips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -130,6 +134,9 @@ fn classes() -> &'static SpeedClasses {
     })
 }
 
+/// How far past the largest measured run a whole-job time may be scaled.
+const WHOLE_JOB_STRETCH: f64 = 4.0;
+
 #[derive(Clone)]
 pub(crate) struct WorkRun {
     pub key: String,
@@ -165,6 +172,22 @@ fn text<'a>(value: &'a Value, key: &str, default: &'a str) -> &'a str {
         .as_str()
         .filter(|s| !s.is_empty())
         .unwrap_or(default)
+}
+
+/// Seconds of one FLUX.2 klein 4B edit on the CPU route at `edge` px, before this computer has
+/// measured one. Measured with real weights on a loaded 24-core Core Ultra 7 270K Plus (24 Dec
+/// 2026): Q4_0 at 512 px 96 s on all cores and 175 s on 8 threads, Q8_0 112 s at 512 px and
+/// 314 s at 1024 px, 2.8 times the 512 px time: loading and text encoding take about two fifths
+/// of a 512 px edit whatever the size, sampling the rest, which grows with the pixels. The seed
+/// is the 8-thread time, for the eight-core desktops of PCs without a GPU that can edit.
+pub(crate) fn klein_cpu_seconds(model_id: &str, edge: u32) -> f64 {
+    let at_512 = if model_id.contains("q8") {
+        210.0
+    } else {
+        180.0
+    };
+    let area = (f64::from(edge) / 512.0).powi(2);
+    at_512 * (0.4 + 0.6 * area)
 }
 
 fn integer(value: &Value, key: &str, default: u32) -> u32 {
@@ -451,6 +474,7 @@ impl Estimate {
             device_name,
             class_name,
             improve: None,
+            jobs: None,
         }
     }
 
@@ -614,12 +638,14 @@ impl<'a> Estimator<'a> {
             .or_else(|| (!work.device.is_empty()).then(|| work.device.clone()))
     }
 
+    /// The hardware class a rough estimate scales from, as a stable id the window translates
+    /// (`cpu`, `apple_m1_pro`, `integrated_gpu`, `discrete_gpu`), and its speed ratio.
     fn hardware(&self, work: &Work) -> (String, f64) {
         let class = classes();
         let dev = self.device(work);
         let kind = dev.map_or(work.device.as_str(), |d| d.device_type.as_str());
         if kind == "cpu" {
-            return ("CPU class".into(), class.cpu);
+            return ("cpu".into(), class.cpu);
         }
         if matches!(kind, "mps" | "neural-engine") {
             let name = dev
@@ -642,10 +668,10 @@ impl<'a> Estimator<'a> {
                 } else {
                     1.0
                 });
-            return ("Apple M1 Pro class".into(), generation * tier);
+            return ("apple_m1_pro".into(), generation * tier);
         }
         if dev.is_some_and(|d| d.is_integrated) {
-            return ("integrated GPU class".into(), class.integrated_gpu);
+            return ("integrated_gpu".into(), class.integrated_gpu);
         }
         let gb = dev.map_or(0, |d| d.total_memory >> 30);
         let ratio = class
@@ -653,7 +679,7 @@ impl<'a> Estimator<'a> {
             .iter()
             .find(|(minimum, _)| gb >= *minimum)
             .map_or(class.unknown_gpu, |(_, ratio)| *ratio);
-        ("discrete GPU class".into(), ratio)
+        ("discrete_gpu".into(), ratio)
     }
 
     fn relative(&self, id: &str) -> Option<f64> {
@@ -689,6 +715,10 @@ impl<'a> Estimator<'a> {
                 }
             }
             "frame" => 38.0,
+            // FLUX.2 klein 4B on the CPU route (a PC with no GPU that can edit).
+            "edit" if work.device == "cpu" && id.contains("flux2_klein") => {
+                return klein_cpu_seconds(id, integer(request, "max_dimension", 512));
+            }
             "edit" if work.device == "cpu" => return 90.0,
             "edit" if id.contains("qwen") => {
                 let steps = integer(request, "steps", 40);
@@ -984,6 +1014,12 @@ impl<'a> Estimator<'a> {
             &media.hdr_format,
         );
         let runs = self.runs.get(&key)?;
+        // Runs of much less work are mostly fixed cost: their rate would multiply that cost by
+        // the size of this photo (A2-06). The stage rates answer for it instead.
+        let largest = runs.iter().map(|r| r.units).fold(0.0, f64::max);
+        if units > largest * WHOLE_JOB_STRETCH {
+            return None;
+        }
         let samples: Vec<_> = runs.iter().map(|r| (r.units, r.seconds)).collect();
         let (rate, spread) = crate::queue_timing::typical_rate_and_spread(&samples)?;
         let seconds = rate * units;
@@ -1203,6 +1239,7 @@ pub(crate) fn for_jobs(
     let Some(mut estimate) = Estimate::sum(parts) else {
         return Ok(None);
     };
+    estimate.jobs = Some(items.len());
     drop(db);
     let blocked = if queued {
         Some(crate::speed_probe::Block::QueueBusy)

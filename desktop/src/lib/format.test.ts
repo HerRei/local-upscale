@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatBytes,
+  formatClipLength,
   formatDuration,
   formatRoughDuration,
   keepUnits,
@@ -8,6 +9,13 @@ import {
 } from './format';
 
 describe('format', () => {
+  it('gives a clip under a second its hundredths, not 0 s (GUI test R2 B2-10)', () => {
+    expect(formatClipLength(0.04)).toBe('0.04 s');
+    expect(formatClipLength(0.5)).toBe('0.5 s');
+    expect(formatClipLength(10)).toBe(formatDuration(10));
+    expect(formatClipLength(125)).toBe('2:05');
+  });
+
   it('formats bounded human-readable values', () => {
     expect(formatBytes(1000 ** 3)).toBe('1.0 GB');
     expect(formatBytes(1024 ** 3)).toBe('1.1 GB');

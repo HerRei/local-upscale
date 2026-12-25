@@ -290,6 +290,7 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+          targets: x86_64-apple-darwin
       - name: Build frontend for Rust host
         working-directory: desktop
         run: npm ci && npm run build
@@ -298,6 +299,10 @@ jobs:
       - name: Check all Rust host targets
         working-directory: desktop/src-tauri
         run: cargo clippy --all-targets -- -D warnings
+      # The Intel Mac edition (macos-x86_64-cpu, Labs) ships this host built for x86_64.
+      - name: Check the Intel Mac (x86_64) Rust host
+        working-directory: desktop/src-tauri
+        run: cargo check --locked --target x86_64-apple-darwin --all-targets
       - name: Check release-tools binary targets
         working-directory: desktop/src-tauri
         run: cargo clippy --all-targets --features release-tools -- -D warnings

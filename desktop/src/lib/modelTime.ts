@@ -605,7 +605,12 @@ export function hardwareBundleEstimate(
   }
   // kind === 'edit'
   let baseSeconds = 90;
-  if (options?.cpuOnly || id.includes('mage_flow')) {
+  if (options?.cpuOnly && id.includes('flux2_klein')) {
+    // FLUX.2 klein 4B on the CPU route at 512 px: the 8-thread time measured with real weights
+    // (175 s for Q4_0 on a loaded Core Ultra 7 270K Plus), for eight-core desktops. Mirrors
+    // estimate.rs::klein_cpu_seconds.
+    baseSeconds = id.includes('q8') ? 210 : 180;
+  } else if (options?.cpuOnly || id.includes('mage_flow')) {
     baseSeconds = 90;
   } else if (id.includes('flux2_klein')) {
     baseSeconds = (id.includes('q8') ? 95 : 65) * mult;

@@ -124,8 +124,18 @@ def test_audit_drives_real_admission_and_rejects_undersized_machines() -> None:
         "openvino-8g-ram16g",
         "npu-ram16g",
     ):
+        # No GPU here can edit: FLUX.2 klein 4B Q4_0 runs on the CPU and is the pick (lane 494);
+        # Mage-Flow is still offered but no longer recommended.
+        klein = by_key[(machine, "flux2_klein_4b_q4_0")]
+        assert klein.offered and klein.admitted and klein.recommended, machine
+        assert klein.admitted_plan.startswith("512px te=cpu vae=cpu")
         mage = by_key[(machine, "mage_flow_edit_turbo_q6_k")]
-        assert mage.offered and mage.admitted and mage.recommended
+        # Labs since 24 Dec 2026: runs when chosen, never the default edit model.
+        assert mage.offered and mage.admitted and not mage.recommended, machine
+    # An 8 GB PC is still refused, with the model named.
+    klein_8g = by_key[("cpu-ram8g", "flux2_klein_4b_q4_0")]
+    assert not klein_8g.offered and not klein_8g.admitted and not klein_8g.recommended
+    assert "FLUX.2 klein 4B needs about 9.0 GB of free RAM" in klein_8g.refusal_text
 
     jpeg = by_key[("cuda-2g-ram16g", "fbcnn_color")]
     assert jpeg.offered and jpeg.admitted and jpeg.recommended
@@ -245,3 +255,38 @@ def test_live_video_estimate_mirrors_the_app_rate_without_the_gpu_floor() -> Non
     assert label.endswith("s/frame (720p)")
     app = (ht.ROOT / "desktop/src/lib/modelTime.ts").read_text(encoding="utf-8")
     assert f"LIVE_SECONDS_PER_FRAME = {ht.LIVE_SECONDS_PER_FRAME:g};" in app
+
+
+def test_intel_mac_profiles_never_get_an_apple_silicon_editing_or_new_torch_path() -> None:
+    """The Intel Mac edition: CPU only, PyTorch 2.2.2, no Neural Engine, MLX or editing
+    runtime (docs/intel-mac.md). The audit must model it and offer none of those paths."""
+    ht = _import_audit()
+    intel = [p for p in ht.build_machine_profiles() if p.machine_id.startswith("intel-mac-")]
+    assert {p.ram_gb for p in intel} == {8, 16, 32}
+    for profile in intel:
+        assert (profile.backend, profile.device_id) == ("cpu", "cpu")
+        assert not profile.neural_engine and not profile.has_mlx
+        assert not profile.has_torch_25 and not profile.has_diffusers_42
+        assert not profile.edit_runtime
+
+    rows = ht.run_audit(intel)
+    assert {row.machine_id for row in rows} == {p.machine_id for p in intel}
+    for row in rows:
+        if row.category in ("edit", "reflection"):
+            assert not row.offered and not row.admitted and not row.recommended, row
+    edit_rows = [row for row in rows if row.category == "edit"]
+    assert edit_rows and all(row.fit_label == "Not in the Intel Mac edition" for row in edit_rows)
+
+    # Engines that need PyTorch 2.5+, MLX or the Neural Engine are never admitted.
+    from localsr.core.model_catalog import PHOTO_MODEL_CATALOG, VIDEO_MODEL_CATALOG
+
+    newer_torch = {
+        m.model_id
+        for m in (*PHOTO_MODEL_CATALOG, *VIDEO_MODEL_CATALOG)
+        if getattr(m, "engine_kind", "") != "spandrel_image"
+    }
+    assert newer_torch
+    for row in rows:
+        if row.model_id in newer_torch:
+            assert not row.admitted, row
+    assert not any("Neural Engine" in row.estimated_time_label for row in rows)

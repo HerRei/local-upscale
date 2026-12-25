@@ -82,13 +82,18 @@
 - **FlashVSR+ Turbo and Base (Labs).** Adds the FlashVSR+ video models (Apache-2.0, 7.0 GB) for
   NVIDIA CUDA and AMD ROCm graphics cards. They are not available on a Mac.
 - **Kandinsky ImageSR 2.0 INT8 on AMD (Labs).** Adds an INT8 variant of Kandinsky ImageSR 2.0,
-  offered on AMD graphics cards only. It is 12.5 % faster per tile than Q8 on an RX 9060 XT, within
-  0.4 dB of it.
+  offered on AMD graphics cards only. The Linux ROCm package leaves Triton out, so INT8 runs there
+  without LocalSR's INT8 kernels: on an RX 9060 XT it is 2.5 to 4.4 % faster per tile than Q8 and
+  keeps 0.2 GiB less on the card. With the kernels (a source install, which has Triton) it is
+  12.5 % faster than Q8, within 0.4 dB of it.
 - **Speed setting: Faster, Balanced or Finest.** Balanced is the default and behaves as before.
-  Faster lets Automatic use FP16 for a few more models on Apple and AMD graphics, and some pixels
-  may change slightly. Finest keeps FP32 on every graphics card and, on a Mac, skips the Neural
-  Engine, which computes in FP16. On NVIDIA (apart from Turing), CPU, DirectML, OpenVINO and NPU
-  routes all three give the same result, and the row says so.
+  Faster lets Automatic use FP16 for a few more models on Apple graphics, NVIDIA Turing cards
+  (GTX 16, RTX 20, T4) and the AMD RX 9060 series and Radeon VII, and some pixels may change
+  slightly. Finest keeps FP32 on every graphics card, skips the TensorRT pack for PULSE and, on a
+  Mac, skips the Neural Engine, which computes in FP16. On the CPU, DirectML, OpenVINO and NPU
+  routes all three give the same result, and the row says so. Other graphics cards (NVIDIA apart
+  from Turing, other AMD cards and Intel XPU) also give the same result in all three, apart from
+  Finest skipping the TensorRT pack, but the row stays selectable there.
 - **Optional NVIDIA TensorRT pack.** Settings › Performance can install TensorRT FP16 acceleration
   for PULSE models on Windows and Linux PCs with an NVIDIA Turing or newer graphics card. LocalSR
   downloads it from NVIDIA only after you accept NVIDIA's licence agreements, and it works offline
@@ -225,7 +230,8 @@
 - **Video previews play from a 10 s window.** Finished-video and source previews that the viewer
   cannot open directly now convert a 10-second window instead of copying the whole clip (#269).
 - **Repeat edits are faster.** Editing the same photo again with the same prompt skips the text
-  conditioning step on Apple silicon, so only the first run pays for it.
+  conditioning step on Apple silicon and Linux, so only the first run pays for it. The Windows
+  editions run upstream's editing runtime, which cannot reuse it yet.
 - **Less free disk space needed on Windows.** Small photo jobs can run with less free system disk
   space because LocalSR now reserves 3 GB plus the estimated job size, down from an 8 GB reserve.
 - **Shared model files downloaded once.** When two model families share a file (such as the
@@ -293,6 +299,13 @@
   checks, and fixes Windows sequence proxy playback URLs and PyAV sequence fallback.
 - **Video job recovery after system sleep.** Recovers video jobs once after system sleep and
   notes lid sleep in Settings.
+- **System-codec video exports keep subtitles and surround sound.** Trimmed, 10-bit, HDR,
+  H.264/HEVC and ProRes exports through the Mac's or Windows' own codecs used to leave subtitles
+  out and mix 5.1/7.1 down to stereo. Text subtitles now become MP4 timed text in MP4 and MOV
+  (MKV keeps every subtitle, bitmap ones included) with their language and title; only bitmap
+  subtitles in MP4/MOV are still left out, with a note. AAC and AC-3 surround is copied, other
+  surround is written as 5.1 AAC (7.1 becomes 5.1, with a note), mono no longer fails where the
+  encoder only takes stereo, and AAC tracks the helpers write keep their language.
 - **Video audio cleanup, subtitles and Opus surround layouts.** Fixed cleaned-audio and subtitle
   remuxing across external and system-stream routes, preserved audio timestamps across gaps and
   overlaps during cleanup, normalized surround layouts and downmixed unsupported ones for Opus,
@@ -428,6 +441,18 @@
   processor with PyTorch 2.2.2, without the Neural Engine, the Apple GPU, MLX or the editing
   runtime, refuses unverified `.pth`, `.pt` and `.ckpt` checkpoints and updates itself; and the
   Linux Intel XPU AppImage for Intel Arc and Core Ultra GPUs, withheld in 0.7.x.
+- **Windows AMD ROCm Labs edition.** A Tier B (Labs) Windows 11 package
+  (`Windows-ROCm-x86_64.exe` with its engine parts, and a portable zip) runs PyTorch 2.15 on
+  AMD's ROCm 10.2.0 for the Radeon RX 9000 (`gfx1200`, `gfx1201`), RX 7000 (`gfx1100`-`gfx1102`)
+  and RX 6800 / 6900 (`gfx1030`) cards and their Radeon PRO counterparts. Other AMD GPUs, a ROCm
+  runtime that does not start and a GPU that crashed under ROCm use DirectML on the same GPU,
+  which Settings > Performance says. Image editing uses stable-diffusion.cpp's Vulkan build.
+- **Windows Intel XPU Labs edition.** A Tier B (Labs) Windows 11 package
+  (`Windows-XPU-x86_64.exe` with its engine parts, and a portable zip) runs PyTorch 2.15 on
+  Intel XPU for Intel Arc and Core Ultra GPUs. It shares the ROCm edition's DirectML fallback:
+  a GPU XPU has no kernels for (such as a Gen9 UHD 620) and a Level Zero runtime that does not
+  start use DirectML on the same GPU, and so does a GPU that crashed under XPU. Image editing
+  runs on the CPU.
 - **Groundwork for a separate macOS MLX runtime.** The macOS app still bundles MLX. The build can
   also package MLX as a separate signed component, and the app and engine can install and load it
   and fall back to MPS without it; releases do not use this yet.
@@ -442,6 +467,18 @@
   engine-chunks executable left by 0.7.x.
 - **Kandinsky VSR 2.0 on Windows and Linux.** The Windows CUDA and Linux CUDA and ROCm engines
   now include the Diffusers version required to run Kandinsky VSR 2.0.
+- **Radeon VII on the Linux ROCm engine.** PyTorch's ROCm 7.2 build has no rocBLAS GEMM kernels
+  for `gfx906` (Radeon VII, Instinct MI50/MI60), so the first transformer or attention layer
+  ended the engine there. The engine now ships rocBLAS's `gfx906` library from Fedora 44 (rocBLAS
+  7.1.1, MIT) and uses it when every visible GPU is a `gfx906`. Beside another AMD card the
+  Radeon VII is left out of the GPU list; pin LocalSR to it with `ROCR_VISIBLE_DEVICES`.
+- **AMD cards ROCm cannot run on Linux.** The ROCm engine leaves out cards its PyTorch has no code
+  for, or whose rocBLAS has no GEMM library (RDNA 1 RX 5000, Polaris RX 400/500, Vega 10,
+  `gfx1031`/`1032` without `HSA_OVERRIDE_GFX_VERSION`, the Radeon 780M), and runs on the CPU with a
+  line that names the chip. LocalSR no longer recommends the ROCm engine or download for them.
+- **Tile queue on more AMD cards.** The tiled GPU queue, which overlaps the next tile's upload
+  with the current tile's work and gives the same pixels, now also runs on RDNA 3, RDNA 3.5 and
+  the RX 9070 (`gfx1201`), not only the RX 9060 XT and Radeon VII.
 - **Signed macOS update verification and bundle safety.** Verifies signed macOS app update
   identity, preflight checks and DMG architecture; binds deferred updates to the requested Update
   Now attempt; requires complete engine delta stores in strict release verification; and verifies
@@ -453,7 +490,10 @@
   bundles FFmpeg dependency notices, pins Qwen Image Edit 2511 Small to a revision containing
   LICENSE and NOTICE, documents the FlashVSR Triton kernel licence, clarifies NCCL and CLIP
   notices, and blocks NVIDIA compiler executables and the Triton NVIDIA backend from
-  redistributables.
+  redistributables. The Windows image-editing runtime now carries the notices of the code
+  upstream's prebuilt archives link in (BoringSSL and cpp-httplib in `sd-cli.exe`, NVIDIA CUTLASS
+  in the CUDA `stable-diffusion.dll`), and the build stops if a future archive's licence files
+  change.
 
 ### Known limits
 

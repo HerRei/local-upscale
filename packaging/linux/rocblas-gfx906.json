@@ -1,0 +1,17 @@
+{
+  "comment": "The gfx906 (Radeon VII, MI50/60) rocBLAS Tensile library the Linux ROCm engine ships, from Fedora 44's rocBLAS build of AMD's sources (scripts/fetch_rocblas_gfx906.py). The torch 2.13.0+rocm7.2 wheel has none for gfx906.",
+  "package": "rocblas",
+  "version": "7.1.1-7.fc44",
+  "rpm": "rocblas-7.1.1-7.fc44.x86_64.rpm",
+  "url": "https://kojipkgs.fedoraproject.org/packages/rocblas/7.1.1/7.fc44/x86_64/rocblas-7.1.1-7.fc44.x86_64.rpm",
+  "sha256": "6b16886d51af298be5bf0de6983ce2bd099ef5149fae9ae32b7f7a735a87832a",
+  "size": 288786821,
+  "source_rpm": "https://kojipkgs.fedoraproject.org/packages/rocblas/7.1.1/7.fc44/src/rocblas-7.1.1-7.fc44.src.rpm",
+  "upstream": "https://github.com/ROCm/rocm-libraries",
+  "licence": "MIT AND BSD-3-Clause",
+  "licence_sha256": "b57f384b03b348ca6dc3694dafa3ed7e69003a910fcd9e402eca514f4d86af83",
+  "selection": "usr/lib64/rocblas/library files whose names contain gfx906 or name no architecture (the fallback indexes)",
+  "files": 211,
+  "bytes": 47019271,
+  "tree_sha256": "3d912d52e0c6ff475a3aae366fb0c32ed065495e0305cc84130bd5cec9883212"
+}

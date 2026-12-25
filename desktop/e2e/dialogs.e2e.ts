@@ -25,7 +25,7 @@ const openClear = async (page: Page) => {
 };
 
 test.describe('a failed drop while the Clear question is open', () => {
-  test('surfaces a status-bar alert instead of an OK-only modal and never clears media', async ({
+  test('cancels the question, surfaces a status-bar alert instead of an OK-only modal, and never clears media', async ({
     page,
   }) => {
     await openApp(page, withOutputs);
@@ -38,8 +38,7 @@ test.describe('a failed drop while the Clear question is open', () => {
     const alert = page.locator('.status-bar').getByRole('alert');
     await expect(alert).toContainText('Could not add dropped files');
     await expect(alert).toContainText('The file type is not supported.');
-    await expect(dialog).toContainText('Clear all 2 items');
-    await expect(dialog.getByRole('button', { name: 'OK', exact: true })).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
     expect(await hostCalls(page, 'clear_media')).toHaveLength(0);
   });
 });
@@ -69,12 +68,17 @@ test.describe('the Clear question', () => {
     await expect(alert).toContainText('wait for the current queue');
   });
 
-  test('counts the list as it is when answered', async ({ page }) => {
+  test('is cancelled by a drop so dropped files are added without being cleared', async ({
+    page,
+  }) => {
     await openApp(page, withOutputs);
     await showPane(page, 'media');
     await openClear(page);
     await expect(dialogOf(page)).toContainText('Clear all 2 items');
     await dropFiles(page, ['/fixture/a.jpg', '/fixture/b.jpg', '/fixture/c.jpg']);
+    await expect(dialogOf(page)).toHaveCount(0);
+    expect(await hostCalls(page, 'clear_media')).toHaveLength(0);
+    await openClear(page);
     await expect(dialogOf(page)).toContainText('Clear all 5 items');
   });
 });

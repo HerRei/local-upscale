@@ -366,6 +366,8 @@ def test_device_choice_reports_cpu_faster_when_speed_check_favours_cpu(monkeypat
 
 def test_discovers_rocm_and_intel_integrated_xpu(monkeypatch):
     gib = 1024**3
+    # The Linux ROCm engine; Windows HIP adds an arch gate (test_windows_rocm_edition.py).
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 8 * gib))
     monkeypatch.setattr(
         hardware,
@@ -639,6 +641,8 @@ def test_integrated_rocm_gpu_is_budgeted_from_shared_memory(monkeypatch):
     from contextlib import nullcontext
 
     gib = 1024**3
+    # The Linux ROCm engine; Windows HIP adds an arch gate (test_windows_rocm_edition.py).
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
     monkeypatch.setattr(hardware, "_system_memory", lambda: (32 * gib, 20 * gib))
     monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: False)
     monkeypatch.setattr(hardware.torch.version, "hip", "7.2")
@@ -1314,6 +1318,32 @@ def test_intel_mac_edition_lists_no_edit_features(monkeypatch):
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
     monkeypatch.setenv("LOCALSR_EDITION", "macos-intel")
     assert not set(_engine_features(["spandrel_image"])) & set(INTEL_MAC_MISSING_FEATURES)
+
+
+def test_windows_arm_edition_lists_no_edit_features(monkeypatch):
+    """The Windows on ARM build ships no editing runtime either (supports_edit_runtime is False
+    on win32 arm64, lane 468): Edit, its options and Expand are absent there too. The Intel
+    Mac rules for Metal and pickled checkpoints stay Intel Mac only."""
+    from localsr.core.edition import INTEL_MAC_MISSING_FEATURES, is_intel_mac_edition
+    from localsr.worker.server import _engine_features
+
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
+    monkeypatch.setattr(hardware.sys, "platform", "win32")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "AMD64")
+    x64 = set(_engine_features(["spandrel_image"]))
+    assert set(INTEL_MAC_MISSING_FEATURES) <= x64
+
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "ARM64")
+    arm = set(_engine_features(["spandrel_image"]))
+    assert not arm & set(INTEL_MAC_MISSING_FEATURES)
+    assert arm == x64 - set(INTEL_MAC_MISSING_FEATURES)
+    assert not is_intel_mac_edition()
+
+    # The host names the edition (types.rs BuildInfo: windows + aarch64 + Labs).
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "AMD64")
+    monkeypatch.setenv("LOCALSR_EDITION", "windows-arm")
+    assert not set(_engine_features(["spandrel_image"])) & set(INTEL_MAC_MISSING_FEATURES)
+    assert not is_intel_mac_edition()
 
 
 def test_automatic_never_picks_an_unmeasured_gpu_over_a_measured_cpu(monkeypatch, tmp_path):

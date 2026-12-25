@@ -32,6 +32,7 @@ from localsr.core.edit_memory import (  # noqa: E402
     is_kandinsky_i2i,
     minimum_unified_memory_gb,
     minimum_vram_gb,
+    on_device,
     reserve_for,
     runs_on_cpu,
     unified_peak_bytes,
@@ -448,7 +449,7 @@ def live_edit_cases(models: list[dict]) -> list[dict]:
                 (selected or {}).get("model_id"),
                 "mage_flow_edit_turbo_q6_k" if not selected and device != "mps" else None,
                 "flux2_klein_4b_q4_0"
-                if not selected and (device.startswith("cuda") or device == "mps")
+                if not selected and (device.startswith("cuda") or device in {"mps", "cpu"})
                 else None,
             }
         ]
@@ -579,11 +580,13 @@ def memory_cases(entries: list[dict]) -> dict:
                 }
             )
 
-    # A CPU-only bundle beside a dedicated GPU: the engine admits it in system memory
-    # (``edit_memory._plan_on_host``: the same estimate as on a Mac, with the host's reserve).
+    # A CPU-only bundle beside a dedicated GPU, and a CPU-route bundle on a computer with no GPU
+    # that can edit: the engine admits it in system memory (``edit_memory._plan_on_host``: the
+    # same estimate as on a Mac, with the host's reserve).
     host_fits = []
     host_needs_gb = {}
     for model in models:
+        model = on_device(model, "cpu")
         if not runs_on_cpu(model):
             continue
         required = estimate_edit_memory(model, True, 512)
@@ -764,6 +767,9 @@ def main():
             "files": files,
             "default_steps": 4,
             "cfg_scale": 1.0,
+            # The editor of a computer with no GPU that can edit: an edit asked for the CPU
+            # runs the whole bundle there (edit_memory.on_device).
+            "cpu_fallback": True,
             "author": "Black Forest Labs",
             "license_name": "Apache-2.0",
             "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/main/LICENSE.md",
@@ -778,13 +784,22 @@ def main():
         models.append(entry)
     # Mage-Flow-Edit-Turbo: 4B, 4-step editor (MIT via Comfy-Org repack and community
     # Q6_K GGUF; Q5_K and lower produce lattice artifacts). Uses Qwen3-VL-4B-Instruct
-    # (Apache-2.0) for text and reference image conditioning.
+    # (Apache-2.0) for text and reference image conditioning. Labs since 24 Dec 2026 (the
+    # owner's decision): Microsoft calls it research-only and LocalSR runs it without
+    # Microsoft's content screen, so it is never a default and its description says so.
     models.append(
         {
             "model_id": "mage_flow_edit_turbo_q6_k",
             "name": "Mage-Flow-Edit-Turbo · Q6_K",
             "family": "mage-flow-edit-turbo",
             "quantization": "Q6_K",
+            "support_tier": "labs",
+            # Microsoft's README, line 163 (https://github.com/microsoft/Mage).
+            "description": (
+                "Microsoft says its Mage models are “released for research purposes only and"
+                " are not intended for product or service deployment”. LocalSR runs this model"
+                " without Microsoft’s own content filter. LocalSR is not endorsed by Microsoft."
+            ),
             "files": [
                 file(
                     "diffusion",
@@ -817,7 +832,8 @@ def main():
             "license_url": "https://github.com/microsoft/Mage/blob/main/LICENSE",
             "source_url": "https://github.com/microsoft/Mage",
             "commercial_use_allowed": True,
-            "attribution_required": False,
+            # MIT: the Model Library keeps the copyright and permission notice with it.
+            "attribution_required": True,
             "terms_acceptance_required": False,
             "automated_download_allowed": True,
         }
@@ -857,7 +873,7 @@ def main():
                 "default_steps": 16,
                 "cfg_scale": 1.0,
                 "author": "Black Forest Labs (GGUF by Unsloth)",
-                "license_name": "FLUX Kommunity v1.0",
+                "license_name": "FLUX Kommunity License v1.0",
                 "license_url": "https://huggingface.co/unsloth/flux-3-image-klein-GGUF/blob/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md",
                 "source_url": "https://huggingface.co/black-forest-labs/flux-3-image-klein",
                 "commercial_use_allowed": False,

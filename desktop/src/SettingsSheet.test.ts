@@ -1036,6 +1036,75 @@ describe('SettingsSheet', () => {
       expect(props.setPreference).toHaveBeenCalledWith('photo_recover', true);
     });
 
+    it('says on Recover and Expand that a computer without a usable GPU cannot run them, in Linux words (GUI R2 C2-12)', () => {
+      const restore = withPlatform('Linux x86_64');
+      try {
+        const snapshot = demoSnapshot();
+        snapshot.engine = {
+          protocol_version: 1,
+          minimum_protocol_version: 1,
+          engine_id: 'test',
+          engine_version: '0.8.0',
+          features: ['image_seedvr2_recover_labs', 'edit_expand'],
+          model_formats: [],
+          video_engines: ['seedvr2'],
+        };
+        const cpuOnly: CapabilityInfo = {
+          ...macCapabilities,
+          devices: macCapabilities.devices.filter((device) => device.id === 'cpu'),
+        };
+        renderSheet({ section: 'labs', snapshot, capabilities: cpuOnly });
+        const recover = document.getElementById('settings-photo-recover-desc')!.textContent ?? '';
+        const expand = document.getElementById('settings-expand-desc')!.textContent ?? '';
+        const none = 'This computer has no GPU it can run on, so it won’t run here.';
+        expect(recover).toContain(none);
+        expect(expand).toContain(none);
+        expect(recover).not.toContain('Mac');
+        expect(recover).toContain('It needs an NVIDIA or AMD graphics card with 6 GB of memory.');
+      } finally {
+        restore();
+      }
+    });
+
+    it('offers Kandinsky ImageSR Flash, off by default, where the engine runs it, and saves the switch', async () => {
+      const user = userEvent.setup();
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['image_kandinsky_sr', 'image_kandinsky_sr_flash_labs'],
+        model_formats: [],
+        video_engines: [],
+      };
+      const { props } = renderSheet({ section: 'labs', snapshot });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', {
+        name: 'Fast generative upscaling (Flash)',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(false);
+      expect(screen.getByText(/Kandinsky ImageSR 2\.0 Flash in the photo models/)).toBeTruthy();
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('photo_flash', true);
+    });
+
+    it('does not offer Flash on an engine without it, unless it is still on', () => {
+      renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(
+        screen.queryByRole('switch', { name: 'Fast generative upscaling (Flash)' }),
+      ).toBeNull();
+      cleanup();
+      renderSheet({
+        section: 'labs',
+        settings: { ...demoSnapshot().settings, photo_flash: true },
+      });
+      const row = screen.getByRole('switch', {
+        name: 'Fast generative upscaling (Flash)',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
+    });
+
     it('does not offer Recover on an engine without SeedVR2, unless it is still on', () => {
       renderSheet({ section: 'labs', suggestionsAvailable: true });
       expect(screen.queryByRole('switch', { name: 'Recover damaged photos' })).toBeNull();

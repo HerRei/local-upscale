@@ -139,6 +139,17 @@ describe('hardware routes', () => {
       text: 'Runs on the CPU. This computer has an NVIDIA GPU, but LocalSR could not start it: its driver may be too old, or CUDA may not support this card.',
       downloads: false,
     });
+    // PA-02: ROCm has no code for the card (an RX 5700 XT), so no download is offered.
+    capabilities.gpu_suggestion = {
+      name: 'an AMD GPU',
+      download: 'ROCm',
+      unusable: 'arch',
+      arch: 'gfx1010',
+    };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: "Runs on the CPU. LocalSR's ROCm engine has no code for an AMD GPU (gfx1010), so it cannot use this card.",
+      downloads: false,
+    });
 
     // Intel's compute driver is a system package: named, not linked.
     capabilities.gpu_suggestion = { name: 'Intel graphics', download: 'intel-driver' };
@@ -243,22 +254,50 @@ describe('hardware routes', () => {
     expect(gpuFallbackNote({ gpu_fallback: { ...fallback, reason: 'init_failed' } })).toBe(
       'Intel XPU did not start on the Intel UHD Graphics 620. Automatic uses Intel UHD Graphics 620 (DirectML) instead.',
     );
-    expect(gpuFallbackNote({ gpu_fallback: { ...fallback, reason: 'runtime_error' } })).toBe(
-      'Intel XPU stopped on the Intel UHD Graphics 620 last time. Automatic uses Intel UHD Graphics 620 (DirectML) instead.',
-    );
     expect(
       gpuFallbackNote({
         gpu_fallback: {
           ...fallback,
-          reason: 'crashed',
+          reason: 'unsupported',
           fallback_device_id: 'cpu',
           fallback_name: 'CPU',
         },
       }),
-    ).toBe(
-      'Intel XPU stopped on the Intel UHD Graphics 620 last time. Automatic uses CPU instead.',
-    );
+    ).toBe('Intel XPU cannot run on the Intel UHD Graphics 620. Automatic uses CPU instead.');
     expect(gpuFallbackNote({ gpu_fallback: null })).toBe('');
     expect(gpuFallbackNote({})).toBe('');
+  });
+});
+
+describe('gpuFallbackNote in the Windows ROCm edition', () => {
+  it('says why an AMD GPU runs through DirectML or the CPU', () => {
+    expect(
+      gpuFallbackNote({
+        gpu_fallback: {
+          route: 'rocm',
+          route_name: 'AMD ROCm',
+          reason: 'unsupported',
+          device_name: 'AMD Radeon RX 5700 XT',
+          fallback_device_id: 'directml:0',
+          fallback_name: 'AMD Radeon RX 5700 XT (DirectML)',
+          detail: 'no ROCm kernels for gfx1010',
+        },
+      }),
+    ).toBe(
+      'AMD ROCm cannot run on the AMD Radeon RX 5700 XT. Automatic uses AMD Radeon RX 5700 XT (DirectML) instead.',
+    );
+    expect(
+      gpuFallbackNote({
+        gpu_fallback: {
+          route: 'rocm',
+          route_name: 'AMD ROCm',
+          reason: 'init_failed',
+          device_name: 'AMD Radeon RX 9070 XT',
+          fallback_device_id: 'cpu',
+          fallback_name: 'CPU',
+          detail: 'HIP did not start',
+        },
+      }),
+    ).toBe('AMD ROCm did not start on the AMD Radeon RX 9070 XT. Automatic uses CPU instead.');
   });
 });

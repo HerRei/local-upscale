@@ -2,7 +2,7 @@
   import BrandMark from './BrandMark.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
   import { isIntelMacEdition, isWindowsArmLabsEdition } from './lib/buildEdition';
-  import { t } from './lib/i18n';
+  import { t, translate, type MessageKey, type Translator } from './lib/i18n';
   import Dialog from './Dialog.svelte';
   import type { AppSnapshot, PortableInfo } from './lib/types';
 
@@ -17,9 +17,14 @@
   let linkError: unknown = null;
 
   $: displayVersion = about?.version || version;
-  $: licenceLine = about?.licence_line || $t('about.defaultLicenceLine');
+  // The host sends its lines in English: one that matches the catalog's English text is shown
+  // in the UI language, and only a line of its own is shown as sent (GUI round 2, D2-11).
+  const hostLine = (line: string | undefined, key: MessageKey, tr: Translator): string =>
+    line && line === translate(key, undefined, 'en') ? tr(key) : (line ?? '');
+  $: licenceLine =
+    hostLine(about?.licence_line, 'about.defaultLicenceLine', $t) || $t('about.defaultLicenceLine');
   $: portableLine =
-    about?.portable_line ||
+    hostLine(about?.portable_line, 'native.about.portableLine', $t) ||
     (portable?.data_directory
       ? $t('about.portableDataDir', { path: portable.data_directory })
       : '');

@@ -2432,6 +2432,27 @@ fn unsupported_media_errors_name_files_explain_linux_heic_and_summarize_extras()
         mixed_unknown.to_string(),
         "notes.txt and report.pdf are not photo or video formats LocalSR can read."
     );
+
+    // A2-18: EXR, PSD and ICO are read on no system; only the HEIC depends on it.
+    let exr = directory.path().join("exr_half.exr");
+    let heic_one = directory.path().join("heic_8bit.heic");
+    for file in [&exr, &heic_one] {
+        fs::write(file, b"x").unwrap();
+        state.grants.grant_media_file(file);
+    }
+    let mixed_heic = normalize_media_paths_for_os(
+        vec![
+            exr.to_string_lossy().into_owned(),
+            heic_one.to_string_lossy().into_owned(),
+        ],
+        &state.grants,
+        "linux",
+    )
+    .unwrap_err();
+    assert_eq!(
+        mixed_heic.to_string(),
+        "exr_half.exr and heic_8bit.heic are not photo or video formats LocalSR can read. It cannot read HEIC photos on Linux."
+    );
 }
 
 #[test]
@@ -6559,6 +6580,14 @@ fn custom_checkpoint_picker_refuses_unreadable_files_without_granting_and_accept
         pth_err.to_string(),
         "garbage_model.pth is not a model file LocalSR can read."
     );
+    assert_eq!(
+        serde_json::to_value(&pth_err).unwrap(),
+        serde_json::json!({
+            "code": "errors.host.unreadableCheckpoint",
+            "params": { "name": "garbage_model.pth" },
+            "detail": "garbage_model.pth is not a model file LocalSR can read.",
+        })
+    );
     assert!(state.grants.check_model_file(&garbage_pth).is_err());
 
     let text_st = dir.path().join("text_as.safetensors");
@@ -8209,6 +8238,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         min_unified_memory_gb: 24,
         min_vram_gb: 8,
         cpu_only: false,
+        cpu_fallback: false,
         peak_unified_bytes: 0,
         peak_unified_quick_bytes: None,
         default_steps: 40,
@@ -12533,7 +12563,7 @@ mod kandinsky {
     }
 
     #[test]
-    fn the_catalog_lists_both_variants_as_photo_bundles_with_their_licences() {
+    fn the_catalog_lists_kandinsky_variants_as_photo_bundles_with_their_licences() {
         let catalog = crate::catalog::bundled_catalog().unwrap();
         let ids: Vec<_> = catalog
             .photo_models
@@ -12546,6 +12576,7 @@ mod kandinsky {
                 Q8,
                 "kandinsky_imagesr_2_bf16",
                 "kandinsky_imagesr_2_int8",
+                "kandinsky_imagesr_2_flash_q8",
                 crate::catalog::VOSR_MODEL_ID,
                 crate::catalog::RECOVER_MODEL_ID
             ]
@@ -12556,7 +12587,13 @@ mod kandinsky {
             .filter(|model| model.engine_kind == "kandinsky_sr")
         {
             assert_eq!(model.scales, [1, 2, 4]);
-            assert_eq!(model.parameters, [CREATIVITY_PARAM]);
+            // The TAEF1 preview decoder (353) is offered on Q8, BF16 and Flash; the AMD-only
+            // INT8 (lane 400) came later and was not tried with it.
+            if model.model_id == "kandinsky_imagesr_2_int8" {
+                assert_eq!(model.parameters, [CREATIVITY_PARAM]);
+            } else {
+                assert_eq!(model.parameters, [CREATIVITY_PARAM, "fast_preview_decoder"]);
+            }
             assert_eq!(model.license_name, "MIT AND Apache-2.0");
             assert!(model.attribution_required);
             let parts: Vec<_> = model
@@ -12573,6 +12610,12 @@ mod kandinsky {
                 .filter(|model| model.family == "kandinsky_imagesr_2")
                 .count(),
             3
+        );
+        assert_eq!(
+            crate::catalog::bundles(&catalog)
+                .filter(|model| model.family == "kandinsky_imagesr_2_flash")
+                .count(),
+            1
         );
         let vosr = crate::catalog::photo_model(&catalog, crate::catalog::VOSR_MODEL_ID).unwrap();
         assert_eq!(vosr.scales, [2, 4]);
@@ -17654,23 +17697,37 @@ fn save_result_as_refuses_unauthorized_missing_sequence_and_self_paths() {
         "That is the result itself. Choose another name or folder."
     );
 
-    // Missing destination folder maps to the write permission / folder sentence.
+    // A missing destination folder is named (A2-13).
     let missing_folder = root.join("no-such-folder").join("copy.png");
     assert_eq!(
         save_result_copy(&state, &source, missing_folder)
             .unwrap_err()
             .to_string(),
-        "LocalSR may not write to that folder."
+        format!(
+            "The folder \"{}\" could not be found (it may have been moved, renamed or ejected).",
+            root.join("no-such-folder").display()
+        )
     );
 
     // Disk-full errors map to the room sentence.
     assert_eq!(
         map_save_copy_io_error(
             std::io::Error::from(std::io::ErrorKind::StorageFull),
-            &source
+            &source,
+            &root
         )
         .to_string(),
         "There is not enough room on that disk."
+    );
+    // A read-only disk says so, with the folder, not "may not write" (A2-13).
+    assert_eq!(
+        map_save_copy_io_error(
+            std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem),
+            &source,
+            Path::new("/media/readonly-out")
+        )
+        .to_string(),
+        "LocalSR cannot write in \"/media/readonly-out\" because that disk is read-only. Choose another folder."
     );
 }
 
@@ -19535,6 +19592,45 @@ fn host_estimate_matches_t1_when_two_runs_exist() {
 }
 
 #[test]
+fn host_estimate_leaves_out_the_photos_start_skips() {
+    // A2-06: the time and its count cover only the photos Start queues. A 20000 x 200 px
+    // panorama at 4x is larger than LocalSR can write, so Start skips it.
+    let (directory, state) = estimate_state();
+    let image = directory.path().join("b.png");
+    lock(&state.database)
+        .unwrap()
+        .update_media_probe(
+            image.to_str().unwrap(),
+            "image",
+            20000,
+            200,
+            1,
+            0.0,
+            0.0,
+            "preview",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    let alone = estimate_start_answer(&state, vec!["a".into()], estimate_input(4))
+        .unwrap()
+        .unwrap();
+    let with_panorama =
+        estimate_start_answer(&state, vec!["a".into(), "b".into()], estimate_input(4))
+            .unwrap()
+            .unwrap();
+    assert_eq!(alone.jobs, Some(1));
+    assert_eq!(with_panorama.jobs, Some(1));
+    assert_eq!(with_panorama.seconds, alone.seconds);
+    let both = estimate_start_answer(&state, vec!["a".into(), "c".into()], estimate_input(4))
+        .unwrap()
+        .unwrap();
+    assert_eq!(both.jobs, Some(2));
+}
+
+#[test]
 fn host_estimate_catalog_only_plan_has_a_range() {
     let (_directory, state) = estimate_state();
     let estimate = estimate_start_answer(&state, vec!["c".into()], estimate_input(4))
@@ -20106,6 +20202,166 @@ fn ffmpeg_check_runs_only_a_program_the_host_found_or_was_shown() {
     assert!(state.programs.check("/tmp/not-granted/ffmpeg").is_err());
 }
 
+/// Kandinsky ImageSR 2.0 Flash (Labs): the 2B one-step photo model, behind the user's switch in
+/// Settings › Labs.
+mod flash {
+    use super::*;
+    use crate::catalog::{FLASH_FEATURE, FLASH_LABS_FEATURE};
+
+    const FLASH_MODEL_ID: &str = "kandinsky_imagesr_2_flash_q8";
+
+    /// The estimate state with Flash installed, the engine's features and the switch as given.
+    fn flash_state(switch_on: bool) -> (tempfile::TempDir, Arc<AppState>, String) {
+        let (directory, state) = estimate_state();
+        let bundle = directory.path().join("kandinsky_imagesr_2_flash");
+        fs::create_dir_all(&bundle).unwrap();
+        let bundle = bundle.to_string_lossy().into_owned();
+        for model in &mut lock(&state.catalog).unwrap().photo_models {
+            if model.model_id == FLASH_MODEL_ID {
+                model.installed = true;
+                model.installed_path = Some(bundle.clone());
+            }
+        }
+        {
+            let mut engine = lock(&state.engine).unwrap();
+            let features = &mut engine.as_mut().unwrap().features;
+            features.push(PHOTO_BUNDLE_FEATURE.into());
+            features.push(FLASH_FEATURE.into());
+        }
+        lock(&state.settings).unwrap().photo_flash = switch_on;
+        (directory, state, bundle)
+    }
+
+    fn photo(scale: u32) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: vec!["a".into()],
+            model_id: FLASH_MODEL_ID.into(),
+            output_scale: scale,
+            ..input("upscale")
+        }
+    }
+
+    #[test]
+    fn the_catalog_lists_flash_as_its_own_labs_family_with_mit_and_apache_licences() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let flash = crate::catalog::photo_model(&catalog, FLASH_MODEL_ID).unwrap();
+        assert!(crate::catalog::is_flash(flash));
+        assert_eq!(flash.engine_kind, "kandinsky_sr");
+        assert!(flash.name.ends_with(" — Labs"));
+        assert_eq!(flash.scales, [1, 2, 4]);
+        assert_eq!(flash.license_name, "MIT AND Apache-2.0");
+        assert_eq!(flash.min_unified_memory_gb, 24);
+        assert_eq!(flash.min_vram_gb, 8);
+        let q8 = crate::catalog::photo_model(&catalog, "kandinsky_imagesr_2_q8").unwrap();
+        assert!(!crate::catalog::is_flash(q8));
+    }
+
+    #[test]
+    fn a_flash_job_starts_only_once_the_labs_switch_is_on() {
+        let (_directory, state, bundle) = flash_state(false);
+        let refused = start_jobs_checked(&state, photo(2))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("Settings › Labs"), "{refused}");
+        assert!(lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .is_none());
+
+        lock(&state.settings).unwrap().photo_flash = true;
+        start_jobs_checked(&state, photo(2)).unwrap();
+        let job = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        let request: serde_json::Value = serde_json::from_str(&job.request_json).unwrap();
+        let primary = request["data"]["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|stage| stage["role"] == "primary")
+            .unwrap()
+            .clone();
+        assert_eq!(primary["model_id"], FLASH_MODEL_ID);
+        assert_eq!(primary["model_path"], bundle.as_str());
+    }
+
+    #[test]
+    fn the_preview_patch_runs_flash_only_once_the_labs_switch_is_on() {
+        let (_directory, state, _bundle) = flash_state(false);
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media("a")
+            .unwrap()
+            .unwrap();
+        let refused = patch_plan(&state, photo(2), &media)
+            .err()
+            .expect("the patch refuses Flash while its switch is off")
+            .to_string();
+        assert!(refused.contains("Settings › Labs"), "{refused}");
+    }
+
+    #[test]
+    fn an_engine_without_flash_refuses_the_job() {
+        let (_directory, state, _bundle) = flash_state(true);
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != FLASH_FEATURE);
+        let refused = start_jobs_checked(&state, photo(4))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("cannot run Kandinsky ImageSR 2.0 Flash"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn the_window_sees_flash_only_while_the_switch_is_on() {
+        let (_directory, state, _bundle) = flash_state(false);
+        let features = state.snapshot().unwrap().engine.unwrap().features;
+        assert!(!features.iter().any(|f| f == FLASH_FEATURE));
+        assert!(features.iter().any(|f| f == FLASH_LABS_FEATURE));
+        // The 4B keeps its own feature either way.
+        assert!(features.iter().any(|f| f == PHOTO_BUNDLE_FEATURE));
+
+        apply_preference(&state, "photo_flash", &serde_json::json!(true)).unwrap();
+        let features = state.snapshot().unwrap().engine.unwrap().features;
+        assert!(features.iter().any(|f| f == FLASH_FEATURE));
+        assert!(features.iter().any(|f| f == FLASH_LABS_FEATURE));
+
+        // An engine that cannot run Flash offers no switch at all.
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != FLASH_FEATURE);
+        let features = state.snapshot().unwrap().engine.unwrap().features;
+        assert!(!features
+            .iter()
+            .any(|f| f == FLASH_FEATURE || f == FLASH_LABS_FEATURE));
+    }
+
+    #[test]
+    fn saving_settings_keeps_the_flash_switch_the_user_set_in_labs() {
+        let (_directory, state, _bundle) = flash_state(false);
+        let mut incoming = lock(&state.settings).unwrap().clone();
+        incoming.photo_flash = true;
+        save_settings_checked(&state, incoming).unwrap();
+        assert!(!lock(&state.settings).unwrap().photo_flash);
+        apply_preference(&state, "photo_flash", &serde_json::json!(true)).unwrap();
+        assert!(lock(&state.settings).unwrap().photo_flash);
+        assert!(apply_preference(&state, "photo_flash", &serde_json::json!("yes")).is_err());
+        assert!(!UiSettings::default().photo_flash);
+    }
+}
+
 /// Recover (Labs): SeedVR2-3B Q4 on single photos, behind the user's switch in Settings › Labs.
 mod recover {
     use super::*;
@@ -20449,4 +20705,28 @@ mod live_video {
         assert!(lock(&state.settings).unwrap().live_video);
         assert!(apply_preference(&state, "live_video", &serde_json::json!("yes")).is_err());
     }
+}
+
+#[test]
+fn a_picked_output_folder_with_little_room_says_how_much_a_job_may_use() {
+    // A2-12: the window warns at the pick, not first at the start.
+    let stick = crate::disk_room::Volume {
+        free: 34_000_000,
+        total: 33_554_432,
+        system: false,
+    };
+    assert_eq!(output_folder_room_on(&stick), Some(18_000_000));
+    let roomy = crate::disk_room::Volume {
+        free: 200_000_000_000,
+        total: 4_000_000_000_000,
+        system: false,
+    };
+    assert_eq!(output_folder_room_on(&roomy), None);
+    let mut system = crate::disk_room::Volume {
+        free: 0,
+        total: 500_000_000_000,
+        system: true,
+    };
+    system.free = crate::disk_room::reserve(&system) + 300_000_000;
+    assert_eq!(output_folder_room_on(&system), Some(300_000_000));
 }

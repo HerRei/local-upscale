@@ -11,7 +11,7 @@
   import FindMarks from './FindMarks.svelte';
   import PaintBar from './PaintBar.svelte';
   import ExpandOverlay from './ExpandOverlay.svelte';
-  import { atSideLimit, isEmpty, NO_SIDES } from './lib/expand';
+  import { atSideLimit, isEmpty, NO_SIDES, sideLimit } from './lib/expand';
   import { expandPhotoModelMissing, plannedRoom, viewMargin } from './lib/expandUi';
   import { expandShape, expandSides, setExpand } from './lib/expandStore';
   import RemoveFill from './RemoveFill.svelte';
@@ -1341,6 +1341,12 @@
   }
 
   $: handleStagePreviewChange(stagePreview);
+  // A video run's frame is named, so it does not read as a finished result (GUI test R2 B2-12).
+  $: shownStepLabel =
+    stepLabel ||
+    (processing && selectedMedia?.kind === 'video' && videoSourcePreview
+      ? $t('viewer.video.livePreview')
+      : '');
   $: displayedSourcePreview =
     (processing &&
       !holdingOriginal &&
@@ -1451,9 +1457,27 @@
     const height = hud ? Math.ceil(hud.getBoundingClientRect().height) : 0;
     if (height > 0) canvasWell.style.setProperty('--video-hud-room', `${height + 10}px`);
     else canvasWell.style.removeProperty('--video-hud-room');
+    // The Original / Split / Result switch and the playback notes sit above the video bar;
+    // the picture is fitted above them, so they never cover it (GUI test R2 B2-08).
+    const well = canvasWell.getBoundingClientRect();
+    let top = well.bottom;
+    if (hud) {
+      for (const overlay of canvasWell.querySelectorAll<HTMLElement>(
+        '.comparison-view-pill, .playback-note, .viewer-banner, .playback-preparation',
+      )) {
+        if (overlay.closest('.video-comparison')) continue;
+        const box = overlay.getBoundingClientRect();
+        if (box.height > 0) top = Math.min(top, box.top);
+      }
+    }
+    const room = Math.ceil(well.bottom - top) - (height + 10);
+    if (room > 0) canvasWell.style.setProperty('--video-overlay-room', `${room + 6}px`);
+    else canvasWell.style.removeProperty('--video-overlay-room');
   }
   $: if (canvasWell) {
     void videoComparison;
+    void videoPreparation;
+    void videoWaiting;
     void patchBar;
     void sectionPressed;
     void tick().then(syncVideoHudRoom);
@@ -2732,6 +2756,18 @@
   // typed, never during a drag. A result in view (Split, Result, its own framing) shows no frame;
   // Original brings it back. While the photo is processed the planned area stays, without handles.
   let expandRoom = 1;
+  // Entering Expand, or opening another photo in it, on a photo with a result shows the
+  // Original once, so the frame and its handles are in view (GUI R2 C2-07). A view chosen
+  // afterwards stays.
+  let expandOriginalFor = '';
+  $: {
+    const key =
+      expandActive && selectedMedia?.kind === 'image' && canCompare ? selectedMedia.id : '';
+    if (key !== expandOriginalFor) {
+      expandOriginalFor = key;
+      if (key && !singleFrame && comparisonView !== 'original') comparisonView = 'original';
+    }
+  }
   $: expandSourceInView = !singleFrame && (!canCompare || shownView === 'original');
   $: expandShownHere = Boolean(
     expandActive &&
@@ -2763,13 +2799,17 @@
   $: expandHere = selectedMedia ? ($expandSides[selectedMedia.id] ?? NO_SIDES) : NO_SIDES;
   $: expandHint = !expandingHere
     ? ''
-    : isEmpty(expandHere)
-      ? $t('expand.hint.start')
-      : selectedMedia && atSideLimit(selectedMedia, expandHere)
-        ? $t('expand.hint.cap')
-        : expandPhotoModelMissing(catalogModels)
-          ? $t('expand.hint.bicubic')
-          : '';
+    : selectedMedia &&
+        sideLimit(selectedMedia, 'left') === 0 &&
+        sideLimit(selectedMedia, 'top') === 0
+      ? $t('expand.panel.tooSmall')
+      : isEmpty(expandHere)
+        ? $t('expand.hint.start')
+        : selectedMedia && atSideLimit(selectedMedia, expandHere)
+          ? $t('expand.hint.cap')
+          : expandPhotoModelMissing(catalogModels)
+            ? $t('expand.hint.bicubic')
+            : '';
   const reducedMotion = (): boolean =>
     typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   $: expandStageMotion =
@@ -3230,6 +3270,9 @@
                 : videoFps}
             sequence={playableSequence}
             sequenceFrames={playableSequence ? selectedMedia.frame_count : 0}
+            sourceFrames={!hasVideoResult && !playableSequence && !sectionClipShown
+              ? selectedMedia.frame_count
+              : 0}
             keptFrames={videoComparison.enhanced_url && !sectionClipShown
               ? (showingUnfinished?.frames ?? 0)
               : 0}
@@ -3695,9 +3738,9 @@
           </span>
         {/if}
       {/each}
-      {#if processing && stepLabel && !holdingOriginal && !resultPreview && !pairShown}
+      {#if processing && shownStepLabel && !holdingOriginal && !resultPreview && !pairShown}
         <div class="step-label" aria-hidden="true">
-          <span class="activity-dot"></span><span>{stepLabel}</span>
+          <span class="activity-dot"></span><span>{shownStepLabel}</span>
         </div>
       {/if}
       {#if activeSequenceProxy && selectedMedia}

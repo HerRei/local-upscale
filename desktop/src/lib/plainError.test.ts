@@ -154,6 +154,24 @@ describe('coded backend errors and localization', () => {
     });
   });
 
+  it('says a refused checkpoint wholly in the UI language, keeping the file name (D2-12)', () => {
+    setLocalePreference('de');
+    const coded = plainError({
+      code: 'errors.host.unreadableCheckpoint',
+      params: { name: 'zufall.safetensors' },
+      detail: 'zufall.safetensors is not a model file LocalSR can read.',
+    });
+    expect(coded.message).toBe('zufall.safetensors ist keine Modelldatei, die LocalSR lesen kann.');
+    expect(coded.details).toBe('zufall.safetensors is not a model file LocalSR can read.');
+    // The engine sends the same sentence uncoded; the known English sentence maps to the key.
+    expect(plainError('Modelle ü/kaputt.pth is not a model file LocalSR can read.').message).toBe(
+      'Modelle ü/kaputt.pth ist keine Modelldatei, die LocalSR lesen kann.',
+    );
+    expect(
+      plainError('bild.pth is no longer where it was. Choose the model file again.').message,
+    ).toBe('bild.pth ist nicht mehr am bisherigen Ort. Wähle die Modelldatei erneut.');
+  });
+
   it('translates coded errors, pattern matchers, job failures, and probe errors in pseudo-locale', () => {
     const storage = new Map<string, string>([['localsr.i18n.pseudo', '1']]);
     const prevStorage = globalThis.localStorage;
@@ -257,4 +275,20 @@ describe('download and update errors from the host (bug hunt F3, F4)', () => {
       }
     });
   }
+});
+
+describe('a Remove objects mask over the whole photo (GUI R2 C2-05)', () => {
+  const en =
+    'Leave part of the photo unpainted: Remove objects fills the painted area from the rest of the photo.';
+  it.each([
+    en,
+    'remove stage (migan) failed: Classic fill needs some unmasked pixels in the window.',
+    'Classic fill needs some unmasked pixels in the window.',
+  ])('reads %s as one translated sentence', (raw) => {
+    expect(plainError(raw).message).toBe(en);
+    setLocalePreference('de');
+    expect(plainError(raw).message).toBe(
+      'Lass einen Teil des Fotos unbemalt: „Objekte entfernen“ füllt die bemalte Fläche aus dem Rest des Fotos.',
+    );
+  });
 });

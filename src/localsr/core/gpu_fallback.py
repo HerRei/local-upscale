@@ -1,21 +1,27 @@
 """DirectML on the same GPU when a Windows edition's own GPU route cannot run.
 
-The Windows Intel XPU edition (and any other Windows edition that ships a native PyTorch
-GPU route beside DirectML's ONNX Runtime) lists the GPU twice: once through its own route
-(``xpu:0``) and once through DirectML (``directml:0``). Automatic prefers the native route.
-This module decides when that route is lost and says where the work goes instead:
+The Windows Intel XPU and AMD ROCm editions ship a native PyTorch GPU route beside
+DirectML's ONNX Runtime, so they list the GPU twice: once through their own route
+(``xpu:0``; ROCm keeps torch's ``cuda:0`` id with type ``rocm``) and once through DirectML
+(``directml:0``). Automatic prefers the native route. This module decides when that route
+is lost and says where the work goes instead:
 
 * ``unsupported``: the runtime sees the GPU but cannot run a kernel on it (Intel Gen9 UHD
-  620, which PyTorch's XPU build has no code for);
-* ``init_failed``: the runtime did not start (no Level Zero driver, a failed device query);
-* ``crashed``: the route crashed the engine before (a native fault while it ran), so the
-  check is not repeated until the driver or LocalSR changes;
-* ``runtime_error``: a job stopped with a native runtime error (Level Zero, SYCL, HIP)
-  that is not a full allocator. It is recorded like a crash, so Automatic moves on.
+  620, which PyTorch's XPU build has no code for, found by a kernel probe; an AMD card
+  outside the ROCm edition's targets, found by its ``gcnArchName``);
+* ``init_failed``: the runtime did not start (no Level Zero driver, HIP not available, a
+  failed device query).
 
-In every case the GPU's DirectML device stays in the list and Automatic picks it before the
-CPU (``hardware._device_rank``). The capability report carries one ``gpu_fallback`` entry
-that the app shows as a short note.
+Both leave the device out of the list; the GPU's DirectML device stays and Automatic picks
+it before the CPU (``hardware._device_rank``). The capability report carries one
+``gpu_fallback`` entry that the app shows as a short note.
+
+A native runtime error during a job (Level Zero, SYCL, HIP; never a full allocator) is
+recorded as a crash of the device (``note_job_failure``, ``record_runtime_failure``), and the
+engine restarts. The device stays listed: Automatic skips a device with a crash record and
+takes the GPU's DirectML device, the app says so with its usual skipped-device note, and Try
+again or a driver or LocalSR update clears the record. A device with a crash record is not
+probed again either.
 """
 
 from __future__ import annotations
@@ -32,7 +38,9 @@ logger = logging.getLogger(__name__)
 # Torch GPU routes that have a DirectML fallback on Windows.
 FALLBACK_ROUTES = frozenset({"xpu", "rocm"})
 ROUTE_NAMES = {"xpu": "Intel XPU", "rocm": "AMD ROCm"}
-REASONS = ("unsupported", "init_failed", "crashed", "runtime_error")
+REASONS = ("unsupported", "init_failed")
+# PCI vendor ids of the GPUs each route serves (DXGI adapter listing).
+_VENDOR_IDS = {"xpu": 0x8086, "rocm": 0x1002}
 
 # What Level Zero, SYCL / Unified Runtime and HIP raise when the device or its code fails.
 # Not a full allocator: memory_errors.is_device_out_of_memory decides that first.
@@ -70,8 +78,13 @@ def first_line(error: BaseException | str) -> str:
     return (text.splitlines() or [type(error).__name__])[0][:240]
 
 
-def is_native_route_failure(error: BaseException) -> bool:
-    """Whether ``error`` is a native GPU runtime failure, not a full allocator or a bug."""
+def is_native_route_failure(
+    error: BaseException, sticky: Callable[[BaseException], bool] | None = None
+) -> bool:
+    """Whether ``error`` is a native GPU runtime failure, not a full allocator or a bug.
+
+    ``sticky`` adds the engine's list of errors that poison a GPU context (an illegal
+    memory access, a launch failure), which name no runtime."""
     from .memory_errors import is_device_out_of_memory
 
     if is_device_out_of_memory(error):
@@ -80,7 +93,7 @@ def is_native_route_failure(error: BaseException) -> bool:
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if _NATIVE_FAILURE.search(str(current)):
+        if _NATIVE_FAILURE.search(str(current)) or (sticky is not None and sticky(current)):
             return True
         current = current.__cause__ or current.__context__
     return False
@@ -132,8 +145,9 @@ def checked_devices(
 
     ``describe(index)`` returns the capability entry of one device (it may raise: the
     device query itself failed), ``probe(device_id)`` runs a kernel on it. A device that
-    crashed the engine before is not probed again until its driver (``fingerprint``) or
-    LocalSR changes.
+    crashed the engine before stays listed without a new probe until its driver
+    (``fingerprint``) or LocalSR changes or Try again clears the record: Automatic skips it
+    (``hardware.select_automatic_device``).
     """
     usable: list[dict] = []
     losses: list[RouteLoss] = []
@@ -146,9 +160,9 @@ def checked_devices(
             continue
         name = str(entry.get("name") or device_id)
         driver = _fingerprint(fingerprint, entry)
-        crash = recorded_crash(device_id, notes, driver)
-        if crash is not None:
-            losses.append(RouteLoss(route, "crashed", device_id, name, str(crash.get("cause", ""))))
+        if recorded_crash(device_id, notes, driver) is not None:
+            logger.info("Not probing %s again: it crashed before", name)
+            usable.append(entry)
             continue
         issue = _watched_probe(device_id, name, driver, probe, notes)
         if issue is not None:
@@ -189,9 +203,27 @@ def _watched_probe(device_id: str, name: str, driver, probe, notes) -> str | Non
         return probe(device_id)
 
 
-def start_failure(route: str, error: BaseException) -> RouteLoss:
-    """The route's runtime did not start (is_available or device_count raised)."""
-    return RouteLoss(route, "init_failed", None, None, first_line(error))
+def start_failure(route: str, error: BaseException | str) -> RouteLoss:
+    """The route's runtime did not start (it is not available, or device_count raised).
+    The GPU it would have served is the first adapter of its vendor that Windows lists."""
+    return RouteLoss(route, "init_failed", None, adapter_name(route), first_line(error))
+
+
+def adapter_name(route: str) -> str | None:
+    """The first graphics adapter of the route's vendor that Windows lists, without starting
+    a Direct3D device."""
+    vendor = _VENDOR_IDS.get(route)
+    if vendor is None:
+        return None
+    try:
+        from .windows_adapters import directml_adapters
+
+        for adapter in directml_adapters(probe=False):
+            if adapter.get("vendor_id") == vendor and adapter.get("name"):
+                return str(adapter["name"])
+    except (OSError, RuntimeError):
+        logger.debug("Could not list the graphics adapters", exc_info=True)
+    return None
 
 
 def _same_gpu(loss: RouteLoss, candidates: list[dict]) -> dict | None:
@@ -221,6 +253,9 @@ def fallback_notice(losses: list[RouteLoss], devices: list[dict]) -> dict | None
     if not losses:
         return None
     loss = losses[0]
+    if any(device.get("type") == loss.route for device in devices):
+        # The route still serves another GPU, and Automatic takes that one: no note.
+        return None
     directml = [device for device in devices if device.get("type") == "directml"]
     target = _same_gpu(loss, directml)
     if target is None and loss.device_name is None:
@@ -255,10 +290,11 @@ def record_runtime_failure(
     error: BaseException,
     *,
     driver: str | None = None,
+    sticky: Callable[[BaseException], bool] | None = None,
 ) -> bool:
     """Record a native runtime error on a fallback route as a device crash, so Automatic
     takes the GPU's DirectML device from the next run. Returns whether it was recorded."""
-    if not applies() or route not in FALLBACK_ROUTES or not is_native_route_failure(error):
+    if not applies() or route not in FALLBACK_ROUTES or not is_native_route_failure(error, sticky):
         return False
     try:
         _crash_notes().record_device_crash(
@@ -271,6 +307,64 @@ def record_runtime_failure(
         logger.warning("Could not record the %s failure", device_id, exc_info=True)
         return False
     return True
+
+
+def job_route(device_id: str) -> str | None:
+    """The fallback route a job's device id runs on in this engine, or None: ``xpu:N`` on
+    the Windows XPU edition, ``cuda:N`` on the Windows ROCm edition (a HIP Torch)."""
+    if not applies():
+        return None
+    import torch
+
+    if device_id.startswith("xpu:") and (
+        "+xpu" in str(torch.__version__) or getattr(torch.version, "xpu", None)
+    ):
+        return "xpu"
+    if device_id.startswith("cuda:") and getattr(torch.version, "hip", None):
+        return "rocm"
+    return None
+
+
+def _device_name(route: str, device_id: str) -> str:
+    try:
+        import torch
+
+        index = int(device_id.split(":", 1)[1])
+        if route == "rocm":
+            return f"{torch.cuda.get_device_name(index)} (ROCm)"
+        return f"{torch.xpu.get_device_properties(index).name} (Intel XPU)"
+    except Exception:  # noqa: BLE001 - a poisoned context may refuse even this call
+        logger.debug("Could not read the name of %s", device_id, exc_info=True)
+        return device_id
+
+
+def note_job_failure(
+    device_id: object,
+    error: BaseException,
+    sticky: Callable[[BaseException], bool] | None = None,
+) -> bool:
+    """After a failed job: whether it failed natively on a fallback route, so the engine
+    must restart. Such a failure is recorded as a crash of the job's GPU (unless the
+    inference engine already did, raising ``RouteFailure``), so Automatic moves the work to
+    DirectML on the same GPU."""
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, RouteFailure):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    if not isinstance(device_id, str):
+        return False
+    route = job_route(device_id)
+    if route is None or not is_native_route_failure(error, sticky):
+        return False
+    from .hardware import device_driver_fingerprint
+
+    driver = device_driver_fingerprint({"id": device_id, "type": route})
+    return record_runtime_failure(
+        route, device_id, _device_name(route, device_id), error, driver=driver, sticky=sticky
+    )
 
 
 def runtime_failure_message(route: str, device_name: str, error: BaseException) -> str:

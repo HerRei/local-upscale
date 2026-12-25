@@ -21,7 +21,6 @@ import sys
 import tempfile
 import threading
 import time
-import wave
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -43,6 +42,12 @@ HELPER_NAME = "localsr-media"
 STREAM_TAG = "localsr-media/1"
 FRAME_HEADER = struct.Struct("<qiI")
 MAX_SYSTEM_AAC_RATE = 48000
+# macOS helpers from this version write 5.1 and 7.1 AAC and decode surround as it is.
+SURROUND_HELPER_VERSION = 5
+# The layouts LocalSR hands the helpers as WAV, in FFmpeg's (= WAVE's) channel order.
+WAV_LAYOUT_CHANNELS = {"mono": 1, "stereo": 2, "5.1": 6, "7.1": 8}
+WAV_CHANNEL_MASKS = {"5.1": 0x3F, "7.1": 0x63F}
+_PCM_SUBFORMAT = bytes.fromhex("0100000000001000800000aa00389b71")
 SYSTEM_ENCODERS = {
     "h264": "h264_videotoolbox",
     "hevc": "hevc_videotoolbox",
@@ -600,8 +605,9 @@ class SystemCodecs:
 
     @property
     def muxes_soundtracks(self) -> bool:
-        """Whether the helper can add PCM soundtracks to an already encoded picture."""
-        return self.label == "macOS" and self.version >= 4
+        """Whether the helper can add PCM soundtracks to an already encoded picture
+        (``mux``: the macOS helper from version 4, the Windows helper from version 3)."""
+        return self.version >= {"macOS": 4, "Windows": 3}.get(self.label, sys.maxsize)
 
     def mux_soundtracks(
         self,
@@ -633,8 +639,10 @@ class SystemCodecs:
     def content_light_finalizable(self) -> bool:
         """Whether a PQ export's MaxCLL/MaxFALL can be written after its last frame: the
         encoder must keep the content light level only in the movie's ``clli`` box (a
-        tiny export with the placeholder checks it once per helper and process)."""
-        if self.label != "macOS":
+        tiny export with the placeholder checks it once per helper and process). The
+        Windows helper takes part from the version whose ``mux`` keeps the picture's
+        sample description, so a soundtrack added afterwards keeps that box."""
+        if not (self.label == "macOS" or (self.label == "Windows" and self.version >= 3)):
             return False
         with _detect_lock:
             if self.path in _late_light_probe:
@@ -679,11 +687,16 @@ class SystemCodecs:
         return answer
 
     def can_encode_audio(self, sample_rate: int, channels: int = 2) -> bool:
-        """Whether this computer's AAC encoder accepts this audio rate and channel count."""
+        """Whether this computer's AAC encoder accepts this audio rate and channel count
+        (1, 2, or 6 or 8 for 5.1 and 7.1). macOS helpers before version 5 write at most
+        stereo, whatever their probe says."""
         windows = self.label == "Windows"
         strict = windows or self.version >= 3
         rate = _aac_sample_rate(sample_rate, windows=windows)
-        ch = 1 if int(channels or 0) == 1 else 2
+        count = int(channels or 2)
+        ch = count if count <= 2 else 6 if count <= 6 else 8
+        if ch > 2 and not windows and self.version < SURROUND_HELPER_VERSION:
+            return False
         key = (self.path, rate, ch)
         with _detect_lock:
             if key in _audio_encode_probe:
@@ -700,6 +713,22 @@ class SystemCodecs:
         with _detect_lock:
             _audio_encode_probe[key] = answer
         return answer
+
+    def wav_layout(self, sample_rate: int, channels: int) -> str:
+        """The channel layout a track of ``channels`` goes to the AAC encoder in: the
+        source's own where the encoder takes it (surround as 5.1 or 7.1), else the nearest
+        it does take; mono goes as stereo to an encoder that refuses mono (PA-19)."""
+        count = int(channels or 2)
+        if count == 1:
+            keep = self.can_encode_audio(sample_rate, 1) or not self.can_encode_audio(
+                sample_rate, 2
+            )
+            return "mono" if keep else "stereo"
+        if count > 2:
+            for layout in ("5.1",) if count <= 6 else ("7.1", "5.1"):
+                if self.can_encode_audio(sample_rate, WAV_LAYOUT_CHANNELS[layout]):
+                    return layout
+        return "stereo"
 
     def probe(self, path: str) -> dict:
         return self._run(["probe", str(path)], timeout=120)
@@ -1055,11 +1084,13 @@ class SystemCodecs:
         progress: Callable[[int], None] | None = None,
         hdr_metadata=None,
         video_bit_depth: int = 8,
+        soundtrack: bool = True,
     ) -> None:
         """Encode a LocalSR FFV1 master into H.264/HEVC (and AAC) with the system encoders.
 
         ``hdr_metadata`` goes to VideoToolbox as the mastering display and content light
-        level SEI payloads.
+        level SEI payloads. ``soundtrack`` false: the picture only, for a soundtrack that
+        is copied in afterwards.
         """
         del width, height  # the master's own dimensions are used
         self.encoder_for(
@@ -1071,8 +1102,16 @@ class SystemCodecs:
         with tempfile.TemporaryDirectory(
             prefix="localsr-media-", dir=Path(destination).parent
         ) as scratch:
-            wavs = self._master_audios(
-                source, Path(scratch) / "audio.wav", cancel_event, windows=self.label == "Windows"
+            wavs = (
+                self._master_audios(
+                    source,
+                    Path(scratch) / "audio.wav",
+                    cancel_event,
+                    windows=self.label == "Windows",
+                    layout=self.wav_layout,
+                )
+                if soundtrack
+                else []
             )
             arguments = [
                 "encode",
@@ -1330,7 +1369,9 @@ class SystemCodecs:
         self, source: Path, wav: Path, cancel_event: threading.Event | None
     ) -> Path | list[Path] | None:
         """Decode a source's audio tracks to PCM WAV aligned to its video, for ``encode_frames``."""
-        paths = self._master_audios(source, wav, cancel_event, windows=self.label == "Windows")
+        paths = self._master_audios(
+            source, wav, cancel_event, windows=self.label == "Windows", layout=self.wav_layout
+        )
         if not paths:
             return None
         return paths[0] if len(paths) == 1 else paths
@@ -1353,9 +1394,11 @@ class SystemCodecs:
         *,
         limit: int = 0,
         windows: bool = False,
+        layout: Callable[[int, int], str] | None = None,
     ) -> list[Path]:
         """Decode the master's decodable audio tracks to 16-bit PCM WAV files, aligned to
-        the video's start."""
+        the video's start. ``layout(rate, channels)`` names each file's channel layout
+        (see :meth:`wav_layout`); without it, mono stays mono and the rest is stereo."""
         import av
 
         with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
@@ -1382,7 +1425,7 @@ class SystemCodecs:
                 else wav.with_name(f"{wav.stem}.{len(written_paths)}{wav.suffix}")
             )
             out = cls._decode_audio_stream(
-                source, index, target, video_start, cancel_event, windows=windows
+                source, index, target, video_start, cancel_event, windows=windows, layout=layout
             )
             if out is not None:
                 written_paths.append(out)
@@ -1397,21 +1440,28 @@ class SystemCodecs:
         cancel_event: threading.Event | None,
         *,
         windows: bool = False,
+        layout: Callable[[int, int], str] | None = None,
     ) -> Path | None:
         import av
 
         with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
             audio = master.streams[stream_index]
-            channels = 1 if audio.codec_context.layout.nb_channels == 1 else 2
+            source_channels = audio.codec_context.layout.nb_channels
+            name = (
+                layout(int(audio.rate or 48000), source_channels)
+                if layout is not None
+                else "mono"
+                if source_channels == 1
+                else "stereo"
+            )
+            channels = WAV_LAYOUT_CHANNELS[name]
             rate = _aac_sample_rate(audio.rate, windows=windows)
             sample_bytes = channels * 2
-            resampler = av.AudioResampler(
-                format="s16", layout="mono" if channels == 1 else "stereo", rate=rate
-            )
+            resampler = av.AudioResampler(format="s16", layout=name, rate=rate)
             skip = 0
             written = 0
 
-            def write_converted(converted: av.AudioFrame, output: wave.Wave_write) -> None:
+            def write_converted(converted: av.AudioFrame, output: _WavWriter) -> None:
                 nonlocal skip, written
                 if skip >= converted.samples:
                     skip -= converted.samples
@@ -1424,10 +1474,7 @@ class SystemCodecs:
                     output.writeframes(raw)
                     written += len(raw)
 
-            with wave.open(str(wav), "wb") as output:
-                output.setnchannels(channels)
-                output.setsampwidth(2)
-                output.setframerate(rate)
+            with _WavWriter(wav, rate, name) as output:
                 held = None
                 first = True
 
@@ -1484,26 +1531,100 @@ class SystemCodecs:
         return wav
 
 
-def downmix_note(source: Path) -> str | None:
-    """The note for a source whose decoded tracks the helper takes as stereo WAV:
-    surround is mixed down to two channels on these routes."""
+def downmix_note(source: Path, system: SystemCodecs | None = None) -> str | None:
+    """The note for a source whose decoded tracks reach ``system``'s AAC encoder with
+    fewer channels than they have (see :meth:`SystemCodecs.wav_layout`); without a
+    helper, as stereo."""
     import av
 
     try:
         with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
-            channels = max(
-                (
-                    stream.codec_context.layout.nb_channels
-                    for stream in master.streams
-                    if stream.type == "audio" and stream_decodable(stream)
-                ),
-                default=0,
-            )
+            tracks = [
+                (int(stream.rate or 48000), stream.codec_context.layout.nb_channels)
+                for stream in master.streams
+                if stream.type == "audio" and stream_decodable(stream)
+            ]
     except (av.FFmpegError, OSError):
         return None
-    if channels <= 2:
+    lost = [
+        (channels, layout)
+        for rate, channels in tracks
+        if channels > 2
+        and WAV_LAYOUT_CHANNELS[
+            layout := system.wav_layout(rate, channels) if system is not None else "stereo"
+        ]
+        < channels
+    ]
+    if not lost:
         return None
-    return f"The {channels}-channel audio was mixed down to stereo on this export route."
+    channels, layout = max(lost)
+    return f"The {channels}-channel audio was mixed down to {layout} on this export route."
+
+
+def decoded_audio_languages(source: Path) -> list[str | None]:
+    """The language of each track :meth:`SystemCodecs._master_audios` decodes, in order:
+    the helper writes its AAC tracks without one (PA-30)."""
+    import av
+
+    try:
+        with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
+            return [
+                stream.metadata.get("language")
+                for stream in master.streams
+                if stream.type == "audio" and stream_decodable(stream)
+            ]
+    except (av.FFmpegError, OSError):
+        return []
+
+
+class _WavWriter:
+    """16-bit PCM WAV; surround layouts get WAVE_FORMAT_EXTENSIBLE with their channel
+    mask, so the helper and FFmpeg read the channels as the layout they are."""
+
+    def __init__(self, path: Path, rate: int, layout: str) -> None:
+        self.path = Path(path)
+        self.rate = int(rate)
+        self.channels = WAV_LAYOUT_CHANNELS[layout]
+        self.mask = WAV_CHANNEL_MASKS.get(layout, 0)
+        self.data = 0
+        self.file = open(self.path, "wb")  # noqa: SIM115 - closed in __exit__
+        self.file.write(self._header())
+
+    def _header(self) -> bytes:
+        align = self.channels * 2
+        rates = struct.pack("<HHIIHH", 0, self.channels, self.rate, self.rate * align, align, 16)
+        if self.mask:
+            body = (
+                struct.pack("<H", 0xFFFE)
+                + rates[2:]
+                + struct.pack("<HHI", 22, 16, self.mask)
+                + _PCM_SUBFORMAT
+            )
+        else:
+            body = struct.pack("<H", 1) + rates[2:]
+        return (
+            b"RIFF"
+            + struct.pack("<I", 4 + 8 + len(body) + 8 + self.data)
+            + b"WAVEfmt "
+            + struct.pack("<I", len(body))
+            + body
+            + b"data"
+            + struct.pack("<I", self.data)
+        )
+
+    def writeframes(self, data: bytes) -> None:
+        self.file.write(data)
+        self.data += len(data)
+
+    def __enter__(self) -> _WavWriter:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        try:
+            self.file.seek(0)
+            self.file.write(self._header())
+        finally:
+            self.file.close()
 
 
 __all__ = [
@@ -1513,6 +1634,7 @@ __all__ = [
     "SYSTEM_ENCODERS",
     "SystemCodecs",
     "SystemCodecsError",
+    "decoded_audio_languages",
     "detect_system_codecs",
     "downmix_note",
     "frame_from_payload",

@@ -1053,56 +1053,6 @@ def test_opus_does_not_relabel_unspecified_channel_count(tmp_path):
         assert converted.layout.name == "6 channels"
 
 
-@pytest.mark.parametrize("separate_audio", [True, False])
-def test_native_picture_route_says_when_it_leaves_subtitles_out(tmp_path, separate_audio):
-    # The native helper adds only the decoded sound to its picture; the source's subtitles
-    # are left out, and the user is told, as the other routes tell them.
-    from localsr.core.video_io import _MasterSoundtrack
-
-    subtitles = tmp_path / "subtitles.mkv"
-    _write_video_with_index1_srt_mkv(subtitles)
-    audio = tmp_path / "audio.mkv"
-    _write_flac_audio_mkv(audio, tracks=1)
-    picture = tmp_path / "picture.mov"
-    picture.write_bytes(b"picture")
-    destination = tmp_path / "muxed.mov"
-
-    class FakeHelper:
-        label = "macOS"
-
-        def _master_audios(self, tracks, wav, cancel_event, *, windows):
-            with av.open(str(tracks)) as container:
-                if not container.streams.audio:
-                    return []
-            wav.write_bytes(b"wav")
-            return [wav]
-
-        def mux_soundtracks(self, video, wavs, output, *, container, cancel_event):
-            output.write_bytes(video.read_bytes())
-
-    notes, warnings = [], []
-    added = _MasterSoundtrack(
-        audio_source=str(audio) if separate_audio else None,
-        subtitle_source=str(subtitles),
-        copy_audio=True,
-        reencode_audio=False,
-        source_start_seconds=0.0,
-        warning_callback=warnings.append,
-        note_callback=notes.append,
-    ).add_to(
-        FakeHelper(),
-        picture,
-        destination,
-        schedule=[(0, 100), (1100, 100)],
-        start_seconds=0.0,
-        container_format="mov",
-        cancel_event=None,
-        temporary_directory=str(tmp_path),
-    )
-    assert added  # the sound is added (the subtitle file has an audio track too)
-    assert notes == warnings == ["Subtitles incompatible with MOV were omitted."]
-
-
 def test_native_picture_route_is_quiet_without_subtitles(tmp_path):
     from localsr.core.video_io import _MasterSoundtrack
 
@@ -1114,7 +1064,10 @@ def test_native_picture_route_is_quiet_without_subtitles(tmp_path):
     class FakeHelper:
         label = "macOS"
 
-        def _master_audios(self, tracks, wav, cancel_event, *, windows):
+        def wav_layout(self, rate, channels):
+            return "mono" if channels == 1 else "stereo"
+
+        def _master_audios(self, tracks, wav, cancel_event, *, windows, layout=None):
             wav.write_bytes(b"wav")
             return [wav]
 
@@ -1224,47 +1177,6 @@ def test_mkv_export_keeps_mp4_timed_text_captions_as_subrip(tmp_path):
     assert not [n for n in notes + warned if "Subtitles" in n], notes + warned
 
 
-def test_native_picture_route_names_the_export_container_for_mp4_captions(tmp_path):
-    # Bug hunt V15: the Matroska stand-in remux also warned "incompatible with MKV" on an
-    # MP4 export; only the export's own container is named now.
-    from localsr.core.video_io import _MasterSoundtrack
-
-    source = make_mov_text_mp4(tmp_path / "captions.mp4")
-    picture = tmp_path / "picture.mp4"
-    picture.write_bytes(b"picture")
-
-    class FakeHelper:
-        label = "macOS"
-
-        def _master_audios(self, tracks, wav, cancel_event, *, windows):
-            wav.write_bytes(b"wav")
-            return [wav]
-
-        def mux_soundtracks(self, video, wavs, output, *, container, cancel_event):
-            output.write_bytes(video.read_bytes())
-
-    notes, warned = [], []
-    _MasterSoundtrack(
-        audio_source=str(source),
-        subtitle_source=None,
-        copy_audio=True,
-        reencode_audio=False,
-        source_start_seconds=0.0,
-        warning_callback=warned.append,
-        note_callback=notes.append,
-    ).add_to(
-        FakeHelper(),
-        picture,
-        tmp_path / "muxed.mp4",
-        schedule=[(0, 40), (1960, 40)],
-        start_seconds=0.0,
-        container_format="mp4",
-        cancel_event=None,
-        temporary_directory=str(tmp_path),
-    )
-    assert notes == warned == ["Subtitles incompatible with MP4 were omitted."]
-
-
 def _write_surround_flac_mkv(path, channels: int) -> None:
     rate = 48000
     layout = {6: "5.1", 8: "7.1"}[channels]
@@ -1297,7 +1209,10 @@ def test_native_picture_route_says_when_it_mixes_surround_down_to_stereo(tmp_pat
     class FakeHelper:
         label = "macOS"
 
-        def _master_audios(self, tracks, wav, cancel_event, *, windows):
+        def wav_layout(self, rate, channels):
+            return "mono" if channels == 1 else "stereo"
+
+        def _master_audios(self, tracks, wav, cancel_event, *, windows, layout=None):
             wav.write_bytes(b"wav")
             return [wav]
 
@@ -1333,3 +1248,88 @@ def test_downmix_note_is_quiet_for_stereo_and_mono(tmp_path):
     _write_flac_audio_mkv(audio, tracks=2)
     assert downmix_note(audio) is None
     assert downmix_note(tmp_path / "missing.mkv") is None
+
+
+@pytest.mark.parametrize("container", ["mkv", "mp4"])
+def test_export_keeps_stream_language_tags(tmp_path, container):
+    # GUI test R2 B2-05: the caption track lost "eng" (none in MKV, "und" in MP4) and MP4
+    # audio and video became "und", so players could no longer pick the track themselves.
+    from test_video_timing import ffmpeg
+
+    captions = tmp_path / "captions.srt"
+    captions.write_text("1\n00:00:00,200 --> 00:00:00,800\nHello\n", encoding="utf-8")
+    source = tmp_path / "source.mkv"
+    ffmpeg(
+        "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=1",
+        "-f", "lavfi", "-i", "sine=duration=1",
+        "-i", captions,
+        "-map", "0", "-map", "1", "-map", "2",
+        "-c:v", "libvpx-vp9", "-c:a", "libopus", "-c:s", "srt",
+        "-metadata:s:v:0", "language=deu",
+        "-metadata:s:a:0", "language=fra",
+        "-metadata:s:s:0", "language=eng",
+        source,
+    )  # fmt: skip
+    frames = list(decode_timed_frames(str(source)))
+    output = tmp_path / f"out.{container}"
+    encode_video(
+        iter(frames),
+        str(output),
+        fps=25,
+        width=64,
+        height=48,
+        video_codec="av1",
+        container_format=container,
+        audio_source=str(source),
+    )
+    with av.open(str(output)) as result:
+        languages = {stream.type: stream.metadata.get("language") for stream in result.streams}
+    assert languages == {"video": "deu", "audio": "fra", "subtitle": "eng"}
+
+
+def test_full_disk_at_the_final_mux_keeps_the_encoded_video(tmp_path, monkeypatch):
+    # GUI test R2 B2-06: 240 FFV1 frames were encoded, then the mux that adds the sound and
+    # captions ran out of room and the whole job was thrown away. The encoded video is kept
+    # now, and the note says what is missing and how much room adding it takes.
+    import errno
+
+    from test_video_timing import ffmpeg
+
+    from localsr.core import video_io
+
+    source = tmp_path / "source.mkv"
+    ffmpeg(
+        "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=0.4",
+        "-f", "lavfi", "-i", "sine=duration=0.4",
+        "-c:v", "libvpx-vp9", "-c:a", "libopus", source,
+    )  # fmt: skip
+    frames = list(decode_timed_frames(str(source)))
+
+    def full_disk(*_args, **_kwargs):
+        try:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        except OSError as error:
+            raise video_io.VideoStageError("audio/subtitle remux", str(error)) from error
+
+    monkeypatch.setattr(video_io, "_remux_source_streams", full_disk)
+    notes = []
+    output = tmp_path / "out.mkv"
+    written = encode_video(
+        iter(frames),
+        str(output),
+        fps=25,
+        width=64,
+        height=48,
+        video_codec="ffv1",
+        container_format="mkv",
+        audio_source=str(source),
+        note_callback=notes.append,
+    )
+    assert written == str(output) and output.is_file()
+    with av.open(str(output)) as result:
+        assert len(result.streams.video) == 1 and not result.streams.audio
+        assert sum(1 for _ in result.demux(result.streams.video[0])) >= len(frames)
+    assert len(notes) == 1
+    assert notes[0].startswith("The disk ran out of room while the sound and captions were added")
+    assert "more free space" in notes[0]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["out.mkv", "source.mkv"]

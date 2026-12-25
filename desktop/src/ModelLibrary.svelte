@@ -456,6 +456,10 @@
       ),
     ]),
   );
+  // The device rules the model out (not its memory): a time for it would be for nowhere.
+  $: notOnThisDevice = (unavailable: { tag?: string } | undefined): boolean =>
+    unavailable?.tag === $t('modelLibrary.photoBundle.req.notOnCpu') ||
+    unavailable?.tag === $t('modelLibrary.photoBundle.req.notOnDevice');
   $: chosenPhotoId =
     settings.task === 'upscale' &&
     photoBundles.some((model) => model.model_id === settings.selected_model_id)
@@ -502,9 +506,24 @@
   function soonAuthor(model: ComingSoonModel): string {
     return model.author?.trim() || 'LocalSR';
   }
-  /** Unreleased weights have no decided licence yet, so a stand-in shows none. */
-  function soonLicense(_model: ComingSoonModel): string {
-    return '';
+  /** LocalSR's own planned models are to be published under PolyForm Shield 1.0.0. */
+  const SOON_OWN_LICENCE = 'PolyForm Shield 1.0.0';
+  /**
+   * The licence a stand-in is planned to ship under: LocalSR's own models show the catalog's
+   * planned licence (PolyForm Shield 1.0.0 when it names none); a third-party stand-in shows
+   * none, as its authors decide its licence when they publish it.
+   */
+  function soonLicense(model: ComingSoonModel): string {
+    const author = model.author?.trim() ?? '';
+    const own =
+      model.model_id.startsWith('localsr_') ||
+      !author ||
+      author === 'Hermes Reisner' ||
+      author.startsWith('LocalSR');
+    if (!own) return '';
+    const name = model.license_name?.trim() ?? '';
+    // The catalog spells it as the SPDX id; the library shows the licence's own name.
+    return !name || name === 'PolyForm-Shield-1.0.0' ? SOON_OWN_LICENCE : name;
   }
   function soonSort<T extends ComingSoonModel>(list: readonly T[]): T[] {
     return [...list].sort((left, right) => soonName(left).localeCompare(soonName(right)));
@@ -1339,6 +1358,13 @@
     );
   $: bundleOrVideoEstimate = (model: CatalogVideoModel): BundleEstimate | undefined => {
     const bundle = photoBundles.some((item) => item.model_id === model.model_id);
+    // A model that cannot run here has no time, from the host either (GUI test R2 B2-18).
+    const unavailable = bundle
+      ? photoUnavailable[model.model_id]
+      : videoUnavailable[model.model_id];
+    if (unavailable && snapshot.engine !== null) {
+      return undefined;
+    }
     if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null, !bundle);
     const run = runOf(speeds.runs, model.model_id);
     const unitName = device?.name ?? $t('modelLibrary.device.thisDevice');
@@ -1351,12 +1377,6 @@
           basisText: runBasisText(run, unitName, undefined, $t),
         }
       );
-    }
-    const unavailable = bundle
-      ? photoUnavailable[model.model_id]
-      : videoUnavailable[model.model_id];
-    if (unavailable && snapshot.engine !== null) {
-      return undefined;
     }
     return hardwareBundleEstimate(
       bundle ? 'photo_bundle' : 'video',
@@ -1552,7 +1572,7 @@
         ? $t('modelLibrary.alternative.faithfulWith', { model: displayName(fallback) })
         : $t('modelLibrary.alternative.faithful');
     }
-    if (kind === 'edit') return $t('recipes.plan.fix');
+    // An edit model has no other size to name here: Fix is a plan-line button, not in the library.
     return '';
   })();
   $: selectedSizeMissingBytes = (modelId: string, totalBytes: number): number => {
@@ -1980,9 +2000,22 @@
       await remove(model);
       confirmingRemoveId = '';
       removeTriggerEl = null;
+      await tick();
+      focusDetailsAfterRemove();
     } finally {
       removing = false;
     }
+  }
+
+  // The Remove buttons are gone once the model is: keep focus in the details, on Download where
+  // the model offers it again, instead of letting it drop to the page (GUI round 2, D2-17).
+  function focusDetailsAfterRemove(): void {
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const target =
+      detailEl?.querySelector<HTMLElement>('.pinned button:not(:disabled)') ??
+      detailEl?.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled)');
+    target?.focus({ focusVisible: true } as FocusOptions);
   }
 
   function handleEscape(): void {
@@ -2289,7 +2322,10 @@
                 </span>{/if}{#if unavailable}<span class="pill bad">{unavailable.tag}</span>{/if}
             </div>
           </div>
-          {@render timeCellView(bundleOrVideoEstimate(model)?.cell)}
+          <!-- No time beside "Not on the CPU": it will not run here (GUI R2 C2-11). -->
+          {@render timeCellView(
+            notOnThisDevice(unavailable) ? undefined : bundleOrVideoEstimate(model)?.cell,
+          )}
           <div class="right">
             <b>{fmtBytes(model.total_size_bytes)}</b>{#if dl}<span
                 class:downloading={dl.status === 'downloading'}
@@ -2357,7 +2393,11 @@
                   </span>{/if}
               </div>
             </div>
-            {@render timeCellView(bundleOrVideoEstimate(activeMember)?.cell)}
+            {@render timeCellView(
+              notOnThisDevice(unavailMap[activeMember.model_id])
+                ? undefined
+                : bundleOrVideoEstimate(activeMember)?.cell,
+            )}
             <div class="right">
               <b>{fmtBytes(activeMember.total_size_bytes)}</b>{#if activeDl}<span
                   class:downloading={activeDl.status === 'downloading'}
@@ -2491,7 +2531,11 @@
             {#if role}<div class="role">{role}</div>{/if}
             {#if soonLicense(model)}
               <div class="pills">
-                <span class="pill">{soonLicense(model)}</span>
+                <span class="pill">
+                  {$t('modelLibrary.comingSoon.plannedLicencePill', {
+                    license: soonLicense(model),
+                  })}
+                </span>
               </div>
             {/if}
           </div>
@@ -4506,7 +4550,6 @@
                   type="button"
                   disabled={busy ||
                     Boolean(dl) ||
-                    (Boolean(editPreviews) && !isAddon && !isReflection && !memory?.plan) ||
                     (selectedEdit.terms_acceptance_required && !termsAccepted)}
                   title={editTooHeavy ? tooHeavyDownloadTitle : undefined}
                   on:click={() => void download(selectedEdit, termsAccepted)}

@@ -1,5 +1,8 @@
 """Windows Intel XPU edition: DirectML on the same GPU when the XPU route cannot run.
 
+The Windows ROCm edition shares this fallback (core/gpu_fallback.py); its own cases are in
+tests/test_windows_rocm_edition.py.
+
 Mocks only (no Intel GPU): torch.xpu, the kernel check and the DirectML adapters are fakes,
 so these run on the Linux test gate and on any CI runner.
 """
@@ -173,8 +176,25 @@ def test_a_gpu_that_crashed_the_probe_is_not_probed_again(windows_xpu_engine, tm
     report = hardware.get_capability_report()
 
     assert probes == []
-    assert report["gpu_fallback"]["reason"] == "crashed"
+    # It stays listed: Automatic skips it with the usual crashed-device note (Try again).
+    assert [device["id"] for device in report["devices"]] == ["xpu:0", "directml:0", "cpu"]
+    assert "gpu_fallback" not in report
     assert report["device_choice"]["device_id"] == "directml:0"
+    assert report["device_choice"]["skipped_device_id"] == "xpu:0"
+
+
+def test_no_note_while_xpu_still_runs_on_another_intel_gpu(windows_xpu_engine):
+    windows_xpu_engine(
+        _fake_xpu([ARC_A770, UHD_620]),
+        [ARC_A770, UHD_620],
+        probe=lambda device: "PI_ERROR_INVALID_BINARY" if device == "xpu:1" else None,
+    )
+
+    report = hardware.get_capability_report()
+
+    assert [device["id"] for device in report["devices"]][:1] == ["xpu:0"]
+    assert report["device_choice"]["device_id"] == "xpu:0"
+    assert "gpu_fallback" not in report
 
 
 def test_the_probe_runs_inside_a_crash_note(windows_xpu_engine, tmp_path):
@@ -298,6 +318,27 @@ def test_out_of_memory_on_xpu_is_not_recorded(windows_xpu_engine, monkeypatch, t
 
     assert failure is None
     assert gpu_guard.CrashNotes(tmp_path).records() == []
+
+
+def test_a_native_xpu_error_in_any_job_restarts_the_engine_and_records_the_gpu(
+    windows_xpu_engine, tmp_path
+):
+    from localsr.worker import server
+
+    windows_xpu_engine(_fake_xpu([ARC_A770]), [ARC_A770])
+    notes = gpu_guard.CrashNotes(tmp_path)
+
+    assert (
+        server._note_device_lost(RuntimeError("XPU out of memory. Tried 2 GiB"), "xpu:0") is False
+    )
+    assert notes.records() == []
+    assert server._note_device_lost(RuntimeError("UR_RESULT_ERROR_DEVICE_LOST"), "xpu:0") is True
+    record = notes.active_crash("xpu:0")
+    assert record is not None and record["cause"].startswith("runtime_error")
+    assert record["device_name"] == f"{ARC_A770} (Intel XPU)"
+    # An error the inference engine already recorded (RouteFailure) only restarts it.
+    failure = gpu_fallback.RouteFailure("Intel XPU stopped")
+    assert server._note_device_lost(failure, "directml:0") is True
 
 
 def test_runtime_errors_outside_windows_are_left_alone(monkeypatch, tmp_path):

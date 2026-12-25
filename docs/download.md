@@ -56,7 +56,8 @@ From v0.8.0-beta, Intel Macs with macOS 14 or later can use the Intel Mac editio
 (`LocalSR-v<version>-macOS-x86_64-Labs.dmg`), a Labs build. It runs on the processor only, with no
 Neural Engine, Apple GPU or editing models, and it does not open unverified `.pth`, `.pt` and
 `.ckpt` checkpoints (catalog models and `.safetensors` files work). It is signed and notarized and
-updates itself too. On an Apple Silicon Mac, use the Apple Silicon edition: it is much faster and has
+updates itself too. Its packaged app has not yet run on an Intel Mac, only under Rosetta on an
+Apple Silicon Mac. On an Apple Silicon Mac, use the Apple Silicon edition: it is much faster and has
 every feature.
 
 You can also install it with [Homebrew](https://brew.sh/):

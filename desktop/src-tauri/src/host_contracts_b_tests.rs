@@ -1010,4 +1010,10 @@ fn intel_mac_edit_refusal_names_the_edition_not_an_update() {
         edit_unsupported_message(&apple_silicon),
         "This worker does not support editing. Update LocalSR."
     );
+    // The Windows on ARM edition has no editing runtime either (DEFERRED T21).
+    let windows_arm = BuildInfo::from_target("windows", "aarch64", Some("1"), Some("cpu"), false);
+    assert_eq!(
+        edit_unsupported_message(&windows_arm),
+        "Editing is not in the Windows on ARM edition. Use Fix."
+    );
 }

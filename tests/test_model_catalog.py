@@ -302,7 +302,7 @@ def test_spandrel_compatible_models_metadata():
     assert realplksr.speed_factor == 0.70
     assert realplksr.memory_factor == 0.80
     assert realplksr.vram_estimate_mb == 1200
-    assert "Best uses it on graphics cards and Macs" in realplksr.description
+    assert "The Best preset uses it on graphics cards and Macs" in realplksr.description
 
     # 4. NAFNet Deblur
     nafnet_deblur = CATALOG_BY_ID.get("nafnet_gopro_deblur")

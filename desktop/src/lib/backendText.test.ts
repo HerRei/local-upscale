@@ -16,6 +16,28 @@ describe('backend text in German', () => {
   afterEach(resetLocaleForTests);
 
   it.each([
+    [
+      'Subtitles incompatible with MP4 were omitted.',
+      'Untertitel, die MP4 nicht speichern kann, wurden weggelassen.',
+    ],
+    [
+      'The disk ran out of room while the sound and captions were added, so the video was saved without them. Adding them needs about 1.2 GB more free space.',
+      'Beim Hinzufügen von Ton und Untertiteln war der Datenträger voll, daher wurde das Video ohne sie gespeichert. Dafür werden etwa 1.2 GB mehr freier Speicher benötigt.',
+    ],
+    [
+      'No space was left on the disk to write in "/out" (12 MB free).',
+      'Auf dem Datenträger war kein Platz mehr, um in „/out“ zu schreiben. Jetzt sind 12 MB frei.',
+    ],
+    [
+      'Not enough free disk space in "/out": about 3 GB is needed, but only 1 GB is free, and 2 GB must stay free so the computer keeps working.',
+      'Nicht genug freier Speicher in „/out“: Nötig sind etwa 3 GB, frei sind nur 1 GB, und 2 GB müssen frei bleiben, damit der Computer weiter funktioniert.',
+    ],
+  ])(
+    'translates the video export and disk sentence %s (GUI test R2 B2-04, B2-06)',
+    (raw, expected) => expect(backendDetail(raw)).toBe(expected),
+  );
+
+  it.each([
     ['Editing', 'Bearbeiten'],
     ['Moving models', 'Modelle werden verschoben'],
     ['Loading video model', 'Videomodell wird geladen'],
@@ -97,6 +119,27 @@ describe('backend text in German', () => {
       'Bearbeiten benötigt auf diesem Mac 32 GB Speicher. Qwen Image Edit 2511 · Q2_K würde mit 512 px passen. Wähle das Modell in der Liste „Bearbeitungsmodell“ und versuche es erneut.',
     );
     expect(backendDetail('Use Fix.')).toBe('Verwende „Hochskalieren“.');
+  });
+
+  it('translates the RAM FLUX.2 klein 4B needs on the CPU', () => {
+    expect(
+      backendDetail('FLUX.2 klein 4B needs about 9.0 GB of free RAM. About 5.6 GB is free now.'),
+    ).toBe(
+      'FLUX.2 klein 4B benötigt etwa 9,0 GB freien Arbeitsspeicher. Zurzeit sind etwa 5,6 GB frei.',
+    );
+  });
+
+  it('translates the advice of a Flash memory refusal', () => {
+    expect(
+      backendDetail(
+        'Kandinsky ImageSR 2.0 Flash Q8 needs 26.9 GB of free memory on this Mac. 14.0 GB is free now. Choose a smaller scale or Kandinsky ImageSR 2.0 Q8, which works in tiles.',
+      ),
+    ).toMatch(
+      / Wähle eine kleinere Vergrößerung oder Kandinsky ImageSR 2\.0 Q8, das in Kacheln arbeitet\.$/,
+    );
+    expect(backendDetail('Choose Kandinsky ImageSR 2.0 Q8, which works in tiles.')).toBe(
+      'Wähle Kandinsky ImageSR 2.0 Q8, das in Kacheln arbeitet.',
+    );
   });
 
   it('uses the host phase code even if the engine supplies no English detail', () => {
@@ -282,5 +325,28 @@ describe('the size in the writing line (lane 457, R1-06)', () => {
     expect(backendDetail('Writing a 3,200 × 2,400 PNG (7.7 MP).')).toBe(
       'Writing a 3200 × 2400 PNG (7.7 MP).',
     );
+  });
+});
+
+describe('the engine reading a model file (A2-08)', () => {
+  afterEach(resetLocaleForTests);
+  const raw = (elapsed: number) =>
+    `Reading fbcnn_color.pth. ${elapsed} s so far; the job stops in ${180 - elapsed} s if it is not ready.`;
+
+  it('reads as progress without the file name, and names the limit only once it is slow', () => {
+    expect(backendDetail(raw(0))).toBe('Reading the model file…');
+    expect(backendDetail(raw(14))).toBe('Reading the model file…');
+    expect(backendDetail(raw(20))).toBe(
+      'Reading the model file is taking long (20 s). The job stops in 160 s if it is not done.',
+    );
+    for (const text of [backendDetail(raw(0)), backendDetail(raw(30))]) {
+      expect(text).not.toContain('fbcnn_color.pth');
+    }
+  });
+
+  it('is translated', () => {
+    setLocalePreference('de');
+    expect(backendDetail(raw(3))).toBe('Modelldatei wird gelesen …');
+    expect(backendDetail(raw(30))).toContain('150 s');
   });
 });

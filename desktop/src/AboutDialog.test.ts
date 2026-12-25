@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AboutDialog from './AboutDialog.svelte';
+import { resetLocaleForTests, setLocalePreference, translate } from './lib/i18n';
 
 afterEach(() => {
   cleanup();
+  resetLocaleForTests();
   vi.restoreAllMocks();
 });
 
@@ -54,6 +58,39 @@ describe('AboutDialog', () => {
     unmount();
     expect(document.activeElement).toBe(opener);
     opener.remove();
+  });
+
+  it('shows the host`s standard licence and portable lines in the UI language (D2-11)', () => {
+    setLocalePreference('de');
+    render(AboutDialog, {
+      about: {
+        version: '0.8.0',
+        licence_line: translate('about.defaultLicenceLine', undefined, 'en'),
+        portable_line: translate('native.about.portableLine', undefined, 'en'),
+      },
+      onClose: vi.fn(),
+      onOpenLicences: vi.fn(),
+      onOpenSource: vi.fn(),
+    });
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain(translate('about.defaultLicenceLine', undefined, 'de'));
+    expect(dialog.textContent).toContain(translate('native.about.portableLine', undefined, 'de'));
+    expect(dialog.textContent).not.toContain('This software uses libraries');
+  });
+
+  it('matches the host`s English lines, so they are recognised and translated', () => {
+    const rust = (file: string) => readFileSync(join(process.cwd(), 'src-tauri/src', file), 'utf8');
+    const licence = /ABOUT_LICENCE_LINE: &str =\s*"([\s\S]*?)";/.exec(rust('native_menu.rs'))![1];
+    expect(licence.replace(/\\\n\s*/g, '')).toBe(
+      translate('about.defaultLicenceLine', undefined, 'en'),
+    );
+    const folder = /DATA_FOLDER: &str = "([^"]+)"/.exec(rust('portable_copy.rs'))![1];
+    const portable = /fn about_line\(\) -> String \{\s*format!\("([^"]+)"\)/.exec(
+      rust('portable_copy.rs'),
+    )![1];
+    expect(portable.replace('{DATA_FOLDER}', folder)).toBe(
+      translate('native.about.portableLine', undefined, 'en'),
+    );
   });
 
   it('shows Windows on ARM with the Labs pill on an ARM Labs build and offers Copy link when no browser is set up', async () => {

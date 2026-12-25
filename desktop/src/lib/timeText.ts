@@ -1,5 +1,5 @@
-import { formatRoughDuration } from './format';
-import { translate, type Translator } from './i18n';
+import { localTimeUnits, plainRoughDuration } from './format';
+import { translate, type MessageKey, type Translator } from './i18n';
 import { formatDayMonth } from './i18n/format';
 import type { Estimate } from './types';
 
@@ -12,6 +12,24 @@ export interface TimeText {
   spoken: string;
   plainSpoken?: string;
   improve: Estimate['improve'];
+}
+
+// The host's hardware class ids (estimate.rs `hardware`), and the English names older hosts sent.
+const HARDWARE_CLASS_KEYS = new Map<string, MessageKey>([
+  ['cpu', 'estimate.class.cpu'],
+  ['apple_m1_pro', 'estimate.class.appleM1Pro'],
+  ['integrated_gpu', 'estimate.class.integratedGpu'],
+  ['discrete_gpu', 'estimate.class.discreteGpu'],
+  ['CPU class', 'estimate.class.cpu'],
+  ['Apple M1 Pro class', 'estimate.class.appleM1Pro'],
+  ['integrated GPU class', 'estimate.class.integratedGpu'],
+  ['discrete GPU class', 'estimate.class.discreteGpu'],
+]);
+
+/** A rough estimate's hardware class in the UI language; an unknown name is shown as sent. */
+export function hardwareClassLabel(name: string, tr: Translator = translate): string {
+  const key = HARDWARE_CLASS_KEYS.get(name);
+  return key ? tr(key) : name;
 }
 
 /** Read older hosts' scalar answers as a whole-job measurement. */
@@ -113,19 +131,7 @@ function roundedBound(value: number, direction: 'down' | 'up', frames: boolean):
   );
 }
 function duration(seconds: number, frames: boolean, tr: Translator): string {
-  return formatRoughDuration(seconds, frames, tr).replace(/^≈ /, '');
-}
-/** The unit marks of a shown duration in the language of the window ("min" is 分钟 in Chinese). */
-function localUnits(text: string, tr: Translator): string {
-  return text.replace(/\b(\d+(?:\.\d+)?) (s|min|h)\b/g, (_, n: string, unit: string) => {
-    const key =
-      unit === 's'
-        ? 'estimate.time.unitSecond'
-        : unit === 'min'
-          ? 'estimate.time.unitMinute'
-          : 'estimate.time.unitHour';
-    return `${n} ${tr(key)}`;
-  });
+  return plainRoughDuration(seconds, frames, tr).replace(/^≈ /, '');
 }
 function spokenDuration(text: string, underOneShort: string, tr: Translator): string {
   if (text === underOneShort) return tr('modelLibrary.duration.underOneSecondSpoken');
@@ -215,7 +221,7 @@ export function timeText(
   }
   const hasQualifier = isUpperBound || figure === underOneShort;
   // What is shown carries the language's unit marks; the spoken text below is built from `figure`.
-  const shownFigure = localUnits(figure, tr);
+  const shownFigure = localTimeUnits(figure, tr);
   const baseText =
     hasQualifier || options.form === 'foot'
       ? shownFigure
@@ -239,7 +245,9 @@ export function timeText(
   const weakest = (estimate.parts ?? []).find((part) => part.source === estimate.source);
   const stale = weakest?.stale;
   const device = estimate.device_name || tr('estimate.time.thisDevice');
-  const computer = estimate.class_name || tr('estimate.time.thisComputer');
+  const computer = estimate.class_name
+    ? hardwareClassLabel(estimate.class_name, tr)
+    : tr('estimate.time.thisComputer');
   const modelName = options.modelName ?? ((id: string) => id);
   let label = '';
   let title = '';
@@ -248,7 +256,9 @@ export function timeText(
     label = tr('estimate.time.oldMeasurement');
     title =
       stale === 'version'
-        ? tr('estimate.time.staleVersionTitle', { date })
+        ? dateInfo.isToday
+          ? tr('estimate.time.staleVersionTodayTitle')
+          : tr('estimate.time.staleVersionTitle', { date })
         : tr('estimate.time.staleAgeTitle', { date });
   } else if (rough) {
     label = tr('modelLibrary.time.cell.roughEstimate');
@@ -264,9 +274,11 @@ export function timeText(
     const anchorModel = weakest?.anchor_model_id
       ? modelName(weakest.anchor_model_id)
       : tr('estimate.time.anotherModel');
-    title = date
-      ? tr('estimate.time.anchorTitleDate', { model: anchorModel, date })
-      : tr('estimate.time.anchorTitle', { model: anchorModel });
+    title = !date
+      ? tr('estimate.time.anchorTitle', { model: anchorModel })
+      : dateInfo.isToday
+        ? tr('estimate.time.anchorTitleToday', { model: anchorModel })
+        : tr('estimate.time.anchorTitleDate', { model: anchorModel, date });
   } else if (estimate.source === 'shared') {
     label = tr('modelLibrary.time.cell.estimate');
     title =
@@ -274,9 +286,11 @@ export function timeText(
         ? tr('estimate.time.sharedTitle', { computer })
         : tr('estimate.time.sharedTitleCount', { count: estimate.shared_count, computer });
   } else if (estimate.source === 'job' && (estimate.whole_job || (weakest?.samples ?? 1) >= 2)) {
-    title = date
-      ? tr('estimate.time.jobsTitleDate', { device, date })
-      : tr('estimate.time.jobsTitle', { device });
+    title = !date
+      ? tr('estimate.time.jobsTitle', { device })
+      : dateInfo.isToday
+        ? tr('estimate.time.jobsTitleToday', { device })
+        : tr('estimate.time.jobsTitleDate', { device, date });
   } else {
     label = tr('modelLibrary.time.cell.measured');
     if (estimate.source === 'job') {
@@ -318,6 +332,9 @@ export function timeText(
       label = tr('modelLibrary.time.cell.estimate');
       action = 'benchmark';
       title += ` ${tr('estimate.time.opensBenchmarkSuffix')}`;
+    } else if (estimate.source === 'anchor' || estimate.source === 'arch') {
+      // Scaled from another model's or similar models' speed: not measured (R1-04).
+      label = tr('modelLibrary.time.cell.estimate');
     } else {
       label = tr('modelLibrary.time.cell.measured');
     }

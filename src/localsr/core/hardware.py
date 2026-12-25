@@ -13,7 +13,7 @@ from typing import Any
 
 import torch
 
-from . import gpu_fallback
+from . import gpu_fallback, rocm_env
 from .coreml_runtime import coreml_available
 from .edition import is_intel_mac_edition
 
@@ -698,9 +698,14 @@ def cpu_brand() -> str | None:
     return clean_cpu_name(raw) or None if raw else None
 
 
+# ROCm cards the last capability report left out, with why (rocm_device_unsupported_reason).
+_ROCM_SKIPPED: list[dict[str, str]] = []
+
+
 def get_capability_report() -> dict:
     total_ram, available_ram = _system_memory()
     devices = []
+    _ROCM_SKIPPED.clear()
 
     if mps_usable():
         recommended, free = _mps_memory(total_ram, available_ram)
@@ -721,17 +726,69 @@ def get_capability_report() -> dict:
             mps_device["chip"] = chip
         devices.append(mps_device)
 
-    if torch.cuda.is_available():
+    # Windows XPU and ROCm editions: a GPU their own route cannot run on, or a runtime that
+    # did not start, leaves the work to DirectML on the same GPU (core/gpu_fallback.py).
+    route_losses: list[gpu_fallback.RouteLoss] = []
+    # The Windows ROCm edition has kernels for a few AMD targets only (core/windows_rocm.py).
+    windows_rocm = sys.platform == "win32" and bool(getattr(torch.version, "hip", None))
+    if windows_rocm and not torch.cuda.is_available():
+        route_losses.append(gpu_fallback.start_failure("rocm", "HIP did not start"))
+    elif torch.cuda.is_available():
         is_rocm = bool(getattr(torch.version, "hip", None))
         backend_type = "rocm" if is_rocm else "cuda"
         backend_name = "ROCm" if is_rocm else "CUDA"
-        arch_list = None if is_rocm else _cuda_arch_list()
+        arch_list = _cuda_arch_list()
+        rocblas_dir = (
+            rocm_env.active_rocblas_library_dir() if is_rocm and not windows_rocm else None
+        )
+        cuda_arch_list = None if is_rocm else arch_list
         for index in range(torch.cuda.device_count()):
+            if windows_rocm:
+                from .rocm_env import normalize_rocm_arch
+                from .windows_rocm import arch_supported
+
+                properties = torch.cuda.get_device_properties(index)
+                raw_arch = str(getattr(properties, "gcnArchName", "") or "")
+                if not arch_supported(raw_arch):
+                    # Checked before any memory query: HIP has no kernels for this card.
+                    logger.info(
+                        "Skipping %s (%s): no ROCm kernels in this engine",
+                        properties.name,
+                        raw_arch,
+                    )
+                    route_losses.append(
+                        gpu_fallback.RouteLoss(
+                            "rocm",
+                            "unsupported",
+                            f"cuda:{index}",
+                            str(properties.name),
+                            f"no ROCm kernels for {normalize_rocm_arch(raw_arch) or raw_arch}",
+                        )
+                    )
+                    continue
+            elif is_rocm:
+                # Asked before any memory query: a card the build has no code for may fail
+                # there already, and one rocBLAS has no GEMM library for aborts the engine
+                # at the first matrix product (PA-01, PA-02).
+                properties = torch.cuda.get_device_properties(index)
+                arch = rocm_env.normalize_rocm_arch(getattr(properties, "gcnArchName", ""))
+                reason = rocm_env.rocm_device_unsupported_reason(arch, arch_list, rocblas_dir)
+                if reason is not None:
+                    logger.info(
+                        "Skipping %s (%s): no %s code for it in this engine",
+                        properties.name,
+                        arch,
+                        "rocBLAS GEMM" if reason == "rocblas" else "GPU",
+                    )
+                    _ROCM_SKIPPED.append({"arch": arch or "", "reason": reason})
+                    continue
             with torch.cuda.device(index):
                 free, total = torch.cuda.mem_get_info(index)
                 properties = torch.cuda.get_device_properties(index)
             major, minor = properties.major, properties.minor
-            if arch_list is not None and not _cuda_arch_supported((major, minor), arch_list):
+            if cuda_arch_list is not None and not _cuda_arch_supported(
+                (major, minor), cuda_arch_list
+            ):
                 # This build has no code for the card (the CUDA 13 engine starts at 7.5),
                 # so a job on it would fail. Skipping it keeps `cuda:0` and the first-run
                 # and automatic choices on a card that works; the ids keep torch's indices.
@@ -740,7 +797,7 @@ def get_capability_report() -> dict:
                     properties.name,
                     major,
                     minor,
-                    arch_list,
+                    cuda_arch_list,
                 )
                 continue
             integrated = bool(getattr(properties, "is_integrated", False))
@@ -761,10 +818,8 @@ def get_capability_report() -> dict:
                 }
             )
 
-    route_losses: list[gpu_fallback.RouteLoss] = []
     if gpu_fallback.applies() and _xpu_build():
-        # Windows XPU edition: a GPU the build cannot run on, or a runtime that did not
-        # start, leaves the work to DirectML on the same GPU (core/gpu_fallback.py).
+        # Windows XPU edition: each GPU must run a probe kernel.
         devices.extend(_checked_xpu_devices(route_losses))
     elif hasattr(torch, "xpu") and torch.xpu.is_available():
         for index in range(torch.xpu.device_count()):
@@ -843,9 +898,7 @@ def _checked_xpu_devices(losses: list[gpu_fallback.RouteLoss]) -> list[dict]:
         losses.append(gpu_fallback.start_failure("xpu", error))
         return []
     if count == 0:
-        losses.append(
-            gpu_fallback.RouteLoss("xpu", "init_failed", detail="torch.xpu found no device")
-        )
+        losses.append(gpu_fallback.start_failure("xpu", "torch.xpu found no device"))
         return []
     usable, lost = gpu_fallback.checked_devices(
         "xpu",
@@ -988,6 +1041,23 @@ def _not_this_edition(suggestion: dict) -> dict:
     return {**suggestion, "unusable": "kfd" if kfd else "driver"}
 
 
+_KFD_SYSFS_ROOT = Path("/sys/class/kfd")
+
+
+def _unsupported_rocm_arch() -> str | None:
+    """The architecture of an AMD GPU no LocalSR ROCm engine runs on, or None.
+
+    This ROCm engine names the cards it left out (``_ROCM_SKIPPED``). Any other edition reads
+    the KFD topology (no torch needed) and answers only when every AMD GPU there is outside
+    ``rocm_env.ROCM_ENGINE_ARCHES``; an unreadable topology means unknown."""
+    if _edition_gpu_download() == "ROCm":
+        return next((card["arch"] for card in _ROCM_SKIPPED if card["arch"]), None)
+    arches = rocm_env.kfd_visible_rocm_arches(kfd_root=_KFD_SYSFS_ROOT)
+    if not arches or any(rocm_env.rocm_engine_supports_arch(arch) for arch in arches):
+        return None
+    return arches[0]
+
+
 def _gpu_suggestion(devices: list[dict]) -> dict | None:
     """A GPU this edition cannot use, and the download (or driver) that would use it."""
     if any(
@@ -1015,9 +1085,12 @@ def _gpu_suggestion(devices: list[dict]) -> dict | None:
                     found.setdefault(download, vendor_file.parent)
             for download in ("CUDA", "ROCm"):
                 if download in found:
-                    return _not_this_edition(
-                        {"name": _linux_gpu_name(found[download]), "download": download}
-                    )
+                    suggestion = {"name": _linux_gpu_name(found[download]), "download": download}
+                    arch = _unsupported_rocm_arch() if download == "ROCm" else None
+                    if arch is not None:
+                        # PA-02: ROCm has no code for the card, so no ROCm download helps.
+                        return {**suggestion, "unusable": "arch", "arch": arch}
+                    return _not_this_edition(suggestion)
             # Intel's compute driver helps only an edition that ships OpenVINO, and only
             # when it is missing.
             if "intel-driver" in found:
@@ -1208,9 +1281,14 @@ def device_driver_fingerprint(device: dict) -> str | None:
         return platform.mac_ver()[0] or None
     if kind == "rocm":
         # The in-kernel amdgpu has no module version: the kernel release names its driver.
-        driver = _read_linux_module_version("amdgpu") or (
-            f"kernel:{platform.release()}" if sys.platform.startswith("linux") else None
-        )
+        if sys.platform == "win32":
+            from .windows_rocm import amd_driver_version
+
+            driver = amd_driver_version()
+        else:
+            driver = _read_linux_module_version("amdgpu") or (
+                f"kernel:{platform.release()}" if sys.platform.startswith("linux") else None
+            )
         hip = getattr(torch.version, "hip", None)
         parts = [p for p in (driver, f"hip:{hip}" if hip else None) if p]
         return "|".join(parts) or None

@@ -868,7 +868,7 @@ test.describe('Coming soon models', () => {
     await row.scrollIntoViewIfNeeded();
     await expect(row).toContainText('Coming soon');
     await expect(row.locator('.pill.soon')).toHaveCount(0);
-    await expect(row.locator('.pills .pill')).toHaveCount(0);
+    await expect(row.locator('.pills .pill')).toHaveText('Planned licence: PolyForm Shield 1.0.0');
     await expect(row.locator('.time')).toHaveCount(0);
 
     // Click and keyboard selection both open the stand-in details pane with no download/use button.
@@ -880,6 +880,8 @@ test.describe('Coming soon models', () => {
     await expect(detail.getByText('Coming soon')).toBeVisible();
     await expect(detail.getByText('about 240 MB')).toBeVisible();
     await expect(detail.getByText('PolyForm-Shield-1.0.0')).toHaveCount(0);
+    await expect(detail.getByText('Planned licence')).toBeVisible();
+    await expect(detail.getByText('PolyForm Shield 1.0.0', { exact: true })).toBeVisible();
     await expect(detail.getByText('By')).toBeVisible();
     await expect(detail.getByRole('button', { name: /^Download/ })).toHaveCount(0);
     await expect(detail.getByRole('button', { name: 'Use for this job' })).toHaveCount(0);

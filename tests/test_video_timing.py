@@ -832,6 +832,48 @@ def test_sequence_proxy_variable_timing_bypasses_ffmpeg_image2(
             assert container.streams.video[0].average_rate == Fraction(8, 3)
 
 
+def test_linux_sequence_proxy_is_vp9_webm_even_with_a_user_ffmpeg(tmp_path, monkeypatch):
+    """PA-13: on Linux the playback copy is always the bundled VP9 WebM. The AppImage's
+    GStreamer has no H.264 decoder (and a .deb without gst-libav neither), so the H.264 MP4 a
+    user's FFmpeg (or a PyAV build with libx264) writes would not play in the window."""
+    import sys
+
+    from PIL import Image
+
+    from localsr.core import sequence_proxy
+    from localsr.core.external_ffmpeg import ExternalFFmpeg
+
+    fake = ExternalFFmpeg(
+        path="/nonexistent/ffmpeg",
+        version="7.0",
+        encoders=frozenset({"libx264"}),
+    )
+    monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: (fake, "libx264"))
+
+    def forbid_image2(*_args, **_kwargs):
+        raise AssertionError("Linux playback copies must not go through the user's FFmpeg")
+
+    monkeypatch.setattr(sequence_proxy, "_encode_via_ffmpeg_image2", forbid_image2)
+    folder = tmp_path / "seq"
+    folder.mkdir()
+    for idx in range(4):
+        rgb = np.full((48, 64, 3), idx * 50 + 20, dtype=np.uint8)
+        Image.fromarray(rgb).save(folder / f"frame_{idx + 1:04d}.png")
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    result = sequence_proxy.make_sequence_proxy(
+        folder / "frame_0001.png",
+        tmp_path / "cache" / "proxy.mp4",
+        fps=24.0,
+        max_dimension=128,
+        external_ffmpeg=fake.path,
+    )
+    assert Path(result.output_path) == tmp_path / "cache" / "proxy.webm"
+    with av.open(result.output_path) as container:
+        assert container.streams.video[0].codec_context.name in {"vp9", "libvpx-vp9"}
+        assert sum(1 for _ in container.decode(video=0)) == 4
+
+
 def test_sequence_proxy_variable_timing_mpeg4_time_base_cap(tmp_path, monkeypatch):
     from localsr.core import sequence_proxy
 
@@ -840,6 +882,8 @@ def test_sequence_proxy_variable_timing_mpeg4_time_base_cap(tmp_path, monkeypatc
 
     real_codecs = av.codecs_available
     monkeypatch.setattr(av, "codecs_available", real_codecs - {"libx264", "h264"})
+    # The MPEG-4 fallback is the Mac/Windows route; Linux always writes VP9 WebM (PA-13).
+    monkeypatch.setattr(sequence_proxy, "_webkitgtk_playback", lambda: False)
 
     intervals = (Fraction("0.0416667"), Fraction("0.0833333"), Fraction("0.5"))
     assert sequence_proxy._variable_time_base(intervals, "mpeg4") == Fraction(1, 65_535)

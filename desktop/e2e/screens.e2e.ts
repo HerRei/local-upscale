@@ -961,7 +961,10 @@ test.describe('screens @visual', () => {
     const blocked = preview.results.find((entry) => entry.model_id === 'qwen_edit_2511_q4_k_m')!;
     const memoryNote = library.getByText(blocked.message, { exact: true });
     await expect(memoryNote).toBeVisible();
-    await expect(library.getByRole('button', { name: /^Download 19/ })).toBeDisabled();
+    // Too heavy here, but it can still be downloaded, for example to move it to another computer.
+    const download = library.getByRole('button', { name: /^Download 19/ });
+    await expect(download).toBeEnabled();
+    await expect(download).toHaveAttribute('title', /You can still download it/);
     await memoryNote.scrollIntoViewIfNeeded();
     await page.mouse.move(0, 0);
     await shoot(page, 'library-edit-sizes');
@@ -1096,7 +1099,7 @@ test.describe('screens @visual', () => {
     await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library.getByText('Generative · Labs')).toBeVisible();
-    const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ });
     await expect(familyRow).toContainText('Chosen');
     await expect(familyRow).toHaveAttribute('aria-pressed', 'true');
     const quants = library.getByRole('list', { name: 'Sizes of this model' }).getByRole('button');

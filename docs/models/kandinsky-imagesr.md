@@ -101,7 +101,9 @@ layer's input to int8 per row in one Triton kernel, multiplies with PyTorch's `t
 (`src/localsr/image_models/kandinsky_sr/int8_convrot.py`). Before the first tile it checks the
 kernels once against an FP32 product on the card. If that check or a later kernel call fails,
 or `LOCALSR_KANDINSKY_INT8_KERNELS=0` is set, the same weights run dequantized to BF16 behind
-the same rotation, which still measured a little faster than Q8. The INT8 transformer always stays
+the same rotation, which still measured a little faster than Q8. The Linux ROCm package leaves
+Triton out (`packaging/tauri_worker.spec`), so it always runs this fallback, 2.5 to 4.4 % faster
+than Q8 in the table below; the kernels run from a source install. The INT8 transformer always stays
 on the card: there is no block streaming for it, so it needs a 16 GB card. Apple GPUs and NVIDIA
 cards are refused with a pointer to Q8: Apple GPUs have no int8 matrix multiply in PyTorch (the
 Mac already runs Q8 through its own 8-bit MLX path), and on NVIDIA the upstream release measured

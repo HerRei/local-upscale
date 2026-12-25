@@ -47,6 +47,15 @@
       "tested_adapters": ["Intel UHD 620"]
     },
     {
+      "id": "windows-x86_64-rocm",
+      "platform": "windows",
+      "architecture": "x86_64",
+      "backend": "AMD-ROCm",
+      "coverage": "labs",
+      "package": "candidate",
+      "signing": "unsigned-direct-installer"
+    },
+    {
       "id": "linux-x86_64-cpu",
       "platform": "linux",
       "architecture": "x86_64",

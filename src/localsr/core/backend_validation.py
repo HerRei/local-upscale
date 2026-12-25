@@ -1,7 +1,21 @@
 """Validate runtime identity without claiming unperformed GPU hardware tests."""
 
+import platform
 import sys
 from pathlib import Path
+
+# The backends whose x64 Windows and Linux locks pin onnxruntime-ep-openvino (Intel GPUs and
+# NPUs through ONNX Runtime). tests/test_onnx_runtime.py checks this against the locks.
+OPENVINO_BACKENDS = frozenset({"cpu", "directml", "cuda", "amd-rocm"})
+
+
+def openvino_expected(backend: str) -> bool:
+    """Whether this edition ships the OpenVINO plugin, so a build without it is broken."""
+    return (
+        backend.lower() in OPENVINO_BACKENDS
+        and sys.platform in {"win32", "linux"}
+        and platform.machine().lower() in {"x86_64", "amd64"}
+    )
 
 
 def probe(backend: str) -> dict[str, object]:
@@ -35,6 +49,16 @@ def probe(backend: str) -> dict[str, object]:
     elif normalized == "amd-rocm":
         if torch.version.hip is None:
             raise RuntimeError(f"ROCm artifact lacks a HIP torch runtime: {result}")
+        if sys.platform == "win32":
+            # The Windows edition also carries the DirectML fallback (core/gpu_fallback.py).
+            import onnxruntime as ort
+
+            from localsr.core.windows_rocm import runtime_check
+
+            problems = runtime_check(torch, ort)
+            if problems:
+                raise RuntimeError(f"Windows ROCm artifact is incomplete: {problems} {result}")
+            _check_windows_gpu_fallback(result, "rocm", "Windows ROCm")
     elif normalized == "intel-xpu":
         xpu_build = "+xpu" in torch.__version__ or result["xpu_runtime_version"] is not None
         result["xpu_build"] = xpu_build
@@ -46,7 +70,7 @@ def probe(backend: str) -> dict[str, object]:
             result.update(verify_bundled_runtime(Path(sys._MEIPASS), str(torch.__version__)))
         # Tests stand in a bare namespace for sys; a real interpreter always has platform.
         if getattr(sys, "platform", None) == "win32":
-            _check_windows_xpu_fallback(result)
+            _check_windows_gpu_fallback(result, "xpu", "Intel XPU")
     elif normalized == "directml":
         import onnx
         import onnxruntime as ort
@@ -82,8 +106,8 @@ def probe(backend: str) -> dict[str, object]:
             raise RuntimeError(f"Torch lacks a built MPS backend: {result}")
     else:
         raise ValueError(f"Unknown backend: {backend}")
-    if normalized in {"cpu", "directml"}:
-        _check_openvino_plugin(result)
+    if normalized in OPENVINO_BACKENDS:
+        _check_openvino_plugin(result, required=openvino_expected(normalized))
     sample = torch.ones((1, 1, 5, 5), device="cpu")
     kernel = torch.ones((1, 1, 3, 3), device="cpu")
     if float(torch.nn.functional.conv2d(sample, kernel).sum()) != 81.0:
@@ -93,11 +117,12 @@ def probe(backend: str) -> dict[str, object]:
     return result
 
 
-def _check_windows_xpu_fallback(result: dict[str, object]) -> None:
-    """The Windows XPU edition carries DirectML for GPUs its XPU route cannot run on.
+def _check_windows_gpu_fallback(result: dict[str, object], route: str, label: str) -> None:
+    """A Windows edition with its own GPU route (Intel XPU, AMD ROCm) carries DirectML for
+    GPUs that route cannot run on (core/gpu_fallback.py).
 
-    Both must load in the one engine, and without a working Intel GPU (a CI runner has
-    none) the device list must still come up, ending in DirectML or the CPU rather than
+    Both must load in the one engine, and without a working GPU of the route (a CI runner
+    has none) the device list must still come up, ending in DirectML or the CPU rather than
     an error. Which GPUs it lists depends on the machine, so they are recorded.
     """
     import onnxruntime as ort
@@ -108,28 +133,31 @@ def _check_windows_xpu_fallback(result: dict[str, object]) -> None:
     result["onnxruntime_version"] = ort.__version__
     result["onnx_providers"] = ort.get_available_providers()
     if "DmlExecutionProvider" not in result["onnx_providers"]:
-        raise RuntimeError(f"Intel XPU artifact lacks its DirectML fallback: {result}")
+        raise RuntimeError(f"{label} artifact lacks its DirectML fallback: {result}")
     report = get_capability_report()
     devices = [str(device["id"]) for device in report["devices"]]
     result["devices"] = devices
     result["gpu_fallback"] = report.get("gpu_fallback")
     if not devices or devices[-1] != "cpu":
-        raise RuntimeError(f"Intel XPU artifact lists no CPU fallback: {result}")
-    if not any(device.startswith("xpu:") for device in devices):
+        raise RuntimeError(f"{label} artifact lists no CPU fallback: {result}")
+    if not any(device.get("type") == route for device in report["devices"]):
         fallback = report.get("gpu_fallback")
         target = fallback["fallback_device_id"] if fallback else "cpu"
         if target not in devices:
-            raise RuntimeError(f"Intel XPU artifact falls back to a missing device: {result}")
+            raise RuntimeError(f"{label} artifact falls back to a missing device: {result}")
         result["fallback_device"] = target
 
 
-def _check_openvino_plugin(result: dict[str, object]) -> None:
-    """Where the build ships the OpenVINO plugin, its library must load. Which devices it
-    then lists depends on the machine (a GitHub runner lists none), so they are recorded,
-    not required; the packaged engine's devices are checked on real hardware."""
+def _check_openvino_plugin(result: dict[str, object], *, required: bool) -> None:
+    """Where the build ships the OpenVINO plugin, its library must load, and an edition whose
+    lock pins it (``required``) fails without it. Which devices it then lists depends on the
+    machine (a GitHub runner lists none), so they are recorded, not required; the packaged
+    engine's devices are checked on real hardware."""
     import importlib.util
 
     if importlib.util.find_spec("onnxruntime_ep_openvino") is None:
+        if required:
+            raise RuntimeError(f"The OpenVINO plugin is missing from this edition: {result}")
         return
     import onnxruntime as ort
 

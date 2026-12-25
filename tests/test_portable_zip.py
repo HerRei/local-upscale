@@ -39,6 +39,7 @@ def test_the_names_are_the_hosts_and_the_download_pages() -> None:
         "windows-x86_64-cpu": "LocalSR-v0.7.0-beta-Windows-CPU-x86_64-portable.zip",
         "windows-x86_64-directml": "LocalSR-v0.7.0-beta-Windows-DirectML-x86_64-portable.zip",
         "windows-x86_64-cuda": "LocalSR-v0.7.0-beta-Windows-CUDA-x86_64-portable.zip",
+        "windows-x86_64-rocm": "LocalSR-v0.7.0-beta-Windows-ROCm-x86_64-portable.zip",
         "windows-x86_64-xpu": "LocalSR-v0.7.0-beta-Windows-XPU-x86_64-portable.zip",
         "linux-x86_64-cpu": "LocalSR-v0.7.0-beta-Linux-CPU-x86_64-portable.zip",
         "macos-arm64-mps": "LocalSR-v0.7.0-beta-macOS-arm64-portable.zip",

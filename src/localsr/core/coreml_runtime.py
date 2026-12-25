@@ -1941,7 +1941,8 @@ class _CoreMLImage(torch.nn.Module):
         )
         coreml_ms = torch_ms = None
         if accepted and floor is None and not forced:
-            coreml_ms = self._time(lambda: self._predict(runner, padded))
+            # The bounded prediction above ran this program on this tile: it is warm.
+            coreml_ms = self._time(lambda: self._predict(runner, padded), warm=True)
             torch_ms = self._time_torch_path(padded)
             margin = NEURAL_ENGINE_SPEED_MARGIN if unit == NEURAL_ENGINE else 1.0
             accepted = coreml_ms <= torch_ms * margin
@@ -1988,7 +1989,10 @@ class _CoreMLImage(torch.nn.Module):
         return None
 
     def _time_torch_path(self, padded: torch.Tensor) -> float:
-        """Time the PyTorch path production would run for this tile shape."""
+        """Time the PyTorch path production would run for this tile shape.
+
+        When that path is the gate's reference call (same function, same tile), the reference
+        just ran it and it is warm; a fast-precision copy is new and is run once first."""
         large = padded.shape[-2] * padded.shape[-1] > MAXIMUM_PIXELS
         if self.fallback_fast_dtype == self.fallback_dtype or self.fallback_device.type == "cpu":
             if large:
@@ -1996,8 +2000,11 @@ class _CoreMLImage(torch.nn.Module):
                     lambda: self._run_fallback_tiled(padded),
                     synchronize=self.fallback_device,
                     repeats=1,
+                    warm=True,
                 )
-            return self._time(lambda: self._run_fallback(padded), synchronize=self.fallback_device)
+            return self._time(
+                lambda: self._run_fallback(padded), synchronize=self.fallback_device, warm=True
+            )
         self._unpark_fallback()
         with _without_runtime_patches(self.fallback):
             fast_model = copy.deepcopy(self.fallback)
@@ -2025,13 +2032,23 @@ class _CoreMLImage(torch.nn.Module):
                 torch.cuda.empty_cache()
 
     @staticmethod
-    def _time(function, *, synchronize: torch.device | None = None, repeats: int = 3) -> float:
+    def _time(
+        function,
+        *,
+        synchronize: torch.device | None = None,
+        repeats: int = 3,
+        warm: bool = False,
+    ) -> float:
+        """Median milliseconds of ``repeats`` runs, after one untimed run unless ``warm`` says
+        the caller has just run the same call (lazy set-up, kernel compiles, caches)."""
+
         def run():
             function()
             if synchronize is not None and synchronize.type == "mps":
                 torch.mps.synchronize()
 
-        run()
+        if not warm:
+            run()
         samples = []
         for _ in range(repeats):
             started = time.perf_counter()

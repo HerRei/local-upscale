@@ -263,8 +263,6 @@ def _expected_shapes(model: nn.Module) -> dict[str, tuple[int, ...]]:
 def _finish_transformer(
     model: KandinskyImageSRBakedTransformer, loaded: set[str], device: torch.device
 ) -> KandinskyImageSRBakedTransformer:
-    from diffusers.models.transformers.transformer_kandinsky import Kandinsky5RoPE3D
-
     missing = [
         name
         for name, tensor in model.state_dict().items()
@@ -272,18 +270,25 @@ def _finish_transformer(
     ]
     if missing:
         raise ValueError(f"The transformer file lacks {len(missing)} tensors, e.g. {missing[0]}.")
-    # RoPE keeps its angles in buffers that are not saved; build them where the model runs.
-    model.visual_rope_embeddings = Kandinsky5RoPE3D(model.config.axes_dims).to(device)
+    if isinstance(model, KandinskyImageSRBakedTransformer):
+        from diffusers.models.transformers.transformer_kandinsky import Kandinsky5RoPE3D
+
+        # RoPE keeps its angles in buffers that are not saved; build them where the model runs.
+        model.visual_rope_embeddings = Kandinsky5RoPE3D(model.config.axes_dims).to(device)
     return model.requires_grad_(False).eval()
 
 
-def _empty_transformer(config: TransformerConfig) -> KandinskyImageSRBakedTransformer:
+def _empty_transformer(config) -> KandinskyImageSRBakedTransformer:
+    from .flash import FlashConfig, KandinskyImageSRFlashTransformer
+
     with torch.device("meta"):
+        if isinstance(config, FlashConfig):
+            return KandinskyImageSRFlashTransformer(config)
         return KandinskyImageSRBakedTransformer(config)
 
 
 def _stored_dtype(name: str, compute_dtype: torch.dtype) -> torch.dtype:
-    return torch.float32 if keeps_fp32(name) else compute_dtype
+    return torch.float32 if keeps_fp32(name) or name == "bridge_bias" else compute_dtype
 
 
 def load_safetensors_transformer(
@@ -295,7 +300,8 @@ def load_safetensors_transformer(
     cancel_event: threading.Event | None = None,
 ) -> KandinskyImageSRBakedTransformer:
     """The BF16 release transformer, streamed via pread into one reused host buffer and
-    materialised on ``device`` with explicit ``dtype=`` per tensor."""
+    materialised on ``device`` with explicit ``dtype=`` per tensor. ``config`` may be a
+    ``flash.FlashConfig`` for the Flash release."""
     from .safetensors_pread import iter_safetensors_pread, read_safetensors_header
 
     model = _empty_transformer(config or TransformerConfig())
@@ -664,6 +670,41 @@ def load_vae(path: str | Path, device: torch.device, dtype: torch.dtype) -> nn.M
     return vae.to(device=device, dtype=dtype).requires_grad_(False).eval()
 
 
+# config.json of madebyollin/taef1 at b1b2d00e9e440cfbf3dedb34266864da86016ceb (MIT): the tiny
+# autoencoder with FLUX.1's latent API, which kandinsky-image-sr 1.2.0 offers as `use_taef1`.
+TAEF1_CONFIG: dict[str, Any] = {
+    "act_fn": "relu",
+    "decoder_block_out_channels": (64, 64, 64, 64),
+    "encoder_block_out_channels": (64, 64, 64, 64),
+    "force_upcast": False,
+    "in_channels": 3,
+    "latent_channels": 16,
+    "latent_magnitude": 3,
+    "latent_shift": 0.5,
+    "num_decoder_blocks": (3, 3, 3, 1),
+    "num_encoder_blocks": (1, 3, 3, 3),
+    "out_channels": 3,
+    "scaling_factor": 1.0,
+    "shift_factor": 0.0,
+    "upsample_fn": "nearest",
+    "upsampling_scaling_factor": 2,
+}
+# pipeline.py `_encode`/`_decode`: TAEF1 works in FLUX's (z - shift) * scale, the pipeline in
+# z * scale (it never applies the VAE's shift), so the two differ by shift * scale.
+TAEF1_LATENT_OFFSET = float(VAE_CONFIG["shift_factor"]) * float(VAE_CONFIG["scaling_factor"])
+
+
+def load_taef1(path: str | Path, device: torch.device, dtype: torch.dtype) -> nn.Module:
+    """The optional TAEF1 autoencoder (a separate, pinned download)."""
+    from diffusers import AutoencoderTiny
+    from safetensors.torch import load_file
+
+    with torch.device("meta"):
+        tiny = AutoencoderTiny(**TAEF1_CONFIG)
+    tiny.load_state_dict(load_file(str(path), device="cpu"), strict=True, assign=True)
+    return tiny.to(device=device, dtype=dtype).requires_grad_(False).eval()
+
+
 def _release_cached(device: torch.device) -> None:
     """Hand the allocator's cached blocks back between tile phases so the VAE's and the
     transformer's peaks do not stack (MPS keeps freed blocks, and ROCm AOTriton flash
@@ -787,6 +828,16 @@ class KandinskyImageSR(nn.Module):
         self.force_math_sdpa = False
         self._sdpa_kernel_logged = False
         self._compiled_mode: str | None = None
+        # TAEF1 (load_taef1) in place of the FLUX VAE's decoder, and its encoder too when
+        # `fast_encode`; None keeps the FLUX VAE for both.
+        self.fast_autoencoder: nn.Module | None = None
+        self.fast_encode = False
+
+    def use_fast_autoencoder(self, tiny: nn.Module | None, *, encode: bool = True) -> None:
+        """pipeline.use_taef1: decode (and with ``encode`` also encode) with TAEF1. Faster
+        and lossy; ``None`` goes back to the FLUX VAE."""
+        self.fast_autoencoder = tiny
+        self.fast_encode = bool(encode) and tiny is not None
 
     @contextmanager
     def _vae_on_device(self):
@@ -801,6 +852,10 @@ class KandinskyImageSR(nn.Module):
             _release_cached(self.device)
 
     def _encode(self, pixels: torch.Tensor) -> torch.Tensor:
+        if self.fast_autoencoder is not None and self.fast_encode:
+            tiny = self.fast_autoencoder
+            vae_input = (pixels * 2.0 - 1.0).to(device=self.device, dtype=self.vae_dtype)
+            return tiny.encode(vae_input).latents.float() + TAEF1_LATENT_OFFSET
         with self._vae_on_device():
             vae_input = (pixels * 2.0 - 1.0).to(device=self.device, dtype=self.vae_dtype)
             encoded = self.vae.encode(vae_input)
@@ -808,6 +863,11 @@ class KandinskyImageSR(nn.Module):
             return latent_dist.mode().float() * self.scaling_factor
 
     def _decode(self, latents: torch.Tensor) -> torch.Tensor:
+        if self.fast_autoencoder is not None:
+            scaled = (latents - TAEF1_LATENT_OFFSET).to(dtype=self.vae_dtype)
+            with _autocast(self.device, self.vae_dtype):
+                decoded = self.fast_autoencoder.decode(scaled).sample
+            return self._finish_decode(decoded)
         with self._vae_on_device():
             scaled = (latents / self.scaling_factor).to(dtype=self.vae_dtype)
             with _autocast(self.device, self.vae_dtype):
@@ -816,13 +876,17 @@ class KandinskyImageSR(nn.Module):
                 decoded = decoded.sample
             elif isinstance(decoded, tuple):
                 decoded = decoded[0]
-            raw = decoded.float()
-            if not bool(torch.isfinite(raw).all().item()):
-                raise RuntimeError(
-                    "Kandinsky ImageSR produced non-finite output (NaN or Inf), "
-                    "likely due to numerical overflow."
-                )
-            return (raw.clamp(-1.0, 1.0) + 1.0) * 0.5
+            return self._finish_decode(decoded)
+
+    @staticmethod
+    def _finish_decode(decoded: torch.Tensor) -> torch.Tensor:
+        raw = decoded.float()
+        if not bool(torch.isfinite(raw).all().item()):
+            raise RuntimeError(
+                "Kandinsky ImageSR produced non-finite output (NaN or Inf), "
+                "likely due to numerical overflow."
+            )
+        return (raw.clamp(-1.0, 1.0) + 1.0) * 0.5
 
     def _vae_pass(self, work: Callable[[], torch.Tensor]) -> torch.Tensor:
         """A VAE encode or decode of a whole tile; one that runs out of memory is done again
@@ -1035,17 +1099,28 @@ def load_bundle(
     vae_dtype: torch.dtype,
     cancel_event: threading.Event | None = None,
     plan=None,
+    flash: bool = False,
 ) -> KandinskyImageSR:
     """Load a verified bundle: the transformer (BF16 safetensors, Q8_0 GGUF or the INT8 ConvRot
     safetensors of a quantized bundle) and the VAE.
 
     ``plan`` (lowmem.LowMemoryPlan) turns memory savers on; with block streaming the
-    transformer is read into host memory and only its small parts go to ``device``."""
+    transformer is read into host memory and only its small parts go to ``device``.
+    ``flash`` loads the 2B Flash release (flash.py), whose whole photo is one latent."""
     from .int8_convrot import is_int8_convrot_file
 
     streamed = plan is not None and plan.stream_blocks and device.type != "cpu"
+    if streamed and flash:
+        raise ValueError("Kandinsky ImageSR Flash keeps its transformer blocks resident.")
     host = torch.device("cpu") if streamed else device
+    config = None
+    if flash:
+        from .flash import FlashConfig
+
+        config = FlashConfig()
     if quantized and is_int8_convrot_file(transformer_path):
+        if flash:
+            raise ValueError("Kandinsky ImageSR Flash has no INT8 ConvRot transformer.")
         if streamed:
             raise ValueError("The INT8 ConvRot transformer stays resident on the device.")
         transformer = load_int8_convrot_transformer(
@@ -1054,19 +1129,29 @@ def load_bundle(
     elif quantized:
         mapped = streamed and plan.mapped
         transformer = load_gguf_transformer(
-            transformer_path, host, compute_dtype, cancel_event=cancel_event, mapped=mapped
+            transformer_path,
+            host,
+            compute_dtype,
+            config=config,
+            cancel_event=cancel_event,
+            mapped=mapped,
         )
     else:
         transformer = load_safetensors_transformer(
-            transformer_path, host, compute_dtype, cancel_event=cancel_event
+            transformer_path, host, compute_dtype, config=config, cancel_event=cancel_event
         )
     vae = load_vae(vae_path, device, vae_dtype)
-    pipeline = KandinskyImageSR(transformer, vae, device, compute_dtype, vae_dtype)
+    if flash:
+        from .flash import KandinskyImageSRFlash
+
+        pipeline = KandinskyImageSRFlash(transformer, vae, device, compute_dtype, vae_dtype)
+    else:
+        pipeline = KandinskyImageSR(transformer, vae, device, compute_dtype, vae_dtype)
     if plan is not None and not plan.is_resident:
         from .lowmem import apply_plan
 
         apply_plan(pipeline, plan)
-    else:
+    elif not flash:
         maybe_compile_kandinsky_imagesr(pipeline)
     return pipeline
 
@@ -1244,17 +1329,25 @@ def load_mlx_bundle(
     fallback_plan,
     cancel_event: threading.Event | None = None,
     status: Callable[[str], None] | None = None,
+    flash: bool = False,
 ) -> KandinskyImageSR:
     """Prepare the rotated GGUF cache, then load it beside the existing Torch VAE."""
     from .lowmem import apply_plan
     from .mlx_cache import prepare
     from .mlx_dit import TorchMLXDiT
 
-    config = TransformerConfig()
+    if flash:
+        from .flash import FlashConfig, KandinskyImageSRFlash
+
+        config = FlashConfig()
+        pipeline_class = KandinskyImageSRFlash
+    else:
+        config = TransformerConfig()
+        pipeline_class = KandinskyImageSR
     cache = prepare(transformer_path, config=config, status=status, cancel_event=cancel_event)
     transformer = TorchMLXDiT(config, cache)
     vae = load_vae(vae_path, device, vae_dtype)
-    pipeline = KandinskyImageSR(transformer, vae, device, compute_dtype, vae_dtype)
+    pipeline = pipeline_class(transformer, vae, device, compute_dtype, vae_dtype)
     pipeline.uses_mlx = True
 
     def restore_torch(current: KandinskyImageSR) -> None:
@@ -1263,6 +1356,7 @@ def load_mlx_bundle(
             transformer_path,
             torch.device("cpu") if streamed else device,
             compute_dtype,
+            config=config,
             mapped=streamed and fallback_plan.mapped,
         )
         if not fallback_plan.is_resident:

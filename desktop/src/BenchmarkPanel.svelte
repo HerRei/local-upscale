@@ -14,7 +14,7 @@
     type Translator,
   } from './lib/i18n';
   import { isOldMeasurement, timeText } from './lib/timeText';
-  import { choosePresetModel, fixesOf } from './lib/plan';
+  import { choosePresetModel, displayName, fixesOf } from './lib/plan';
   import BenchmarkStudio from './BenchmarkStudio.svelte';
   import { benchmarkRuntimeDetail } from './lib/benchmarkStatus';
   import { translateRuntimeTitle } from './lib/statusText';
@@ -264,6 +264,9 @@
   $: if (running && frozenOrder.length === 0 && rowGroups.length > 0) {
     frozenOrder = [...rowGroups].sort(modelOrder).map((rows) => modelKey(rows[0]));
   }
+  // The library's name for a row (display name, `×4`, no role suffix): the Role column says the role.
+  $: rowName = (row: BenchmarkSpeedRow): string =>
+    displayName(snapshot.catalog.models.find((model) => model.model_id === row.model_id) ?? row);
   $: sortedRows = [...rowGroups]
     .sort((a, b) => {
       if (running && frozenOrder.length) {
@@ -939,7 +942,7 @@
             title={blockReason ||
               (downloadView?.missing.length
                 ? $t('benchmark.download.downloadsForTest', {
-                    models: downloadView.missing.map((model) => model.name).join(', '),
+                    models: downloadView.missing.map(displayName).join(', '),
                   })
                 : undefined)}
             on:click={() => void onRun()}
@@ -965,7 +968,7 @@
         class="link-button"
         disabled={busy || Boolean(blockReason)}
         title={$t('benchmark.download.shortRunTitle', {
-          models: downloadView.installed.map((model) => model.name).join(', '),
+          models: downloadView.installed.map(displayName).join(', '),
         })}
         on:click={downloadView.onShortRun}
       >
@@ -975,9 +978,11 @@
     {#if downloadView?.downloading}
       <p role="status">
         {$t('benchmark.download.downloading', {
-          name:
-            downloadView.missing.find((model) => model.model_id === downloadView?.downloading)
-              ?.name ?? downloadView.downloading,
+          name: displayName(
+            downloadView.missing.find((model) => model.model_id === downloadView?.downloading) ?? {
+              name: downloadView.downloading,
+            },
+          ),
           percent: fmtInt(Math.round(downloadView.progress)),
         })}
       </p>
@@ -1219,7 +1224,7 @@
       {#if downloadView?.added.length && !showUploadPrompt}
         <p class="benchmark-upload-notice">
           {$t('benchmark.download.downloadedForTest', {
-            models: downloadView.added.map((model) => model.name).join(', '),
+            models: downloadView.added.map(displayName).join(', '),
             size: fmtBytes(downloadView.added.reduce((sum, model) => sum + model.size_bytes, 0)),
           })}
           <button
@@ -1321,8 +1326,8 @@
                       {#if row.device_id === 'neural-engine' && sortedRows.some((other) => other.model_id === row.model_id && other.device_id !== 'neural-engine')}<span
                           class="speed-hidden"
                         >
-                          {row.name}
-                        </span>{:else}{row.name}{#if row.installed === false}<span
+                          {rowName(row)}
+                        </span>{:else}{rowName(row)}{#if row.installed === false}<span
                             class="speed-not-downloaded"
                           >
                             {$t('benchmark.speeds.notDownloaded')}

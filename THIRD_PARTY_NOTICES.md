@@ -119,10 +119,50 @@ notice, not a replacement for their license texts.
   Illinois/NCSA licence, RCCL under BSD-3-Clause, the MAGMA library PyTorch's ROCm build links
   (`libmagma.so`) under BSD-3-Clause and the bundled `libtinfo.so.6` (ncurses) under the ncurses
   MIT-style licence; their texts are in "AMD ROCm package: NCSA, BSD and ncurses notices" below.
+  The Linux ROCm package also ships rocBLAS's Tensile GEMM library for gfx906 (Radeon VII,
+  Instinct MI50/MI60) in `rocblas-gfx906/library`, because the PyTorch wheel's rocBLAS has none for
+  that chip. These 211 files (47,019,271 bytes) are the gfx906 files and architecture-independent
+  fallback indexes of `/usr/lib64/rocblas/library` from Fedora 44's build of AMD's rocBLAS 7.1.1
+  sources, `rocblas-7.1.1-7.fc44.x86_64.rpm`
+  ([Fedora Koji](https://kojipkgs.fedoraproject.org/packages/rocblas/7.1.1/7.fc44/x86_64/rocblas-7.1.1-7.fc44.x86_64.rpm),
+  288,786,821 bytes, SHA-256 `6b16886d51af298be5bf0de6983ce2bd099ef5149fae9ae32b7f7a735a87832a`;
+  [source RPM](https://kojipkgs.fedoraproject.org/packages/rocblas/7.1.1/7.fc44/src/rocblas-7.1.1-7.fc44.src.rpm);
+  upstream [ROCm/rocm-libraries](https://github.com/ROCm/rocm-libraries)), unmodified. The package
+  states MIT AND BSD-3-Clause, Copyright (C) Advanced Micro Devices, Inc.; its `LICENSE.md`, which
+  ships beside the files, is word for word the rocBLAS licence in "ROCm 7.2 device code notices"
+  below. CI checks the RPM and every file against `packaging/linux/rocblas-gfx906.json`
+  (`scripts/fetch_rocblas_gfx906.py`).
 - **Windows DirectML engine** — ONNX and `ml_dtypes` are Apache-2.0. ONNX Runtime is MIT and
   ships its own third-party notices. The DirectML build uses ONNX 1.22.0, ONNX Runtime DirectML
   1.24.4 and Torch 2.15.0 CPU for loading and conversion. The provider DLLs
   keep their shipped terms, and the license and notice files are included in the frozen worker.
+- **Windows AMD ROCm engine** (Windows ROCm Labs edition, `windows-x86_64-rocm`) — AMD's
+  PyTorch 2.15.0 and torchvision 0.29.2 builds for ROCm 10.2.0 (PyTorch BSD-3-Clause) and AMD's
+  ROCm 10.2.0 runtime from the `rocm-sdk-core`, `rocm-sdk-libraries` and `rocm-sdk-device-gfx*`
+  wheels of <https://stable.repo.amd.com/rocm/whl-next/>, built by TheRock
+  `9a27442c51d1857d642a0990bdd5de19a55226aa`: the HIP runtime and HIPRTC (CLR, MIT), rocm-kpack
+  (MIT, with Zstandard linked in, see "Zstandard BSD notice"), Comgr (Apache-2.0 WITH
+  LLVM-exception and the legacy University of Illinois/NCSA licence), the ROCm Device Libraries
+  bitcode (NCSA), rocBLAS, hipBLAS, hipBLASLt, MIOpen with Composable Kernel, hipDNN, rocFFT,
+  hipFFT, rocRAND, hipRAND, rocSPARSE, hipSPARSE, hipSOLVER and origami (MIT; MIOpen's licence adds
+  Apache-2.0 and BSD-2-Clause files, rocFFT's and hipFFT's add CLI11's BSD-3-Clause, hipBLAS's adds
+  LAPACK's BSD-3-Clause), rocSOLVER (BSD-2-Clause, with LAPACK and MAGMA BSD-3-Clause terms),
+  OpenBLAS with its reference LAPACK (BSD-3-Clause), the compiled GPU kernels of these libraries
+  for `gfx1030`, `gfx1100`, `gfx1101`, `gfx1102`, `gfx1200` and `gfx1201`, and AOTriton 0.14.2b
+  (MIT). The wheels carry no licence files apart from Comgr's and hipcc's, so the engine ships
+  each project's licence file at the commit AMD built from in `_internal/licenses/windows-rocm/`
+  (sources and commits in its `README.md`). The engine leaves out what nothing in it loads: the
+  LLVM compiler toolchain, rocDecode with its VA-API layer and Mesa's VA-on-D3D12 driver, the
+  OpenCL runtime, the 64-bit-integer OpenBLAS, AMD's test plugins, headers and import libraries.
+  AMD's `torch_cpu.dll` imports Microsoft's LLVM OpenMP runtime `libomp140.x86_64.dll`, which
+  Microsoft does not allow to be redistributed (Visual Studio lists it under `debug_nonredist`),
+  so the engine ships LLVM's own OpenMP runtime 23.1.7 under that file name instead
+  (conda-forge `llvm-openmp-23.1.7-ha52be66_0`, SHA-256
+  `1061b2e62b871b6b4849ec434ebd0f51381a399bf74ee83af57cefd4acd947a5`, Apache-2.0 WITH
+  LLVM-exception, licence in `_internal/llvm-openmp/LICENSE.TXT`). PyTorch's own `liblzma.dll`
+  (XZ Utils 5.8.1, 0BSD) and `uv.dll` (libuv, MIT) ship as in the wheel. The edition also
+  carries the Windows DirectML engine's ONNX Runtime DirectML 1.24.4 and DirectML for the AMD GPUs
+  ROCm does not serve; their terms are under "Windows DirectML engine". No AMD driver is included.
 - **Windows ARM64 Snapdragon (QNN) Labs engine (not shipped in 0.8.0; withheld)** — Kept in
   source and `requirements/locks/windows-arm64-qnn.txt` only; no Windows ARM64 package is
   distributed in 0.8.0 (see `ci/tauri-targets.json` `withheld_targets` and
@@ -480,6 +520,27 @@ notice, not a replacement for their license texts.
   own Triton kernels and PyTorch's `torch._int_mm`; no third-party kernel is bundled.
   Model provenance and reference releases are listed in
   [model licenses](docs/model-licenses.md#kandinsky-imagesr-20-kandinsky_imagesr_2_q8-kandinsky_imagesr_2_bf16-kandinsky_imagesr_2_int8--labs).
+- **Kandinsky ImageSR 2.0 Flash** (Labs photo model): adapted from kandinsky-image-sr
+  1.2.0 (MIT, copyright 2026 kandinskylab and gen-ai-team). The reference wheel,
+  `python/kandinsky_image_sr-1.2.0-py3-none-any.whl` (29,172 bytes, SHA-256
+  `f72576fed4d05af863aa91ae14290848c02b753da9ec3f200910512863455cea`), ships in the
+  [Flash release](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash/tree/18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6).
+  The optional model downloads are:
+  - Q8 transformer (MIT, Kandinsky Lab), `Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf`
+    from the [pinned GGUF release](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/tree/4c1adf1eac12d9a48734c28583c834aa9fb77a6d),
+    2,198,999,776 bytes, SHA-256 `44cc74a132d8f06a570b2ec6954d8542772bf0b54e9314bf576a871991af80b9`.
+  - Shared FLUX.1-schnell VAE (Apache-2.0, Black Forest Labs),
+    `vae/diffusion_pytorch_model.safetensors` from the
+    [pinned ImageSR release](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/tree/7b97cf49816622f60b1b5282dab0e1d24b553171),
+    167,666,902 bytes, SHA-256 `f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3`.
+  - TAEF1 (MIT, Ollin Boer Bohan), `diffusion_pytorch_model.safetensors` from the
+    [pinned TAEF1 release](https://huggingface.co/madebyollin/taef1/tree/b1b2d00e9e440cfbf3dedb34266864da86016ceb),
+    9,848,636 bytes, SHA-256 `47a6c2bff850da04b267cab70fe3553fef57255eb9a8e76852baa0a87850e54d`.
+    Its model card declares `license: mit`; the MIT text is TAESD's,
+    [Copyright (c) 2023 Ollin Boer Bohan](https://github.com/madebyollin/taesd/blob/main/LICENSE).
+  Model provenance is listed in
+  [model licenses](docs/model-licenses.md#kandinsky-imagesr-20-flash-kandinsky_imagesr_2_flash_q8--labs).
+  See `src/localsr/image_models/kandinsky_sr/NOTICE.md`.
 - **SeedVR2 video integration** — vendored adapter code is covered by the included
   `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external. The SeedVR2 weights (Apache-2.0, ByteDance Seed; the 3B FP16 and FP8
   from numz/SeedVR2_comfyUI, the 3B, 7B and 7B Sharp Q4 GGUF quantisations by cmeka via
@@ -589,7 +650,16 @@ commercial workflow.
   also bundle **libwebp** (`webmproject/libwebp` `0c9546f7efc61eac7f79ae115c3f99c91c21c443`,
   `libwebp*`) and **libwebm** (`webmproject/libwebm` `5bf12267eea773a32fcf4949de52b0add158a8d5`,
   `webm.dll`) under Google's BSD-3-Clause license and Additional IP Rights Grant (Patents),
-  reproduced below and copied into `engine/_internal/edit/`.
+  reproduced below and copied into `engine/_internal/edit/`. Their `sd-cli.exe` statically
+  links **BoringSSL** (tag `0.20261105.0`, Apache-2.0) and **cpp-httplib** (0.28.0, MIT), which
+  upstream's Windows build adds for downloads over HTTPS; the CUDA edition's
+  `stable-diffusion.dll` also contains kernels built from NVIDIA **CUTLASS** (v3.9.2,
+  `ad7b2f5e84fcfa124cb02b91d5bd26d238c0459e`, BSD-3-Clause). The Windows ROCm edition uses
+  upstream's Vulkan archive (`sd-master-f036d77-bin-win-vulkan-x64.zip`), which adds
+  `ggml-vulkan.dll` and loads the Vulkan loader of the user's graphics driver. The archives' own
+  license files (`boringssl.txt`, `cutlass.txt`, `ggml.txt`, `stable-diffusion.cpp.txt`,
+  `libwebp.txt`, `libwebm.txt`) are kept in `engine/_internal/edit/`, and their texts are
+  reproduced below.
 - **WindowSeat reflection removal** (Reflections, Labs) — by Daniyar Zakarin, Thiemo Wandel,
   Anton Obukhov and Dengxin Dai (HUAWEI Bayer Lab), Apache-2.0, merged by LocalSR into
   Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised; optional downloads from LocalSR's
@@ -1595,6 +1665,325 @@ litigation is filed.
 ```
 
 
+## BoringSSL Apache-2.0 notice
+
+From `boringssl.txt` in stable-diffusion.cpp's prebuilt Windows archives at `f036d77` (CPU, CUDA
+and ROCm), which is the `LICENSE` of `boringssl.googlesource.com/boringssl` at tag
+`0.20261105.0` byte for byte (apart from line endings; SHA-256 of the LF text
+`827c8d8fc207c2392794eef9e00fe246f9f61fdcc132556c275be3dd8c3cd97f`). BoringSSL is linked
+statically into `sd-cli.exe` in the Windows `edit/` runtimes; the file is copied there as
+`boringssl.txt`. BoringSSL publishes no NOTICE file at that tag.
+
+```text
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+
+Licenses for support code
+-------------------------
+
+Parts of the TLS test suite are under the Go license. This code is not included
+in BoringSSL (i.e. libcrypto and libssl) when compiled, however, so
+distributing code linked against BoringSSL does not trigger this license:
+
+Copyright (c) 2009 The Go Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## CUTLASS BSD-3-Clause notice
+
+From `cutlass.txt` in stable-diffusion.cpp's prebuilt Windows CUDA archive at `f036d77`, which is
+`LICENSE.txt` of `NVIDIA/cutlass` v3.9.2 (`ad7b2f5e84fcfa124cb02b91d5bd26d238c0459e`). It covers
+the CUTLASS and CuTe kernels in the Windows CUDA editing runtime's `stable-diffusion.dll`; the
+file is copied to `engine/_internal/edit/cutlass.txt`.
+
+```text
+Copyright (c) 2017 - 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: BSD-3-Clause
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## cpp-httplib MIT notice
+
+From `LICENSE` of `yhirose/cpp-httplib`, tag `v0.28.0`
+(<https://raw.githubusercontent.com/yhirose/cpp-httplib/v0.28.0/LICENSE>), the version vendored at
+`thirdparty/httplib.h` in stable-diffusion.cpp `f036d77` (whose header reads "Copyright (c) 2025
+Yuji Hirose. All rights reserved. MIT License"). It is compiled into `sd-cli.exe` in the Windows
+`edit/` runtimes.
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2017 yhirose
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Linux AppImage WebKitGTK notice
 
 The Linux AppImages bundle WebKitGTK (`libwebkit2gtk-4.1`, `libjavascriptcoregtk-4.1`,
@@ -2253,7 +2642,9 @@ PyTorch 2.13.0+rocm7.2 distributes compiled device code for hipBLASLt, rocBLAS
 and hipSPARSELt, including Tensile-generated kernels. These projects use the
 MIT licence. The hipBLASLt, hipSPARSELt and Tensile 7.2.0 license files carry
 the AMD MIT notice above. The complete rocBLAS 7.2.0 license file, including
-its third-party notices, follows.
+its third-party notices, follows; the rocBLAS 7.1.1 license file of the gfx906
+Tensile library in the Linux ROCm package (Fedora 44's `rocblas-7.1.1-7.fc44`)
+is the same text.
 
 MIT License
 
@@ -2963,6 +3354,11 @@ verbatim:
 ```text
 Distribution Requirements. For any Distributable Code you distribute, you must: add significant primary functionality to it in your applications; and require distributors and external end users to agree to terms that protect the Distributable Code at least as much as this agreement.
 ```
+
+LocalSR's section 7 additional permission (`LICENSE-EXCEPTIONS`) names these libraries: "the
+Microsoft Visual C++ runtime libraries (vcruntime140, msvcp140, vcomp140, concrt140) as
+distributed by Microsoft". So they may be conveyed with LocalSR's AGPL code, are not part of its
+Corresponding Source, and stay under Microsoft's terms.
 
 **Terms for the Visual C++ runtime files.** By installing or using LocalSR, and as a condition
 of redistributing it, you agree to the following terms for these Microsoft files, and for the

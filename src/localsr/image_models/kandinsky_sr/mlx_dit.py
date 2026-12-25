@@ -194,6 +194,12 @@ class TorchMLXDiT(torch.nn.Module):
         # Schedule lazy reads on the thread that evaluates them. Each block's
         # weights can go back to the allocator as soon as its output is ready.
         weights = mx.load(str(self.cache))
+        from .flash import FlashConfig
+
+        if isinstance(self.config, FlashConfig):
+            from .mlx_flash import MLXFlashDiT
+
+            return MLXFlashDiT(self.config, weights)(latent, index, consume_weights=True)
         return MLXDiT(self.config, weights)(latent, index, consume_weights=True)
 
     def forward(self, latent: torch.Tensor, index: torch.Tensor) -> torch.Tensor:

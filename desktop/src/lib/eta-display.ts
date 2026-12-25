@@ -1,4 +1,5 @@
-import { queueTiming } from './queue-timing';
+import { localTimeUnits } from './format';
+import { QueueThroughput, queueTiming } from './queue-timing';
 import type { AppSnapshot } from './types';
 
 /**
@@ -130,14 +131,15 @@ export function etaStep(seconds: number): number {
 
 /** A time that is on its step, as text. */
 function stepText(seconds: number): string {
-  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 60) return localTimeUnits(`${seconds} s`);
   if (seconds < 600)
     return `${Math.floor(seconds / 60)}:${(seconds % 60).toString().padStart(2, '0')}`;
   const minutes = seconds / 60;
-  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 60) return localTimeUnits(`${minutes} min`);
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
-  return `${Math.floor(hours / 24)} d ${hours % 24} h`;
+  if (hours < 24)
+    return localTimeUnits(minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`);
+  return localTimeUnits(`${Math.floor(hours / 24)} d ${hours % 24} h`);
 }
 
 /** How far from the shown value a time may drift before the text changes, in steps. */
@@ -179,6 +181,8 @@ export class EtaDisplay {
   private elapsedAt = 0;
   private readonly countdown = new EtaCountdown();
   private readonly labels = new Map<string, EtaLabel>();
+  /** How fast this queue run gets through whole jobs, for the whole-queue time. */
+  readonly throughput = new QueueThroughput();
 
   /** Take what the snapshot says now; `now` is when it arrived. */
   observe(job: string, raw: number, elapsed: number, now: number): void {
@@ -233,8 +237,9 @@ export function etaView(snapshot: AppSnapshot, display: EtaDisplay, now: number)
     runtime.elapsed_seconds,
     now,
   );
+  display.throughput.observe(snapshot.jobs, runtime.active_job_id, now);
   const live = display.live(now);
-  const timing = queueTiming(snapshot, live);
+  const timing = queueTiming(snapshot, live, undefined, display.throughput);
   const job = display.label('job', live.remaining);
   return {
     job,

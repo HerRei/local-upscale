@@ -43,7 +43,7 @@ from localsr.core.image_io import (
 )
 from localsr.core.inference import InferenceEngine, UnstableRestorationError
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket, encode_picture
-from localsr.core.memory_errors import is_device_out_of_memory, is_out_of_memory
+from localsr.core.memory_errors import Refusal, is_device_out_of_memory, is_out_of_memory
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
 from localsr.core.model_catalog import CATALOG_BY_ID
 from localsr.core.natural_sharpen import default_radius as sharpen_radius
@@ -1255,6 +1255,9 @@ def _run_remove_stage(
     painted = load_mask(stage.mask_path, width, height) > 0.5
     if not painted.any():
         return image
+    if painted.all():
+        # Before any model is opened: nothing is left to fill from.
+        raise Refusal(remove_objects.WHOLE_PHOTO_PAINTED)
     picture = np.ascontiguousarray(tensor.detach().cpu().float().numpy().transpose(1, 2, 0))
     fills: dict[str, Any] = {"classic": remove_objects.classic_fill(runner._check_cancelled)}
     model_id, model_path = stage.model_id or "", stage.model_path or ""
@@ -1886,12 +1889,14 @@ class ImageJobRunner:
         save_pipeline: SavePipeline | None = None,
         overlap_save: bool = False,
         result_previews: Any = None,
+        patch_preview: bool = False,
     ) -> None:
         # Whether a stop keeps the finished tiles of the upscaling step (the host asks).
         self.keep_partial = keep_partial
         # Keeps a finished result's preview for the host's request (ResultPicturePreview).
         # The server's ResultPreviewService: the finished picture's preview goes there.
         self.result_previews = result_previews
+        self.patch_preview = patch_preview
         self.engine = engine
         self.model_adapter = model_adapter
         self.cancel_event = cancel_event
@@ -2927,11 +2932,13 @@ class ImageJobRunner:
                 loaded = self.engine.loaded_entry(str(directory))
                 if loaded is not None and pipeline.preprocess_stages:
                     kandinsky_sr.empty_device_cache(device)
+                in_height, in_width = (int(size) for size in image["tensor"].shape[-2:])
                 admission = kandinsky_sr.admit(
                     model,
                     device,
                     str(data.get("precision") or "auto"),
                     loaded_on=loaded[1] if loaded is not None else None,
+                    output_shape=(in_height * factor, in_width * factor),
                 )
         except InterruptedError:
             raise
@@ -3024,6 +3031,7 @@ class ImageJobRunner:
                         status=status,
                         log=self._log,
                         forced_plan=forced_plan,
+                        output_shape=(height * factor, width * factor),
                     )
                     load_step_downs = getattr(network, "step_downs", None)
                     if load_step_downs:
@@ -3035,10 +3043,22 @@ class ImageJobRunner:
                         factor,
                         network.tile_size,
                         reduce_overlap=getattr(network, "uses_mlx", False),
+                        pipeline=network,
                     )
                     next_plan = None
                     active_plan = getattr(network, "low_memory", None) or LowMemoryPlan()
                     try:
+                        fast_preview = (
+                            self.patch_preview
+                            and primary.params.get(kandinsky_sr.FAST_PREVIEW_DECODER_PARAM) is True
+                        )
+                        if fast_preview:
+                            network.use_fast_autoencoder(
+                                kandinsky_sr.fast_preview_decoder(
+                                    network, directory, self.cancel_event
+                                ),
+                                encode=False,
+                            )
                         _, total = kandinsky_sr.run_into(
                             network,
                             tensor,
@@ -3067,6 +3087,9 @@ class ImageJobRunner:
                         if candidate is None:
                             raise
                         next_plan = candidate
+                    finally:
+                        if fast_preview:
+                            network.use_fast_autoencoder(None)
                     # Release GPU tensors outside the except frame before reloading lighter plan.
                     del network
                     self.engine.release_model(str(directory))
