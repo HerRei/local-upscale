@@ -693,6 +693,11 @@ def test_the_cuda_and_rocm_probes_check_the_openvino_plugin(monkeypatch):
         lambda result, required: checked.append(required),
     )
     monkeypatch.setattr(backend_validation, "openvino_expected", lambda backend: True)
+    from localsr.core import windows_rocm
+
+    # On a Windows runner the ROCm probe also checks the Windows ROCm runtime, which is not
+    # installed here; this test is about the OpenVINO plugin only.
+    monkeypatch.setattr(windows_rocm, "runtime_check", lambda torch, ort: [])
     import torch
 
     for backend, version in (
