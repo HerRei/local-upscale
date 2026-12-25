@@ -269,7 +269,9 @@ def test_q8_linear_in_token_pieces_gives_the_same_rows():
     x = torch.randn(1, 37, 64)
     whole = layer(x)
     layer.token_chunk = 8
-    assert torch.allclose(layer(x), whole, rtol=1e-6, atol=1e-6)
+    # Apple Accelerate SGEMM accumulates 8-row chunks in a different order from 37 rows
+    # (a few 1e-6 on outputs near ±10, matching exact FP64 within 6e-6 on both paths).
+    assert torch.allclose(layer(x), whole, rtol=1e-5, atol=1e-5)
 
 
 def test_fp16_flash_with_an_fp32_vae_lowers_only_the_decoder(monkeypatch):
