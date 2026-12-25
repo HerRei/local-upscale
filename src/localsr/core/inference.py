@@ -3029,12 +3029,16 @@ class InferenceEngine:
         whole_frame: bool = False,
         frame_cache: VideoFixTileCache | None = None,
         expected_video_frames: int | None = None,
+        pinned_tile: bool = False,
     ) -> np.ndarray:
         """Process a single frame using the already-loaded model.
 
         ``whole_frame`` lets a fixed-shape backend that supports it run the frame
         in one call instead of tiles; video frames share one size, so a single
         program serves the whole job.
+
+        ``pinned_tile`` keeps ``tile_size`` on the CPU where the free memory would
+        otherwise cut it (a benchmark's output and time must not depend on it).
 
         Returns a uint8 (C, H*scale, W*scale) numpy array. Memory-mapped
         OutputWriter is avoided here because video frames are transient —
@@ -3089,7 +3093,7 @@ class InferenceEngine:
         # Decided on a job's first frame and kept: the automatic CUDA/ROCm size reads free VRAM,
         # which counts PyTorch's own cached blocks as used, so it could change between frames.
         # A size that ran out of memory is not tried again on later frames.
-        tile_key = (self._active_path, str(device), h, w, tile_size, safe_memory)
+        tile_key = (self._active_path, str(device), h, w, tile_size, safe_memory, pinned_tile)
         decided = self._video_tile_sizes.get(tile_key)
         if decided is None:
             chosen = select_cuda_tile_size(
@@ -3100,7 +3104,7 @@ class InferenceEngine:
                 safe_memory=safe_memory,
             )
             # The bound is never under 64 px, so a smaller tile needs no probe.
-            if device.type == "cpu" and self._torch_route and chosen > 64:
+            if device.type == "cpu" and self._torch_route and chosen > 64 and not pinned_tile:
                 bound = cpu_tile_bound(
                     model,
                     int(getattr(model_info, "in_channels", 3) or 3),

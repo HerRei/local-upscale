@@ -558,6 +558,25 @@ class RunContext:
             )
 
 
+def score_frame(
+    engine, tensor, model_info, scene: spec.Scene, device, cancel_event, **extra
+) -> np.ndarray:
+    """One scene as the score runs it: at the scene's frozen tile, which the CPU's
+    memory-sized video tile must not change (it moves the output and the time)."""
+    return engine.process_frame(
+        img_tensor=tensor,
+        model_info=model_info,
+        tile_size=scene.tile_size,
+        halo=spec.HALO,
+        cancel_event=cancel_event,
+        progress_callback=lambda *_args: None,
+        safe_memory=False,
+        device=device,
+        pinned_tile=True,
+        **extra,
+    )
+
+
 def run_part_on_device(
     ctx: RunContext,
     *,
@@ -602,15 +621,13 @@ def run_part_on_device(
     tensors = {s.scene_id: spec.scene_tensor(s).contiguous() for s in spec.SCENES}
 
     def frame(scene: spec.Scene, torch_device, **extra) -> np.ndarray:
-        return engine.process_frame(
-            img_tensor=tensors[scene.scene_id],
-            model_info=model_info,
-            tile_size=scene.tile_size,
-            halo=spec.HALO,
-            cancel_event=ctx.cancel_event,
-            progress_callback=lambda *_args: None,
-            safe_memory=False,
-            device=torch_device,
+        return score_frame(
+            engine,
+            tensors[scene.scene_id],
+            model_info,
+            scene,
+            torch_device,
+            ctx.cancel_event,
             **extra,
         )
 
@@ -872,16 +889,7 @@ def probe_threads(ctx: RunContext, path: Path, model_info, cpu_entry: dict) -> d
 
         def run() -> float:
             started = ctx.clock()
-            engine.process_frame(
-                img_tensor=tensor,
-                model_info=model_info,
-                tile_size=scene.tile_size,
-                halo=spec.HALO,
-                cancel_event=ctx.cancel_event,
-                progress_callback=lambda *_args: None,
-                safe_memory=False,
-                device=torch_device,
-            )
+            score_frame(engine, tensor, model_info, scene, torch_device, ctx.cancel_event)
             return max(1e-9, ctx.clock() - started)
 
         run()
