@@ -491,7 +491,7 @@ export function hardwareBundleSeconds(
     // ImageSR at 4× uses about 30 tiles; the M1 Pro's newer MLX path took
     // 20–21 s/tile. Streamed small cards need extra time for host transfers and banded
     // decode.
-    const discrete = deviceId.startsWith('cuda');
+    const discrete = deviceId.startsWith('cuda') && !hardware?.device?.is_integrated;
     const streaming =
       !id.includes('vosr') &&
       discrete &&

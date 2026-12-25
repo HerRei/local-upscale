@@ -49,6 +49,7 @@ def test_machine_profiles_cover_all_required_tiers() -> None:
 
     rocm_vrams = {p.vram_gb for p in profiles if p.backend == "rocm" and not p.is_integrated}
     assert {2, 3, 4, 6, 8, 10, 11, 12, 16, 20, 22, 24}.issubset(rocm_vrams)
+    assert any(p.backend == "rocm" and p.is_integrated for p in profiles)
 
     mac_rams = {p.ram_gb for p in profiles if p.backend == "mps"}
     assert {8, 16, 18, 24, 32, 36, 48, 64}.issubset(mac_rams)
@@ -389,3 +390,46 @@ def test_intel_mac_profiles_never_get_an_apple_silicon_editing_or_new_torch_path
         if row.model_id in newer_torch:
             assert not row.admitted, row
     assert not any("Neural Engine" in row.estimated_time_label for row in rows)
+
+
+def test_integrated_rocm_apu_does_not_get_discrete_kandinsky_discount() -> None:
+    """Integrated AMD Radeon APUs report device_id 'cuda:0' with is_integrated=True; they
+    keep the 2.2x integrated multiplier without the discrete-card 0.5x Kandinsky discount."""
+    from dataclasses import replace
+
+    ht = _import_audit()
+    by_id = {p.machine_id: p for p in ht.build_machine_profiles()}
+    apu = by_id["rocm-igpu-ram64g"]
+    assert (apu.backend, apu.device_id, apu.is_integrated) == ("rocm", "cuda:0", True)
+    assert ht.hardware_duration_multiplier(apu) == 2.2
+
+    assert ht.estimate_bundle_time("photo_bundle", "kandinsky_imagesr_2_q8", apu) == (
+        1430.0,
+        "~1430 s (1 MP->16 MP)",
+    )
+    assert ht.estimate_bundle_time("photo_bundle", "kandinsky_imagesr_2_bf16", apu) == (
+        1980.0,
+        "~1980 s (1 MP->16 MP)",
+    )
+    apu_small = replace(
+        apu, machine_id="rocm-igpu-ram16g", vram_gb=6.0, free_vram_gb=5.6, ram_gb=16
+    )
+    assert ht.estimate_bundle_time("photo_bundle", "kandinsky_imagesr_2_q8", apu_small) == (
+        1430.0,
+        "~1430 s (1 MP->16 MP)",
+    )
+
+    # Discrete ROCm and CUDA cards still receive the 0.5x discount (and <8 GB streaming factor).
+    assert ht.estimate_bundle_time(
+        "photo_bundle", "kandinsky_imagesr_2_q8", by_id["rocm-16g-ram16g"]
+    ) == (123.5, "~123.5 s (1 MP->16 MP)")
+    assert ht.estimate_bundle_time(
+        "photo_bundle", "kandinsky_imagesr_2_q8", by_id["cuda-12g-ram16g"]
+    ) == (169.0, "~169 s (1 MP->16 MP)")
+    assert ht.estimate_bundle_time(
+        "photo_bundle", "kandinsky_imagesr_2_q8", by_id["cuda-6g-ram16g"]
+    ) == (598.0, "~598 s (1 MP->16 MP)")
+
+    by_key = _rows_by_key(ht.run_audit([apu]))
+    assert by_key[("rocm-igpu-ram64g", "kandinsky_imagesr_2_q8")].estimated_time_s == 1430.0
+    assert by_key[("rocm-igpu-ram64g", "kandinsky_imagesr_2_bf16")].estimated_time_s == 1980.0

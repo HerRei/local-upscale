@@ -269,6 +269,23 @@ def build_machine_profiles() -> list[MachineProfile]:
                 )
             )
 
+    # Integrated AMD Radeon APU under ROCm (shared system memory, budgeted at half of available RAM).
+    rocm_apu_avail = _idle_free_ram(64)
+    profiles.append(
+        MachineProfile(
+            machine_id="rocm-igpu-ram64g",
+            backend="rocm",
+            device_id="cuda:0",
+            device_name="AMD Radeon 890M (ROCm)",
+            vram_gb=64.0,
+            free_vram_gb=round(rocm_apu_avail / 2.0, 2),
+            ram_gb=64,
+            free_ram_gb=rocm_apu_avail,
+            unified=False,
+            is_integrated=True,
+        )
+    )
+
     # Apple unified memory (MPS + Core ML Neural Engine + MLX): 8, 16, 18, 24, 32, 36, 48, 64 GB.
     for ram in APPLE_UNIFIED_TIERS_GB:
         rec = _mps_recommended_gb(ram)
@@ -623,7 +640,7 @@ def estimate_bundle_time(
         return secs, f"~{secs:g} s (1 MP->16 MP)"
     if kind == "photo_bundle":
         base = 25 * 3.65 if "vosr" in mid else 900.0 if "bf16" in mid else 650.0
-        if "vosr" not in mid and profile.device_id.startswith("cuda"):
+        if "vosr" not in mid and profile.device_id.startswith("cuda") and not profile.is_integrated:
             # Graphics cards gain more on ImageSR than the classic multiplier says (RX 9060 XT
             # measured); streamed small cards pay for host transfers.
             base *= 0.5 * (1.6 if profile.vram_gb < 8 else 1.0)
@@ -897,7 +914,8 @@ def _desktop_bundle_picks(profile: MachineProfile, photos: dict[str, dict]) -> d
     for quality in ("quick", "best"):
         prefer_bf16 = quality == "best" and (
             (profile.unified and profile.ram_gb >= 30)
-            or (not profile.unified and profile.vram_gb >= 22)
+            or (not profile.unified and not profile.is_integrated and profile.vram_gb >= 22)
+            or (not profile.unified and profile.is_integrated and profile.vram_gb >= 48)
         )
         order = ("bf16", "q8") if prefer_bf16 else ("q8", "bf16")
         if avail_photo:
@@ -918,7 +936,15 @@ def _desktop_bundle_picks(profile: MachineProfile, photos: dict[str, dict]) -> d
 
 
 def _can_edit_device(profile: MachineProfile) -> bool:
-    return profile.device_id == "mps" or bool(re.fullmatch(r"cuda(?::\d+)?", profile.device_id))
+    return profile.device_id == "mps" or (
+        not profile.is_integrated and bool(re.fullmatch(r"cuda(?::\d+)?", profile.device_id))
+    )
+
+
+def _edit_probe_device(profile: MachineProfile) -> str:
+    if profile.is_integrated and profile.device_id.startswith("cuda"):
+        return "cpu"
+    return profile.device_id
 
 
 def _edit_role_bytes(model: dict, role: str) -> int:
@@ -1035,7 +1061,7 @@ def _edit_previews(profile: MachineProfile) -> dict[str, dict]:
     with patch.object(edit_memory, "default_discrete_backend", return_value=backend):
         return {
             entry["model_id"]: entry
-            for entry in preview_edits(profile.device_id, candidates, sampler=sample)
+            for entry in preview_edits(_edit_probe_device(profile), candidates, sampler=sample)
         }
 
 
@@ -1531,7 +1557,7 @@ def _eval_edit_model(
 ) -> AuditRow:
     # FLUX.2 klein 4B on a computer with no GPU that can edit runs on the CPU, as the host
     # lists it (editing.rs::on_this_computer) and the engine plans it (edit_memory.on_device).
-    model: dict = edit_memory.on_device(entry.raw, profile.device_id)
+    model: dict = edit_memory.on_device(entry.raw, _edit_probe_device(profile))
     addon = speed_addon(model["family"], "lightning")
     quick = addon is not None
     offered = preview["plan"] is not None and profile.edit_runtime
@@ -2282,6 +2308,7 @@ def build_fixture(rows: list[AuditRow] | None = None) -> dict[str, Any]:
     defaults and estimates with: every profile, and per heavy model what the worker does
     when the job starts (``admitted``) and the estimate this audit mirrors (``seconds``)."""
     profiles = build_machine_profiles()
+    profile_by_id = {p.machine_id: p for p in profiles}
     rows = rows if rows is not None else run_audit(profiles)
     catalog = _catalog_by_id()
     models: dict[str, dict[str, Any]] = {}
@@ -2293,7 +2320,12 @@ def build_fixture(rows: list[AuditRow] | None = None) -> dict[str, Any]:
             cell["seconds"] = row.estimated_time_s
         model = catalog[row.model_id]
         if row.category == "edit":
-            effective = edit_memory.on_device(model, row.device_id)
+            probe_device = (
+                _edit_probe_device(profile_by_id[row.machine_id])
+                if row.machine_id in profile_by_id
+                else row.device_id
+            )
+            effective = edit_memory.on_device(model, probe_device)
             if effective.get("cpu_only"):
                 cell["cpuOnly"] = True
             if speed_addon(effective["family"], "lightning") is not None:

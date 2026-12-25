@@ -486,4 +486,78 @@ describe('the words of a time', () => {
         .text;
     expect(cell('rocm')).not.toBe(cell('cuda'));
   });
+
+  it('applies the 0.5 Kandinsky card discount to discrete CUDA and ROCm GPUs, not integrated APUs', async () => {
+    const { hardwareBundleSeconds, hardwareDurationMultiplier } = await import('./modelTime');
+    const rocmApu = {
+      device: {
+        id: 'cuda:0',
+        type: 'rocm',
+        name: 'AMD Radeon 780M (ROCm)',
+        total_memory: 16 * 1024 ** 3,
+        free_memory: 5.6 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: true,
+        recommended_tile_sizes: [256, 512],
+      },
+    };
+    expect(hardwareDurationMultiplier('cuda:0', rocmApu)).toBe(2.2);
+    expect(
+      hardwareBundleSeconds('photo_bundle', 'kandinsky_imagesr_2_q8', 'cuda:0', rocmApu),
+    ).toBeCloseTo(1430);
+    expect(
+      hardwareBundleSeconds('photo_bundle', 'kandinsky_imagesr_2_bf16', 'cuda:0', rocmApu),
+    ).toBeCloseTo(1980);
+    expect(hardwareBundleSeconds('photo_bundle', 'vosr_2', 'cuda:0', rocmApu)).toBeCloseTo(
+      25 * 3.65 * 2.2,
+    );
+
+    const smallApu = {
+      device: {
+        ...rocmApu.device,
+        total_memory: 6 * 1024 ** 3,
+      },
+    };
+    expect(
+      hardwareBundleSeconds('photo_bundle', 'kandinsky_imagesr_2_q8', 'cuda:0', smallApu),
+    ).toBeCloseTo(1430);
+
+    // Discrete ROCm and CUDA cards (and omitted hardware context) keep the 0.5x discount.
+    const discreteRocm = {
+      device: {
+        ...rocmApu.device,
+        name: 'AMD Radeon RX 9060 XT (ROCm)',
+        free_memory: 14.4 * 1024 ** 3,
+        is_integrated: false,
+      },
+    };
+    const discreteCuda12 = {
+      device: {
+        ...discreteRocm.device,
+        type: 'cuda',
+        name: 'NVIDIA GeForce RTX 4070 (CUDA)',
+        total_memory: 12 * 1024 ** 3,
+        free_memory: 10.8 * 1024 ** 3,
+      },
+    };
+    const discreteCuda6 = {
+      device: {
+        ...discreteCuda12.device,
+        total_memory: 6 * 1024 ** 3,
+        free_memory: 5.4 * 1024 ** 3,
+      },
+    };
+    expect(
+      hardwareBundleSeconds('photo_bundle', 'kandinsky_imagesr_2_q8', 'cuda:0', discreteRocm),
+    ).toBeCloseTo(650 * 0.38 * 0.5);
+    expect(
+      hardwareBundleSeconds('photo_bundle', 'kandinsky_imagesr_2_q8', 'cuda:0', discreteCuda12),
+    ).toBeCloseTo(650 * 0.52 * 0.5);
+    expect(
+      hardwareBundleSeconds('photo_bundle', 'kandinsky_imagesr_2_q8', 'cuda:0', discreteCuda6),
+    ).toBeCloseTo(650 * 1.15 * 1.6 * 0.5);
+    expect(hardwareBundleSeconds('photo_bundle', 'kandinsky_imagesr_2_q8', 'cuda:0')).toBeCloseTo(
+      650 * 0.75 * 0.5,
+    );
+  });
 });
