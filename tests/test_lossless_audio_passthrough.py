@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import av
 import pytest
-from test_external_ffmpeg import ffprobe_streams
+from test_external_ffmpeg import ffprobe_streams, user_ffmpeg
 
 import localsr
 from localsr.core import external_ffmpeg as external
@@ -21,7 +21,10 @@ def test_tested_package_comes_from_this_worktree():
 
 @pytest.fixture(scope="module")
 def encoder():
-    return external.load_external_ffmpeg(shutil.which("ffmpeg"))
+    binary = shutil.which("ffmpeg")
+    if not binary:
+        return user_ffmpeg.__wrapped__()
+    return external.load_external_ffmpeg(binary)
 
 
 def make_source(folder, encoder, video="libx264", audio="aac", ext="mp4"):
