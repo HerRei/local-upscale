@@ -371,8 +371,13 @@
       "basis": "Intel End User License Agreement for Developer Tools (accepted on record for macOS x86_64 libiomp5.dylib 2022 build and statically linked MKL-in-torch by owner Hermes Reisner on 2026-12-21 in docs/licensing-media.md): executable-only redistribution as part of LocalSR, no reverse engineering/decompiling/disassembly, and section 7.3 liability limitation pass-through conveyed in THIRD_PARTY_NOTICES.md (https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html; https://pypi.org/project/intel-openmp/2022.1.0/).",
       "notice": "THIRD_PARTY_NOTICES.md#Intel OpenMP and oneMKL (PyTorch x86-64 builds)",
       "source": "none",
-      "reviewed": "2026-12-21",
-      "review_on_new": true
+      "reviewed": "2026-12-25",
+      "review_on_new": true,
+      "reviewed_new_files": [
+        "engine/_internal/functorch/.dylibs/libiomp5.dylib",
+        "engine/_internal/libiomp5.dylib",
+        "engine/_internal/torch/lib/libiomp5.dylib"
+      ]
     },
     {
       "id": "intel-openvino-runtime-windows",
@@ -1267,14 +1272,17 @@
       "component": "ONNX Runtime",
       "licence": "MIT",
       "vendor": "Microsoft",
-      "basis": "ONNX Runtime is licensed under MIT (https://github.com/microsoft/onnxruntime/blob/main/LICENSE). Linux XPU (Labs) ships onnxruntime 1.32.0 (wheel METADATA \"License: MIT License\"); libonnxruntime_providers_shared.so and onnxruntime_pybind11_state.cpython-311-x86_64-linux-gnu.so are byte-identical to its RECORD hashes, reviewed 2026-12-23.",
+      "basis": "ONNX Runtime is licensed under MIT (https://github.com/microsoft/onnxruntime/blob/main/LICENSE). Linux XPU (Labs) ships onnxruntime 1.32.0 (wheel METADATA \"License: MIT License\"); libonnxruntime_providers_shared.so and onnxruntime_pybind11_state.cpython-311-x86_64-linux-gnu.so are byte-identical to its RECORD hashes, reviewed 2026-12-23. macOS arm64 ships onnxruntime 1.32.0 (libonnxruntime.1.32.0.dylib, onnxruntime_pybind11_state.so) and Intel Mac x86_64 (Labs) ships onnxruntime 1.23.2 (libonnxruntime.1.23.2.dylib, onnxruntime_pybind11_state.so), reviewed 2026-12-25.",
       "notice": "engine/_internal/onnxruntime/ThirdPartyNotices.txt",
       "source": "none",
-      "reviewed": "2026-12-23",
+      "reviewed": "2026-12-25",
       "review_on_new": true,
       "reviewed_new_files": [
+        "engine/_internal/onnxruntime/capi/libonnxruntime.1.23.2.dylib",
+        "engine/_internal/onnxruntime/capi/libonnxruntime.1.32.0.dylib",
         "engine/_internal/onnxruntime/capi/libonnxruntime_providers_shared.so",
-        "engine/_internal/onnxruntime/capi/onnxruntime_pybind11_state.cpython-311-x86_64-linux-gnu.so"
+        "engine/_internal/onnxruntime/capi/onnxruntime_pybind11_state.cpython-311-x86_64-linux-gnu.so",
+        "engine/_internal/onnxruntime/capi/onnxruntime_pybind11_state.so"
       ]
     },
     {
