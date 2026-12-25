@@ -991,6 +991,11 @@ pub struct UiSettings {
     /// on; while off, the window neither lists the model nor starts a job with it.
     #[serde(default)]
     pub photo_recover: bool,
+    /// Kandinsky ImageSR 2.0 Flash (Settings › Labs): fast one-step generative upscaling. Off
+    /// until the user turns it on; while off, the window offers the model only as off in Labs
+    /// and no job starts with it.
+    #[serde(default)]
+    pub photo_flash: bool,
     /// Live ×2 (Settings › Labs): fast 2× video upscaling on the Neural Engine. Off until the
     /// user turns it on; while off, the window neither lists the model nor starts a job with it.
     #[serde(default)]
@@ -1374,6 +1379,7 @@ impl Default for UiSettings {
             preview_patch_shown: false,
             suggestions: false,
             photo_recover: false,
+            photo_flash: false,
             live_video: false,
             expand: false,
             hardware_video_encode: false,

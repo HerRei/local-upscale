@@ -1099,7 +1099,7 @@ test.describe('screens @visual', () => {
     await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library.getByText('Generative · Labs')).toBeVisible();
-    const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ });
     await expect(familyRow).toContainText('Chosen');
     await expect(familyRow).toHaveAttribute('aria-pressed', 'true');
     const quants = library.getByRole('list', { name: 'Sizes of this model' }).getByRole('button');

@@ -516,6 +516,37 @@ LocalSR runs them on ONNX Runtime's CPU provider. The downloads are saved as
   0 to 8); never a fix or a preset choice. Its training data is not described in the release and
   was not checked.
 
+
+### Kandinsky ImageSR 2.0 Flash (`kandinsky_imagesr_2_flash_q8`) · Labs
+
+- Flash transformer (MIT, Kandinsky Lab): [Q8_0 GGUF release](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/tree/4c1adf1eac12d9a48734c28583c834aa9fb77a6d),
+  `Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf`, 2,198,999,776 bytes, SHA-256
+  `44cc74a132d8f06a570b2ec6954d8542772bf0b54e9314bf576a871991af80b9`.
+  The pinned SHA256SUMS records the digest; the revision's
+  [LICENSE](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/blob/4c1adf1eac12d9a48734c28583c834aa9fb77a6d/LICENSE)
+  is MIT, copyright 2026 kandinskylab and gen-ai-team. The VAE is the same Apache-2.0
+  FLUX.1-schnell VAE listed above.
+- Code adapted from kandinsky-image-sr 1.2.0 (MIT, copyright 2026 kandinskylab and gen-ai-team),
+  `python/kandinsky_image_sr-1.2.0-py3-none-any.whl` in the
+  [Flash release](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash/tree/18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6),
+  29,172 bytes, SHA-256 `f72576fed4d05af863aa91ae14290848c02b753da9ec3f200910512863455cea`.
+  File size is from the Hugging Face API and the SHA-256 is computed from the pinned wheel.
+  The MLX cache is derived locally from the verified GGUF.
+- The optional TAEF1 preview decoder (MIT, Ollin Boer Bohan) works with both ImageSR models.
+  [Pinned release](https://huggingface.co/madebyollin/taef1/tree/b1b2d00e9e440cfbf3dedb34266864da86016ceb),
+  `diffusion_pytorch_model.safetensors`, saved as `taef1.safetensors`,
+  9,848,636 bytes, SHA-256
+  `47a6c2bff850da04b267cab70fe3553fef57255eb9a8e76852baa0a87850e54d`.
+  The pinned [model card](https://huggingface.co/madebyollin/taef1/blob/b1b2d00e9e440cfbf3dedb34266864da86016ceb/README.md)
+  declares `license: mit`; the repository has no LICENSE file of its own, and the TAESD
+  project it comes from carries the MIT text,
+  [Copyright (c) 2023 Ollin Boer Bohan](https://github.com/madebyollin/taesd/blob/main/LICENSE).
+- Labs photo model in Upscale (×1 at the same size, ×2 and ×4, with Creativity 0 to 8), listed
+  only while its switch in Settings › Labs is on (off by default); never a fix or a preset
+  choice. Its memory need grows with the result (the release card's BF16 peaks: 8.38 GiB at
+  4096², 13.81 GiB at 6144², 21.41 GiB at 8192² on an H100). Its training data is not
+  described in the release and was not checked.
+
 ### VOSR 2.0 (`vosr_2`) · Labs
 
 The three weight files come from [CSWRY/VOSR on Hugging Face](https://huggingface.co/CSWRY/VOSR/tree/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3)

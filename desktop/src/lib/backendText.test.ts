@@ -129,6 +129,19 @@ describe('backend text in German', () => {
     );
   });
 
+  it('translates the advice of a Flash memory refusal', () => {
+    expect(
+      backendDetail(
+        'Kandinsky ImageSR 2.0 Flash Q8 needs 26.9 GB of free memory on this Mac. 14.0 GB is free now. Choose a smaller scale or Kandinsky ImageSR 2.0 Q8, which works in tiles.',
+      ),
+    ).toMatch(
+      / Wähle eine kleinere Vergrößerung oder Kandinsky ImageSR 2\.0 Q8, das in Kacheln arbeitet\.$/,
+    );
+    expect(backendDetail('Choose Kandinsky ImageSR 2.0 Q8, which works in tiles.')).toBe(
+      'Wähle Kandinsky ImageSR 2.0 Q8, das in Kacheln arbeitet.',
+    );
+  });
+
   it('uses the host phase code even if the engine supplies no English detail', () => {
     expect(
       editProgressDetail({ detail_phase: 'editing', detail_completed: 2, detail_total: 4 }),

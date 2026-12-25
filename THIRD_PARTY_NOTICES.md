@@ -423,6 +423,27 @@ notice, not a replacement for their license texts.
   own Triton kernels and PyTorch's `torch._int_mm`; no third-party kernel is bundled.
   Model provenance and reference releases are listed in
   [model licenses](docs/model-licenses.md#kandinsky-imagesr-20-kandinsky_imagesr_2_q8-kandinsky_imagesr_2_bf16-kandinsky_imagesr_2_int8--labs).
+- **Kandinsky ImageSR 2.0 Flash** (Labs photo model): adapted from kandinsky-image-sr
+  1.2.0 (MIT, copyright 2026 kandinskylab and gen-ai-team). The reference wheel,
+  `python/kandinsky_image_sr-1.2.0-py3-none-any.whl` (29,172 bytes, SHA-256
+  `f72576fed4d05af863aa91ae14290848c02b753da9ec3f200910512863455cea`), ships in the
+  [Flash release](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash/tree/18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6).
+  The optional model downloads are:
+  - Q8 transformer (MIT, Kandinsky Lab), `Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf`
+    from the [pinned GGUF release](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/tree/4c1adf1eac12d9a48734c28583c834aa9fb77a6d),
+    2,198,999,776 bytes, SHA-256 `44cc74a132d8f06a570b2ec6954d8542772bf0b54e9314bf576a871991af80b9`.
+  - Shared FLUX.1-schnell VAE (Apache-2.0, Black Forest Labs),
+    `vae/diffusion_pytorch_model.safetensors` from the
+    [pinned ImageSR release](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/tree/7b97cf49816622f60b1b5282dab0e1d24b553171),
+    167,666,902 bytes, SHA-256 `f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3`.
+  - TAEF1 (MIT, Ollin Boer Bohan), `diffusion_pytorch_model.safetensors` from the
+    [pinned TAEF1 release](https://huggingface.co/madebyollin/taef1/tree/b1b2d00e9e440cfbf3dedb34266864da86016ceb),
+    9,848,636 bytes, SHA-256 `47a6c2bff850da04b267cab70fe3553fef57255eb9a8e76852baa0a87850e54d`.
+    Its model card declares `license: mit`; the MIT text is TAESD's,
+    [Copyright (c) 2023 Ollin Boer Bohan](https://github.com/madebyollin/taesd/blob/main/LICENSE).
+  Model provenance is listed in
+  [model licenses](docs/model-licenses.md#kandinsky-imagesr-20-flash-kandinsky_imagesr_2_flash_q8--labs).
+  See `src/localsr/image_models/kandinsky_sr/NOTICE.md`.
 - **SeedVR2 video integration** — vendored adapter code is covered by the included
   `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external. The SeedVR2 weights (Apache-2.0, ByteDance Seed; the 3B FP16 and FP8
   from numz/SeedVR2_comfyUI, the 3B, 7B and 7B Sharp Q4 GGUF quantisations by cmeka via

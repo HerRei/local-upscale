@@ -1963,3 +1963,57 @@ describe('Edit task in the Intel Mac edition', () => {
     expect(arm.title).toBe('Not in the Windows on ARM edition');
   });
 });
+
+describe('Fast preview decoder switch', () => {
+  const panelProps = (view: EnhancePanelView, actions = makeActions()) => ({
+    props: {
+      view,
+      actions,
+      editPrompt: '',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    },
+  });
+
+  it('uses a full-width switch row for models declaring fast_preview_decoder and hides it for INT8', async () => {
+    const user = userEvent.setup();
+    const { snapshot, view } = makeView({}, { task: 'upscale', content: 'photo' });
+    const bundle = (id: string) =>
+      (snapshot.catalog.photo_models ?? []).find((model) => model.model_id === id)!;
+    const withPhotoModel = (id: string) => {
+      const photoModel = bundle(id);
+      const stages: PlanStage[] = [
+        {
+          role: 'primary',
+          kind: 'upscale',
+          label: 'Upscale',
+          photoModel,
+          installed: true,
+          canDownload: true,
+          needsFile: false,
+          sizeBytes: 0,
+        },
+      ];
+      return {
+        ...view,
+        chosenPhotoModel: photoModel,
+        plan: stages,
+        planState: { status: 'ready' as const, stages },
+      };
+    };
+    const actions = makeActions();
+    render(EnhancePanel, panelProps(withPhotoModel('kandinsky_imagesr_2_q8'), actions));
+    const toggle = screen.getByRole('switch', { name: 'Fast preview decoder' });
+    expect(toggle.closest('.panel-row')?.classList.contains('panel-switch-row')).toBe(true);
+    await user.click(toggle);
+    expect(actions.updateSettings).toHaveBeenCalledWith({
+      primary_params: { fast_preview_decoder: true },
+    });
+
+    cleanup();
+    render(EnhancePanel, panelProps(withPhotoModel('kandinsky_imagesr_2_int8')));
+    expect(screen.getByRole('radiogroup', { name: 'Creativity' })).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: 'Fast preview decoder' })).toBeNull();
+  });
+});

@@ -3337,6 +3337,18 @@ select:focus-visible {
   grid-template-columns: calc(76px + var(--panel-key-extra)) minmax(0, 1fr);
   align-items: center;
 }
+.panel-row.panel-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-height: calc(24px * var(--ui-scale));
+}
+.panel-row.panel-switch-row .panel-key {
+  justify-content: flex-start;
+  gap: var(--space-3);
+  padding-right: 0;
+}
 .panel-row.scope-row {
   grid-template-columns: calc(76px + var(--scope-key-extra)) minmax(0, 1fr);
 }

@@ -81,6 +81,9 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'Use Fix.': 'backend.detail.useFix',
   'Close GPU apps or use Per frame.': 'backend.detail.closeGpuAppsOrPerFrame',
   'Use Faithful.': 'backend.detail.useFaithful',
+  'Choose a smaller scale or Kandinsky ImageSR 2.0 Q8, which works in tiles.':
+    'backend.detail.flashSmallerOrTiles',
+  'Choose Kandinsky ImageSR 2.0 Q8, which works in tiles.': 'backend.detail.flashTiles',
   'Use Per frame.': 'backend.detail.usePerFrame',
   'Pick it under Change…, then retry.': 'backend.detail.pickEditAlternative',
   'Choose a smaller model or Per frame.': 'backend.detail.smallerModelOrPerFrame',
@@ -127,6 +130,8 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'Loading VOSR 2.0': 'backend.detail.loadingVosr',
   'Recover is a Labs experiment. Turn it on in Settings › Labs, or choose another model.':
     'modelLibrary.photoBundle.unavail.recoverLabsOff',
+  'Kandinsky ImageSR 2.0 Flash is a Labs experiment. Turn it on in Settings › Labs, or choose another model.':
+    'modelLibrary.photoBundle.unavail.flashLabsOff',
   'Recover has no preview patch: it loads its model for each photo. Start the job to see it.':
     'backend.detail.recoverNoPatch',
   'The LZW TIFF was read at 8 bits.': 'backend.detail.lzwTiffRead8Bit',

@@ -1066,6 +1066,45 @@ describe('SettingsSheet', () => {
       }
     });
 
+    it('offers Kandinsky ImageSR Flash, off by default, where the engine runs it, and saves the switch', async () => {
+      const user = userEvent.setup();
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['image_kandinsky_sr', 'image_kandinsky_sr_flash_labs'],
+        model_formats: [],
+        video_engines: [],
+      };
+      const { props } = renderSheet({ section: 'labs', snapshot });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', {
+        name: 'Fast generative upscaling (Flash)',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(false);
+      expect(screen.getByText(/Kandinsky ImageSR 2\.0 Flash in the photo models/)).toBeTruthy();
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('photo_flash', true);
+    });
+
+    it('does not offer Flash on an engine without it, unless it is still on', () => {
+      renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(
+        screen.queryByRole('switch', { name: 'Fast generative upscaling (Flash)' }),
+      ).toBeNull();
+      cleanup();
+      renderSheet({
+        section: 'labs',
+        settings: { ...demoSnapshot().settings, photo_flash: true },
+      });
+      const row = screen.getByRole('switch', {
+        name: 'Fast generative upscaling (Flash)',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
+    });
+
     it('does not offer Recover on an engine without SeedVR2, unless it is still on', () => {
       renderSheet({ section: 'labs', suggestionsAvailable: true });
       expect(screen.queryByRole('switch', { name: 'Recover damaged photos' })).toBeNull();

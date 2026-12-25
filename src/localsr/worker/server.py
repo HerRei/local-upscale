@@ -499,10 +499,12 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     if inverse_telecine_available():
         features.append("video_inverse_telecine")
     from localsr.core.kandinsky_sr import FEATURE as KANDINSKY_FEATURE
+    from localsr.core.kandinsky_sr import FLASH_FEATURE as KANDINSKY_FLASH_FEATURE
     from localsr.core.kandinsky_sr import runtime_issue as kandinsky_issue
 
     if kandinsky_issue() is None:
-        features.append(KANDINSKY_FEATURE)
+        # Flash (Labs) runs on the same runtime; the host hides it while its Labs switch is off.
+        features.extend([KANDINSKY_FEATURE, KANDINSKY_FLASH_FEATURE])
     import localsr.core.vosr_sr as vosr_sr
 
     if vosr_sr.runtime_issue() is None:
@@ -1027,13 +1029,16 @@ class WorkerServer:
                 if stop.is_set():
                     self._emit_prepare_progress(data, "skipped", 0.0, "Stopped")
                     return
+                from localsr.image_models.kandinsky_sr.flash import FlashConfig
                 from localsr.image_models.kandinsky_sr.mlx_cache import prepare as mlx_prepare
                 from localsr.image_models.kandinsky_sr.transformer import TransformerConfig
 
                 transformer_path, _ = kandinsky_sr.bundle_files(photo_model, verified_dir)
                 mlx_prepare(
                     transformer_path,
-                    config=TransformerConfig(),
+                    config=FlashConfig()
+                    if kandinsky_sr.is_flash(photo_model)
+                    else TransformerConfig(),
                     status=_on_status,
                     cancel_event=stop,
                 )
@@ -5674,6 +5679,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.vosr_sr",
     "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
+    "localsr.image_models.kandinsky_sr.flash",
     "localsr.image_models.kandinsky_sr.transformer",
     "localsr.video_models.flashvsr.mlx_cache",
     "localsr.video_models.kandinsky_vsr.engine",
@@ -5719,6 +5725,7 @@ def _model_imports() -> tuple[str, ...]:
         )
     return (
         "diffusers.models.autoencoders.autoencoder_kl",
+        "diffusers.models.autoencoders.autoencoder_tiny",
         "gguf",
         "localsr.core.diagnosis",
         "localsr.core.diagnosis_measures",

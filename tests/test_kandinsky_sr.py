@@ -644,8 +644,9 @@ def test_out_of_memory_advice_points_to_the_smaller_variant():
 
 
 def test_the_catalog_pins_both_variants_and_their_shared_vae():
-    kandinsky = [model for model in PHOTO_MODEL_CATALOG if model.engine_kind == "kandinsky_sr"]
-    # Lane 400 added the AMD-only INT8 ConvRot variant (tests/test_kandinsky_int8_convrot.py).
+    # The 4B family; Flash (tests/test_kandinsky_flash.py) is its own family. Lane 400 added
+    # the AMD-only INT8 ConvRot variant (tests/test_kandinsky_int8_convrot.py).
+    kandinsky = [model for model in PHOTO_MODEL_CATALOG if model.family == "kandinsky_imagesr_2"]
     assert [model.model_id for model in kandinsky] == [
         "kandinsky_imagesr_2_q8",
         "kandinsky_imagesr_2_bf16",
@@ -941,7 +942,10 @@ def test_only_kandinsky_keeps_its_stage_at_one_times():
 def test_the_engine_lists_its_feature():
     from localsr.worker.server import _engine_features
 
-    assert kandinsky_sr.FEATURE in _engine_features(["spandrel_image"])
+    features = _engine_features(["spandrel_image"])
+    assert kandinsky_sr.FEATURE in features
+    # Flash (Labs) runs wherever the 4B runs; the host gates it behind its Labs switch.
+    assert kandinsky_sr.FLASH_FEATURE in features
 
 
 def test_batches_leave_kandinsky_photos_to_the_normal_runner(tmp_path):

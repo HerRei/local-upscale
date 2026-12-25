@@ -22053,7 +22053,9 @@ describe('Kandinsky ImageSR', () => {
     const user = await mountWith(kandinskySnapshot());
     const library = await openGreen2UpscalerLibrary(user);
     expect(within(library).getByText('Generative · Labs')).toBeTruthy();
-    const familyRow = within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const familyRow = within(library).getByRole('button', {
+      name: /^Kandinsky ImageSR 2\.0(?! Flash)/,
+    });
     expect(familyRow.textContent).toContain('MIT · Apache-2.0');
     // One row with its size count; the sizes are in the details (GUI check 18 Dec, item 7).
     // The AMD-only INT8 variant is left out on this device: two sizes, Q8 first.
@@ -22404,7 +22406,9 @@ describe('Kandinsky ImageSR', () => {
   it('says on a GPU what it needs and lists the tags by the card`s memory', async () => {
     const user = await mountWith(kandinskySnapshot({ gpuGb: 4 }));
     const library = await openGreen2UpscalerLibrary(user);
-    await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    await user.click(
+      within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }),
+    );
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
     const q8Btn = within(quants).getByRole('button', {
       name: /^Compact, Q8, .*, graphics card 4 GB\+ · Mac 16 GB\+/,
@@ -30083,7 +30087,9 @@ describe('W-25 per-photo settings in plan, Start, recipes and Suggest', () => {
     api.setMediaSettings.mockClear();
 
     const library = await openGreen2UpscalerLibrary(user);
-    await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    await user.click(
+      within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }),
+    );
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
 
     expect(api.setMediaSettings).not.toHaveBeenCalled();
