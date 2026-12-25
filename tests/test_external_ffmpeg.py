@@ -1701,22 +1701,26 @@ def test_streamed_depth_hdr_and_rate_match_master(
     # DefaultDuration carries no BlockDuration, so the user's FFmpeg derives it from the
     # nanosecond DefaultDuration: 9.1 rounds 41.708 ms to 42 ms (matroskadec.c
     # av_rescale_q), 9.0.1 truncates it to 41 ms (`default_duration * laces /
-    # time_scale`). The streamed pipe states every length, so its frames may only be one
-    # master tick longer than the master's, never shorter or off by more.
+    # time_scale`). MP4 takes every other length from the next timestamp, so only the
+    # last packet in decode order (and the frame it decodes to) may be one master tick
+    # shorter than the streamed pipe's, which states every length.
     def tick_apart(old_duration, new_duration):
-        if old_duration == new_duration:
-            return True
         return 0 < float(new_duration) - float(old_duration) <= 0.001 + 1e-9
 
+    frame_gaps = []
     for old, new in zip(old_frames, new_frames, strict=True):
         assert old["pts_time"] == new["pts_time"]
-        assert tick_apart(old.get("duration_time"), new.get("duration_time")), (old, new)
+        if old.get("duration_time") != new.get("duration_time"):
+            assert tick_apart(old["duration_time"], new["duration_time"]), (old, new)
+            frame_gaps.append(new["pts_time"])
     old_packets, new_packets = (packet_timing(path) for path in (master, streamed))
-    assert [packet["pts_time"] for packet in old_packets] == [
-        packet["pts_time"] for packet in new_packets
-    ]
-    for old, new in zip(old_packets, new_packets, strict=True):
-        assert tick_apart(old.get("duration_time"), new.get("duration_time")), (old, new)
+    assert old_packets[:-1] == new_packets[:-1]
+    assert old_packets[-1]["pts_time"] == new_packets[-1]["pts_time"]
+    if old_packets[-1].get("duration_time") == new_packets[-1].get("duration_time"):
+        assert frame_gaps == []
+    else:
+        assert tick_apart(old_packets[-1]["duration_time"], new_packets[-1]["duration_time"])
+        assert frame_gaps == [new_packets[-1]["pts_time"]]
     if hdr == "PQ":
         side_data = {item["side_data_type"]: item for item in new_frames[0]["side_data_list"]}
         assert side_data["Content light level metadata"]["max_content"] == 600
