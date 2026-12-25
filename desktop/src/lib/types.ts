@@ -557,6 +557,15 @@ export interface DeviceInfo {
   neural_engine?: boolean;
   /** DirectML adapters: a name that stays when Windows changes the `directml:N` order. */
   identity?: string;
+  /** Whether Faster and Finest change anything on this device (the engine's rules); an
+   * older engine leaves it out. */
+  speed_modes?: SpeedModeEffects;
+}
+
+/** What Run settings › Speed can change on a device; neither fixes the row at Balanced. */
+export interface SpeedModeEffects {
+  faster: boolean;
+  finest: boolean;
 }
 
 /** Weight-free planner preview returned by the worker for one candidate model. */
@@ -1727,6 +1736,10 @@ export interface EngineManagerSnapshot {
 }
 
 export interface AppSnapshot {
+  /** Not part of the host's snapshot: api.ts copies it from the change answer that brought this
+   * state (snapshot_changes.rs `awake_seconds`), the host's awake clock in seconds, which stops
+   * while the computer sleeps. Missing from an older host and outside the app. */
+  host_awake_seconds?: number;
   app_version: string;
   protocol_version: number;
   catalog: CatalogManifest;

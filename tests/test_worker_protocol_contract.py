@@ -613,6 +613,8 @@ def _ts_interface_fields(source: str) -> dict[str, set[str]]:
 # MediaItem: the two probe fields only the webview tracks while a probe runs.
 # VideoComparisonSources: the host sends file paths, api.ts turns them into URLs.
 RUST_TS_DIFFERENCES = {
+    # The window puts the host's awake clock from each change answer on its copy (api.ts).
+    "AppSnapshot": (set(), {"host_awake_seconds"}),
     "MediaItem": (set(), {"probe_stage", "probe_started_at"}),
     "VideoComparisonSources": ({"original_path", "enhanced_path"}, set()),
     "CompareVideoSlot": ({"audio_path"}, set()),

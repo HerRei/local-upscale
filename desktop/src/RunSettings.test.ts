@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import RunSettings from './RunSettings.svelte';
 import { demoSnapshot } from './lib/demo';
-import type { CapabilityInfo, UiSettings } from './lib/types';
+import type { CapabilityInfo, SpeedModeEffects, UiSettings } from './lib/types';
 
 afterEach(cleanup);
 
@@ -453,6 +453,68 @@ describe('Speed', () => {
 
   it('is fixed on an ONNX Runtime GPU route', () => {
     expect(mount({ device_id: 'directml:0', speed_mode: 'faster' }).disabled).toBe(true);
+  });
+
+  function withDevice(id: string, type: string, speed_modes?: SpeedModeEffects) {
+    const device = {
+      ...base.devices[0],
+      id,
+      type,
+      name: `${type} test GPU`,
+      ...(speed_modes ? { speed_modes } : {}),
+    };
+    return { ...base, devices: [device, ...base.devices] };
+  }
+
+  function mountOn(capabilities: CapabilityInfo, patch: Partial<UiSettings>) {
+    render(RunSettings, {
+      settings: { ...demoSnapshot().settings, task: 'upscale', ...patch },
+      selectedModel: undefined,
+      capabilities,
+      usingTemporalVideo: false,
+      updateSettings: vi.fn(),
+      refreshCapabilities: async () => true,
+    });
+    return screen.getByLabelText('Speed') as HTMLSelectElement;
+  }
+
+  it('is fixed on an Intel GPU, where the engine says no speed changes anything', () => {
+    const select = mountOn(withDevice('xpu:0', 'xpu', { faster: false, finest: false }), {
+      device_id: 'xpu:0',
+      speed_mode: 'finest',
+    });
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe('balanced');
+    expect(select.title).toContain('every speed gives the same result');
+  });
+
+  it('offers only Finest on NVIDIA past Turing with the TensorRT pack', () => {
+    const select = mountOn(withDevice('cuda:0', 'cuda', { faster: false, finest: true }), {
+      device_id: 'cuda:0',
+      speed_mode: 'faster',
+    });
+    expect(select.disabled).toBe(false);
+    // The saved Faster changes nothing here, so the row shows what runs: Balanced.
+    expect(select.value).toBe('balanced');
+    const disabled = [...select.options].filter((option) => option.disabled);
+    expect(disabled.map((option) => option.value)).toEqual(['faster']);
+  });
+
+  it('is fixed on NVIDIA past Turing without the pack', () => {
+    const select = mountOn(withDevice('cuda:0', 'cuda', { faster: false, finest: false }), {
+      device_id: 'cuda:0',
+    });
+    expect(select.disabled).toBe(true);
+  });
+
+  it('stays live on a GPU an older engine says nothing about', () => {
+    const select = mountOn(withDevice('cuda:0', 'cuda'), {
+      device_id: 'cuda:0',
+      speed_mode: 'faster',
+    });
+    expect(select.disabled).toBe(false);
+    expect(select.value).toBe('faster');
+    expect([...select.options].some((option) => option.disabled)).toBe(false);
   });
 
   it('also shows for a video model with its own engine, whose steps it still affects', () => {

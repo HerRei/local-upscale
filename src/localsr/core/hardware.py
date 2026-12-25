@@ -843,6 +843,8 @@ def get_capability_report() -> dict:
     if sys.platform in {"win32", "linux"}:
         _detect_openvino(devices, available_ram)
 
+    _add_speed_mode_effects(devices)
+
     cpu_budget = max(512 * 1024 * 1024, int(available_ram * 0.65))
     cpu_device: dict[str, Any] = {
         "id": "cpu",
@@ -853,6 +855,7 @@ def get_capability_report() -> dict:
         "supports_fp16": False,
         "recommended_tile_sizes": _recommended_tiles(cpu_budget),
         "is_integrated": False,
+        "speed_modes": {"faster": False, "finest": False},
     }
     # The app calls it "CPU"; the brand names it on the benchmark's CPU board and groups.
     brand = cpu_brand()
@@ -921,6 +924,27 @@ def _checked_xpu_devices(losses: list[gpu_fallback.RouteLoss]) -> list[dict]:
     )
     losses.extend(lost)
     return usable
+
+
+def _add_speed_mode_effects(devices: list[dict]) -> None:
+    """Tell each device whether Faster and Finest change anything there (Run settings ›
+    Speed is fixed where neither does)."""
+    from .inference import speed_mode_effects
+
+    for device in devices:
+        kind = device["type"]
+        index = None
+        if kind in {"cuda", "rocm"}:
+            try:
+                index = int(str(device["id"]).partition(":")[2])
+            except ValueError:
+                index = None
+        try:
+            device["speed_modes"] = speed_mode_effects(
+                kind, index, neural_engine=bool(device.get("neural_engine"))
+            )
+        except Exception:  # noqa: BLE001 - the report must list the device anyway
+            logger.debug("Could not tell what the speeds change on %s", device["id"], exc_info=True)
 
 
 _GPU_TYPES = {"mps", "cuda", "rocm", "xpu", "directml", "openvino"}
@@ -1187,8 +1211,11 @@ def _read_verdicts() -> dict:
 
 
 def _device_timings(device: dict, verdicts: dict) -> list[tuple[float, float]]:
-    """The (GPU, CPU) tile times recorded for this device by accepted speed checks."""
-    if device["type"] not in {"directml", "openvino", "npu"}:
+    """The (GPU, CPU) tile times recorded for this device by accepted speed checks: the
+    ONNX routes' first tiles, and an integrated XPU device's test tile (xpu_speed)."""
+    if device["type"] not in {"directml", "openvino", "npu"} and not (
+        device["type"] == "xpu" and device.get("is_integrated")
+    ):
         return []
     dev_id = device["id"]
     dev_label = display_name(device["name"])
@@ -1399,6 +1426,8 @@ def select_automatic_device(
             for device in usable
             if _device_timings(device, resolved_verdicts)
             or clean_device_name(device["name"]) in slower_names
+            # A discrete Arc card is never timed (xpu_speed): a slower iGPU leaves it eligible.
+            or (device["type"] == "xpu" and not device.get("is_integrated"))
         ]
 
     if usable:
