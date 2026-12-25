@@ -99,6 +99,16 @@ def targets() -> list[dict]:
             raise ValueError(f"{entry['id']}: labs marker must be true when present")
         if "tier" in entry and entry["tier"] not in TIERS:
             raise ValueError(f"{entry['id']}: tier must be 'A' or 'B'")
+        # Words the download carries until its packaged app has run on the real hardware
+        # (docs/releasing.md, "Intel Mac label"). Only a Labs download ships that way.
+        if "hardware_note" in entry and (
+            not isinstance(entry["hardware_note"], str)
+            or not entry["hardware_note"].strip()
+            or entry.get("tier") != "B"
+        ):
+            raise ValueError(
+                f"{entry['id']}: hardware_note must be a non-empty text on a Tier B target"
+            )
         expected_signing = SIGNING_BY_PLATFORM.get(entry.get("platform"))
         if entry.get("signing") != expected_signing:
             raise ValueError(
@@ -322,6 +332,10 @@ def download_table(release_version: str) -> str:
     def package(target_id: str) -> str:
         return update_files(entries[target_id], release_version)["package"]
 
+    def labelled(target_id: str) -> str:
+        note = entries[target_id].get("hardware_note")
+        return f"`{package(target_id)}`" + (f" ({note})" if note else "")
+
     # Releases from 0.7.0 publish each engine's signed file list; earlier ones have none.
     # Windows on ARM (Snapdragon QNN) is included when registered in targets().
     core = re.match(r"(\d+)\.(\d+)\.(\d+)", release_version)
@@ -370,7 +384,7 @@ def download_table(release_version: str) -> str:
             [
                 (
                     "Mac, Intel (legacy, Labs)",
-                    f"`{package('macos-x86_64-cpu')}`",
+                    labelled("macos-x86_64-cpu"),
                 )
             ]
             if has_macos_intel

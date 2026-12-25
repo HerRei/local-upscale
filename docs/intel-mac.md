@@ -6,6 +6,9 @@ last PyTorch release with Intel Mac wheels, and ONNX Runtime 1.23.2, the last wi
 wheels. The Apple silicon edition is much faster and has every feature; on an Apple silicon
 Mac, use that one.
 
+The packaged app has not yet run on an Intel Mac. Its engine and features ran from source on
+GitHub's Intel Mac runner, and the packaged app only under Rosetta on Apple silicon.
+
 ## What works
 
 All of these run on the CPU, so they are slower than on a GPU.
@@ -51,6 +54,9 @@ then fails.
   reach this edition.
 - **Under Rosetta** on an Apple silicon Mac the Intel edition runs, but slower and with fewer
   features than the Apple silicon edition; the app says so and links the right download.
-- **Tests:** a manual smoke test runs on GitHub's Intel Mac runner (`macos-15-intel`, a
-  virtual machine without a usable GPU): the engine tests, Quick and Best, every catalog
-  architecture on the CPU, and the feature tests. No AMD GPU test runs anywhere.
+- **Tests:** `.github/workflows/intel-mac-smoke.yml` runs on GitHub's Intel Mac runner
+  (`macos-15-intel`, a virtual machine without a usable GPU) by hand and on every release
+  branch and tag. Its source job runs the engine, media and image tests, Quick and Best, every
+  catalog architecture on the CPU, and the feature tests. Its `intel-mac-app` job builds the
+  x86_64 app and DMG the way the release does and runs the app from the DMG
+  (`scripts/smoke_intel_mac_app.py`). No AMD GPU test runs anywhere.

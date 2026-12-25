@@ -153,6 +153,7 @@
       "index": "",
       "suffix": "macOS-x86_64-Labs.dmg",
       "signing": "developer-id-notarized",
+      "hardware_note": "not yet run on an Intel Mac",
       "update": {
         "backend": "cpu",
         "kind": "native"
