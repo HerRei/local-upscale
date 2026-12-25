@@ -18,10 +18,13 @@ LocalSR runs on:
 - Macs with Apple Silicon (M1 or newer) and macOS 14 or later, on the Neural Engine and the GPU.
 - Intel Macs with macOS 14 or later, from v0.8.0-beta, in the Intel Mac edition (Labs): on the
   processor only, without editing, and without unverified `.pth`, `.pt` and `.ckpt` checkpoints.
-- NVIDIA RTX 20 series cards and newer with CUDA on Windows and Linux, with driver 580 or newer.
-  Older NVIDIA cards use DirectML on Windows.
-- AMD graphics cards with ROCm on Linux and DirectML on Windows; Intel graphics with DirectML or
-  OpenVINO.
+- NVIDIA GTX 16 / RTX 20 series cards and newer with CUDA on Windows and Linux, with driver 580
+  or newer. Older NVIDIA cards use DirectML on Windows, and GTX 10, Tesla P100, V100 and Titan V
+  cards on Linux can use the CUDA 12 (Legacy) AppImage (Labs, driver 525 or newer).
+- AMD graphics cards with ROCm on Linux, DirectML on Windows, or the Windows 11 AMD ROCm edition
+  (Labs, Radeon RX 6800 / 6900, RX 7000 and RX 9000); Intel graphics with DirectML or OpenVINO,
+  or the Linux Intel XPU AppImage (Labs) for Intel Arc and Core Ultra GPUs; and Intel Core Ultra
+  NPUs through OpenVINO.
 - The processor on every system.
 
 What to expect:
@@ -102,7 +105,10 @@ Details: [Models](docs/models/README.md), [Dust and scratches](docs/dust-detecti
   only the painted area changes, and the photo keeps its size.
 - The edit models are downloads of 5 to 28 GB. On a 16 GB Mac, Qwen Image Edit 2511 needs most of
   the memory; its larger sizes need 24 GB or more.
-- Mage-Flow-Edit-Turbo runs on the processor everywhere, so it is slower than a GPU edit.
+- Windows and Linux PCs without a supported editing GPU can run FLUX.2 klein 4B at 512 px on the
+  processor when enough system memory is free (about 16 GB+ PCs for Q4_0), which takes longer
+  than a GPU edit. Mage-Flow-Edit-Turbo is a Labs model (with Microsoft's research-only notice)
+  that also runs on the processor and is never chosen automatically.
 
 Details: [Image editing](docs/image-editing.md).
 
@@ -110,10 +116,18 @@ Details: [Image editing](docs/image-editing.md).
 
 Labs features work, but each has a known gap:
 
-- **SeedVR2** (video) needs a lot of memory and time: the 7B sizes ran out of memory at 1080p on a
-  16 GB Mac. SDR only.
-- **FlashVSR v1.1** (video): a report of macOS restarting the graphics card on a large Mac is
-  still open ([#216](https://github.com/HerRei/local-upscale/issues/216)).
+- **SeedVR2** and **Kandinsky VSR 2.0** (video) need a lot of memory and time: SeedVR2's 7B sizes
+  ran out of memory at 1080p on a 16 GB Mac. SDR only.
+- **FlashVSR v1.1** and **FlashVSR+** (video): a report of macOS restarting the graphics card on
+  a large Mac with v1.1 is still open ([#216](https://github.com/HerRei/local-upscale/issues/216));
+  FlashVSR+ runs on NVIDIA CUDA and AMD ROCm only.
+- **Live ×2** (video, Apple silicon Neural Engine): doubles videos up to 1280×720 only.
+- **Kandinsky ImageSR 2.0** (including **Flash** and AMD **INT8**), **VOSR 2.0** and **Recover**
+  (photos): generative diffusion upscalers and one-step restoration can invent fine texture and
+  alter small faces or lettering, and need substantial GPU or Mac unified memory.
+- **TreeNet RAW denoise** and **Expand**: TreeNet works on supported camera RAW files before
+  development; Expand enlarges single photos by up to half per side without masks or reference
+  images and marks the file as an AI composite.
 - **Frame interpolation** (RIFE) can take a fast pan for a scene cut and repeat a frame.
 - **De-flicker** removes part of the shimmer of a frame-by-frame upscale (about 40 % on test
   clips).

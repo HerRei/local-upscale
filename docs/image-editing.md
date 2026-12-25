@@ -64,13 +64,24 @@ available. **Use recommended** returns to automatic selection.
 A Mac prefers models whose 512 px peak uses at most 35% of installed unified memory,
 including Lightning when Quick is active. Qwen Q2_K is excluded from that preference.
 On dedicated cards, the app prefers FLUX.2 klein below 10 GB and the largest admitted
-Qwen variant from 10 GB. Qwen Small remains a manual alternative. Mage-Flow-Edit-Turbo
-(Labs) is never chosen automatically: when it is chosen in the Model library, it runs on
-the CPU when its free system RAM check passes, including when the selected accelerator
-is DirectML, Intel or a Snapdragon NPU. The selected accelerator setting stays saved.
-When nothing is chosen and no default model runs on the computer (a PC without a supported
-GPU, or a card below every minimum), Edit says "No default editing model runs on this
-computer. Use Upscale & restore."
+Qwen variant from 10 GB. Qwen Small remains a manual alternative. On Windows and Linux
+x86-64 PCs without an editing GPU (CPU-only builds, DirectML, Intel graphics or a card
+below the GPU editing minimums), FLUX.2 klein 4B runs at 512 px on the CPU when free
+system RAM meets its CPU requirement (about 9 GB free for Q4_0, fitting ~16 GB+ PCs,
+and 32 GB+ PCs for Q8_0). Mage-Flow-Edit-Turbo (Labs) is never chosen automatically on
+any PC or Mac: when it is chosen in the Model library after turning it on in Labs, it
+runs on the CPU when its free system RAM check passes, including when the selected
+accelerator is DirectML, Intel or a Snapdragon NPU. The selected accelerator setting
+stays saved. When nothing is chosen and no default model fits on the computer (an Intel
+Mac, which ships no editing runtime, or a PC below FLUX.2 klein 4B's CPU RAM floor),
+Edit says "No default editing model runs on this computer. Use Upscale & restore."
+
+Settings › Labs also offers two optional Edit modes: **Expand** (outpainting a single
+photo by up to half its width or height per side with FLUX.2 klein 4B and a 76 MB
+outpaint LoRA while keeping the original interior pixels byte-exact and marking the file
+as an AI composite) and **Kandinsky 5.0 I2I Lite (INT8)** for prompt editing on
+supported GPUs. The Windows AMD ROCm Labs edition runs GPU edits through upstream
+stable-diffusion.cpp's Vulkan build (`sd-cli.exe`).
 
 **Expert** is a card under **Run at low priority**. Closed, it lists the settings that differ
 from automatic; open, it holds **Text encoder** and **VAE** (**Automatic · GPU · CPU** each;
