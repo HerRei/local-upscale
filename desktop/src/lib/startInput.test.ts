@@ -265,7 +265,11 @@ describe('batch admission original-format handoff', () => {
 
 describe('the speed of a start', () => {
   const options = { mediaIds: ['source'], task: 'upscale' as const, batchMode: false };
-  const photo = (): UiSettings => ({ ...demoSnapshot().settings, task: 'upscale' });
+  const photo = (): UiSettings => ({
+    ...demoSnapshot().settings,
+    task: 'upscale',
+    device_id: 'mps',
+  });
 
   it('leaves Balanced out, so a Balanced start input is the same as before', () => {
     const before = buildStartInput(photo(), options);
@@ -273,11 +277,66 @@ describe('the speed of a start', () => {
     expect(buildStartInput({ ...photo(), speed_mode: 'balanced' }, options)).toEqual(before);
   });
 
-  it.each(['faster', 'finest'] as const)('sends %s', (mode) => {
+  it.each(['faster', 'finest'] as const)('sends %s where the device runs it', (mode) => {
     expect(buildStartInput({ ...photo(), speed_mode: mode }, options).speed_mode).toBe(mode);
     expect(
-      buildStartInput({ ...settings(), speed_mode: mode }, { ...options, task: 'video' })
-        .speed_mode,
+      buildStartInput(
+        { ...settings(), device_id: 'mps', speed_mode: mode },
+        { ...options, task: 'video' },
+      ).speed_mode,
     ).toBe(mode);
+  });
+
+  it('leaves a saved Faster or Finest out whenever Speed is fixed to Balanced on the device', () => {
+    const base = demoSnapshot().capabilities;
+    const capabilities = {
+      ...base,
+      devices: [
+        ...base.devices,
+        { ...base.devices[0], id: 'npu:0', type: 'npu', name: 'Test NPU' },
+        {
+          ...base.devices[0],
+          id: 'xpu:0',
+          type: 'xpu',
+          name: 'Intel Arc A770 (Intel XPU, discrete)',
+          speed_modes: { faster: false, finest: false },
+        },
+        {
+          ...base.devices[0],
+          id: 'cuda:0',
+          type: 'cuda',
+          name: 'NVIDIA GeForce RTX 4070',
+          speed_modes: { faster: false, finest: true },
+        },
+      ],
+    };
+    for (const device_id of ['cpu', 'directml:0', 'openvino:8680', 'qnn:0']) {
+      for (const speed_mode of ['faster', 'finest'] as const) {
+        const input = buildStartInput({ ...photo(), device_id, speed_mode }, options);
+        expect('speed_mode' in input, `${device_id} ${speed_mode}`).toBe(false);
+      }
+    }
+    for (const device_id of ['npu:0', 'xpu:0']) {
+      for (const speed_mode of ['faster', 'finest'] as const) {
+        const input = buildStartInput(
+          { ...photo(), device_id, speed_mode },
+          { ...options, capabilities },
+        );
+        expect('speed_mode' in input, `${device_id} ${speed_mode}`).toBe(false);
+      }
+    }
+    expect(
+      'speed_mode' in
+        buildStartInput(
+          { ...photo(), device_id: 'cuda:0', speed_mode: 'faster' },
+          { ...options, capabilities },
+        ),
+    ).toBe(false);
+    expect(
+      buildStartInput(
+        { ...photo(), device_id: 'cuda:0', speed_mode: 'finest' },
+        { ...options, capabilities },
+      ).speed_mode,
+    ).toBe('finest');
   });
 });

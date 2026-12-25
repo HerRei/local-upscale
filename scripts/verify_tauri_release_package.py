@@ -80,6 +80,9 @@ def verify_macos(path: Path, architecture: str) -> dict[str, object]:
             raise ValueError("the bundled app has no CFBundleExecutable")
         main = apps[0] / "Contents" / "MacOS" / str(executable_name)
         report = inspect_macho_tree(apps[0], {architecture}, main)
+        deflate = _tree_deflate_report(apps[0], path.name)
+        if deflate is not None:
+            report["deflate_extension"] = deflate
         report["container"] = "Apple UDIF disk image"
         report["artifact"] = path.name
         return report
@@ -159,6 +162,44 @@ def verify_edit_runtime(edit_dir: Path, platform: str, architecture: str) -> dic
         if is_cpu_lib:
             libraries[item.name] = read_arch(item)
     return verify_edit_runtime_inventory(platform, architecture, expected_exe, exe_arch, libraries)
+
+
+def deflate_extensions(paths: list[str]) -> list[str]:
+    """The deflate wheel's extension among a frozen engine's files (POSIX relative paths).
+
+    PyInstaller keeps it as ``_internal/deflate/_deflate.abi3.so`` (Linux, macOS) or
+    ``_internal/deflate/_deflate.pyd`` (Windows).
+    """
+    found = []
+    for raw in paths:
+        parts = raw.replace("\\", "/").rstrip("/").split("/")
+        if (
+            len(parts) >= 3
+            and parts[-3:-1] == ["_internal", "deflate"]
+            and parts[-1].startswith("_deflate.")
+            and parts[-1].endswith((".so", ".pyd"))
+        ):
+            found.append(raw)
+    return sorted(found)
+
+
+def require_deflate_extension(paths: list[str], package: str) -> list[str]:
+    """TIFF strips are deflated by libdeflate only when the engine carries the pinned deflate
+    wheel (png_writer.py); without it they silently fall back to zlib-ng or zlib."""
+    found = deflate_extensions(paths)
+    if not found:
+        raise ValueError(
+            f"{package} has a frozen engine (_internal) without the deflate wheel's extension "
+            "(_internal/deflate/_deflate.*), so TIFF export would not use libdeflate"
+        )
+    return found
+
+
+def _tree_deflate_report(tree: Path, package: str) -> list[str] | None:
+    files = [path.relative_to(tree).as_posix() for path in sorted(tree.rglob("*"))]
+    if not any(part == "_internal" for name in files for part in name.split("/")):
+        return None
+    return require_deflate_extension(files, package)
 
 
 def _find_edit_runtimes_in_tree(tree: Path, platform: str) -> tuple[list[Path], bool]:
