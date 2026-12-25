@@ -598,6 +598,34 @@ export function describeSnapshot(snap) {
   return `${describeJobs(snap)}${detail} media=[${media}]`;
 }
 
+export function stripWindowsExtendedPrefix(filePath) {
+  return typeof filePath === 'string' && filePath.startsWith('\\\\?\\')
+    ? filePath.slice(4)
+    : filePath;
+}
+
+export function normalizePathForCompare(filePath, { platform = process.platform } = {}) {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  let resolved = stripWindowsExtendedPrefix(filePath);
+  if (platform === process.platform && fs.existsSync(resolved)) {
+    try {
+      resolved = stripWindowsExtendedPrefix(fs.realpathSync.native(resolved));
+    } catch {
+      // Fall back to lexical resolution.
+    }
+  }
+  resolved = pathApi.resolve(resolved);
+  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function isPathInsideDir(filePath, dirPath, { platform = process.platform } = {}) {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const target = normalizePathForCompare(filePath, { platform });
+  const root = normalizePathForCompare(dirPath, { platform });
+  const rel = pathApi.relative(root, target);
+  return Boolean(rel) && !rel.startsWith('..') && !pathApi.isAbsolute(rel);
+}
+
 function openFilesViaSingleInstance(appPath, files, { timeoutMs = 30_000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(appPath, files, {
@@ -780,6 +808,22 @@ function runSelfTest() {
     portable.cleanup();
     assert.deepEqual(fs.readdirSync(appDir), ['localsr-next.exe']);
     assert.ok(CANCEL_INPUT_SIZE >= 1024, 'cancel fixture must be large enough to cancel mid-flight');
+    assert.equal(
+      isPathInsideDir(
+        '\\\\?\\C:\\Users\\runneradmin\\AppData\\Local\\Temp\\smoke\\output\\out.png',
+        'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\smoke\\output',
+        { platform: 'win32' },
+      ),
+      true,
+    );
+    assert.equal(
+      isPathInsideDir(
+        'C:\\Users\\runneradmin\\output2\\out.png',
+        'C:\\Users\\runneradmin\\output',
+        { platform: 'win32' },
+      ),
+      false,
+    );
     console.log('PASS: desktop/realapp/smoke.mjs --self-test (fixtures, PNG verifier, devdiag invariants, portable profile)');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -795,7 +839,9 @@ async function runRealAppSmoke(opts) {
     throw new Error(`Application binary not found: ${appPath}`);
   }
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'localsr-realapp-'));
+  const tmpRoot = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'localsr-realapp-')),
+  );
   const dataHome = path.join(tmpRoot, 'data');
   const cacheHome = path.join(tmpRoot, 'cache');
   const inputDir = path.join(tmpRoot, 'input');
@@ -977,7 +1023,7 @@ async function runRealAppSmoke(opts) {
     const outputPath = completedJob.job.output_path;
     assert.ok(outputPath, 'completed job must populate output_path');
     assert.ok(
-      path.resolve(outputPath).startsWith(path.resolve(outputDir)),
+      isPathInsideDir(outputPath, outputDir),
       `output_path "${outputPath}" must be inside isolated outputDir "${outputDir}"`,
     );
 
