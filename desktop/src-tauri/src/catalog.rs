@@ -420,6 +420,7 @@ pub fn safe_model_filename(filename: &str) -> AppResult<&str> {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_sparse::SparseLen;
     use std::io::Write;
 
     use super::*;
@@ -509,7 +510,7 @@ mod tests {
         assert!(!catalog.interpolation_models[0].installed);
         File::create(&checkpoint)
             .unwrap()
-            .set_len(rife.files[0].size_bytes)
+            .set_sparse_len(rife.files[0].size_bytes)
             .unwrap();
         refresh_install_state(&mut catalog, &paths);
         let refreshed = &catalog.interpolation_models[0];
@@ -586,16 +587,16 @@ mod tests {
         std::fs::create_dir_all(&rife_dir).unwrap();
         File::create(&quick_path)
             .unwrap()
-            .set_len(quick.size_bytes)
+            .set_sparse_len(quick.size_bytes)
             .unwrap();
         File::create(&detector_path)
             .unwrap()
-            .set_len(detector.size_bytes)
+            .set_sparse_len(detector.size_bytes)
             .unwrap();
         for file in &rife.files {
             File::create(rife_dir.join(&file.filename))
                 .unwrap()
-                .set_len(file.size_bytes)
+                .set_sparse_len(file.size_bytes)
                 .unwrap();
         }
         refresh_install_state_in(&mut catalog, &paths.model_root);
@@ -657,7 +658,7 @@ mod tests {
         // Restoring the exact-size file flips `installed` back to true.
         File::create(&quick_path)
             .unwrap()
-            .set_len(quick.size_bytes)
+            .set_sparse_len(quick.size_bytes)
             .unwrap();
         reconcile_live_install_state_in(&mut catalog, &paths.model_root);
         let quick_restored = catalog
@@ -816,7 +817,7 @@ mod tests {
         std::fs::create_dir_all(&dir_3b).unwrap();
         std::fs::File::create(dir_3b.join("ema_vae_fp16.safetensors"))
             .unwrap()
-            .set_len(501_324_814)
+            .set_sparse_len(501_324_814)
             .unwrap();
         refresh_install_state(&mut catalog, &paths);
         // 3B Q4 now needs only its DiT; 7B keeps its separate family folder so still needs both.
@@ -835,7 +836,7 @@ mod tests {
         std::fs::create_dir_all(&dir_7b).unwrap();
         std::fs::File::create(dir_7b.join("ema_vae_fp16.safetensors"))
             .unwrap()
-            .set_len(501_324_814)
+            .set_sparse_len(501_324_814)
             .unwrap();
         refresh_install_state(&mut catalog, &paths);
         assert_eq!(
@@ -850,7 +851,7 @@ mod tests {
         // Complete 3B Q4: missing drops to 0 and installed becomes true.
         std::fs::File::create(dir_3b.join("seedvr2_ema_3b-Q4_K_M.gguf"))
             .unwrap()
-            .set_len(1_995_344_224)
+            .set_sparse_len(1_995_344_224)
             .unwrap();
         refresh_install_state(&mut catalog, &paths);
         assert_eq!(find(&catalog, "seedvr2_3b_q4").missing_size_bytes, Some(0));

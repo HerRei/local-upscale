@@ -2,6 +2,8 @@
 //! C2/C4/C5/C6 (FITS + 16-bit), C8 (Suggest offers), C9 (edit_kinds + #219 RAM + skipped fix),
 //! C12 (remove_generative), C13 (find_stamps + remove_find), C14 (skipped_before_start).
 
+use crate::test_sparse::SparseLen;
+
 use std::{
     fs,
     path::Path,
@@ -220,7 +222,7 @@ fn c8_suggest_offers_emitted_in_order_and_applied_with_cost_and_undo() {
                 let file = model_root.join(&model.filename);
                 let handle = fs::File::create(&file).unwrap();
                 if model.size_bytes > 0 {
-                    handle.set_len(model.size_bytes).unwrap();
+                    handle.set_sparse_len(model.size_bytes).unwrap();
                 }
                 model.installed = true;
                 model.installed_path = Some(file.to_string_lossy().into_owned());
@@ -397,7 +399,7 @@ fn c9_cpu_ram_and_custom_gguf_refusal_before_start() {
         (&vae, 256 * 1024 * 1024),
     ] {
         let f = fs::File::create(p).unwrap();
-        f.set_len(size).unwrap();
+        f.set_sparse_len(size).unwrap();
         state.grants.grant_model_file(p);
     }
     let custom_mage = CustomEditModel {

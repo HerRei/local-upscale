@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_sparse::SparseLen;
 use base64::Engine;
 
 #[test]
@@ -2189,7 +2190,7 @@ fn a_queued_quick_edit_loads_the_lightning_file_installed_when_it_is_sent() {
         let path = folder.join(&addon.files[0].filename);
         std::fs::File::create(&path)
             .unwrap()
-            .set_len(addon.files[0].size_bytes)
+            .set_sparse_len(addon.files[0].size_bytes)
             .unwrap();
         path
     };

@@ -1287,6 +1287,7 @@ pub fn plan_job(
 
 #[cfg(test)]
 mod tests {
+    use crate::test_sparse::SparseLen;
     use std::collections::HashSet;
 
     use super::*;
@@ -2438,7 +2439,7 @@ mod tests {
         let model_root = tempfile::tempdir().unwrap();
         for model in &catalog.step_downloads {
             let file = std::fs::File::create(model_root.path().join(&model.filename)).unwrap();
-            file.set_len(model.size_bytes).unwrap();
+            file.set_sparse_len(model.size_bytes).unwrap();
         }
         crate::catalog::refresh_install_state_in(&mut catalog, model_root.path());
         assert!(catalog.step_downloads.iter().all(|m| m.installed));

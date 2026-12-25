@@ -1,5 +1,6 @@
 use super::*;
 use crate::paths::AppPaths;
+use crate::test_sparse::SparseLen;
 use crate::types::{RecipeStage, StepStageSelection};
 
 #[test]
@@ -59,7 +60,7 @@ fn catalog_models_can_be_found_and_removed_through_a_linked_model_folder() {
     let checkpoint = target.join(&model.filename);
     fs::File::create(&checkpoint)
         .unwrap()
-        .set_len(model.size_bytes)
+        .set_sparse_len(model.size_bytes)
         .unwrap();
     let unrelated = target.join("my-own-file");
     fs::write(&unrelated, b"keep").unwrap();
@@ -82,7 +83,7 @@ fn catalog_models_can_be_found_and_removed_through_a_linked_model_folder() {
     for file in &bundle.files {
         fs::File::create(bundle_dir.join(&file.filename))
             .unwrap()
-            .set_len(file.size_bytes)
+            .set_sparse_len(file.size_bytes)
             .unwrap();
     }
     state.refresh_catalog().unwrap();
@@ -95,7 +96,7 @@ fn catalog_models_can_be_found_and_removed_through_a_linked_model_folder() {
     // A direct custom root has the same catalog and grant behavior.
     fs::File::create(&checkpoint)
         .unwrap()
-        .set_len(model.size_bytes)
+        .set_sparse_len(model.size_bytes)
         .unwrap();
     paths.model_root = target.clone();
     let state = AppState::from_paths(paths.clone()).unwrap();
@@ -110,7 +111,7 @@ fn catalog_models_can_be_found_and_removed_through_a_linked_model_folder() {
     symlink(&target, &link_setting).unwrap();
     fs::File::create(&checkpoint)
         .unwrap()
-        .set_len(model.size_bytes)
+        .set_sparse_len(model.size_bytes)
         .unwrap();
     let paths = AppPaths::under(&directory.path().join("settings-profile"));
     fs::create_dir_all(&paths.model_root).unwrap();
@@ -4459,7 +4460,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
     fs::create_dir_all(&edit_bundle_dir).unwrap();
     for file in &edit_model.files {
         let handle = fs::File::create(edit_bundle_dir.join(&file.filename)).unwrap();
-        handle.set_len(file.size_bytes).unwrap();
+        handle.set_sparse_len(file.size_bytes).unwrap();
     }
     *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
         protocol_version: 1,
@@ -5592,7 +5593,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
     for file in &edit_model.files {
         fs::File::create(bundle_dir.join(&file.filename))
             .unwrap()
-            .set_len(file.size_bytes)
+            .set_sparse_len(file.size_bytes)
             .unwrap();
     }
     let sd_cli = dir.path().join("sd-cli");
@@ -5745,7 +5746,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
         for file in &model.files {
             fs::File::create(folder.join(&file.filename))
                 .unwrap()
-                .set_len(file.size_bytes)
+                .set_sparse_len(file.size_bytes)
                 .unwrap();
         }
     };
@@ -5883,7 +5884,7 @@ pub(crate) fn own_qwen_edit_state(dir: &Path) -> AppState {
     for file in &addons[0].files {
         fs::File::create(folder.join(&file.filename))
             .unwrap()
-            .set_len(file.size_bytes)
+            .set_sparse_len(file.size_bytes)
             .unwrap();
     }
     let own = dir.join("own");
@@ -6092,7 +6093,7 @@ fn plan_job_adds_the_quick_add_on_stage_by_the_saved_speed_and_the_default_rule(
             for file in &model.files {
                 fs::File::create(folder.join(&file.filename))
                     .unwrap()
-                    .set_len(file.size_bytes)
+                    .set_sparse_len(file.size_bytes)
                     .unwrap();
             }
         }
@@ -6123,7 +6124,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
     for file in &edit_model.files {
         fs::File::create(bundle_dir.join(&file.filename))
             .unwrap()
-            .set_len(file.size_bytes)
+            .set_sparse_len(file.size_bytes)
             .unwrap();
     }
     let sd_cli = dir.path().join("sd-cli");
@@ -10481,7 +10482,7 @@ mod lowlight {
         let path = folder.join(&file.filename);
         fs::File::create(&path)
             .unwrap()
-            .set_len(file.size_bytes)
+            .set_sparse_len(file.size_bytes)
             .unwrap();
         assert_eq!(expand_lora_path(&state, family).unwrap(), path);
         // 5. Switched off again: refused again, the file does not matter.
@@ -10898,7 +10899,7 @@ mod dereflect {
             for file in &q2.files {
                 fs::File::create(folder.join(&file.filename))
                     .unwrap()
-                    .set_len(file.size_bytes)
+                    .set_sparse_len(file.size_bytes)
                     .unwrap();
             }
         }
@@ -11135,7 +11136,7 @@ pub(crate) mod edit_batches {
         for file in &qwen.files {
             fs::File::create(folder.join(&file.filename))
                 .unwrap()
-                .set_len(file.size_bytes)
+                .set_sparse_len(file.size_bytes)
                 .unwrap();
         }
         let sd_cli = directory.join("sd-cli");
@@ -16015,7 +16016,7 @@ fn live_deleted_model_flips_uninstalled_in_snapshot_and_refuses_start_jobs() {
     let quick_path = paths.model_root.join(&quick.filename);
     fs::File::create(&quick_path)
         .unwrap()
-        .set_len(quick.size_bytes)
+        .set_sparse_len(quick.size_bytes)
         .unwrap();
 
     let state = AppState::from_paths(paths).unwrap();
@@ -16112,7 +16113,7 @@ fn removing_one_family_keeps_the_file_it_shares_with_another_family() {
                 // Files of their catalog sizes (sparse: no space is used).
                 fs::File::create(&path)
                     .unwrap()
-                    .set_len(file.size_bytes)
+                    .set_sparse_len(file.size_bytes)
                     .unwrap();
             }
             if file.filename == vae && bundle.family == three.family {
@@ -16188,7 +16189,7 @@ fn remove_model_refuses_uninstalled_or_queued_edit_and_video_bundles_while_allow
         for file in &entry.files {
             fs::File::create(dir.join(&file.filename))
                 .unwrap()
-                .set_len(file.size_bytes)
+                .set_sparse_len(file.size_bytes)
                 .unwrap();
         }
     }
@@ -16211,7 +16212,7 @@ fn remove_model_refuses_uninstalled_or_queued_edit_and_video_bundles_while_allow
         for file in &bundle.files {
             fs::File::create(dir.join(&file.filename))
                 .unwrap()
-                .set_len(file.size_bytes)
+                .set_sparse_len(file.size_bytes)
                 .unwrap();
         }
     }
@@ -17848,7 +17849,7 @@ fn edit_references_add_probe_remove_start_refusals_and_estimate() {
     for f in &mage.files {
         fs::File::create(folder.join(&f.filename))
             .unwrap()
-            .set_len(f.size_bytes)
+            .set_sparse_len(f.size_bytes)
             .unwrap();
     }
     input.model_id = mage.model_id;
@@ -18613,7 +18614,7 @@ fn no_model_is_prepared_when_cleanup_uses_the_native_runtime() {
     for file in &q2.files {
         fs::File::create(q2_folder.join(&file.filename))
             .unwrap()
-            .set_len(file.size_bytes)
+            .set_sparse_len(file.size_bytes)
             .unwrap();
     }
     lock(&state.engine)
