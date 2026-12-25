@@ -3569,7 +3569,10 @@ pub(crate) fn bundled_engine_needs_name(
     os: &str,
     store: bool,
 ) -> bool {
-    !store && !compiled_id.is_empty() && os == "windows" && matches!(backend, "cuda" | "rocm" | "xpu")
+    !store
+        && !compiled_id.is_empty()
+        && os == "windows"
+        && matches!(backend, "cuda" | "rocm" | "xpu")
 }
 
 /// Whether `executable`, the engine beside the app, is the engine this host was built for.
