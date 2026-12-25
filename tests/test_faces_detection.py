@@ -178,3 +178,106 @@ def test_small_faces_that_mediapipes_single_pass_misses_are_found_by_the_window_
     reference = json.loads((FIXTURES / "mediapipe_reference.json").read_text())["fixtures"]
     assert reference["four_children.jpg"]["faces"] == []
     assert len(find_faces(landmarker, _load("four_children.jpg"), FaceSettings())) == 4
+
+
+def test_default_detection_threshold_drops_weak_candidates_and_honours_explicit_override():
+    """The default detector threshold is 0.7 across detect_boxes, candidates and detect: weak
+    candidates such as 0.67 are dropped unless a lower threshold is passed explicitly."""
+    import math
+
+    from localsr.core.faces import landmarks as lm
+
+    assert lm._DETECT_THRESHOLD == pytest.approx(0.7)
+
+    class _FakeDetector:
+        def __init__(self, entries: list[tuple[int, float]]) -> None:
+            self._entries = entries
+
+        def setInput(self, _blob) -> None:  # noqa: N802 - cv2.dnn.Net interface
+            pass
+
+        def forward(self, names):
+            count = len(lm._ANCHORS)
+            regressors = np.zeros((1, count, 16), dtype=np.float32)
+            classificators = np.full((1, count, 1), -20.0, dtype=np.float32)
+            for idx, score in self._entries:
+                classificators[0, idx, 0] = math.log(score / (1.0 - score))
+                regressors[0, idx, 2:4] = 48.0  # 48 px box in 128 px detector coords
+                regressors[0, idx, 4:8] = [-10.0, -6.0, 10.0, -6.0]
+            out = {"regressors": regressors, "classificators": classificators}
+            return [out[name] for name in names]
+
+    # Two anchors in opposite corners of the 16x16 stride-8 grid so NMS keeps them separate.
+    fake = lm.FaceLandmarker.__new__(lm.FaceLandmarker)
+    fake._detector = _FakeDetector([(0, 0.67), (510, 0.72)])
+    fake._detector_outputs = ("regressors", "classificators")
+
+    def _fake_face_from_box(_rgb, box, keypoints, score):
+        eye_l, eye_r = keypoints[0], keypoints[1]
+        five = np.array([eye_l, eye_r, (eye_l + eye_r) / 2, eye_l, eye_r], dtype=np.float32)
+        return lm.DetectedFace(box=box, score=score, five=five, mesh=None)
+
+    fake.face_from_box = _fake_face_from_box
+
+    image = np.zeros((128, 128, 3), dtype=np.uint8)
+    for found in (
+        fake.detect_boxes(image),
+        fake.candidates(image, min_face=32.0),
+    ):
+        assert len(found) == 1
+        assert found[0][2] == pytest.approx(0.72, abs=1e-4)
+
+    default_faces = fake.detect(image, min_face=32.0, refine=False)
+    assert len(default_faces) == 1
+    assert default_faces[0].score == pytest.approx(0.72, abs=1e-4)
+
+    # An explicit threshold override still returns the 0.67 candidate.
+    assert len(fake.detect_boxes(image, threshold=0.5)) == 2
+    assert len(fake.candidates(image, min_face=32.0, threshold=0.5)) == 2
+    assert len(fake.detect(image, min_face=32.0, threshold=0.5, refine=False)) == 2
+
+    # Overlapping [0.5, 0.7) support anchors still participate in weighted NMS around a kept peak,
+    # preserving the exact box placement of 0.5-threshold NMS.
+    class _ClusterDetector(_FakeDetector):
+        def forward(self, names):
+            out = dict(zip(names, super().forward(names), strict=True))
+            # Shift the supporting neighbour (anchor 511, same cell as 510) by +4 px in x.
+            out["regressors"][0, 511, 0] = 4.0
+            return [out[name] for name in names]
+
+    fake._detector = _ClusterDetector([(0, 0.67), (510, 0.85), (511, 0.60)])
+    (box_at_07,) = fake.detect_boxes(image)
+    boxes_at_05 = fake.detect_boxes(image, threshold=0.5)
+    assert box_at_07[2] == pytest.approx(0.85, abs=1e-4)
+    assert box_at_07[0] == pytest.approx(boxes_at_05[0][0], abs=1e-4)
+
+
+def test_diagnosis_path_drops_illustration_false_positive_and_keeps_antique_portraits(landmarker):
+    """At the 0.7 default, diagnosis's single-pass detect(..., refine=False) no longer fires on
+    the Tenniel illustration (scored 0.676 at 0.5) while keeping all seven antique portraits."""
+    import cv2
+
+    from localsr.core.diagnosis import VIEW_MAX_EDGE
+
+    bw_dir = Path(__file__).parent / "fixtures" / "content_bw"
+    sources = json.loads((bw_dir / "sources.json").read_text(encoding="utf-8"))
+
+    def _diagnosis_faces(path: Path):
+        rgb = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
+        ih, iw = rgb.shape[:2]
+        if max(ih, iw) > VIEW_MAX_EDGE:
+            scale = VIEW_MAX_EDGE / float(max(ih, iw))
+            rgb = cv2.resize(
+                rgb,
+                (max(1, round(iw * scale)), max(1, round(ih * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+        vh, vw = rgb.shape[:2]
+        return landmarker.detect(rgb, min_face=max(24.0, 0.035 * max(vh, vw)), refine=False)
+
+    assert _diagnosis_faces(bw_dir / "tenniel_alice_1871.jpg") == []
+
+    portraits = [bw_dir / item["file"] for item in sources if item["kind"] == "portrait"]
+    assert len(portraits) == 7
+    for portrait in portraits:
+        assert len(_diagnosis_faces(portrait)) >= 1, portrait.name
