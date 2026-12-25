@@ -15,6 +15,7 @@ import importlib
 import math
 import platform
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -25,6 +26,7 @@ from test_kandinsky_sr import BF16, Q8, tiny_vae
 from localsr.core import kandinsky_sr
 from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID, PHOTO_MODEL_CATALOG
 from localsr.image_models.kandinsky_sr import engine as E
+from localsr.image_models.kandinsky_sr import lowmem
 
 FLASH_ID = "kandinsky_imagesr_2_flash_q8"
 
@@ -677,6 +679,182 @@ def test_flash_fp32_4096_fits_a_16_gb_card_and_the_floor_needs_12_gb(monkeypatch
         ram_free=32 * gib,
         output_shape=(2048, 2048),
     )
+
+
+@pytest.mark.parametrize(("hip", "gemm"), [("7.2", None), ("7.2", "0"), (None, None)])
+@pytest.mark.parametrize("card", [8, 10, 12, 16])
+@pytest.mark.parametrize("side", [1024, 4096])
+def test_flash_im2col_admission_matches_preview(monkeypatch, hip, gemm, card, side):
+    from test_kandinsky_sr_turing_fp32 import _patch_fake_gpu
+
+    gib = 2**30
+    model = PHOTO_CATALOG_BY_ID[FLASH_ID]
+    device = "cuda:0"
+    _patch_fake_gpu(
+        monkeypatch,
+        hip=hip,
+        devices={0: SimpleNamespace(major=12, minor=0, gcnArchName="gfx1200")},
+    )
+    monkeypatch.delenv("MIOPEN_DEBUG_CONV_GEMM", raising=False)
+    if gemm:
+        monkeypatch.setenv("MIOPEN_DEBUG_CONV_GEMM", gemm)
+    active = bool(hip and not gemm)
+    floor = int(9.75 * gib) if active else int(4.04 * gib) + int(2.75 * gib)
+    reference = int(4.04 * gib) + int(1.5 * gib) + 278 * 4096**2
+    need = floor if side == 1024 else reference
+    assert kandinsky_sr._smallest_cuda_plan_need_bytes(model, "bf16", None) == floor
+    assert kandinsky_sr.bundle_peak_bytes(model, "cuda", compute_dtype=torch.bfloat16) == reference
+    headroom = reference - kandinsky_sr.bundle_weights_bytes(model)
+    keep = dict(loaded_device=torch.device(device), cuda_bf16=True, empty_cache=lambda _: None)
+    assert kandinsky_sr.can_keep_resident(model, device, "auto", free_memory=headroom, **keep)
+    assert not kandinsky_sr.can_keep_resident(
+        model, device, "auto", free_memory=headroom - 1, **keep
+    )
+    shape = (side, side)
+    budget = card * gib
+    (entry,) = kandinsky_sr.preview_photo_plans(
+        device,
+        model_ids=[FLASH_ID],
+        output_shape=shape,
+        total_ram=32 * gib,
+        ram_free=16 * gib,
+        device_total=budget,
+        device_free=budget,
+    )
+    admit = dict(cuda_total=budget, cuda_free=budget, ram_free=16 * gib, output_shape=shape)
+    choose = dict(compute_dtype="bf16", output_shape=shape)
+    assert entry["admitted"] == (budget >= need)
+    if budget < need:
+        installed = budget < floor
+        assert entry["reason_code"] == ("installed_gpu_too_small" if installed else "busy_gpu")
+        assert entry["required_bytes"] == (floor if installed else need)
+        with pytest.raises(
+            kandinsky_sr.KandinskyRefused, match="GPU memory" if installed else "graphics memory"
+        ):
+            kandinsky_sr.admit(model, device, "auto", **admit)
+        with pytest.raises(kandinsky_sr.KandinskyRefused, match="graphics memory"):
+            kandinsky_sr.choose_memory_plan(model, device, budget, "test", **choose)
+        return
+    admitted = kandinsky_sr.admit(model, device, "auto", **admit)
+    assert admitted.compute_dtype == torch.bfloat16
+    choice = kandinsky_sr.choose_memory_plan(model, device, budget, "test", **choose)
+    assert choice.need_bytes == entry["required_bytes"] == need
+    assert choice.plan == lowmem.LowMemoryPlan(vae_tile=512 if active else None)
+    assert entry["plan"] == str(choice.plan)
+    assert entry["runs_in_parts"] == entry["may_change_seams"] == active
+    assert not entry["uses_host_ram"]
+    with pytest.raises(kandinsky_sr.KandinskyRefused) as refused:
+        kandinsky_sr.admit(model, device, "auto", **{**admit, "cuda_free": need - 1})
+    assert str(refused.value) == kandinsky_sr._graphics_memory_refusal(
+        model, need, need - 1, at_floor=active and side == 1024
+    )
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "fp32"])
+def test_flash_im2col_forced_precision_and_retry(monkeypatch, dtype):
+    from test_kandinsky_sr_turing_fp32 import _patch_fake_gpu
+
+    _patch_fake_gpu(
+        monkeypatch,
+        hip="7.2",
+        devices={0: SimpleNamespace(major=12, minor=0, gcnArchName="gfx1200")},
+    )
+    monkeypatch.setenv(kandinsky_sr.KANDINSKY_SR_CUDA_DTYPE_ENV, dtype)
+    monkeypatch.delenv("MIOPEN_DEBUG_CONV_GEMM", raising=False)
+    model = PHOTO_CATALOG_BY_ID[FLASH_ID]
+    gib = 2**30
+    device = "cuda:0"
+    adm = kandinsky_sr.admit(
+        model,
+        device,
+        "auto",
+        cuda_total=16 * gib,
+        cuda_free=16 * gib,
+        ram_free=16 * gib,
+        output_shape=(1024, 1024),
+    )
+    assert adm.vae_dtype == torch.float32 and adm.compute_dtype == E.COMPUTE_DTYPES[dtype]
+    choice = kandinsky_sr.choose_memory_plan(
+        model, device, 16 * gib, "test", compute_dtype=adm.compute_dtype, output_shape=(1024, 1024)
+    )
+    assert choice.plan.vae_tile == 512
+    assert choice.need_bytes == int(9.75 * gib) + kandinsky_sr.FLASH_FIXED_BYTES
+    pipeline = flash_module().KandinskyImageSRFlash(
+        IdentityFlash(), tiny_vae(), torch.device("cpu"), adm.compute_dtype, adm.vae_dtype
+    )
+    lowmem.apply_plan(pipeline, choice.plan)
+    assert pipeline.decode_dtype == adm.compute_dtype
+    with pipeline.in_fp32():
+        assert pipeline.decode_dtype == torch.float32
+        assert pipeline.plan(256, 256, 4).count == 19
+    assert pipeline.decode_dtype == adm.compute_dtype
+    monkeypatch.setenv("MIOPEN_DEBUG_CONV_GEMM", "0")
+    normal = kandinsky_sr.choose_memory_plan(
+        model, device, 16 * gib, "test", compute_dtype=adm.compute_dtype, output_shape=(1024, 1024)
+    )
+    assert normal.plan.is_resident
+    assert normal.need_bytes == int(4.04 * gib) * (2 if dtype == "fp32" else 1) + int(2.75 * gib)
+
+
+def test_flash_im2col_patch_execution(monkeypatch, tmp_path):
+    from safetensors.torch import save_file
+
+    monkeypatch.setattr(torch.version, "hip", "7.2")
+    monkeypatch.delenv("MIOPEN_DEBUG_CONV_GEMM", raising=False)
+    model = PHOTO_CATALOG_BY_ID[FLASH_ID]
+    choice = kandinsky_sr.choose_memory_plan(
+        model, "cuda:0", 16 * 2**30, "test", compute_dtype="bf16", output_shape=(1024, 1024)
+    )
+    assert choice.plan.vae_tile == 512
+    # Run the selected plan with real tiny weights and the normal bundle loader on CPU.
+    transformer, vae = tmp_path / "flash.gguf", tmp_path / "vae.safetensors"
+    config = tiny_flash_config()
+
+    class TinyFlashConfig(flash_module().FlashConfig):
+        def __init__(self):
+            super().__init__(**vars(config))
+
+    write_flash_gguf(transformer, tiny_flash())
+    tiny = tiny_vae()
+    save_file(tiny.state_dict(), vae)
+    monkeypatch.setattr(flash_module(), "FlashConfig", TinyFlashConfig)
+    monkeypatch.setattr(E, "VAE_CONFIG", dict(tiny.config))
+    pipeline = E.load_bundle(
+        transformer,
+        vae,
+        quantized=True,
+        device=torch.device("cpu"),
+        compute_dtype=torch.float32,
+        vae_dtype=torch.float32,
+        flash=True,
+        plan=choice.plan,
+    )
+    assert pipeline.vae_side == 512 and not pipeline.vae_tiled
+    assert pipeline.plan(4096, 4096, 1).patch_width <= 512
+    encoded, predicted, decoded, started, done, rows = [], [], [], [], [], []
+    pipeline.vae.encoder.register_forward_pre_hook(
+        lambda _, args: encoded.append(args[0].shape[-2:])
+    )
+    pipeline.transformer.register_forward_pre_hook(lambda _, args: predicted.append(args[0].shape))
+    pipeline.vae.decoder.register_forward_pre_hook(
+        lambda _, args: decoded.append(args[0].shape[-2:])
+    )
+    plan = pipeline.run(
+        torch.rand(3, 256, 256),
+        4,
+        4,
+        rows=rows.append,
+        tile_done=done.append,
+        tile_started=lambda step, total: started.append((step, total)),
+    )
+    assert encoded == [(432, 432)] * 9
+    assert predicted == [(1, 1, 128, 128, 16)]
+    assert decoded == [(54, 54)] * 9
+    assert plan.count == 19
+    assert started == [(i, 19) for i in range(19)]
+    assert [tile.index for tile in done] == list(range(11, 20))
+    assert rows[0].pixels.shape == (3, 1024, 1024)
+    assert torch.isfinite(rows[0].pixels).all()
 
 
 def test_flash_memory_refusals_point_to_a_smaller_scale_or_the_tiled_4b():
