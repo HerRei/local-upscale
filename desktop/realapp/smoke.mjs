@@ -588,6 +588,48 @@ export function describeJobs(snap) {
   return `worker=${runtime.worker} active_job_id=${runtime.active_job_id || '-'} status_title=${runtime.status_title || '-'} jobs=[${jobs}]`;
 }
 
+export function describeSnapshot(snap) {
+  if (!snap) return 'none';
+  const media = (snap.media ?? [])
+    .map((m) => `${m.name}:${m.probe_status}:${m.width ?? '?'}x${m.height ?? '?'}`)
+    .join(', ');
+  const runtime = snap.runtime ?? {};
+  const detail = runtime.status_detail ? ` status_detail=${JSON.stringify(runtime.status_detail)}` : '';
+  return `${describeJobs(snap)}${detail} media=[${media}]`;
+}
+
+function openFilesViaSingleInstance(appPath, files, { timeoutMs = 30_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(appPath, files, {
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (chunk) => {
+      output += chunk.toString('utf8').slice(-2000);
+    });
+    child.stderr.on('data', (chunk) => {
+      output += chunk.toString('utf8').slice(-2000);
+    });
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`Single-instance handoff timed out after ${timeoutMs} ms${output ? `: ${output.trim()}` : ''}`));
+    }, timeoutMs);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`Single-instance handoff exited with code ${code}${output ? `: ${output.trim()}` : ''}`));
+      }
+    });
+  });
+}
+
 // select_media updates the host at once, but the window picks the selection up from its next
 // snapshot. A Start click before that runs the previously selected photo again.
 async function selectMediaInWindow(driver, id) {
@@ -717,6 +759,14 @@ function runSelfTest() {
       'worker=ready active_job_id=- status_title=Ready jobs=[j-2:m-large:queued]',
     );
     assert.equal(describeJobs(null), 'none');
+    assert.equal(
+      describeSnapshot({
+        runtime: { worker: 'ready', active_job_id: '', status_title: 'Ready' },
+        jobs: [],
+        media: [{ name: 'in.png', probe_status: 'ready', width: 32, height: 32 }],
+      }),
+      'worker=ready active_job_id=- status_title=Ready jobs=[] media=[in.png:ready:32x32]',
+    );
     const appDir = path.join(tmp, 'app');
     fs.mkdirSync(appDir);
     const appPath = path.join(appDir, 'localsr-next.exe');
@@ -806,17 +856,40 @@ async function runRealAppSmoke(opts) {
       await driver.waitForReady(30_000);
     }
 
-    await driver.newSession(appPath, [inputPng, cancelPng]);
+    // On Windows, msedgedriver treats tauri:options.args as Chromium switches (prepending
+    // `--` to positional file paths), so launch with no args and deliver the input PNGs via
+    // a real single-instance OS handoff once the window and worker are ready.
+    const launchArgs = process.platform === 'win32' ? [] : [inputPng, cancelPng];
+    await driver.newSession(appPath, launchArgs);
     await driver.waitForTauriWindow(Math.min(opts.timeoutMs, 90_000));
 
     // ---------------------------------------------------------------------
     // Flow 1: Import + preview
     // ---------------------------------------------------------------------
     const flow1Start = Date.now();
+    let lastWorkerSnap = null;
+    await pollUntil(
+      'worker ready',
+      async () => {
+        const snap = await driver.invokeTauri('get_snapshot');
+        lastWorkerSnap = snap;
+        return snap?.runtime?.worker === 'ready' ? snap : null;
+      },
+      { timeoutMs: opts.timeoutMs },
+    ).catch((error) => {
+      throw new Error(`${error.message}; last snapshot: ${describeSnapshot(lastWorkerSnap)}`);
+    });
+
+    if (launchArgs.length === 0) {
+      await openFilesViaSingleInstance(appPath, [inputPng, cancelPng]);
+    }
+
+    let lastReadySnap = null;
     const readySnapshot = await pollUntil(
       'worker ready and both launched PNGs probed',
       async () => {
         const snap = await driver.invokeTauri('get_snapshot');
+        lastReadySnap = snap;
         if (snap?.runtime?.worker !== 'ready') return null;
         const small = (snap.media ?? []).find((m) => m.name === 'smoke-input.png');
         const large = (snap.media ?? []).find((m) => m.name === 'smoke-cancel.png');
@@ -825,7 +898,9 @@ async function runRealAppSmoke(opts) {
         return { snap, small, large };
       },
       { timeoutMs: opts.timeoutMs },
-    );
+    ).catch((error) => {
+      throw new Error(`${error.message}; last snapshot: ${describeSnapshot(lastReadySnap)}`);
+    });
 
     assert.equal(readySnapshot.small.width, 32, 'smoke-input.png width must be 32');
     assert.equal(readySnapshot.small.height, 32, 'smoke-input.png height must be 32');
