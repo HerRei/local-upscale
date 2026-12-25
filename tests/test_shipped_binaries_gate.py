@@ -2463,3 +2463,39 @@ def test_a_real_static_library_stays_native(tmp_path: Path, name: str) -> None:
     lib = tmp_path / name
     lib.write_bytes(b"!<arch>\n" + b"\x00" * 60)
     assert vsb.is_native_file(lib, "usr/lib/" + name) == (True, None)
+
+
+@pytest.mark.parametrize("cuda", [False, True])
+def test_windows_edit_runtime_needs_the_archive_licences_it_links(
+    tmp_path: Path, cuda: bool
+) -> None:
+    """sd-cli.exe links BoringSSL statically; the package must carry its boringssl.txt."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_windows_tree(tmp_path / "windows")
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    edit = tree / "engine/_internal/edit"
+    for name in ("sd-cli.exe", "stable-diffusion.dll", "ggml.dll", "ggml-cpu-x64.dll"):
+        _write(edit / name, build_minimal_pe())
+    if cuda:
+        _write(edit / "ggml-cuda.dll", build_minimal_pe())
+        _write(edit / "cutlass.txt", b"CUTLASS licence")
+    manifest = gate.load_manifest(MANIFEST_PATH)
+
+    missing = gate.verify_trees(
+        [tree], platform_name="windows", manifest=manifest, check_notices=True
+    )
+    assert not missing["passed"]
+    assert {
+        "entry": "edit-runtime-sd-cli-windows",
+        "notice": "engine/_internal/edit/boringssl.txt",
+    } in missing["missing_notices"]
+
+    _write(edit / "boringssl.txt", b"BoringSSL licence")
+    report = gate.verify_trees(
+        [tree], platform_name="windows", manifest=manifest, check_notices=True
+    )
+    assert report["passed"], report
+    assert report["matched_entries"]["edit-runtime-sd-cli-windows"] == 1
+    assert report["matched_entries"]["edit-runtime-sd-library-windows"] == 1

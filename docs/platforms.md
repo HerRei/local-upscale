@@ -62,7 +62,10 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
 - **Reflections (Labs) is not on Windows yet.** It needs the `--cond-file` and `--one-step`
   options of LocalSR's patch to stable-diffusion.cpp, which the editing runtimes built from
   source have (macOS Metal, Linux CPU and Vulkan). The Windows editions ship upstream's prebuilt
-  runtime archives, so their engine does not list the step and the row does not show.
+  runtime archives, so their engine does not list the step and the row does not show. It also
+  runs only on a GPU: the engine lists it when its runtime is a GPU build (Metal or Vulkan) and
+  the computer has Apple silicon or a CUDA or ROCm card that is not integrated, so the Linux CPU
+  and XPU editions do not offer it either.
 - **Intel XPU on Linux** ships as a Tier B (Labs, untested) AppImage edition for Intel
   Arc and Core Ultra GPUs (`linux-x86_64-xpu`), built and attached independently so Labs
   failures never block Tier A releases or hotfixes (Labs builds may lag Tier A). It

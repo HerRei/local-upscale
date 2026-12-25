@@ -14,7 +14,9 @@ All of these run on the CPU, so they are slower than on a GPU.
   Photo S and Best picks LocalSR Photo M (Best keeps to fast and medium models on a CPU).
   Heavy models such as HAT-L, DAT2 and SwinIR work but take minutes per photo.
 - **Photos:** batches, 16-bit, TIFF, PNG, JPEG, HEIC, target size, FITS astro photos.
-- **Camera RAW:** development, RAW denoise and Linear DNG output.
+- **Camera RAW:** development, RAW denoise and Linear DNG output. The edition's rawpy 0.25.1,
+  the newest with an Intel Mac wheel, bundles LibRaw 0.21.4; the other editions have LibRaw 0.22,
+  so a camera that only LibRaw 0.22 reads does not open here.
 - **Fixes and finishes:** faces, background removal, colourise, dust and scratches,
   remove objects, text recovery, low light, dehalo, sharpen, film grain, SDR to HDR, and the
   photo check behind Suggestions.

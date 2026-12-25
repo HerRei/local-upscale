@@ -34,8 +34,11 @@ permits the enumerated NVRTC and nvJitLink libraries and their listed variants
 under its distribution conditions. It does not enumerate standalone ptxas,
 cuobjdump or the auxiliary libnvperf profiling libraries. The existing CUDA
 redist policy remains in force. The pack includes neither Triton nor CUDA
-compiler tools. FlashVSR's compiler-free application cubins and the existing
-externally provisioned Triton route remain available.
+compiler tools. The externally provisioned Triton route remains available.
+FlashVSR's compiler-free application cubins (`scripts/build_flashvsr_aot.py`) are
+bundled only when a build sets `LOCALSR_FLASHVSR_AOT_DIR`; no release workflow
+does, so the cubins are for source builds only, and the engine uses them only
+when that attention backend is chosen explicitly.
 
 For the user-facing installation instructions and hardware coverage, see
 [TensorRT acceleration (NVIDIA GPUs)](nvidia-acceleration.md).

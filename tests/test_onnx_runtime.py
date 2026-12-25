@@ -201,8 +201,11 @@ def test_a_picked_discrete_adapter_runs_every_stage_when_the_igpu_enumerates_fir
 def test_packaged_directml_probe_checks_runtime_without_claiming_hardware(monkeypatch):
     import onnxruntime as ort
 
+    from localsr.core import backend_validation
     from localsr.core.backend_validation import probe
 
+    # The OpenVINO plugin check has its own tests; a source venv on x64 Linux has no plugin.
+    monkeypatch.setattr(backend_validation, "openvino_expected", lambda backend: False)
     monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
     with pytest.raises(RuntimeError, match="lacks its ONNX execution provider"):
         probe("directml")
@@ -639,6 +642,68 @@ def test_openvino_luid_finds_the_dxgi_adapter_and_its_driver(monkeypatch):
     assert openvino_devices._windows_driver("not hex") is None
 
 
+@pytest.mark.parametrize(
+    ("lock", "platform", "machine", "backend"),
+    [
+        ("linux-x86_64-cpu", "linux", "x86_64", "cpu"),
+        ("linux-x86_64-cuda", "linux", "x86_64", "cuda"),
+        ("linux-x86_64-rocm", "linux", "x86_64", "amd-rocm"),
+        ("linux-x86_64-xpu", "linux", "x86_64", "intel-xpu"),
+        ("windows-x86_64-cpu", "win32", "AMD64", "cpu"),
+        ("windows-x86_64-cuda", "win32", "AMD64", "cuda"),
+        ("windows-x86_64-directml", "win32", "AMD64", "directml"),
+        ("windows-arm64-qnn", "win32", "ARM64", "qnn"),
+        ("macos-x86_64-cpu", "darwin", "x86_64", "cpu"),
+    ],
+)
+def test_the_probe_expects_the_openvino_plugin_exactly_where_the_lock_pins_it(
+    monkeypatch, lock, platform, machine, backend
+):
+    from pathlib import Path
+
+    from localsr.core import backend_validation
+
+    root = Path(__file__).resolve().parents[1]
+    pinned = "onnxruntime-ep-openvino==" in (root / f"requirements/locks/{lock}.txt").read_text()
+    monkeypatch.setattr(backend_validation.sys, "platform", platform)
+    monkeypatch.setattr(backend_validation.platform, "machine", lambda: machine)
+    assert backend_validation.openvino_expected(backend) is pinned
+
+
+def test_a_frozen_build_that_dropped_the_openvino_plugin_fails_its_probe(monkeypatch):
+    import importlib.util
+
+    from localsr.core import backend_validation
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(RuntimeError, match="OpenVINO plugin is missing"):
+        backend_validation._check_openvino_plugin({}, required=True)
+    backend_validation._check_openvino_plugin({}, required=False)  # an edition without it
+
+
+def test_the_cuda_and_rocm_probes_check_the_openvino_plugin(monkeypatch):
+    import types
+
+    from localsr.core import backend_validation
+
+    checked = []
+    monkeypatch.setattr(
+        backend_validation,
+        "_check_openvino_plugin",
+        lambda result, required: checked.append(required),
+    )
+    monkeypatch.setattr(backend_validation, "openvino_expected", lambda backend: True)
+    import torch
+
+    for backend, version in (
+        ("cuda", types.SimpleNamespace(cuda="13.2", hip=None)),
+        ("amd-rocm", types.SimpleNamespace(cuda=None, hip="7.2")),
+    ):
+        monkeypatch.setattr(torch, "version", version)
+        backend_validation.probe(backend)
+    assert checked == [True, True]
+
+
 def test_backend_probe_requires_a_bundled_openvino_plugin_to_load(monkeypatch):
     import importlib.util
 
@@ -646,12 +711,12 @@ def test_backend_probe_requires_a_bundled_openvino_plugin_to_load(monkeypatch):
 
     result = {}
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
-    backend_validation._check_openvino_plugin(result)
+    backend_validation._check_openvino_plugin(result, required=False)
     assert result == {}  # editions without the plugin are not affected
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
     monkeypatch.setattr(openvino_devices, "plugin_registered", lambda: False)
     with pytest.raises(RuntimeError, match="could not be registered"):
-        backend_validation._check_openvino_plugin(result)
+        backend_validation._check_openvino_plugin(result, required=True)
 
     import onnxruntime as ort
 
@@ -663,10 +728,12 @@ def test_backend_probe_requires_a_bundled_openvino_plugin_to_load(monkeypatch):
 
     monkeypatch.setattr(openvino_devices, "plugin_registered", lambda: True)
     monkeypatch.setattr(ort, "get_ep_devices", lambda: [device("CPU")], raising=False)
-    backend_validation._check_openvino_plugin(result)  # no GPU on a build runner is fine
+    # No GPU on a build runner is fine.
+    backend_validation._check_openvino_plugin(result, required=True)
     assert result["openvino_devices"] == ["CPU"]
     monkeypatch.setattr(ort, "get_ep_devices", lambda: [], raising=False)
-    backend_validation._check_openvino_plugin(result)  # no device on this machine: recorded
+    # No device on this machine: recorded.
+    backend_validation._check_openvino_plugin(result, required=True)
     assert result["openvino_devices"] == []
 
 

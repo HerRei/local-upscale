@@ -82,13 +82,18 @@
 - **FlashVSR+ Turbo and Base (Labs).** Adds the FlashVSR+ video models (Apache-2.0, 7.0 GB) for
   NVIDIA CUDA and AMD ROCm graphics cards. They are not available on a Mac.
 - **Kandinsky ImageSR 2.0 INT8 on AMD (Labs).** Adds an INT8 variant of Kandinsky ImageSR 2.0,
-  offered on AMD graphics cards only. It is 12.5 % faster per tile than Q8 on an RX 9060 XT, within
-  0.4 dB of it.
+  offered on AMD graphics cards only. The Linux ROCm package leaves Triton out, so INT8 runs there
+  without LocalSR's INT8 kernels: on an RX 9060 XT it is 2.5 to 4.4 % faster per tile than Q8 and
+  keeps 0.2 GiB less on the card. With the kernels (a source install, which has Triton) it is
+  12.5 % faster than Q8, within 0.4 dB of it.
 - **Speed setting: Faster, Balanced or Finest.** Balanced is the default and behaves as before.
-  Faster lets Automatic use FP16 for a few more models on Apple and AMD graphics, and some pixels
-  may change slightly. Finest keeps FP32 on every graphics card and, on a Mac, skips the Neural
-  Engine, which computes in FP16. On NVIDIA (apart from Turing), CPU, DirectML, OpenVINO and NPU
-  routes all three give the same result, and the row says so.
+  Faster lets Automatic use FP16 for a few more models on Apple graphics, NVIDIA Turing cards
+  (GTX 16, RTX 20, T4) and the AMD RX 9060 series and Radeon VII, and some pixels may change
+  slightly. Finest keeps FP32 on every graphics card, skips the TensorRT pack for PULSE and, on a
+  Mac, skips the Neural Engine, which computes in FP16. On the CPU, DirectML, OpenVINO and NPU
+  routes all three give the same result, and the row says so. Other graphics cards (NVIDIA apart
+  from Turing, other AMD cards and Intel XPU) also give the same result in all three, apart from
+  Finest skipping the TensorRT pack, but the row stays selectable there.
 - **Optional NVIDIA TensorRT pack.** Settings › Performance can install TensorRT FP16 acceleration
   for PULSE models on Windows and Linux PCs with an NVIDIA Turing or newer graphics card. LocalSR
   downloads it from NVIDIA only after you accept NVIDIA's licence agreements, and it works offline
@@ -225,7 +230,8 @@
 - **Video previews play from a 10 s window.** Finished-video and source previews that the viewer
   cannot open directly now convert a 10-second window instead of copying the whole clip (#269).
 - **Repeat edits are faster.** Editing the same photo again with the same prompt skips the text
-  conditioning step on Apple silicon, so only the first run pays for it.
+  conditioning step on Apple silicon and Linux, so only the first run pays for it. The Windows
+  editions run upstream's editing runtime, which cannot reuse it yet.
 - **Less free disk space needed on Windows.** Small photo jobs can run with less free system disk
   space because LocalSR now reserves 3 GB plus the estimated job size, down from an 8 GB reserve.
 - **Shared model files downloaded once.** When two model families share a file (such as the
@@ -453,7 +459,10 @@
   bundles FFmpeg dependency notices, pins Qwen Image Edit 2511 Small to a revision containing
   LICENSE and NOTICE, documents the FlashVSR Triton kernel licence, clarifies NCCL and CLIP
   notices, and blocks NVIDIA compiler executables and the Triton NVIDIA backend from
-  redistributables.
+  redistributables. The Windows image-editing runtime now carries the notices of the code
+  upstream's prebuilt archives link in (BoringSSL and cpp-httplib in `sd-cli.exe`, NVIDIA CUTLASS
+  in the CUDA `stable-diffusion.dll`), and the build stops if a future archive's licence files
+  change.
 
 ### Known limits
 

@@ -473,9 +473,33 @@ def require_runtime() -> Path:
     return runtime
 
 
+# The runtime backends that run the step on a GPU (runtime.json, scripts/build_edit_runtime.py).
+# The Linux CPU and XPU editions bundle a CPU runtime, which every size is too heavy for.
+GPU_RUNTIME_BACKENDS = frozenset({"MPS", "CUDA", "ROCM", "VULKAN"})
+
+
+def has_edit_gpu() -> bool:
+    """Whether this machine has a GPU the editing runtime runs on: Apple silicon's Metal, or a
+    CUDA or ROCm card that is not integrated (the window's ``editGpuDevice`` and
+    ``read_edit_memory`` refuse the rest)."""
+    from localsr.core import hardware
+
+    if hardware.mps_usable():
+        return True
+    import torch
+
+    if not torch.cuda.is_available():
+        return False
+    return any(
+        not getattr(torch.cuda.get_device_properties(index), "is_integrated", False)
+        for index in range(torch.cuda.device_count())
+    )
+
+
 def feature_available() -> bool:
-    """Whether the engine lists the step: its own runtime was built with LocalSR's patch and
-    lists the options, and on a Mac some size has been measured.
+    """Whether the engine lists the step: its own runtime was built with LocalSR's patch for a
+    GPU and lists the options, the machine has a GPU it runs on, and on a Mac some size has been
+    measured.
 
     A runtime without the patch's digest in its runtime.json (the prebuilt Windows archives) is
     not started for the check.
@@ -484,6 +508,8 @@ def feature_available() -> bool:
         return False
     runtime = bundled_runtime()
     if runtime is None or not runtime_patch(runtime):
+        return False
+    if runtime_backend(runtime) not in GPU_RUNTIME_BACKENDS or not has_edit_gpu():
         return False
     try:
         require_runtime()

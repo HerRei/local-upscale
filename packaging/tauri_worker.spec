@@ -432,9 +432,10 @@ analysis = Analysis(
         # none, and bundling it would put a GPL library in the process with PyTorch.
         "readline",
         "tkinter",
-        # Do not distribute Triton's embedded NVIDIA compiler tools. Users can
-        # explicitly supply a matching external wheel for the JIT paths, or use
-        # the precompiled FlashVSR application cubin route without any compiler.
+        # Do not distribute Triton's embedded NVIDIA compiler tools. This leaves Triton
+        # out of every package, ROCm included. On CUDA, users can explicitly supply a
+        # matching external wheel for the JIT paths; the precompiled FlashVSR cubins are
+        # bundled only when LOCALSR_FLASHVSR_AOT_DIR is set, which no release workflow does.
         "triton",
         # Development-only diagnostics stay out of release worker bundles.
         "localsr.devdiag",

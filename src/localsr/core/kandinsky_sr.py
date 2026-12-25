@@ -127,7 +127,8 @@ def runtime_issue() -> str | None:
             return f"Kandinsky ImageSR needs {module}, which this engine does not include."
     torch_version = _version("torch")
     if torch_version is None or torch_version < (2, 5):
-        # The DirectML engine pins an older PyTorch that modern Diffusers cannot run on.
+        # The Intel Mac engine pins PyTorch 2.2.2 (the last with Intel Mac wheels), which
+        # modern Diffusers cannot run on.
         return "Kandinsky ImageSR needs PyTorch 2.5 or newer in the engine."
     diffusers_version = _version("diffusers")
     if diffusers_version is None or diffusers_version < (0, 38):

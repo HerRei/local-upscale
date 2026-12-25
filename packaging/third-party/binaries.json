@@ -902,7 +902,7 @@
     },
     {
       "id": "edit-runtime-sd-cpp",
-      "glob": "engine/_internal/{edit/sd-cli,edit/sd-cli.exe,edit/stable-diffusion.dll,stable-diffusion.dll,edit/ggml.dll,edit/ggml-*.dll,ggml.dll,ggml-*.dll,edit/libstable-diffusion.so*,libstable-diffusion.so*,edit/libggml*.so*,libggml*.so*}",
+      "glob": "engine/_internal/{edit/sd-cli,edit/ggml.dll,edit/ggml-*.dll,ggml.dll,ggml-*.dll,edit/libstable-diffusion.so*,libstable-diffusion.so*,edit/libggml*.so*,libggml*.so*}",
       "platforms": ["windows", "linux", "macos"],
       "component": "stable-diffusion.cpp and GGML Editing Runtime",
       "licence": "MIT",
@@ -911,6 +911,30 @@
       "notice": "THIRD_PARTY_NOTICES.md#Native image-editing runtime",
       "source": "stable-diffusion.cpp",
       "reviewed": "2026-12-20"
+    },
+    {
+      "id": "edit-runtime-sd-cli-windows",
+      "glob": "engine/_internal/edit/sd-cli.exe",
+      "platforms": ["windows"],
+      "component": "stable-diffusion.cpp sd-cli (upstream prebuilt Windows archive; statically links BoringSSL 0.20261105.0 and cpp-httplib 0.28.0)",
+      "licence": "MIT AND Apache-2.0",
+      "vendor": "stable-diffusion.cpp",
+      "basis": "stable-diffusion.cpp is MIT (https://github.com/leejet/stable-diffusion.cpp/blob/master/LICENSE); upstream's Windows build at f036d77 sets -DSD_OPENSSL=ON -DSD_BUILD_BORINGSSL=ON and links BoringSSL statically (Apache-2.0, https://boringssl.googlesource.com/boringssl/+/refs/tags/0.20261105.0/LICENSE) with cpp-httplib (MIT, https://github.com/yhirose/cpp-httplib/blob/v0.28.0/LICENSE). Reviewed 2026-12-24 from the pinned win-cpu, win-cuda12 and win-rocm archives: each holds boringssl.txt, and sd-cli.exe carries BoringSSL's ssl/ and crypto/ source paths and httplib symbols. scripts/build_edit_runtime.py copies the archive's boringssl.txt beside it and refuses an archive whose licence files change.",
+      "notice": "engine/_internal/edit/boringssl.txt",
+      "source": "stable-diffusion.cpp",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "edit-runtime-sd-library-windows",
+      "glob": "engine/_internal/{edit/stable-diffusion.dll,stable-diffusion.dll}",
+      "platforms": ["windows"],
+      "component": "stable-diffusion.cpp library (upstream prebuilt Windows archive; the CUDA edition's copy contains NVIDIA CUTLASS 3.9.2 kernels)",
+      "licence": "MIT AND BSD-3-Clause",
+      "vendor": "stable-diffusion.cpp",
+      "basis": "stable-diffusion.cpp is MIT (https://github.com/leejet/stable-diffusion.cpp/blob/master/LICENSE); its CUDA build compiles CUTLASS/CuTe kernels from the thirdparty/cutlass submodule v3.9.2 (BSD-3-Clause, https://github.com/NVIDIA/cutlass/blob/v3.9.2/LICENSE.txt). Reviewed 2026-12-24: the pinned win-cuda12 archive's stable-diffusion.dll holds cutlass:: kernel symbols and the archive packs cutlass.txt, which scripts/build_edit_runtime.py copies to edit/cutlass.txt; the win-cpu copy has no CUTLASS.",
+      "notice": "THIRD_PARTY_NOTICES.md#CUTLASS BSD-3-Clause notice",
+      "source": "stable-diffusion.cpp",
+      "reviewed": "2026-12-24"
     },
     {
       "id": "edit-runtime-libwebm-windows",
