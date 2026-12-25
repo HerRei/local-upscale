@@ -1918,10 +1918,11 @@ class InferenceEngine:
         if xpu_device is not None:
             xpu_key = self._xpu_verdict_key(xpu_device, model_path, architecture)
             stored = self._xpu_verdicts().get(xpu_key)
-            if xpu_speed.slower_than_cpu(stored) is True:
+            slower = xpu_speed.slower_than_cpu(stored)
+            if slower is True:
                 self._use_cpu_for_xpu(xpu_device, architecture, stored["gpu_ms"], stored["cpu_ms"])
                 device_str, precision_str, xpu_device = "cpu", "fp32", None
-            elif stored is not None:
+            elif slower is False:
                 xpu_device = None
         onnx_route = _onnx_route(device_str)
         if onnx_route is None and device_str.startswith("cuda"):
@@ -2228,11 +2229,11 @@ class InferenceEngine:
         from .memory_errors import is_device_out_of_memory
 
         sample = xpu_speed.probe_input()
-        gpu_ms = xpu_speed.time_run(
-            model, sample, device, precision, synchronize=xpu_speed.synchronize_xpu
-        )
         cpu_adapter = cpu_model = None
         try:
+            gpu_ms = xpu_speed.time_run(
+                model, sample, device, precision, synchronize=xpu_speed.synchronize_xpu
+            )
             cpu_adapter = self._cpu_timing_adapter()
             cpu_model, _ = cpu_adapter.load(model_path, torch.device("cpu"), torch.float32)
             if architecture == "SPAN":
@@ -3206,7 +3207,15 @@ class InferenceEngine:
         driver = hardware.device_driver_fingerprint(matched or {"id": device_id, "type": route})
         if not gpu_fallback.record_runtime_failure(route, device_id, name, error, driver=driver):
             return None
-        return gpu_fallback.RouteFailure(gpu_fallback.runtime_failure_message(route, name, error))
+        return gpu_fallback.RouteFailure(
+            gpu_fallback.runtime_failure_message(
+                route,
+                name,
+                error,
+                device_id=device_id,
+                devices=self.available_devices or None,
+            )
+        )
 
     def _clear_crash_on_success(self, model, model_info, device_str: str | None = None) -> None:
         """Clear a recorded crash for the device and model family after a successful run."""

@@ -623,6 +623,41 @@ def _in_appdir_engine(rel: Path) -> bool:
     return len(parts) > 3 and parts[:2] == ("usr", "lib") and parts[3] == "engine"
 
 
+def _symlink_depends_on(candidate: Path, target: Path) -> bool:
+    """True when following symlink ``candidate`` traverses ``target``."""
+    try:
+        target_id = target.parent.resolve() / target.name
+    except OSError:
+        return False
+    current = candidate
+    seen: set[Path] = set()
+    while current.is_symlink():
+        try:
+            current_id = current.parent.resolve() / current.name
+        except OSError:
+            return False
+        if current_id in seen:
+            return False
+        seen.add(current_id)
+        try:
+            raw = os.readlink(current)
+        except OSError:
+            return False
+        nxt = Path(raw if os.name == "nt" else raw.replace("\\", "/"))
+        if not nxt.is_absolute():
+            nxt = current.parent / nxt
+        if nxt.name in {"", ".", ".."}:
+            return False
+        try:
+            next_id = nxt.parent.resolve() / nxt.name
+        except OSError:
+            return False
+        if next_id == target_id:
+            return True
+        current = nxt
+    return False
+
+
 def prune_appdir_dev_artifacts(appdir: Path) -> list[Path]:
     """Remove static/libtool archives and redundant -dev linker .so files under usr/lib.
 
@@ -641,7 +676,9 @@ def prune_appdir_dev_artifacts(appdir: Path) -> list[Path]:
     app_root = appdir.resolve()
     removed: list[Path] = []
     so_candidates: list[Path] = []
-    for path in sorted(usr_lib.rglob("*")):
+    usr_lib_paths = sorted(usr_lib.rglob("*"))
+    usr_lib_symlinks = [entry for entry in usr_lib_paths if entry.is_symlink()]
+    for path in usr_lib_paths:
         rel = path.relative_to(appdir)
         if _in_appdir_engine(rel):
             continue
@@ -654,15 +691,21 @@ def prune_appdir_dev_artifacts(appdir: Path) -> list[Path]:
         if not path.name.endswith(".so"):
             continue
         if path.is_symlink():
-            resolved = path.resolve()
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
             if not resolved.is_file() or not resolved.is_relative_to(app_root):
                 continue
+        if any(_symlink_depends_on(link, path) for link in usr_lib_symlinks if link != path):
+            continue
         prefix = f"{path.name}."
         has_versioned_sibling = any(
             (sib.is_file() or sib.is_symlink())
             and sib.exists()
             and sib.name.startswith(prefix)
             and sib.name[len(prefix) : len(prefix) + 1].isdigit()
+            and not _symlink_depends_on(sib, path)
             for sib in path.parent.iterdir()
         )
         if has_versioned_sibling:
@@ -715,7 +758,17 @@ def prune_appdir_dev_artifacts(appdir: Path) -> list[Path]:
         if owner is not None:
             should_remove = owner.lower().endswith("-dev")
         elif path.is_symlink():
-            should_remove = True
+            resolved = path.resolve()
+            if _is_elf(resolved):
+                soname, _ = _elf_dynamic(resolved)
+                if soname == path.name:
+                    should_remove = False
+                elif soname:
+                    should_remove = (path.parent / soname).exists()
+                else:
+                    should_remove = True
+            else:
+                should_remove = True
         elif _is_elf(path):
             soname, _ = _elf_dynamic(path)
             should_remove = bool(soname and soname != path.name and (path.parent / soname).exists())

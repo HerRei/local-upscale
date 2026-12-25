@@ -469,3 +469,63 @@ def test_failed_xpu_reports_cpu_when_directml_is_slower(windows_xpu_engine, monk
     notice = report["gpu_fallback"]
     assert notice["fallback_device_id"] == report["device_choice"]["device_id"] == "cpu"
     assert notice["fallback_name"] == "CPU"
+
+
+def test_runtime_failure_message_reflects_discrete_gpu_or_cpu_choice(
+    windows_xpu_engine, monkeypatch
+):
+    windows_xpu_engine(_fake_xpu([UHD_620]), ["NVIDIA GeForce RTX 3060", UHD_620])
+    engine = _engine_on("xpu:0", UHD_620)
+    engine.available_devices = [
+        {
+            "id": "xpu:0",
+            "type": "xpu",
+            "name": f"{UHD_620} (Intel XPU, integrated)",
+            "is_integrated": True,
+            "total_memory": 4 * 1024**3,
+        },
+        {
+            "id": "directml:0",
+            "type": "directml",
+            "name": "NVIDIA GeForce RTX 3060 (DirectML)",
+            "is_integrated": False,
+            "total_memory": 12 * 1024**3,
+        },
+        {
+            "id": "directml:1",
+            "type": "directml",
+            "name": f"{UHD_620} (DirectML)",
+            "is_integrated": True,
+            "total_memory": 4 * 1024**3,
+        },
+        {"id": "cpu", "type": "cpu", "name": "CPU"},
+    ]
+    monkeypatch.setattr(type(engine), "active_backend_id", property(lambda _self: "xpu:0"))
+
+    failure = engine._route_failure(
+        torch.device("xpu", 0), RuntimeError("UR_RESULT_ERROR_DEVICE_LOST")
+    )
+    assert isinstance(failure, gpu_fallback.RouteFailure)
+    assert str(failure) == (
+        "Intel XPU stopped on Intel UHD Graphics 620 (UR_RESULT_ERROR_DEVICE_LOST). "
+        "Automatic uses NVIDIA GeForce RTX 3060 (DirectML) from the next run."
+    )
+
+    # When same-GPU DirectML is slower than CPU and no discrete GPU exists, Automatic uses CPU.
+    cpu_engine = _engine_on("xpu:0", UHD_620)
+    monkeypatch.setattr(type(cpu_engine), "active_backend_id", property(lambda _self: "xpu:0"))
+    monkeypatch.setattr(
+        hardware,
+        "_read_verdicts",
+        lambda: {
+            "timing": {"accepted": True, "device_id": "directml:0", "gpu_ms": 200, "cpu_ms": 100}
+        },
+    )
+    cpu_failure = cpu_engine._route_failure(
+        torch.device("xpu", 0), RuntimeError("UR_RESULT_ERROR_DEVICE_LOST")
+    )
+    assert isinstance(cpu_failure, gpu_fallback.RouteFailure)
+    assert str(cpu_failure) == (
+        "Intel XPU stopped on Intel UHD Graphics 620 (UR_RESULT_ERROR_DEVICE_LOST). "
+        "Automatic uses the CPU from the next run."
+    )

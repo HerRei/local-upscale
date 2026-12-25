@@ -17,7 +17,6 @@ import shutil
 import subprocess
 import tempfile
 import threading
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -421,17 +420,13 @@ def _run(
         )
         stdout = process.stdout
         assert stdout is not None
+        stopped = threading.Event()
 
         def watch_cancel():
-            while process.poll() is None:
+            while not stopped.wait(0.1):
                 if cancel_event is not None and cancel_event.is_set():
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
+                    stop_child(process)
                     return
-                time.sleep(0.1)
 
         watcher = threading.Thread(target=watch_cancel, daemon=True)
         try:
@@ -444,6 +439,7 @@ def _run(
                         pass
             code = process.wait()
         finally:
+            stopped.set()
             # Whatever ended this call, FFmpeg must not keep converting on its own.
             stop_child(process)
         watcher.join(timeout=1)

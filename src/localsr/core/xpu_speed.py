@@ -15,6 +15,7 @@ driver are not covered by an earlier entry.
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 from collections.abc import Callable
@@ -82,14 +83,16 @@ def slower_than_cpu(verdict: dict | None) -> bool | None:
     """True or False from a stored entry, None when there is none to go by."""
     if not isinstance(verdict, dict) or verdict.get("accepted") is not True:
         return None
-    slower = verdict.get("slower_than_cpu")
-    if isinstance(slower, bool):
-        return slower
     gpu_ms, cpu_ms = verdict.get("gpu_ms"), verdict.get("cpu_ms")
     if isinstance(gpu_ms, bool) or isinstance(cpu_ms, bool):
         return None
     if not isinstance(gpu_ms, int | float) or not isinstance(cpu_ms, int | float):
         return None
+    if not math.isfinite(gpu_ms) or not math.isfinite(cpu_ms):
+        return None
+    slower = verdict.get("slower_than_cpu")
+    if isinstance(slower, bool):
+        return slower
     return gpu_ms > cpu_ms
 
 

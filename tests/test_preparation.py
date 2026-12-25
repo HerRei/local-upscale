@@ -110,7 +110,6 @@ def test_status_is_repeated_with_elapsed_time_and_the_way_out():
 # Waits that are not preparation phases, each with the reason it cannot hang.
 ALLOWED_WAITS = {
     ("core/batch_scheduler.py", "thread.join()"): "workers end after the stop flag is set",
-    ("core/child_processes.py", "process.wait()"): "the process was just killed",
     ("core/external_ffmpeg.py", "code = process.wait()"): "an encode, not a preparation",
     (
         "core/external_ffmpeg.py",

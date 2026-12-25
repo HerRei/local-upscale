@@ -364,6 +364,40 @@ def test_the_user_ffmpeg_starts_without_the_engine_libraries(tmp_path, frozen_en
     assert marker.read_text().splitlines() == [""] * 5
 
 
+def test_conversion_cancel_watcher_stops_the_child_tree(monkeypatch):
+    cancel = threading.Event()
+    cancel.set()
+    caller = threading.current_thread()
+    stopped_by_watcher = []
+    started = []
+    start = external_ffmpeg.start_child
+    stop = external_ffmpeg.stop_child
+
+    def launch(_command, **options):
+        process = start([sys.executable, "-c", "import time; time.sleep(10)"], **options)
+        started.append(process)
+        return process
+
+    def record_stop(process):
+        if threading.current_thread() is not caller:
+            stopped_by_watcher.append(process)
+        stop(process)
+
+    monkeypatch.setattr(external_ffmpeg, "start_child", launch)
+    monkeypatch.setattr(external_ffmpeg, "stop_child", record_stop)
+    ffmpeg = ExternalFFmpeg("ffmpeg", "test", frozenset())
+    try:
+        with pytest.raises(InterruptedError, match="video job cancelled"):
+            external_ffmpeg._run(ffmpeg, [], cancel_event=cancel, stage="test")
+        assert len(started) == 1
+        assert stopped_by_watcher == started
+        assert started[0].poll() is not None
+    finally:
+        for process in started:
+            stop(process)
+            process.stdout.close()
+
+
 def test_cancelled_conversion_leaves_no_intermediate(tmp_path, user_ffmpeg, clean_runtime):
     source = make_h264_aac(tmp_path / "phone.mp4", user_ffmpeg, frames=240)
     cancel = threading.Event()

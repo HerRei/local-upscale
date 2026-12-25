@@ -1333,7 +1333,11 @@ def _matching_device_verdicts(device: dict, verdicts: dict):
                 continue
             if entry_xpu is not None and str(entry_xpu) != runtime:
                 continue
-            if driver and entry_driver is not None and str(entry_driver) != driver:
+            entry_driver_str = str(entry_driver) if entry_driver is not None else ""
+            if driver:
+                if entry_driver is not None and entry_driver_str != driver:
+                    continue
+            elif entry_driver_str:
                 continue
         gpu_ms = entry.get("gpu_ms")
         cpu_ms = entry.get("cpu_ms")

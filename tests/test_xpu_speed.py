@@ -378,3 +378,64 @@ def test_slow_xpu_leaves_directml_on_same_chip_eligible():
     assert choose(devices, verdicts)["device_id"] == "directml:0"
     verdicts["dml"] = timing(dml, 260, 150)
     assert choose(devices, verdicts)["device_id"] == "cpu"
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        {"accepted": True, "slower_than_cpu": True},
+        {"accepted": True, "slower_than_cpu": True, "gpu_ms": "400", "cpu_ms": 150.0},
+        {"accepted": True, "slower_than_cpu": True, "gpu_ms": True, "cpu_ms": 150.0},
+        {"accepted": True, "slower_than_cpu": False, "gpu_ms": 90.0, "cpu_ms": None},
+    ],
+)
+def test_malformed_xpu_verdict_is_ignored_and_does_not_crash_load_model(fake_xpu, malformed):
+    times, runs = fake_xpu
+    times["xpu"] = 60.0
+    assert xpu_speed.slower_than_cpu(malformed) is None
+
+    built, _, _ = engine()
+    key = built._xpu_verdict_key(IGPU, "span.safetensors", "SPAN")
+    built._xpu_verdicts().put(key, malformed)
+
+    device, _ = built.load_model("span.safetensors", "xpu:0", "auto", INFO)
+    assert device.type == "xpu"
+    assert runs == ["xpu", "cpu"]
+    assert stored()[key]["gpu_ms"] == 60.0
+    assert stored()[key]["cpu_ms"] == 150.0
+
+
+def test_non_sticky_xpu_probe_error_keeps_device_and_stores_nothing(fake_xpu, monkeypatch):
+    def broken(model, sample, device, dtype, **kwargs):
+        if device.type == "xpu":
+            raise RuntimeError("transient XPU probe hiccup")
+        return 150.0
+
+    monkeypatch.setattr(xpu_speed, "time_run", broken)
+    built, _, statuses = engine()
+
+    device, _ = built.load_model("span.safetensors", "xpu:0", "auto", INFO)
+    assert device.type == "xpu"
+    assert statuses == []
+    assert stored() == {}
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unknown_current_xpu_driver_does_not_match_known_driver_verdict(
+    fake_xpu, monkeypatch, legacy
+):
+    from localsr.core import gpu_guard
+
+    monkeypatch.setattr(torch.version, "xpu", "20260102", raising=False)
+    monkeypatch.setattr(gpu_guard, "current_app_version", lambda: "0.8.0")
+    built, _, _ = engine()
+    built.load_model("span.safetensors", "xpu:0", "auto", INFO)
+    verdicts = stored()
+    [entry] = verdicts.values()
+    if legacy:
+        entry.pop("driver", None)
+    assert choose([IGPU, CPU], verdicts)["code"] == "cpu_faster"
+
+    # When the current driver version cannot be read, do not reuse a known-driver verdict.
+    monkeypatch.setattr(hardware, "_xpu_driver_version", lambda _: None)
+    assert choose([IGPU, CPU], verdicts)["device_id"] == "xpu:0"
