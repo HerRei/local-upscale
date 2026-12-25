@@ -172,6 +172,63 @@ describe('coded backend errors and localization', () => {
     ).toBe('bild.pth ist nicht mehr am bisherigen Ort. Wähle die Modelldatei erneut.');
   });
 
+  it('names only the active OS reveal action in errors.host.fileTypeNotOpened', () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'platform');
+    const setPlatform = (value: string) =>
+      Object.defineProperty(navigator, 'platform', { value, configurable: true });
+    try {
+      setPlatform('MacIntel');
+      const mac = plainError({
+        code: 'errors.host.fileTypeNotOpened',
+        detail: 'This file type is not opened from LocalSR; use Show in Finder instead.',
+      });
+      expect(mac.message).toBe(
+        'This file type is not opened from LocalSR; use Show in Finder instead.',
+      );
+      expect(mac.message).not.toContain('Show in folder');
+
+      setPlatform('Win32');
+      const win = plainError({
+        code: 'errors.host.fileTypeNotOpened',
+        detail: 'This file type is not opened from LocalSR; use Show in folder instead.',
+      });
+      expect(win.message).toBe(
+        'This file type is not opened from LocalSR; use Show in folder instead.',
+      );
+      expect(win.message).not.toContain('Finder');
+
+      // Legacy combined English string from older hosts still resolves to the active OS action.
+      expect(
+        plainError(
+          'This file type is not opened from LocalSR; use Show in Finder or Show in folder instead.',
+        ).message,
+      ).toBe('This file type is not opened from LocalSR; use Show in folder instead.');
+
+      setPlatform('Linux x86_64');
+      setLocalePreference('de');
+      expect(
+        plainError({
+          code: 'errors.host.fileTypeNotOpened',
+          detail: 'This file type is not opened from LocalSR; use Show in folder instead.',
+        }).message,
+      ).toBe(
+        'Dieser Dateityp wird nicht direkt aus LocalSR geöffnet; stattdessen „Im Ordner zeigen“ verwenden.',
+      );
+
+      setPlatform('MacIntel');
+      setLocalePreference('zh-CN');
+      expect(
+        plainError({
+          code: 'errors.host.fileTypeNotOpened',
+          detail: 'This file type is not opened from LocalSR; use Show in Finder instead.',
+        }).message,
+      ).toBe('此文件类型无法从 LocalSR 直接打开，请改用“在 Finder 中显示”。');
+    } finally {
+      if (original) Object.defineProperty(navigator, 'platform', original);
+      else delete (navigator as unknown as Record<string, unknown>).platform;
+    }
+  });
+
   it('translates coded errors, pattern matchers, job failures, and probe errors in pseudo-locale', () => {
     const storage = new Map<string, string>([['localsr.i18n.pseudo', '1']]);
     const prevStorage = globalThis.localStorage;

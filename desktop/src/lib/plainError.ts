@@ -1,5 +1,6 @@
 import { backendDetail, splitModelNamePrefix } from './backendText';
 import { translate, type MessageKey, type TranslationParams, type Translator } from './i18n';
+import { systemPlatform, type FfmpegPlatform } from './platform';
 
 /**
  * The one place where a raw failure becomes text a person reads. Every visible error goes through
@@ -56,6 +57,16 @@ const CODED_BACKEND_ERROR_KEYS: readonly MessageKey[] = [
 ];
 
 const CODED_BACKEND_ERROR_SET: ReadonlySet<string> = new Set(CODED_BACKEND_ERROR_KEYS);
+const FILE_TYPE_NOT_OPENED_KEY = 'errors.host.fileTypeNotOpened' as const;
+const FILE_TYPE_NOT_OPENED_LEGACY_STRINGS: ReadonlySet<string> = new Set([
+  'this file type is not opened from localsr; use show in finder or show in folder instead',
+  'this file type is not opened from localsr; use show in finder instead',
+  'this file type is not opened from localsr; use show in folder instead',
+]);
+
+function revealActionLabel(platform: FfmpegPlatform, tr: Translator): string {
+  return platform === 'macos' ? tr('outputs.row.showInFinder') : tr('outputs.row.showInFolder');
+}
 
 const RAW_FFMPEG_STDERR =
   /\[[\w.,/#-]+\s*@\s*0x[0-9a-f]+\]|Conversion failed!|Error (?:while )?(?:opening|initializing) (?:encoder|output stream)/i;
@@ -80,12 +91,20 @@ function extractCodedParams(raw: unknown): TranslationParams | undefined {
   return hasAny ? out : undefined;
 }
 
-function parseCodedError(raw: unknown, tr: Translator): PlainError | null {
+function parseCodedError(
+  raw: unknown,
+  tr: Translator,
+  platform: FfmpegPlatform,
+): PlainError | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as { code?: unknown; params?: unknown; detail?: unknown };
   if (typeof obj.code !== 'string' || !CODED_BACKEND_ERROR_SET.has(obj.code)) return null;
   const params = extractCodedParams(obj.params);
-  const message = tr(obj.code as MessageKey, params);
+  const resolvedParams =
+    obj.code === FILE_TYPE_NOT_OPENED_KEY && !params?.action
+      ? { ...params, action: revealActionLabel(platform, tr) }
+      : params;
+  const message = tr(obj.code as MessageKey, resolvedParams);
   const detail = typeof obj.detail === 'string' ? obj.detail.trim() : '';
   return { message, details: detail || message };
 }
@@ -128,8 +147,9 @@ export function plainError(
   raw: unknown,
   fallback?: string,
   tr: Translator = translate,
+  platform: FfmpegPlatform = systemPlatform(),
 ): PlainError {
-  const coded = parseCodedError(raw, tr);
+  const coded = parseCodedError(raw, tr, platform);
   if (coded) return coded;
 
   const resolvedFallback = fallback ?? tr('errors.plain.unknownFailure');
@@ -143,6 +163,12 @@ export function plainError(
   // those exact older messages, including the parameterized file/model names.
   // Older builds wrote some of them in lower case without the full stop.
   const loose = (value: string) => value.replace(/\.$/, '').toLowerCase();
+  if (FILE_TYPE_NOT_OPENED_LEGACY_STRINGS.has(loose(text))) {
+    return {
+      message: tr(FILE_TYPE_NOT_OPENED_KEY, { action: revealActionLabel(platform, tr) }),
+      details,
+    };
+  }
   for (const key of CODED_BACKEND_ERROR_KEYS) {
     const english = translate(key, undefined, 'en');
     if (english === text || loose(english) === loose(text)) return { message: tr(key), details };

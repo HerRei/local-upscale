@@ -5472,6 +5472,30 @@ fn the_target_of_a_last_output_that_became_a_link_is_not_a_result() {
     assert!(state.grants.check_media_input(&private).is_err());
 }
 
+#[test]
+fn open_result_refuses_unopenable_types_with_the_os_reveal_action() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, output) = state_with_result(directory.path(), "notes.txt", b"plain");
+    let app = tauri::test::mock_app();
+    app.manage(Arc::new(state));
+
+    let err = open_result(app.state(), output.to_string_lossy().into_owned()).unwrap_err();
+    let payload = serde_json::to_value(&err).unwrap();
+    assert_eq!(payload["code"], "errors.host.fileTypeNotOpened");
+    let detail = payload["detail"].as_str().unwrap();
+    assert!(!detail.contains("Show in Finder or Show in folder"));
+    #[cfg(target_os = "macos")]
+    {
+        assert!(detail.contains("Show in Finder"), "{detail}");
+        assert!(!detail.contains("Show in folder"), "{detail}");
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(detail.contains("Show in folder"), "{detail}");
+        assert!(!detail.contains("Show in Finder"), "{detail}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place() {
