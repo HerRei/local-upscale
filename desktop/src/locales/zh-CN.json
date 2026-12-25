@@ -2525,6 +2525,7 @@
   "output.container.label": "容器",
   "output.container.sdrOnly": "{{label}} · 仅限 SDR",
   "output.container.tipBase": "默认为 MP4。MKV 可原样保留音频；在 Mac 上，MOV 支持封装 HEVC 或 ProRes。",
+  "output.container.tipMovFfmpeg": "MOV（Apple ProRes 422 HQ）需要你自行安装的 FFmpeg。在下方的 FFmpeg 处选择它后，MOV 就会出现在此列表中。",
   "output.container.tipSequence": "图像序列会为每帧输出一个 16 位文件，并附带 WAV 音频。",
   "output.crf.label": "视频质量 · CRF",
   "output.crf.tip": "数值越低，保留细节越多、文件越大；数值越高，文件越小。无损 FFV1 和 ProRes 会忽略此项。默认值为 18。",

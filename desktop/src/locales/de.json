@@ -2582,6 +2582,7 @@
   "output.container.label": "Container",
   "output.container.sdrOnly": "{{label}} · nur SDR",
   "output.container.tipBase": "MP4 ist der Standard. MKV belässt das Audio unverändert; MOV auf dem Mac unterstützt HEVC oder ProRes.",
+  "output.container.tipMovFfmpeg": "MOV mit Apple ProRes 422 HQ braucht ein FFmpeg, das du selbst installiert hast. Wähle es unten bei FFmpeg aus, dann erscheint MOV in dieser Liste.",
   "output.container.tipSequence": "„Bildsequenz“ schreibt jedes Einzelbild als 16-Bit-Datei, dazu WAV-Audio.",
   "output.crf.label": "Videoqualität · CRF",
   "output.crf.tip": "Niedrigere Werte erhalten mehr Details und erzeugen größere Dateien; höhere Werte ergeben kleinere Dateien. Verlustfreies FFV1 und ProRes ignorieren diesen Wert. Standard ist 18.",

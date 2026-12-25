@@ -40,6 +40,70 @@ describe('video comparison player', () => {
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
   });
 
+  it('asks for a compatible copy when a source plays with no picture', async () => {
+    // PA-07: WebView2 without the HEVC Video Extensions loads a HEVC MP4 with its sound but
+    // decodes no picture (videoWidth 0) and fires no error event: a black player.
+    const compatibilityneeded = vi.fn();
+    const { container } = render(VideoComparison, {
+      props: { originalSrc: 'asset://localhost/hevc.mp4', enhancedSrc: '' },
+      events: { compatibilityneeded },
+    });
+    const video = container.querySelector('video')!;
+    Object.defineProperties(video, {
+      videoWidth: { value: 0, configurable: true },
+      videoHeight: { value: 0, configurable: true },
+      readyState: { value: 4, configurable: true },
+    });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.loadedData(video);
+    expect(compatibilityneeded).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert').textContent).toContain('could not be loaded in this player');
+  });
+
+  it('keeps playing a source whose picture decodes', async () => {
+    const compatibilityneeded = vi.fn();
+    const { container } = render(VideoComparison, {
+      props: { originalSrc: 'asset://localhost/h264.mp4', enhancedSrc: '' },
+      events: { compatibilityneeded },
+    });
+    const video = container.querySelector('video')!;
+    Object.defineProperties(video, {
+      videoWidth: { value: 1920, configurable: true },
+      videoHeight: { value: 1080, configurable: true },
+      readyState: { value: 4, configurable: true },
+    });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.loadedData(video);
+    expect(compatibilityneeded).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('asks for a compatible copy when one side of a pair has no picture', async () => {
+    const compatibilityneeded = vi.fn();
+    const { container } = render(VideoComparison, {
+      props: {
+        originalSrc: 'asset://localhost/hevc.mp4',
+        enhancedSrc: 'asset://localhost/result.mp4',
+      },
+      events: { compatibilityneeded },
+    });
+    const [original, result] = Array.from(container.querySelectorAll('video'));
+    for (const [video, width] of [
+      [original, 0],
+      [result, 1920],
+    ] as const) {
+      Object.defineProperties(video, {
+        videoWidth: { value: width, configurable: true },
+        videoHeight: { value: width ? 1080 : 0, configurable: true },
+        readyState: { value: 4, configurable: true },
+      });
+      await fireEvent.loadedMetadata(video);
+      await fireEvent.loadedData(video);
+    }
+    expect(compatibilityneeded).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert').textContent).toContain('Original');
+  });
+
   it('exposes one accessible comparison slider and one shared scrubber', async () => {
     render(VideoComparison, {
       originalSrc: 'asset://localhost/original.mp4',
