@@ -531,8 +531,17 @@
       "basis": "Intel End User License Agreement for Developer Tools (Version August 2024; LICENSE.txt SHA-256 febfb69a5b058f55..., the same text as the Linux XPU files) sections 2.1.D, 3.1(iv), and 7.3: \"Any distribution of the Redistributables must only be as part of Your Product\", \"Any Redistributables provided to You by Intel in Executable Code can only be distributed (i) in Executable Code, and (ii) subject to a license agreement that prohibits reverse engineering, decompiling or disassembly of those Redistributables\", no modification (verified byte-identical to wheel RECORD SHA-256 through xpu-runtime.json), and section 7.3 liability limitation pass-through conveyed in THIRD_PARTY_NOTICES.md. Files from intel-sycl-rt, intel-cmplr-lib-ur and intel-cmplr-lib-rt 2026.1.2 (win_amd64). The owner's acceptance for Windows is item 10 of docs/licensing-media.md (https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html; https://pypi.org/project/intel-sycl-rt/; https://pypi.org/project/intel-cmplr-lib-ur/; https://pypi.org/project/intel-cmplr-lib-rt/).",
       "notice": "THIRD_PARTY_NOTICES.md#Intel XPU oneAPI runtime (Windows Intel XPU Labs edition)",
       "source": "none",
-      "reviewed": "2026-12-24",
-      "review_on_new": true
+      "reviewed": "2026-12-25",
+      "review_on_new": true,
+      "reviewed_new_files": [
+        "engine/_internal/Library/bin/libmmd.dll",
+        "engine/_internal/Library/bin/sycl9.dll",
+        "engine/_internal/Library/bin/ur_adapter_level_zero.dll",
+        "engine/_internal/Library/bin/ur_adapter_level_zero_v2.dll",
+        "engine/_internal/Library/bin/ur_adapter_opencl.dll",
+        "engine/_internal/Library/bin/ur_loader.dll",
+        "engine/_internal/Library/bin/ur_win_proxy_loader.dll"
+      ]
     },
     {
       "id": "intel-xpu-onemkl-windows",
@@ -544,8 +553,27 @@
       "basis": "Intel Simplified Software License (Version October 2022): binary redistribution without modification (verified byte-identical to wheel RECORD SHA-256 through xpu-runtime.json), verbatim ISSL text and copyright notices reproduced in THIRD_PARTY_NOTICES.md. The mkl 2026.1.0, onemkl-sycl-blas/dft/lapack 2026.1.0 and tbb 2023.1.0 win_amd64 wheels all carry the same LICENSE.txt (SHA-256 7721633d0ddff43f...): \"You may use and redistribute the software, which is provided in binary form only, (the \\\"Software\\\"), without modification\" (https://pypi.org/project/mkl/; https://pypi.org/project/onemkl-sycl-blas/; https://pypi.org/project/onemkl-sycl-dft/; https://pypi.org/project/onemkl-sycl-lapack/; https://pypi.org/project/tbb/).",
       "notice": "THIRD_PARTY_NOTICES.md#Intel XPU oneAPI runtime (Windows Intel XPU Labs edition)",
       "source": "none",
-      "reviewed": "2026-12-24",
-      "review_on_new": true
+      "reviewed": "2026-12-25",
+      "review_on_new": true,
+      "reviewed_new_files": [
+        "engine/_internal/Library/bin/mkl_avx10.3.dll",
+        "engine/_internal/Library/bin/mkl_avx2.3.dll",
+        "engine/_internal/Library/bin/mkl_avx512.3.dll",
+        "engine/_internal/Library/bin/mkl_core.3.dll",
+        "engine/_internal/Library/bin/mkl_def.3.dll",
+        "engine/_internal/Library/bin/mkl_mc3.3.dll",
+        "engine/_internal/Library/bin/mkl_sycl_blas.6.dll",
+        "engine/_internal/Library/bin/mkl_sycl_dft.6.dll",
+        "engine/_internal/Library/bin/mkl_sycl_lapack.6.dll",
+        "engine/_internal/Library/bin/mkl_tbb_thread.3.dll",
+        "engine/_internal/Library/bin/mkl_vml_avx10.3.dll",
+        "engine/_internal/Library/bin/mkl_vml_avx2.3.dll",
+        "engine/_internal/Library/bin/mkl_vml_avx512.3.dll",
+        "engine/_internal/Library/bin/mkl_vml_cmpt.3.dll",
+        "engine/_internal/Library/bin/mkl_vml_def.3.dll",
+        "engine/_internal/Library/bin/mkl_vml_mc3.3.dll",
+        "engine/_internal/Library/bin/tbb12.dll"
+      ]
     },
     {
       "id": "intel-xpu-pti-windows",
@@ -557,8 +585,11 @@
       "basis": "Intel Profiling Tools Interface (intel-pti 1.1.0) is MIT licensed; the wheel LICENSE.txt is the MIT License, Copyright (C) Intel Corporation (verified byte-identical to wheel RECORD SHA-256) (https://pypi.org/project/intel-pti/).",
       "notice": "THIRD_PARTY_NOTICES.md#Intel XPU oneAPI runtime (Windows Intel XPU Labs edition)",
       "source": "none",
-      "reviewed": "2026-12-24",
-      "review_on_new": true
+      "reviewed": "2026-12-25",
+      "review_on_new": true,
+      "reviewed_new_files": [
+        "engine/_internal/Library/bin/pti_view-1.dll"
+      ]
     },
     {
       "id": "intel-xpu-umf-windows",
@@ -570,8 +601,11 @@
       "basis": "Unified Memory Framework (umf 1.1.0) is Apache-2.0 with LLVM exceptions; the wheel ships LICENSE.TXT with that text (verified byte-identical to wheel RECORD SHA-256) (https://pypi.org/project/umf/).",
       "notice": "THIRD_PARTY_NOTICES.md#Intel XPU oneAPI runtime (Windows Intel XPU Labs edition)",
       "source": "none",
-      "reviewed": "2026-12-24",
-      "review_on_new": true
+      "reviewed": "2026-12-25",
+      "review_on_new": true,
+      "reviewed_new_files": [
+        "engine/_internal/Library/bin/umf.dll"
+      ]
     },
     {
       "id": "intel-xpu-hwloc-windows",
@@ -583,8 +617,11 @@
       "basis": "hwloc bundled in Intel tcmlib 1.5.0 is BSD-3-Clause (verified byte-identical to wheel RECORD SHA-256); tcmlib third-party-programs.txt names \"Portable Hardware Locality (hwloc)\" with its BSD notices (https://pypi.org/project/tcmlib/; https://www.open-mpi.org/projects/hwloc/).",
       "notice": "THIRD_PARTY_NOTICES.md#Intel XPU oneAPI runtime (Windows Intel XPU Labs edition)",
       "source": "none",
-      "reviewed": "2026-12-24",
-      "review_on_new": true
+      "reviewed": "2026-12-25",
+      "review_on_new": true,
+      "reviewed_new_files": [
+        "engine/_internal/Library/bin/libhwloc-15.dll"
+      ]
     },
     {
       "id": "nvidia-cuda-attachment-a-windows",
