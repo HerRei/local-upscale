@@ -95,16 +95,24 @@ memory. DirectML and OpenVINO devices run it on the CPU. The preview patch shows
 photo gets at that place: it uses the analysis of the whole photo, kept while the photo is open,
 so moving the square or changing the strength does not run the model again. Photos only.
 
-## Kandinsky ImageSR 2.0 · Labs
+## Kandinsky ImageSR 2.0, VOSR 2.0 and Recover · Labs
 
 **Kandinsky ImageSR 2.0** by Kandinsky Lab is a one-step diffusion model for photos, chosen in
 **Upscale** like an upscaler. One model enhances a photo at its own size (1×) or upscales it
 2× and 4× (3× runs 4× and is resized when saved), and **Creativity** (0 to 8, 4 at first) says
-how far it may move from the photo. It comes in two variants that share their FLUX.1-schnell
-VAE: **Q8** (4.4 GB, Q8_0 weights) and **BF16** (8.1 GB, the release's weights). The
-transformer is MIT, the VAE Apache-2.0. It works in fixed 1024-pixel output tiles, so it is
-much slower than the other upscalers; see [Kandinsky ImageSR 2.0](kandinsky-imagesr.md) for
-how LocalSR runs it, where it runs and what it was measured to take. It takes no text prompt.
+how far it may move from the photo. All variants share their Apache-2.0 FLUX.1-schnell VAE (and
+an optional 9.8 MB MIT `TAEF1` fast preview decoder): **Q8** (4.4 GB, 4B Q8_0 weights), **BF16**
+(8.1 GB, 4B release weights), **INT8** on AMD ROCm (4.2 GB, 4B INT8 ConvRot), and **Flash**
+(2.0 GB, 2B whole-photo Q8_0 behind **Settings › Labs › Fast generative upscaling (Flash)**). The
+transformers are MIT. The 4B variants work in fixed 1024-pixel output tiles, whereas Flash
+processes the whole photo up to 2816 px per side in one step; see
+[Kandinsky ImageSR 2.0](kandinsky-imagesr.md) for how LocalSR runs them, where they run and what
+they were measured to take. None of them takes a text prompt.
+
+**VOSR 2.0** (Labs) is an optional generative photo upscaler with automatic low-memory plans and
+a tiled VAE default (including 8 GB and 16 GB Apple silicon Macs), and **Recover** (Labs, turned
+on in Settings › Labs) restores heavily damaged single photos in one step with SeedVR2-3B Q4
+(Apache-2.0) on 16 GB+ Macs or 6 GB+ CUDA/ROCm GPUs.
 
 A photo can also be asked for an exact size, in pixels or as a print size at a PPI, instead of a
 factor: the model runs at its own scale and the result is resized to the pixels. See
@@ -319,7 +327,9 @@ show a general unsupported architecture message.
 
 Prompt-based editing downloads optional multi-file bundles from
 `src/localsr/core/edit_catalog.json` (Qwen Image Edit 2511 under Apache-2.0,
-FLUX.2 klein 4B under Apache-2.0, and Mage-Flow-Edit-Turbo under MIT with a
-Qwen3-VL-4B-Instruct Apache-2.0 encoder). See [image editing](../image-editing.md)
+FLUX.2 klein 4B under Apache-2.0 — including an optional outpaint LoRA for **Expand** in Labs and
+a 512 px CPU path on GPU-less 16 GB+ x86-64 PCs — Kandinsky 5.0 I2I Lite INT8 in Labs, and
+Mage-Flow-Edit-Turbo in Labs under MIT with a Qwen3-VL-4B-Instruct Apache-2.0 encoder and
+Microsoft's research-only disclosure). See [image editing](../image-editing.md)
 for memory profiles and [model licenses](../model-licenses.md#image-editing-models)
 for provenance.

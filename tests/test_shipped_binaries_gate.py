@@ -2552,3 +2552,100 @@ def test_linux_rocm_engine_gfx906_rocblas_library_is_reviewed(tmp_path: Path) ->
         [tmp_path], platform_name="linux", manifest=gate.load_manifest(MANIFEST_PATH)
     )
     assert report["unmatched"] == [f"{library}/TensileLibrary_Type_SS_gfx1201.co"], report
+
+
+def test_linux_cuda12_legacy_shipped_nvidia_files_pass_release_mode_gate(
+    tmp_path: Path,
+) -> None:
+    """Every NVIDIA library collected into the CUDA 12 Legacy AppImage must pass release review."""
+    import verify_shipped_binaries as gate
+
+    shared_with_main_cuda = {
+        "engine/_internal/cuda/bindings/driver.cpython-311-x86_64-linux-gnu.so",
+        "engine/_internal/cuda/bindings/runtime.cpython-311-x86_64-linux-gnu.so",
+        "engine/_internal/libcufile.so.0",
+        "engine/_internal/libcusparse.so.12",
+        "engine/_internal/libcusparseLt.so.0",
+        "engine/_internal/libnvshmem_host.so.3",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_adv.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_cnn.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_engines_precompiled.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_engines_runtime_compiled.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_graph.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_heuristic.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_ops.so.9",
+        "engine/_internal/nvidia/cusparselt/lib/libcusparseLt.so.0",
+        "engine/_internal/nvidia/nccl/lib/libnccl.so.2",
+        "engine/_internal/nvidia/nvshmem/lib/libnvshmem_host.so.3",
+    }
+    cuda12_only = {
+        "engine/_internal/libcublas.so.12",
+        "engine/_internal/libcublasLt.so.12",
+        "engine/_internal/libcudart.45e7f3ed.so.12",
+        "engine/_internal/libcudart.so.12",
+        "engine/_internal/libcufft.so.11",
+        "engine/_internal/libcupti.so.12",
+        "engine/_internal/libcurand.so.10",
+        "engine/_internal/libcusolver.so.11",
+        "engine/_internal/libnvjpeg.e5f20359.so.12",
+        "engine/_internal/libnvrtc.so.12",
+        "engine/_internal/nvidia/cublas/lib/libcublas.so.12",
+        "engine/_internal/nvidia/cublas/lib/libcublasLt.so.12",
+        "engine/_internal/nvidia/cuda_cupti/lib/libcupti.so.12",
+        "engine/_internal/nvidia/cuda_nvrtc/lib/libnvrtc-builtins.so.12.6",
+        "engine/_internal/nvidia/cuda_nvrtc/lib/libnvrtc.so.12",
+        "engine/_internal/nvidia/cuda_runtime/lib/libcudart.so.12",
+        "engine/_internal/nvidia/cufft/lib/libcufft.so.11",
+        "engine/_internal/nvidia/cufft/lib/libcufftw.so.11",
+        "engine/_internal/nvidia/cufile/lib/libcufile.so.0",
+        "engine/_internal/nvidia/cufile/lib/libcufile_rdma.so.1",
+        "engine/_internal/nvidia/curand/lib/libcurand.so.10",
+        "engine/_internal/nvidia/cusolver/lib/libcusolver.so.11",
+        "engine/_internal/nvidia/cusparse/lib/libcusparse.so.12",
+        "engine/_internal/nvidia/nvjitlink/lib/libnvJitLink.so.12",
+        "engine/_internal/nvidia/nvtx/lib/libnvToolsExt.so.1",
+        "engine/_internal/torchvision.libs/libcudart.45e7f3ed.so.12",
+        "engine/_internal/torchvision.libs/libnvjpeg.e5f20359.so.12",
+    }
+    for rel in sorted(shared_with_main_cuda | cuda12_only):
+        _write(tmp_path / rel, ELF_MAGIC)
+
+    report = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=gate.load_manifest(MANIFEST_PATH),
+        preview=False,
+        previous_files=shared_with_main_cuda,
+    )
+    assert report["new_review_required"] == [], report["new_review_required"]
+    assert report["passed"], report
+
+
+def test_per_platform_image_codec_notices_cover_all_shipped_torchvision_and_pillow_wheels() -> None:
+    manifest = json.loads(MANIFEST_PATH.read_text("utf-8"))
+    by_id = {entry["id"]: entry for entry in manifest["entries"]}
+    for entry_id in (
+        "linux-appimage-vision-jpeg",
+        "linux-appimage-vision-png",
+        "linux-appimage-vision-webp",
+        "linux-appimage-vision-zlib",
+    ):
+        assert "0.29.1" in by_id[entry_id]["basis"], entry_id
+
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
+    match = re.search(
+        r"^## Linux wheel image codec notices\n(.*?)(?=^### libjpeg-turbo )",
+        notices,
+        re.M | re.S,
+    )
+    assert match is not None
+    section = match.group(1)
+    for expected in (
+        "0.29.1",
+        "0.17.2",
+        "1.6.39",
+        "libwebp 1.6.0",
+        "0.29.2+rocm10.2.0",
+    ):
+        assert expected in section, expected

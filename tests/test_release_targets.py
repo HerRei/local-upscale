@@ -331,6 +331,42 @@ def test_release_notes_template_directml_wording_and_arm64_row() -> None:
     assert expected_directml in download_doc
 
 
+def test_checked_in_080_release_notes_list_every_published_package_and_portable_zip() -> None:
+    notes_080 = (ROOT / "docs" / "releases" / "v0.8.0-beta.md").read_text(encoding="utf-8")
+    for entry in release_targets.artifact_entries("0.8.0-beta"):
+        assert entry["filename"] in notes_080, entry["id"]
+        portable = entry.get("portable_zip")
+        if portable:
+            assert portable in notes_080, entry["id"]
+
+
+def test_repo_docs_contain_no_complete_german_or_disparaging_competitor_claims() -> None:
+    banned_phrases = (
+        "complete german",
+        "vollständige deutsche",
+        "upscayl is weak",
+        "aren't very good on real camera detail",
+        "schwache resultate",
+    )
+    doc_paths = [
+        ROOT / "CHANGELOG.md",
+        ROOT / "README.md",
+        ROOT / "KNOWN_LIMITATIONS.md",
+        *sorted(
+            path
+            for path in (ROOT / "docs").rglob("*.md")
+            if "design" not in path.relative_to(ROOT / "docs").parts
+        ),
+    ]
+    offenders: list[str] = []
+    for path in doc_paths:
+        lowered = path.read_text(encoding="utf-8").lower()
+        for phrase in banned_phrases:
+            if phrase in lowered:
+                offenders.append(f"{path.relative_to(ROOT).as_posix()}: {phrase}")
+    assert offenders == []
+
+
 def _step_index(steps: list[dict], predicate, description: str) -> int:
     matches = [idx for idx, step in enumerate(steps) if predicate(step)]
     assert len(matches) == 1, f"expected 1 step matching {description}, found {matches}"

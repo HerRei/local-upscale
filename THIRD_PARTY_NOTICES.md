@@ -57,10 +57,11 @@ notice, not a replacement for their license texts.
   `desktop/src/assets/fonts/Lexend-OFL.txt` (4,436 bytes, SHA-256
   `5da8505887d0fa7fe963445fd58852707fda34adfeb65af25c99d152bab285bd`).
 - **PyTorch / TorchVision** — PyTorch 2.15.0 (BSD-3-Clause, PyTorch contributors) and
-  TorchVision 0.29.2 (BSD-3-Clause, Soumith Chintala) on macOS arm64, Windows and Linux CPU/CUDA;
-  Linux ROCm ships PyTorch 2.13.0+rocm7.2 and TorchVision 0.28.0; the Linux CUDA 12 (Legacy)
-  Labs edition ships PyTorch 2.14.1+cu126 and TorchVision 0.29.1+cu126; the Intel Mac (macOS x86-64
-  Labs) edition ships PyTorch 2.2.2 and TorchVision 0.17.2. Their wheels also carry
+  TorchVision 0.29.2 (BSD-3-Clause, Soumith Chintala) on macOS arm64, Windows CPU/DirectML/CUDA and
+  Linux CPU/CUDA/XPU; the Windows AMD ROCm Labs edition ships PyTorch 2.15.0+rocm10.2.0 and
+  TorchVision 0.29.2+rocm10.2.0; Linux ROCm ships PyTorch 2.13.0+rocm7.2 and TorchVision 0.28.0; the
+  Linux CUDA 12 (Legacy) Labs edition ships PyTorch 2.14.1+cu126 and TorchVision 0.29.1+cu126; the
+  Intel Mac (macOS x86-64 Labs) edition ships PyTorch 2.2.2 and TorchVision 0.17.2. Their wheels also carry
   file-level third-party notices (flattened under `torch-*.dist-info/licenses/third-party/` in
   the frozen worker and copied into the corresponding-source bundle).
   [PyTorch 2.15.0](https://github.com/pytorch/pytorch/blob/v2.15.0/LICENSE)
@@ -109,8 +110,8 @@ notice, not a replacement for their license texts.
   The Linux CUDA 12 (Legacy) Labs edition ships the same kinds of NVIDIA libraries from PyTorch
   2.14.1's CUDA 12.6 wheels (CUDA Runtime 12.6.77, cuBLAS 12.6.4.1, cuFFT 11.3.0.4, cuRAND
   10.3.7.77, cuSOLVER 11.7.1.2, cuSPARSE 12.5.4.2, NVRTC and nvJitLink 12.6.85, CUPTI 12.6.80,
-  cuFile 1.11.1.6, TorchVision 0.29.1's nvJPEG 12.3.3.54, cuDNN 9.10.2.21, cuSPARSELt 0.7.1,
-  NCCL 2.29.3, the last BSD-3-Clause as above) under the same terms; its NVSHMEM host library is LocalSR's build of the
+  NVTX 12.6.77, cuFile 1.11.1.6, TorchVision 0.29.1's nvJPEG 12.3.3.54, cuDNN 9.10.2.21,
+  cuSPARSELt 0.7.1, NCCL 2.29.3, the last BSD-3-Clause as above) under the same terms; its NVSHMEM host library is LocalSR's build of the
   same Apache-2.0 NVSHMEM 3.7.2 source with NVIDIA's CUDA 12.6 compiler
   (`packaging/linux/nvshmem-cu12.json`), in place of the `nvidia-nvshmem-cu12` wheel's binary. The
   files and their basis are listed in `docs/licensing-nvidia.md` ("CUDA 12 (Legacy) edition").
@@ -185,13 +186,15 @@ notice, not a replacement for their license texts.
   Qualcomm's proprietary QTI AI Stack License (`Qualcomm_LICENSE.pdf`: terminable at will,
   distributor indemnity, no reverse engineering). Neither proprietary runtime is covered by
   `LICENSE-EXCEPTIONS`.
-- **Intel GPUs and NPUs through OpenVINO** (every Windows and Linux edition) —
+- **Intel GPUs and NPUs through OpenVINO** (every x86-64 Windows and Linux edition except Linux
+  Intel XPU) —
   `onnxruntime-ep-openvino` 1.8.1 is MIT and carries its own OpenVINO runtime (Apache-2.0),
   oneTBB (Apache-2.0) and hwloc 2.9.3 (BSD-3-Clause, reproduced below). Its
   `third-party-programs.txt`, listing ONNX Runtime and nlohmann/json (MIT) and OpenVINO, ONNX,
   flatbuffers, opencv_contrib and a TensorFlow allocator (Apache-2.0), is included in the frozen
-  worker. The Linux CPU, CUDA and ROCm editions and Windows CPU and CUDA editions also ship ONNX
-  1.23.2 (Apache-2.0) and ONNX Runtime 1.31.1 (MIT) for model conversion. The Linux CPU edition
+  worker. The Linux CPU, CUDA, CUDA 12 (Legacy) and ROCm editions and Windows CPU and CUDA
+  editions also ship ONNX 1.23.2 (Apache-2.0) and ONNX Runtime 1.31.1 (MIT) for model conversion
+  (Windows DirectML and Windows ROCm ship ONNX 1.22.0 and ONNX Runtime DirectML 1.24.4). The Linux CPU edition
   bundles Ubuntu 22.04's OpenCL ICD loader
   `libOpenCL.so.1` (ocl-icd 2.2.14, BSD-2-Clause, reproduced below), which finds the system's
   GPU driver; the driver itself comes from the system and is not distributed.
@@ -1558,9 +1561,12 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## libwebp and libwebm BSD-3-Clause and Additional IP Rights Grant notices
 
-From `COPYING` and `PATENTS` of `webmproject/libwebp` (`0c9546f7efc61eac7f79ae115c3f99c91c21c443`)
-and `LICENSE.TXT` and `PATENTS.TXT` of `webmproject/libwebm`
-(`5bf12267eea773a32fcf4949de52b0add158a8d5`), bundled in the prebuilt Windows `edit/` runtimes:
+From `COPYING` and `PATENTS` of `webmproject/libwebp` (`0c9546f7efc61eac7f79ae115c3f99c91c21c443`,
+`libwebp 1.6.0`) and `LICENSE.TXT` and `PATENTS.TXT` of `webmproject/libwebm`
+(`5bf12267eea773a32fcf4949de52b0add158a8d5`), bundled in the prebuilt Windows `edit/` runtimes;
+the same BSD-3-Clause licence and patent grant also cover `libwebp 1.6.0` (including
+`libsharpyuv`) bundled in the Pillow 13.0.0 and TorchVision 0.28.0–0.29.2 wheels across macOS,
+Windows and Linux:
 
 ```text
 Copyright (c) 2010, Google Inc. All rights reserved.
@@ -1622,7 +1628,7 @@ litigation is filed.
 ## BoringSSL Apache-2.0 notice
 
 From `boringssl.txt` in stable-diffusion.cpp's prebuilt Windows archives at `f036d77` (CPU, CUDA
-and ROCm), which is the `LICENSE` of `boringssl.googlesource.com/boringssl` at tag
+and Vulkan, the last used by the Windows ROCm edition), which is the `LICENSE` of `boringssl.googlesource.com/boringssl` at tag
 `0.20261105.0` byte for byte (apart from line endings; SHA-256 of the LF text
 `827c8d8fc207c2392794eef9e00fe246f9f61fdcc132556c275be3dd8c3cd97f`). BoringSSL is linked
 statically into `sd-cli.exe` in the Windows `edit/` runtimes; the file is copied there as
@@ -2172,20 +2178,25 @@ SOFTWARE.
 ## Linux wheel image codec notices
 
 The Linux Pillow 13.0.0 wheel ships its upstream image codec notices in
-`pillow-13.0.0.dist-info/licenses/LICENSE`. TorchVision 0.29.2 and 0.28.0
-carry libjpeg-turbo 3.1.3, libpng 1.6.56, libwebp (including libsharpyuv),
+`pillow-13.0.0.dist-info/licenses/LICENSE`. TorchVision 0.29.2, 0.29.1 and 0.28.0
+carry libjpeg-turbo 3.1.3, libpng 1.6.56, libwebp 1.6.0 (including libsharpyuv),
 and zlib 1.3.2 in their `torchvision.libs` directories. linuxdeploy may also
 copy these libraries into the AppImage's `usr/lib`. The libwebp BSD notice
 and additional IP rights grant appear in the libwebp and libwebm notice above.
 
 The same libraries come with the macOS and Windows engines, at these versions
-(read from the pinned wheels): TorchVision 0.29.2 bundles libpng 1.6.56 and
-libwebp/libsharpyuv (`libwebp.7.2.0`) on macOS, Windows and Linux; Pillow
-13.0.0 bundles libpng 1.6.58 and libwebp/libsharpyuv on macOS and Linux (its
-Windows wheel has no libpng and links libwebp into its extension modules). The
-libpng licence below (version 2, for libpng 1.6.36 and later, the same text in
-1.6.56 and 1.6.58) covers every one of these libpng copies, and the libwebp
-notice above covers every libwebp copy.
+(read from the pinned wheels): TorchVision 0.29.2 (macOS arm64, Windows
+CPU/DirectML/CUDA, Linux CPU/CUDA/XPU), 0.29.1+cu126 (Linux CUDA 12 Legacy) and
+0.28.0+rocm7.2 (Linux ROCm) bundle libpng 1.6.56 and libwebp 1.6.0/libsharpyuv
+(`libwebp.7.2.0`); the Windows ROCm Labs edition's TorchVision `0.29.2+rocm10.2.0`
+bundles neither libpng nor libwebp; the Intel Mac Labs edition's TorchVision
+0.17.2 bundles libpng 1.6.39 and zlib 1.2.13, with no libwebp; and Pillow
+13.0.0 bundles libpng 1.6.58 and libwebp 1.6.0/libsharpyuv on macOS (arm64 and
+Intel) and Linux (its Windows wheel has no libpng and links libwebp 1.6.0 into
+its extension modules). The libpng licence below (PNG Reference Library License
+version 2, for libpng 1.6.36 and later: the same text in 1.6.56 and 1.6.58, and
+differing in 1.6.39 only in the 2022 copyright end year) covers every one of
+these libpng copies, and the libwebp notice above covers every libwebp copy.
 
 This software is based in part on the work of the Independent JPEG Group.
 
