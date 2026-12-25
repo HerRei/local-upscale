@@ -2651,7 +2651,7 @@
         "fast_preview_decoder"
       ],
       "peak_memory_bytes": 12348030976,
-      "peak_vram_bytes": 8589934592,
+      "peak_vram_bytes": 9448928051,
       "quality_tier": 4,
       "quantized": true,
       "redistribution_allowed": false,

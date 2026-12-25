@@ -388,3 +388,86 @@ def test_mapped_loader_is_for_host_memory_only(tmp_path):
 
 def test_plan_parses_map():
     assert lowmem.LowMemoryPlan.parse("stream,map").mapped
+
+
+def test_q8_catalog_peak_vram_covers_measured_bf16_resident_floor():
+    from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID
+
+    gib = 2**30
+    q8 = PHOTO_CATALOG_BY_ID["kandinsky_imagesr_2_q8"]
+    # T38: 4B Q8 BF16 resident peaked above 8.00 GiB even with GEMM=0 (8.07 GiB reserved /
+    # 8.43 GiB KFD), so 8.0-8.5 GiB free native-BF16 cards must step down to whole_vae.
+    assert q8.peak_vram_bytes >= int(8.8 * gib)
+    plan_85, _ = lowmem.choose_plan(
+        int(8.5 * gib),
+        quantized=True,
+        resident_peak_bytes=q8.peak_vram_bytes,
+        device_kind="cuda",
+        compute_dtype="bf16",
+        sdpa_kind="flash",
+    )
+    assert plan_85 == lowmem.LowMemoryPlan(stream_blocks=True, attention_chunk=1024, direct_q8=True)
+    plan_88, need_88 = lowmem.choose_plan(
+        q8.peak_vram_bytes,
+        quantized=True,
+        resident_peak_bytes=q8.peak_vram_bytes,
+        device_kind="cuda",
+        compute_dtype="bf16",
+        sdpa_kind="flash",
+    )
+    assert plan_88 == lowmem.LowMemoryPlan()
+    assert need_88 == q8.peak_vram_bytes
+
+
+def test_rocm_bf16_im2col_workspace_steps_down_resident_and_whole_vae(monkeypatch):
+    from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID
+
+    gib = 2**30
+    q8 = PHOTO_CATALOG_BY_ID["kandinsky_imagesr_2_q8"]
+    monkeypatch.setattr(torch.version, "hip", "7.2.53211", raising=False)
+    monkeypatch.delenv("MIOPEN_DEBUG_CONV_GEMM", raising=False)
+
+    # RX 9060 XT (gfx1200, native BF16, MIOpen FAST): resident peaked at 11.82 GiB reserved /
+    # 12.32 GiB KFD (13.15 GiB multi-tile), whole_vae at 7.85 GiB reserved / 8.44 GiB card,
+    # and savers (vae:128) at 2.72 GiB reserved.
+    plan_16g, _ = lowmem.choose_plan(
+        int(15.5 * gib),
+        quantized=True,
+        resident_peak_bytes=q8.peak_vram_bytes,
+        device_kind="cuda",
+        compute_dtype="bf16",
+    )
+    assert plan_16g == lowmem.LowMemoryPlan()
+
+    plan_10g, _ = lowmem.choose_plan(
+        int(10.0 * gib),
+        quantized=True,
+        resident_peak_bytes=q8.peak_vram_bytes,
+        device_kind="cuda",
+        compute_dtype="bf16",
+    )
+    assert plan_10g == lowmem.LowMemoryPlan(
+        stream_blocks=True, attention_chunk=1024, direct_q8=True
+    )
+
+    plan_8g, _ = lowmem.choose_plan(
+        int(8.0 * gib),
+        quantized=True,
+        resident_peak_bytes=q8.peak_vram_bytes,
+        device_kind="cuda",
+        compute_dtype="bf16",
+    )
+    assert plan_8g == lowmem.LowMemoryPlan(
+        stream_blocks=True, attention_chunk=1024, vae_band_rows=128, direct_q8=True
+    )
+
+    # With MIOPEN_DEBUG_CONV_GEMM=0 (gfx906 forced BF16), no 4.50 GiB im2col buffer is allocated.
+    monkeypatch.setenv("MIOPEN_DEBUG_CONV_GEMM", "0")
+    plan_gemm0, _ = lowmem.choose_plan(
+        int(9.0 * gib),
+        quantized=True,
+        resident_peak_bytes=q8.peak_vram_bytes,
+        device_kind="cuda",
+        compute_dtype="bf16",
+    )
+    assert plan_gemm0 == lowmem.LowMemoryPlan()

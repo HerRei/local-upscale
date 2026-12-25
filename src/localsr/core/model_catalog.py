@@ -3025,8 +3025,10 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         quantized=True,
         gpu_only=True,
         # Measured on an M1 Pro (16 GB): the process footprint peaked at 11.4 GB at x2.
+        # Resident BF16 without MIOpen im2col peaked at 8.07 GiB reserved / 8.43 GiB KFD (lane 491);
+        # ROCm MIOpen FAST adds its 4.50 GiB 1024 px VAE decode im2col workspace in lowmem.py (lane 526).
         peak_memory_bytes=int(11.5 * _GIB),
-        peak_vram_bytes=int(8.0 * _GIB),
+        peak_vram_bytes=int(8.8 * _GIB),
         licenses=_KANDINSKY_LICENSES,
     ),
     CatalogPhotoModel(

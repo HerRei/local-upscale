@@ -46,13 +46,13 @@ def test_same_nominal_8gb_card_resident_passes_while_streamed_checks_host_ram():
     """SPEC Delivery C: compare resident and streamed paths on the same nominal 8 GB card.
     A resident job does not inherit the stream host-RAM charge; a streamed job refuses an
     8 GB RAM PC (5.6 GiB free) with numbers and admits a 16 GB RAM PC (11.2 GiB free)."""
-    # 8.0 GiB free VRAM -> resident plan -> admitted even with 5.6 GiB host RAM free.
+    # Q8.peak_vram_bytes free VRAM -> resident plan -> admitted even with 5.6 GiB host RAM free.
     resident = kandinsky_sr.admit(
         Q8,
         "cuda:0",
         "auto",
-        cuda_free=8 * GIB,
-        cuda_total=8 * GIB,
+        cuda_free=Q8.peak_vram_bytes,
+        cuda_total=10 * GIB,
         ram_free=int(5.6 * GIB),
         total_ram=8 * GIB,
         cuda_bf16=True,
