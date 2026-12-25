@@ -7,11 +7,12 @@ fetched on demand.
 | Package | Engine | Status | Runs on (our machines and user reports) |
 | --- | --- | --- | --- |
 | macOS · Apple Silicon | MPS and Neural Engine | Published | MacBook Pro M1 Pro, 16 GB |
-| macOS · Intel x86-64 | CPU (Intel Mac edition, Labs) | Labs (Tier B), from v0.8.0-beta | — |
+| macOS · Intel x86-64 | CPU (Intel Mac edition, Labs) | Labs (Tier B), from v0.8.0-beta | Packaged app not yet run on an Intel Mac (Rosetta on Apple silicon only) |
 | Windows · x86-64 | CPU | Published · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); Core i7-8550U |
 | Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published · not code-signed | Intel UHD 620, driver 24.20.100.6286; GeForce RTX 5070 (user report, #149, #150) |
 | Windows · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Windows download (CPU, CUDA and DirectML from v0.7.0-beta; DirectML only before) | From v0.3.2-beta · not code-signed | Core i7-12700H graphics listed as an OpenVINO device (#230); same engine as the Linux row below |
 | Windows · x86-64 | NVIDIA CUDA | Published · not code-signed | GeForce RTX 3050 Laptop 4 GB (#219, #230), RTX 4070 (#160, #194), RTX 5050 (#177) |
+| Windows · x86-64 | AMD ROCm (Radeon RX 6800 / 6900, RX 7000 and RX 9000, Windows 11; DirectML for other AMD GPUs; Labs) | Labs (Tier B), from v0.8.0-beta · not code-signed | — |
 | Linux · x86-64 | CPU | Published | Fedora 44 |
 | Linux · x86-64 | AMD ROCm | Published | Radeon RX 9060 XT 16 GB, ROCm 7.2 |
 | Linux · x86-64 | NVIDIA CUDA | Published | GeForce RTX 5080 (#185) |
@@ -62,7 +63,25 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
 - **Reflections (Labs) is not on Windows yet.** It needs the `--cond-file` and `--one-step`
   options of LocalSR's patch to stable-diffusion.cpp, which the editing runtimes built from
   source have (macOS Metal, Linux CPU and Vulkan). The Windows editions ship upstream's prebuilt
-  runtime archives, so their engine does not list the step and the row does not show.
+  runtime archives, so their engine does not list the step and the row does not show. It also
+  runs only on a GPU: the engine lists it when its runtime is a GPU build (Metal or Vulkan) and
+  the computer has Apple silicon or a CUDA or ROCm card that is not integrated, so the Linux CPU
+  and XPU editions do not offer it either.
+- **AMD ROCm on Windows** ships as a Tier B (Labs) edition for Windows 11
+  (`windows-x86_64-rocm`, `LocalSR-v*-Windows-ROCm-x86_64.exe` with its
+  `.engine.tar.gz.part-*` files in the same folder, or the portable zip), built and attached
+  on its own so it never blocks a Tier A release. It runs PyTorch 2.15 from AMD's ROCm 10.2.0
+  Windows wheels with the GPU kernels for the Radeon targets AMD lists for Windows: RDNA 4
+  (`gfx1200`, `gfx1201`: RX 9060, RX 9070, Radeon AI PRO R9700), RDNA 3 (`gfx1100`-`gfx1102`:
+  RX 7900, RX 7800, RX 7700, RX 7600, Radeon PRO W7000) and Navi 21 (`gfx1030`: RX 6800,
+  RX 6800 XT, RX 6900 XT, RX 6950 XT, Radeon PRO W6800). AMD tests ROCm 10.2.0 with
+  AMD Software: Adrenalin Edition 26.11.2. The engine also carries the DirectML edition's
+  ONNX Runtime: other AMD GPUs (such as the RX 6700 XT, RX 6600, RX 5000 and the Radeon
+  integrated graphics) run on DirectML, and so does any AMD GPU whose ROCm runtime does not
+  start or that crashed under ROCm, which Settings > Performance shows in one line. The engine
+  bundles an allowlist of ROCm runtime files (`scripts/collect_win_rocm_runtime.py`), each
+  checked against its wheel `RECORD` SHA-256 hash. Image editing uses upstream
+  stable-diffusion.cpp's Vulkan build for Windows.
 - **Intel XPU on Linux** ships as a Tier B (Labs, untested) AppImage edition for Intel
   Arc and Core Ultra GPUs (`linux-x86_64-xpu`), built and attached independently so Labs
   failures never block Tier A releases or hotfixes (Labs builds may lag Tier A). It

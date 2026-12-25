@@ -1,0 +1,17 @@
+# Windows AMD ROCm (windows-x86_64-rocm): AMD's TheRock PyTorch build for Windows from
+# https://stable.repo.amd.com/rocm/whl-next/ (ROCm 10.2.0, the HIP runtime and math libraries
+# as wheels). Device kernels ship per GPU target; these are the Radeon targets AMD's ROCm
+# 10.2.0 compatibility matrix lists for Windows 11: RDNA2 gfx1030, RDNA3 gfx1100-gfx1102,
+# RDNA4 gfx1200-gfx1201 (src/localsr/core/windows_rocm.py WINDOWS_ROCM_ARCHES must match).
+torch[device-gfx1030,device-gfx1100,device-gfx1101,device-gfx1102,device-gfx1200,device-gfx1201]==2.15.0+rocm10.2.0
+torchvision[device-gfx1030,device-gfx1100,device-gfx1101,device-gfx1102,device-gfx1200,device-gfx1201]==0.29.2+rocm10.2.0
+# DirectML runs on the same AMD GPU when ROCm cannot (an unsupported card, a failed HIP start,
+# a HIP crash): the DirectML edition's ONNX Runtime stack, which loads no HIP library.
+onnx==1.22.0
+onnxruntime-directml==1.24.4 ; sys_platform == "win32"
+ml_dtypes==0.5.4
+# Intel GPUs and NPUs through the OpenVINO plugin, as in the other x86 engines.
+onnxruntime-ep-openvino==1.8.1 ; sys_platform == "win32"
+pyinstaller==6.22.3
+setuptools==84.2.1
+wheel==0.48.0

@@ -1629,6 +1629,22 @@ def test_l7_macos_x86_64_libiomp5_rawpy_and_ort_pass_with_notices_and_fail_when_
     assert bad_parsed["missing_notices"]
 
 
+def test_intel_mac_torchvision_dylibs_pass_the_gate(tmp_path: Path) -> None:
+    """torchvision 0.17.2's x86_64 wheel (the Intel Mac lock) ships these in `.dylibs`;
+    PyInstaller puts them next to the worker. GitHub's Intel Mac runner found libz 1.2.13."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_macos_tree(tmp_path / "intel-mac")
+    internal = tree / "Contents/Resources/engine/_internal"
+    for name in ("libz.1.2.13.dylib", "libpng16.16.dylib", "libjpeg.8.2.2.dylib"):
+        _write(internal / name, MACHO_MAGIC)
+    report = tmp_path / "report.json"
+    rc = gate.main([str(tree), "--platform", "macos", "--output", str(report)])
+    parsed = json.loads(report.read_text(encoding="utf-8"))
+    assert rc == 0, parsed["unmatched"]
+    assert parsed["matched_entries"]["zlib"] == 1
+
+
 def test_windows_vcruntime140_threads_passes_release_and_preview_without_loosening(
     tmp_path: Path,
 ) -> None:
@@ -2463,3 +2479,76 @@ def test_a_real_static_library_stays_native(tmp_path: Path, name: str) -> None:
     lib = tmp_path / name
     lib.write_bytes(b"!<arch>\n" + b"\x00" * 60)
     assert vsb.is_native_file(lib, "usr/lib/" + name) == (True, None)
+
+
+@pytest.mark.parametrize("cuda", [False, True])
+def test_windows_edit_runtime_needs_the_archive_licences_it_links(
+    tmp_path: Path, cuda: bool
+) -> None:
+    """sd-cli.exe links BoringSSL statically; the package must carry its boringssl.txt."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_windows_tree(tmp_path / "windows")
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    edit = tree / "engine/_internal/edit"
+    for name in ("sd-cli.exe", "stable-diffusion.dll", "ggml.dll", "ggml-cpu-x64.dll"):
+        _write(edit / name, build_minimal_pe())
+    if cuda:
+        _write(edit / "ggml-cuda.dll", build_minimal_pe())
+        _write(edit / "cutlass.txt", b"CUTLASS licence")
+    manifest = gate.load_manifest(MANIFEST_PATH)
+
+    missing = gate.verify_trees(
+        [tree], platform_name="windows", manifest=manifest, check_notices=True
+    )
+    assert not missing["passed"]
+    assert {
+        "entry": "edit-runtime-sd-cli-windows",
+        "notice": "engine/_internal/edit/boringssl.txt",
+    } in missing["missing_notices"]
+
+    _write(edit / "boringssl.txt", b"BoringSSL licence")
+    report = gate.verify_trees(
+        [tree], platform_name="windows", manifest=manifest, check_notices=True
+    )
+    assert report["passed"], report
+    assert report["matched_entries"]["edit-runtime-sd-cli-windows"] == 1
+    assert report["matched_entries"]["edit-runtime-sd-library-windows"] == 1
+
+
+def test_linux_rocm_engine_gfx906_rocblas_library_is_reviewed(tmp_path: Path) -> None:
+    """The ROCm engine's own gfx906 rocBLAS files (Fedora 44 rocBLAS 7.1.1) need their entry."""
+    import verify_shipped_binaries as gate
+
+    library = "engine/_internal/rocblas-gfx906/library"
+    natives = [
+        f"{library}/Kernels.so-000-gfx906-xnack-.hsaco",
+        f"{library}/TensileLibrary_Type_SS_Contraction_l_Ailk_Bjlk_Cijk_Dijk_gfx906.co",
+        f"{library}/TensileLibrary_Type_SS_Contraction_l_Ailk_Bjlk_Cijk_Dijk_gfx906-xnack-.hsaco",
+        f"{library}/TensileLibrary_Type_ZZ_Contraction_l_Alik_Bljk_Cijk_Dijk_fallback_gfx906-xnack-.hsaco",
+    ]
+    for name in natives:
+        _write(tmp_path / name, b"\x7fELF" + b"\x02\x01\x01\x00" + b"\x00" * 56)
+    _write(tmp_path / f"{library}/TensileLibrary_lazy_gfx906.dat", b"index")
+    _write(tmp_path / "engine/_internal/rocblas-gfx906/LICENSE.md", b"MIT licence")
+    _write(
+        tmp_path / "engine/_internal/THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    report = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=gate.load_manifest(MANIFEST_PATH),
+        check_notices=True,
+        repo_root=tmp_path,
+    )
+    assert report["passed"], report
+    assert report["native_files_checked"] == len(natives)
+
+    # Only gfx906 code objects belong to that entry.
+    _write(tmp_path / f"{library}/TensileLibrary_Type_SS_gfx1201.co", ELF_MAGIC)
+    report = gate.verify_trees(
+        [tmp_path], platform_name="linux", manifest=gate.load_manifest(MANIFEST_PATH)
+    )
+    assert report["unmatched"] == [f"{library}/TensileLibrary_Type_SS_gfx1201.co"], report

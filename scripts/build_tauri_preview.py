@@ -195,6 +195,11 @@ HOST_PROVIDED_LIBRARIES = (
 )
 
 
+def external_payload_backend() -> str:
+    """The backend an external engine payload declares: CI's edition, else CUDA."""
+    return (os.environ.get("LOCALSR_UPDATE_BACKEND") or "cuda").upper()
+
+
 def windows_host() -> bool:
     """True when this build runs on Windows. Tests patch this, never the global ``os.name``:
     with ``os.name`` changed, every ``Path()`` in the process (pytest's own included) raises."""
@@ -1533,6 +1538,16 @@ def supports_edit_runtime(platform_name: str | None = None, arch: str | None = N
     return True
 
 
+def edit_runtime_backend(platform_name: str, hip: str | None, cuda: str | None) -> str:
+    """The editing runtime a worker build bundles, from the platform and its PyTorch: Metal on
+    a Mac, the edition's GPU runtime with CUDA or ROCm (Vulkan on Linux, build_edit_runtime),
+    and the CPU runtime for every other edition (CPU, DirectML, Intel XPU). On those FLUX.2
+    klein 4B edits on the CPU (edit_memory.on_device)."""
+    if platform_name == "darwin":
+        return "MPS"
+    return "ROCM" if hip else "CUDA" if cuda else "CPU"
+
+
 MLX_COMPONENT_SCHEMA = 1
 MLX_EXCLUDED_PREFIXES = ("include/", "lib/cmake/", "share/")
 _MACHO_MAGICS = {
@@ -1847,15 +1862,7 @@ def build_worker(
         import torch
         from build_edit_runtime import build as build_edit_runtime
 
-        editing_backend = (
-            "MPS"
-            if sys.platform == "darwin"
-            else "ROCM"
-            if torch.version.hip
-            else "CUDA"
-            if torch.version.cuda
-            else "CPU"
-        )
+        editing_backend = edit_runtime_backend(sys.platform, torch.version.hip, torch.version.cuda)
         build_edit_runtime(editing_backend, ROOT / ".cache/edit-runtime", arch=target_arch)
     else:
         environment["LOCALSR_OMIT_EDIT_RUNTIME"] = "1"
@@ -2175,7 +2182,8 @@ def main() -> int:
     )
     parser.add_argument("--target", help="Native Rust target triple")
     parser.add_argument(
-        "--external-engine-prefix", help="Create adjacent CUDA engine payloads for NSIS"
+        "--external-engine-prefix",
+        help="Create adjacent engine payloads for NSIS (the CUDA and ROCm editions)",
     )
     parser.add_argument(
         "--separate-mlx",
@@ -2242,6 +2250,8 @@ def main() -> int:
         output = BUILD_ROOT / "engine-payload"
         if output.exists():
             shutil.rmtree(output)
+        # CI names the edition's engine (release_targets.py --update-env, for CUDA and ROCm);
+        # a local build without it is the CUDA edition.
         eid = os.environ.get("LOCALSR_ENGINE_ID") or compute_engine_id(
             release_target("windows-x86_64-cuda"),
             os.environ.get("GITHUB_SHA")
@@ -2254,6 +2264,7 @@ def main() -> int:
             version=release_version(),
             os_name="windows",
             arch="x86_64",
+            backend=external_payload_backend(),
             protocol_version=protocol_version(),
             engine_id=eid,
         )

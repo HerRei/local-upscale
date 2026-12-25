@@ -1,2 +1,9 @@
 * text=auto eol=lf
 requirements/locks/*.txt text eol=lf
+# Generated from the locale catalogs and the Python model catalog. A merge-train worktree
+# defines the lsr-regen driver (it keeps one side) and regenerates these after merging;
+# everywhere else the driver is undefined and git merges them as text.
+translate/LocalSR-translate.html merge=lsr-regen
+desktop/src/locales/pseudo.json merge=lsr-regen
+desktop/src-tauri/resources/model-catalog.json merge=lsr-regen
+desktop/src-tauri/resources/edit-catalog.json merge=lsr-regen

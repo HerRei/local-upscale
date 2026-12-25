@@ -1,7 +1,21 @@
 """Validate runtime identity without claiming unperformed GPU hardware tests."""
 
+import platform
 import sys
 from pathlib import Path
+
+# The backends whose x64 Windows and Linux locks pin onnxruntime-ep-openvino (Intel GPUs and
+# NPUs through ONNX Runtime). tests/test_onnx_runtime.py checks this against the locks.
+OPENVINO_BACKENDS = frozenset({"cpu", "directml", "cuda", "amd-rocm"})
+
+
+def openvino_expected(backend: str) -> bool:
+    """Whether this edition ships the OpenVINO plugin, so a build without it is broken."""
+    return (
+        backend.lower() in OPENVINO_BACKENDS
+        and sys.platform in {"win32", "linux"}
+        and platform.machine().lower() in {"x86_64", "amd64"}
+    )
 
 
 def probe(backend: str) -> dict[str, object]:
@@ -35,6 +49,18 @@ def probe(backend: str) -> dict[str, object]:
     elif normalized == "amd-rocm":
         if torch.version.hip is None:
             raise RuntimeError(f"ROCm artifact lacks a HIP torch runtime: {result}")
+        if sys.platform == "win32":
+            # The Windows edition also carries the DirectML fallback (core/windows_rocm.py).
+            import onnxruntime as ort
+
+            from localsr.core.windows_rocm import runtime_check
+
+            ort.disable_telemetry_events()
+            result["onnxruntime_version"] = ort.__version__
+            result["onnx_providers"] = ort.get_available_providers()
+            problems = runtime_check(torch, ort)
+            if problems:
+                raise RuntimeError(f"Windows ROCm artifact is incomplete: {problems} {result}")
     elif normalized == "intel-xpu":
         xpu_build = "+xpu" in torch.__version__ or result["xpu_runtime_version"] is not None
         result["xpu_build"] = xpu_build
@@ -79,8 +105,8 @@ def probe(backend: str) -> dict[str, object]:
             raise RuntimeError(f"Torch lacks a built MPS backend: {result}")
     else:
         raise ValueError(f"Unknown backend: {backend}")
-    if normalized in {"cpu", "directml"}:
-        _check_openvino_plugin(result)
+    if normalized in OPENVINO_BACKENDS:
+        _check_openvino_plugin(result, required=openvino_expected(normalized))
     sample = torch.ones((1, 1, 5, 5), device="cpu")
     kernel = torch.ones((1, 1, 3, 3), device="cpu")
     if float(torch.nn.functional.conv2d(sample, kernel).sum()) != 81.0:
@@ -90,13 +116,16 @@ def probe(backend: str) -> dict[str, object]:
     return result
 
 
-def _check_openvino_plugin(result: dict[str, object]) -> None:
-    """Where the build ships the OpenVINO plugin, its library must load. Which devices it
-    then lists depends on the machine (a GitHub runner lists none), so they are recorded,
-    not required; the packaged engine's devices are checked on real hardware."""
+def _check_openvino_plugin(result: dict[str, object], *, required: bool) -> None:
+    """Where the build ships the OpenVINO plugin, its library must load, and an edition whose
+    lock pins it (``required``) fails without it. Which devices it then lists depends on the
+    machine (a GitHub runner lists none), so they are recorded, not required; the packaged
+    engine's devices are checked on real hardware."""
     import importlib.util
 
     if importlib.util.find_spec("onnxruntime_ep_openvino") is None:
+        if required:
+            raise RuntimeError(f"The OpenVINO plugin is missing from this edition: {result}")
         return
     import onnxruntime as ort
 

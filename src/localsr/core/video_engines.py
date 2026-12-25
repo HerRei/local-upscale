@@ -36,7 +36,7 @@ class TemporalEngineUnavailable(RuntimeError):
 
 
 def seedvr2_runtime_issue() -> str | None:
-    """The pinned DirectML Torch cannot register modern Diffusers custom ops."""
+    """The Intel Mac engine's PyTorch 2.2 cannot register modern Diffusers custom ops."""
     try:
         torch_version = tuple(int(part) for part in version("torch").split(".")[:2])
         diffusers_version = tuple(int(part) for part in version("diffusers").split(".")[:2])

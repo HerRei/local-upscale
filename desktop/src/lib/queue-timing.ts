@@ -4,13 +4,86 @@ import type { AppSnapshot, JobRecord } from './types';
 const positive = (value: number | null | undefined): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0;
 
+/** A longer pause between two looks means the window did not run: the computer slept or the
+ * app was frozen. While a queue runs the window looks at least once a second. */
+export const ASLEEP_GAP_SECONDS = 15;
+/** The finished jobs the queue's own speed is taken over, and the fewest that make one. */
+const THROUGHPUT_JOBS = 12;
+const THROUGHPUT_MIN_JOBS = 3;
+
+/**
+ * How fast this queue run is getting through its work, from the jobs it finished: the time
+ * between finished jobs over the work they held, per workload. A whole job is the unit, so the
+ * speed does not swing with a job's steps or tiles, and the time the window was asleep is not
+ * counted (A2-07).
+ */
+export class QueueThroughput {
+  private awake = 0;
+  private lastLook: number | null = null;
+  private lastDone: number | null = null;
+  private seen = new Set<string>();
+  private primed = false;
+  private done = new Map<string, { seconds: number; units: number }[]>();
+  private activeId = '';
+  private activeSince = 0;
+
+  /** Take the jobs as they are at `now` (seconds on a steady clock). */
+  observe(jobs: JobRecord[], activeId: string, now: number): void {
+    if (this.lastLook !== null) {
+      const gap = now - this.lastLook;
+      if (gap > 0 && gap <= ASLEEP_GAP_SECONDS) this.awake += gap;
+    }
+    this.lastLook = now;
+    if (!activeId && !jobs.some((job) => job.status === 'queued')) {
+      // The run is over: the next one measures itself again.
+      this.done.clear();
+      this.lastDone = null;
+    }
+    for (const job of jobs) {
+      if (job.status !== 'completed' || this.seen.has(job.id)) continue;
+      this.seen.add(job.id);
+      if (!this.primed) continue;
+      // The first job of a run also loaded its model: it only starts the clock.
+      if (this.lastDone !== null && job.work_key && positive(job.work_units)) {
+        const list = this.done.get(job.work_key) ?? [];
+        list.push({ seconds: this.awake - this.lastDone, units: job.work_units });
+        if (list.length > THROUGHPUT_JOBS) list.shift();
+        this.done.set(job.work_key, list);
+      }
+      this.lastDone = this.awake;
+    }
+    this.primed = true;
+    if (activeId !== this.activeId) {
+      this.activeId = activeId;
+      this.activeSince = this.awake;
+    }
+  }
+
+  /** Seconds per unit of `key`'s work in this run, or null before enough jobs finished. */
+  rate(key: string | undefined): number | null {
+    const list = key ? this.done.get(key) : undefined;
+    if (!list || list.length < THROUGHPUT_MIN_JOBS) return null;
+    const seconds = list.reduce((sum, item) => sum + item.seconds, 0);
+    const units = list.reduce((sum, item) => sum + item.units, 0);
+    return seconds > 0 && units > 0 ? seconds / units : null;
+  }
+
+  /** The time the running job has run while the window was awake. */
+  activeSeconds(): number {
+    return this.awake - this.activeSince;
+  }
+}
+
 /** Estimates use real timings for the same saved workflow/device, never the
  * inspector's currently selected model or an unrelated benchmark score. The engine owns
- * the running job's remaining time; this only scales a typical speed to the queued jobs. */
+ * the running job's remaining time; this only scales a typical speed to the queued jobs.
+ * Once the run has finished a few jobs of a workload, its own speed (`throughput`) times
+ * the work left gives that workload's part of the whole-queue time. */
 export function queueTiming(
   snapshot: AppSnapshot,
   live?: { remaining: number | null; elapsed: number },
   tr: Translator = translate,
+  throughput?: QueueThroughput,
 ) {
   const active = snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id);
   if (
@@ -55,10 +128,23 @@ export function queueTiming(
   const left = activeEstimate === null ? 0 : activeEstimate - elapsed;
   const currentSeconds = positive(liveRemaining) ? liveRemaining : left > 0 ? left : null;
   const durations = queued.map(estimate);
+  // The run's own speed, where it has one: per job, so it does not swing with each step.
+  const runRate = (item: JobRecord) =>
+    throughput && positive(item.work_units) ? throughput.rate(item.work_key) : null;
+  const activeRate = runRate(active);
+  const activeLength = activeRate === null ? null : activeRate * (active.work_units ?? 0);
+  const activeLeft =
+    activeLength === null
+      ? currentSeconds
+      : Math.max(activeLength * 0.05, activeLength - throughput!.activeSeconds());
+  const queueDurations = queued.map((item, index) => {
+    const rate = runRate(item);
+    return rate === null ? durations[index] : rate * (item.work_units ?? 0);
+  });
   const unknownItems =
-    durations.filter((value) => value === null).length + Number(currentSeconds === null);
+    queueDurations.filter((value) => value === null).length + Number(activeLeft === null);
   const knownSeconds =
-    (currentSeconds ?? 0) + durations.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+    (activeLeft ?? 0) + queueDurations.reduce<number>((sum, value) => sum + (value ?? 0), 0);
   // Several runs of one image share a file name; then the model tells them apart.
   const next = queued[0];
   const sameImage = [active, ...queued].filter((job) => job.media_id === next.media_id).length;
@@ -72,7 +158,7 @@ export function queueTiming(
       : sameImage > 1 && next.model_label
         ? `${next.media_name} · ${next.model_label}`
         : next.media_name,
-    nextSeconds: durations[0],
+    nextSeconds: queueDurations[0],
     queueSeconds: unknownItems ? null : knownSeconds,
     knownSeconds,
     unknownItems,

@@ -126,6 +126,26 @@ if os.environ.get("LOCALSR_OMIT_EDIT_RUNTIME") != "1":
     if not edit_runtime.is_dir():
         raise RuntimeError("Build the native editing runtime with scripts/build_edit_runtime.py first")
     datas += [(str(edit_runtime), "edit")]
+# The ROCm torch wheel's rocBLAS has no Tensile GEMM library for gfx906 (Radeon VII, MI50/60),
+# so the first matrix product there aborts the engine. The Linux ROCm job fetches Fedora 44's
+# gfx906 files of rocBLAS 7.1.1 (MIT AND BSD-3-Clause; scripts/fetch_rocblas_gfx906.py checks
+# them against packaging/linux/rocblas-gfx906.json) and names them in LOCALSR_ROCBLAS_GFX906.
+# They go to rocblas-gfx906/library with the licence beside them; core/rocm_env.py points
+# ROCBLAS_TENSILE_LIBPATH there when every visible GPU is gfx906.
+rocblas_gfx906 = os.environ.get("LOCALSR_ROCBLAS_GFX906") or None
+if rocblas_gfx906:
+    if "+rocm" not in metadata.version("torch"):
+        raise RuntimeError("LOCALSR_ROCBLAS_GFX906 is for the ROCm worker only")
+    if str(ROOT / "scripts") not in sys.path:
+        sys.path.insert(0, str(ROOT / "scripts"))
+    import fetch_rocblas_gfx906  # noqa: E402
+
+    _rocblas_root = Path(rocblas_gfx906)
+    fetch_rocblas_gfx906.check(_rocblas_root, fetch_rocblas_gfx906.load_pin())
+    datas += [
+        (str(_rocblas_root / "library"), "rocblas-gfx906/library"),
+        (str(_rocblas_root / "LICENSE.md"), "rocblas-gfx906"),
+    ]
 # Diffusers checks installed distribution versions when SeedVR2 is imported.
 # Bundling importable modules alone leaves the packaged temporal engine broken.
 datas += copy_metadata("diffusers", recursive=True)
@@ -349,6 +369,7 @@ hiddenimports = sorted(
             # FLUX VAE and reads its Q8_0 transformer with gguf; the engine imports them inside
             # functions, which the analysis also follows, so they are listed to stay explicit.
             "diffusers.models.autoencoders.autoencoder_kl",
+            "diffusers.models.autoencoders.autoencoder_tiny",
             "diffusers.models.transformers.transformer_kandinsky",
             "diffusers.schedulers.scheduling_flow_match_euler_discrete",
             "gguf",
@@ -397,6 +418,32 @@ if sys.platform == "linux" and "+xpu" in metadata.version("torch").lower():
     for distribution_name in runtime.metadata_names:
         datas += copy_metadata(distribution_name)
 
+# AMD's Windows ROCm Torch keeps the HIP runtime, the math libraries and their device kernels
+# in the rocm-sdk wheels, which torch loads by package path (scripts/collect_win_rocm_runtime.py).
+if sys.platform == "win32" and "+rocm" in metadata.version("torch").lower():
+    sys.path[:0] = [str(ROOT / "scripts"), str(SOURCE)]
+    from collect_win_rocm_runtime import collect_runtime as collect_win_rocm_runtime
+    from collect_win_rocm_runtime import llvm_openmp, replace_microsoft_openmp
+
+    win_rocm_openmp, win_rocm_openmp_licence = llvm_openmp(ROOT / "staging")
+    datas.append((str(win_rocm_openmp_licence), "llvm-openmp"))
+    # The ROCm wheels carry no licence files; these are the projects' own at AMD's build pins.
+    datas += [
+        (str(path), "licenses/windows-rocm")
+        for path in sorted((ROOT / "packaging" / "third-party" / "windows-rocm-licenses").iterdir())
+    ]
+    win_rocm = collect_win_rocm_runtime(
+        ROOT / "staging",
+        torch_version=metadata.version("torch"),
+        prefix=Path(sys.prefix),
+        distributions=metadata.distributions(),
+    )
+    spandrel_binaries += win_rocm.binaries
+    datas += win_rocm.datas
+    hiddenimports = sorted(set(hiddenimports) | set(win_rocm.hiddenimports))
+    datas += copy_metadata("rocm") + copy_metadata("rocm-sdk-core")
+    print(f"Windows ROCm runtime: {win_rocm.total_bytes / 1024**3:.2f} GiB")
+
 analysis = Analysis(
     [str(ROOT / "packaging" / "worker_entrypoint.py")],
     pathex=[str(SOURCE)],
@@ -433,10 +480,13 @@ analysis = Analysis(
         # none, and bundling it would put a GPL library in the process with PyTorch.
         "readline",
         "tkinter",
-        # Do not distribute Triton's embedded NVIDIA compiler tools. Users can
-        # explicitly supply a matching external wheel for the JIT paths, or use
-        # the precompiled FlashVSR application cubin route without any compiler.
+        # Do not distribute Triton's embedded NVIDIA compiler tools. This leaves Triton
+        # out of every package, ROCm included. On CUDA, users can explicitly supply a
+        # matching external wheel for the JIT paths; the precompiled FlashVSR cubins are
+        # bundled only when LOCALSR_FLASHVSR_AOT_DIR is set, which no release workflow does.
         "triton",
+        # Flash may use an already importable external NATTEN runtime, never a bundled one.
+        "natten",
         # Development-only diagnostics stay out of release worker bundles.
         "localsr.devdiag",
         *mlx_excludes,
@@ -651,6 +701,10 @@ analysis.binaries = TOC(
         or _is_windows_system_dll(entry[0])
     )
 )
+
+if sys.platform == "win32" and "+rocm" in metadata.version("torch").lower():
+    # Microsoft's libomp140.x86_64.dll may not be redistributed; LLVM's runtime takes its name.
+    analysis.binaries = TOC(replace_microsoft_openmp(analysis.binaries, win_rocm_openmp))
 
 pyz = PYZ(analysis.pure)
 executable = EXE(

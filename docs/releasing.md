@@ -42,6 +42,9 @@ Before building a candidate on the Mac:
    The release venv is its own clean venv (`uv venv .venv` in the release worktree), never
    the shared development venv: that one has PyPI's `opencv-python-headless`, which bundles
    FFmpeg. See [Release venv](#release-venv) for the macOS minimum.
+   `release_macos_beta.sh` checks the venv against `uv.lock` for these extras before it
+   builds anything (`scripts/check_locked_environment.py`): every locked package at its
+   version, nothing missing and nothing extra. The media runtime counts at its wheels' versions.
 3. `release_macos_beta.sh` writes `mac-environment.txt` (the venv's `uv pip freeze`)
    next to the build. Diff it against the previous release's copy and put the diff
    in the release PR.
@@ -347,6 +350,30 @@ Each target in `ci/tauri-targets.json` has a `"tier"` (`"A"` by default, or `"B"
 the reviewed Windows and Linux dependency locks with hashes; refresh them with
 `scripts/lock_backend_requirements.py` and uv 0.12.8. Builders install offline
 from verified wheelhouses prepared by `backend_wheelhouse.py`.
+
+### Intel Mac label
+
+Until its packaged app has run on an Intel Mac, the Intel Mac download says "not yet run on
+an Intel Mac": `hardware_note` on `macos-x86_64-cpu` in `ci/tauri-targets.json` puts it in
+the release notes table (`release_targets.py download_table`), and the docs that describe the
+download repeat it. The `intel-mac-app` job of `.github/workflows/intel-mac-smoke.yml` is that
+run: on GitHub's Intel Mac runner it builds the x86_64 app and DMG the way
+`release_macos_intel.sh` does (unsigned), mounts the DMG and runs
+`scripts/smoke_intel_mac_app.py` (x86_64 binaries on a CPU that is not translating, the host's
+headless smoke, a photo and two video jobs through the frozen worker, one of them encoded by
+`localsr-media`, and no Core ML, MLX or editing paths). It runs on every push to `release/**`
+and to a `v*` tag, and by hand with `gh workflow run intel-mac-smoke.yml --ref <branch or tag>`
+once the workflow is on `main`.
+
+On release day, before publishing:
+
+1. Open the `intel-mac-app` job's run for the release commit (`gh run list --workflow
+   intel-mac-smoke.yml --commit <sha>`). Keep the label while it is red, missing or ran on
+   another commit.
+2. When it is green, delete `hardware_note` from `ci/tauri-targets.json`, then run
+   `pytest tests/test_intel_mac_label.py`: it fails for every doc that still has the words.
+   Remove them there (in `docs/releases/v<version>.md` too) and say instead that the packaged
+   app ran on GitHub's Intel Mac runner, with the run's URL.
 
 Windows CUDA's installer embeds its engine manifest; the Rust host verifies the
 adjacent 1,900 MiB payload parts before extracting them into a staging directory

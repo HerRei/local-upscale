@@ -23,7 +23,7 @@
   import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { backendDetail } from './lib/backendText';
-  import { isIntelMacEdition } from './lib/buildEdition';
+  import { isIntelMacEdition, isWindowsArmLabsEdition } from './lib/buildEdition';
   import { createAccentController } from './lib/accent';
   import { layoutFor } from './lib/layoutMode';
   import {
@@ -124,6 +124,7 @@
     disambiguateCompareLabels,
     outputGroups,
     resultDetails,
+    resultQualityName,
     pickKey,
     toggleSlotOutcome,
     swapSlots,
@@ -151,6 +152,7 @@
     jobCountText,
     mediaInRun,
     photoJobLabel,
+    queueFailureNote,
     queueMatch,
     queueRunSince,
     queueSummary,
@@ -189,7 +191,7 @@
   import EngineManagerDialog from './EngineManagerDialog.svelte';
   import SetupScreen from './SetupScreen.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
-  import { createCrashReports } from './lib/crashReports';
+  import { createCrashReports, noticeCrashes } from './lib/crashReports';
   import { trackBenchmarkRun } from './lib/leaderboardShare';
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
@@ -203,6 +205,7 @@
     editGpuDevice,
     editPreviewChoice,
     editPreviewFit,
+    editOnCpuRoute,
     editRunsOnCpu,
     EDIT_PREVIEW_FEATURE,
     type EditMemoryPreview,
@@ -351,11 +354,13 @@
   import { choosePhotoBundleForPreset, chooseVideoBundleForPreset } from './lib/hardwarePreset';
   import {
     contentFromAutopilot,
+    contentIsManual,
     guessContentFromMetadata,
     guessContentFromPreviewUrl,
     hasAvailableAstroModel,
     loadManualContent,
     saveManualContent,
+    SHARED_MANUAL_CONTENT_KEY,
   } from './lib/contentGuess';
   import {
     hidesVideoSteps,
@@ -478,6 +483,7 @@
     writeBenchmarkAdded,
   } from './lib/benchmarkPrefs';
   import { createHostNotices } from './lib/hostNotices';
+  import { integrationSummary } from './lib/integrations';
 
   const emptyBatchJobIds: string[] = [];
   let snapshot: AppSnapshot = demoSnapshot();
@@ -643,7 +649,8 @@
         meta: result
           ? [
               result.partial ? $t('unfinished.label') : '',
-              result.ui?.quality,
+              // `Best`, as the Outputs rows say, not the stored `best` (A2-17).
+              resultQualityName(result.ui?.quality, $t),
               result.scale ? `${result.scale}×` : '',
               result.elapsed_seconds ? formatDuration(result.elapsed_seconds) : '',
             ]
@@ -1935,6 +1942,18 @@
       return $t('modelSizes.emptyWithAlternative', {
         alternative: $t('enhance.panel.task.upscaleAndRestore'),
       });
+    // Nothing chosen, and no model the engine picks by itself can run on this hardware (a PC
+    // without a supported GPU, or a card below every minimum). Labs and licence-gated models
+    // run only when chosen in the library, so none is named here. Once a default model runs on
+    // the CPU, the engine admits it (`automatic` with a plan) and this line no longer shows.
+    if (
+      !model &&
+      previews?.length &&
+      !previews.some(
+        (entry) => entry.automatic && !['unsupported_device', 'gpu_minimum'].includes(entry.reason),
+      )
+    )
+      return $t('app.edit.blockNoDefaultModel');
     if (first?.reason === 'runtime') return backendDetail(first.message, $t);
     if (first?.reason === 'mac_minimum') {
       const minimum = previews
@@ -1963,15 +1982,17 @@
     hasEditPreview && activeEditPreview?.plan
       ? runBusy
         ? $t('app.edit.blockChecksAtStart')
-        : !settings.edit_max_dimension && editSizeShown < activeEditPreview.ceiling
-          ? $t('app.edit.planUsingSize', { px: editSizeShown })
-          : editRunsOnCpu(editModel)
-            ? $t('app.edit.planCpuSlow')
-            : activeEditPreview.device.startsWith('cuda') &&
-                activeEditPreview.plan.offload &&
-                editModel?.quantization === 'Q2_K'
-              ? $t('app.edit.planOffloadSlower')
-              : ''
+        : editOnCpuRoute(editModel)
+          ? $t('app.edit.planCpuFallback', { model: editFamilyLabel(editModel?.family ?? '') })
+          : !settings.edit_max_dimension && editSizeShown < activeEditPreview.ceiling
+            ? $t('app.edit.planUsingSize', { px: editSizeShown })
+            : editRunsOnCpu(editModel)
+              ? $t('app.edit.planCpuSlow')
+              : activeEditPreview.device.startsWith('cuda') &&
+                  activeEditPreview.plan.offload &&
+                  editModel?.quantization === 'Q2_K'
+                ? $t('app.edit.planOffloadSlower')
+                : ''
       : '';
   function editBlockMemoryMessage(
     model: EditModel,
@@ -2159,6 +2180,7 @@
   $: chosenPhotoModel =
     settings.task === 'upscale' ? photoModel(snapshot, settings.selected_model_id) : undefined;
   $: intelMacEdition = isIntelMacEdition(snapshot.build);
+  $: windowsArmEdition = isWindowsArmLabsEdition(snapshot.build);
   $: photoModelReason = chosenPhotoModel
     ? (photoModelUnavailable(
         chosenPhotoModel,
@@ -2665,16 +2687,21 @@
   // (waiting, running, finished, failed or cancelled) is not offered again.
   let runSince: number | null = null;
   $: runSince = queueRunSince(snapshot.jobs, runSince, cancelling);
+  // When the last run began: kept after it ends, for the failed photo under its summary (A2-14).
+  let lastRunSince: number | null = null;
+  $: if (runSince !== null) lastRunSince = runSince;
   $: runMedia = mediaInRun(snapshot.jobs, runSince);
   $: newMedia = runnableMedia.filter((media) => !runMedia.has(media.id));
   // What the status bar adds to the engine's phase text while a picture is processed: the model,
   // the live frame and a note for an HDR source shown as SDR.
+  // In a job of several steps the model of the step that runs is named (A2-08).
+  $: runningStepName = statusText.runningStepModelName(snapshot, activeJob, $t);
   $: jobWhat = activeJob?.kind
     ? activeJob.kind === 'edit'
       ? activeJob.label
         ? $t('app.edit.jobLabel', { label: activeJob.label })
         : $t('statusBar.action.edit')
-      : (activeJob.model_name ?? activeJob.model_label ?? '')
+      : runningStepName || (activeJob.model_name ?? activeJob.model_label ?? '')
     : '';
   $: activityModel = jobWhat
     ? jobWhat
@@ -3186,11 +3213,11 @@
   let panelNote = '';
   let panelNoteDuringRun = false;
   let panelNoteTimer: ReturnType<typeof setTimeout> | undefined;
-  function notePanelStatus(text: string, duringRun = false): void {
+  function notePanelStatus(text: string, duringRun = false, milliseconds = 3000): void {
     panelNote = text;
     panelNoteDuringRun = duringRun;
     clearTimeout(panelNoteTimer);
-    panelNoteTimer = setTimeout(() => (panelNote = ''), 3000);
+    panelNoteTimer = setTimeout(() => (panelNote = ''), milliseconds);
   }
   let settingsHistory: SettingsHistory = createHistory();
   $: if (
@@ -3592,10 +3619,26 @@
           : '',
       )
     : undefined;
+  // This photo's newest run failed after the result in view was made: the view says that it
+  // is an earlier result, not what the failed run made (A2-04).
+  $: showingEarlier = Boolean(
+    selectedImage &&
+    choice.showing !== ORIGINAL &&
+    !showingStepLabel &&
+    selectedLatestJob?.media_id === selectedImage.id &&
+    selectedLatestJob.status === 'failed' &&
+    (resultRows.find((row) => row.job_id === choice.showing)?.completed_at ?? 0) <
+      selectedLatestJob.created_at,
+  );
   $: showingSide =
     showingSideRaw && showingStepLabel
       ? { ...showingSideRaw, label: showingStepLabel }
-      : showingSideRaw;
+      : showingSideRaw && showingEarlier
+        ? {
+            ...showingSideRaw,
+            label: $t('viewer.results.earlier', { label: showingSideRaw.label }),
+          }
+        : showingSideRaw;
   $: againstSide =
     selectedImage && choice.against !== ORIGINAL
       ? describeSide(
@@ -4279,6 +4322,10 @@
   $: queueEndSummary =
     queueSummarySig && queueSummarySig !== dismissedQueueSummarySig
       ? queueSummary(snapshot.runtime.queue_summary, $t)
+      : '';
+  $: queueEndFailure =
+    queueEndSummary && snapshot.runtime.queue_summary?.failed
+      ? queueFailureNote(snapshot.jobs, lastRunSince, $t)
       : '';
   $: holdFootEstimateCleared = Boolean(queueEndSummary);
   function dismissQueueEndSummary(): void {
@@ -5216,7 +5263,7 @@
         setupCrashReports = snapshot.settings.crash_reports ?? true;
         if (snapshot.settings.crash_reports) {
           await refreshCrashReports();
-          crashNotice.set($crashReports.length > 0);
+          crashNotice.set(noticeCrashes($crashReports).length > 0);
         }
         theme.apply(snapshot.settings);
         accent.apply(snapshot.settings);
@@ -6027,8 +6074,8 @@
     guessed: UiSettings['content'],
     reasonKey: MessageKey | '',
   ): void {
-    if (manualContentByMediaId.has(mediaId)) return;
     if (selectedMedia?.id !== mediaId) return;
+    if (contentIsManual(manualContentByMediaId, selectedMedia)) return;
     if (workLocked || !settings.task || settings.task === 'edit') return;
     if (guessed === 'astro' && settings.task === 'upscale' && selectedMedia.own_settings) return;
     const nextMap = new Map(contentAutoByMediaId);
@@ -6054,7 +6101,7 @@
   $: contentAuto = Boolean(
     (settings.auto_detect_content ?? true) &&
     selectedMedia &&
-    !manualContentByMediaId.has(selectedMedia.id) &&
+    !contentIsManual(manualContentByMediaId, selectedMedia) &&
     contentAutoEntry &&
     contentAutoEntry.content === settings.content,
   );
@@ -6070,7 +6117,7 @@
     !workLocked &&
     settings.task &&
     settings.task !== 'edit' &&
-    !manualContentByMediaId.has(selectedMedia.id)
+    !contentIsManual(manualContentByMediaId, selectedMedia)
   ) {
     const apContent = contentFromAutopilot(snapshot.runtime.autopilot, selectedMedia.id);
     const key = [
@@ -6099,8 +6146,8 @@
             const targetKind = selectedMedia.kind;
             void guessContentFromPreviewUrl(selectedMedia.preview_data_url, targetKind).then(
               (pixelGuess) => {
-                if (!pixelGuess || manualContentByMediaId.has(targetId)) return;
-                if (selectedMedia?.id !== targetId) return;
+                if (!pixelGuess || selectedMedia?.id !== targetId) return;
+                if (contentIsManual(manualContentByMediaId, selectedMedia)) return;
                 applyAutoContent(targetId, pixelGuess.content, pixelGuess.reasonKey);
               },
             );
@@ -6191,6 +6238,11 @@
     if (selectedMedia) {
       const nextManual = new Map(manualContentByMediaId);
       nextManual.set(selectedMedia.id, content);
+      // A pick for the shared settings holds for every file that uses them.
+      if (!selectedMedia.own_settings && settings.task !== 'edit') {
+        nextManual.delete(SHARED_MANUAL_CONTENT_KEY);
+        nextManual.set(SHARED_MANUAL_CONTENT_KEY, content);
+      }
       manualContentByMediaId = nextManual;
       saveManualContent(nextManual);
     }
@@ -7449,6 +7501,9 @@
 
   async function addDroppedMedia(paths: string[], position?: api.FileDropPosition): Promise<void> {
     clearActionError();
+    // A drop answers an open question with Cancel first: a Clear asked about the list as it
+    // was must not take the files just dropped with it (A2-15).
+    if (modalConfirm) closeModal();
     if (canDropEditReference && pointOverComposer(position)) {
       try {
         await api.addEditReferences(paths);
@@ -7476,6 +7531,10 @@
               folderScanNote = $t('app.folderScan.resultsLeftOut', {
                 count: reply.results_left_out,
               });
+            } else if (!reply.media_ids.length) {
+              // Only the folder's own files are added: one with photos only in folders inside
+              // it said nothing at all (A2-11).
+              folderScanNote = $t('app.folderScan.nothingInFolder', { name: folderName(path) });
             }
           }
         } catch (folderError) {
@@ -7549,6 +7608,12 @@
   }
 
   let folderScanNote = '';
+  /** The last part of a folder path, with either separator. */
+  const folderName = (path: string): string =>
+    path
+      .replace(/[\\/]+$/, '')
+      .split(/[\\/]/)
+      .pop() || path;
   function openFolderQuestion(
     question: AddFolderQuestion,
     duringRun: boolean,
@@ -7632,7 +7697,9 @@
       }
       folderScanNote = folder.resultsLeftOut
         ? $t('app.folderScan.resultsLeftOut', { count: folder.resultsLeftOut })
-        : '';
+        : folder.mediaIds && !folder.mediaIds.length && folder.folder
+          ? $t('app.folderScan.nothingInFolder', { name: folderName(folder.folder) })
+          : '';
       if (folder.mediaIds) {
         if (!folder.mediaIds.length) return;
         duringRun ||= Boolean(folder.queueRunning) || runBusy;
@@ -7715,6 +7782,10 @@
     try {
       const path = await api.chooseOutputDirectory(settings.output_directory);
       if (path) updateSettings({ output_directory: path });
+      // A small or nearly full drive is named at the pick, not first at the start (A2-12).
+      const room = path ? await api.outputFolderRoom(path) : null;
+      if (room !== null)
+        notePanelStatus($t('app.output.lowRoom', { size: formatBytes(room) }), false, 10000);
     } catch (error) {
       reportError($t('app.error.chooseFolder'), error);
     }
@@ -10618,7 +10689,7 @@
     clearActionError();
     try {
       integration = await api.integrationStatus();
-      showModal($t('integrations.title'), integration.summary, 'integrations');
+      showModal($t('integrations.title'), integrationSummary(integration, $t), 'integrations');
     } catch (error) {
       reportError($t('integrations.title'), error);
     }
@@ -10628,7 +10699,7 @@
     clearActionError();
     try {
       integration = install ? await api.installIntegrations() : await api.uninstallIntegrations();
-      modalMessage = integration.summary;
+      modalMessage = integrationSummary(integration, $t);
     } catch (error) {
       reportError($t('integrations.title'), error);
     }
@@ -10965,8 +11036,9 @@
         savedCopyTimer = setTimeout(clearSavedCopyNote, 20_000);
       }
     } catch (error) {
+      // The host's sentence names the folder that failed; this names what was copied (A2-13).
       reportError($t('app.error.saveCopy'), error, {
-        context: path ? `File: ${path}` : undefined,
+        context: path ? `Copy of: ${path}` : undefined,
       });
     } finally {
       savingResultCopy = false;
@@ -11096,6 +11168,13 @@
         try {
           await api.clearMedia();
           mediaSettingsWrites.clear();
+          // The files a shared Content pick was for are gone; new ones are guessed again.
+          if (manualContentByMediaId.has(SHARED_MANUAL_CONTENT_KEY)) {
+            const nextManual = new Map(manualContentByMediaId);
+            nextManual.delete(SHARED_MANUAL_CONTENT_KEY);
+            manualContentByMediaId = nextManual;
+            saveManualContent(nextManual);
+          }
           await refresh();
         } catch (error) {
           reportError($t('app.clearList.failed'), error);
@@ -11822,6 +11901,7 @@
     canTryOthers,
     customModelNeedsOptIn,
     intelMacEdition,
+    windowsArmEdition,
     licenseReviewModel,
     preparing,
     hasNothingToRun,
@@ -11859,7 +11939,11 @@
         : startWanted
           ? { kind: 'start', media_ids: startWanted.mediaIds, input: startWanted.input }
           : null,
-    costCount: estimateSelection.length,
+    // The host counts what Start would queue: a photo it skips is not in the time (A2-06).
+    costCount:
+      settings.task === 'edit'
+        ? estimateSelection.length
+        : ($startAnswer?.jobs ?? estimateSelection.length),
     repairFacts,
     removeFacts,
     textFacts,
@@ -11916,6 +12000,7 @@
     downloadFailureLine,
     effectiveStatusTitle,
     queueEndSummary,
+    queueEndFailure,
     queuedCount,
     activityDetail: panelNoteDuringRun && panelNote ? panelNote : activityDetail,
     downloadedNote,

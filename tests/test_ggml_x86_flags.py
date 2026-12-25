@@ -195,6 +195,37 @@ def test_verify_linux_app_tree_checks_x86_64_edit_runtime(tmp_path: Path) -> Non
     assert result["edit_runtime"]["baseline_pre_avx2_backends"] == ["libggml-cpu-x64.so"]
 
 
+def test_every_gpu_less_x86_64_edition_bundles_the_cpu_editing_runtime() -> None:
+    """FLUX.2 klein 4B edits on the CPU where no GPU can: every Windows and Linux x86_64 edition
+    without CUDA or ROCm ships the pinned CPU runtime, and a GPU edition's runtime keeps ggml's
+    CPU backend beside its GPU one (the verify_* checks above), so --backend cpu runs anywhere."""
+    preview = _load_script("build_tauri_preview")
+    targets = json.loads((ROOT / "ci/tauri-targets.json").read_text())["targets"]
+    gpu_less = {
+        target["id"]
+        for target in targets
+        if target["platform"] in {"windows", "linux"}
+        and target["architecture"] == "x86_64"
+        and target["backend"] in {"CPU", "DirectML", "Intel-XPU"}
+    }
+    assert {"windows-x86_64-cpu", "windows-x86_64-directml", "linux-x86_64-cpu"} <= gpu_less
+    for platform_name in ("win32", "linux"):
+        assert preview.supports_edit_runtime(platform_name, "x86_64")
+        assert preview.edit_runtime_backend(platform_name, None, None) == "CPU"
+    assert preview.edit_runtime_backend("linux", "7.2", None) == "ROCM"
+    assert preview.edit_runtime_backend("win32", None, "12.8") == "CUDA"
+    assert preview.edit_runtime_backend("darwin", None, None) == "MPS"
+    # Windows: upstream's pinned CPU archive, checked by SHA-256 before it is unpacked.
+    name, digest = build_edit.prebuilt_asset("win32", "CPU", arch="x86_64")
+    assert name == "sd-master-f036d77-bin-win-cpu-x64.zip"
+    assert re.fullmatch(r"[0-9a-f]{64}", digest)
+    # Linux: built from the pinned, patched source with no GPU backend switched on.
+    flags = build_edit.cmake_options("CPU", platform_name="linux", arch="x86_64")
+    assert not any(
+        flag.startswith(("-DSD_CUDA", "-DSD_HIPBLAS", "-DSD_VULKAN", "-DSD_SYCL")) for flag in flags
+    )
+
+
 @pytest.mark.parametrize("backend", ["CPU", "VULKAN"])
 def test_linux_edit_runtime_cmake_flags_enable_dynamic_cpu_variants(backend: str) -> None:
     flags = build_edit.cmake_options(backend, platform_name="linux", arch="x86_64")

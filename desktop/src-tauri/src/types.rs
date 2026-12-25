@@ -517,6 +517,10 @@ pub struct CapabilityInfo {
     /// Automatic default device choice and why it landed there (C24).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_choice: Option<DeviceChoice>,
+    /// Windows ROCm edition: an AMD GPU that ROCm cannot serve (no kernels for its target, or
+    /// HIP did not start) and the route that runs instead (`core/windows_rocm.py`).
+    #[serde(default)]
+    pub rocm_fallback: serde_json::Value,
 }
 
 impl CapabilityInfo {
@@ -991,6 +995,11 @@ pub struct UiSettings {
     /// on; while off, the window neither lists the model nor starts a job with it.
     #[serde(default)]
     pub photo_recover: bool,
+    /// Kandinsky ImageSR 2.0 Flash (Settings › Labs): fast one-step generative upscaling. Off
+    /// until the user turns it on; while off, the window offers the model only as off in Labs
+    /// and no job starts with it.
+    #[serde(default)]
+    pub photo_flash: bool,
     /// Live ×2 (Settings › Labs): fast 2× video upscaling on the Neural Engine. Off until the
     /// user turns it on; while off, the window neither lists the model nor starts a job with it.
     #[serde(default)]
@@ -1374,6 +1383,7 @@ impl Default for UiSettings {
             preview_patch_shown: false,
             suggestions: false,
             photo_recover: false,
+            photo_flash: false,
             live_video: false,
             expand: false,
             hardware_video_encode: false,

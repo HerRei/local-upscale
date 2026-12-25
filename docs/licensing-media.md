@@ -138,13 +138,17 @@ On Windows, PATH search uses absolute drive or network share folders and ignores
 
 ## Usability consequences
 
-- H.264/HEVC videos need a user-installed FFmpeg on Windows and Linux; macOS
-  uses its own codecs.
-- The desktop defaults to Automatic: HEVC through the Mac hardware encoder for
-  SDR MP4 exports, AV1 otherwise. The Python API defaults to AV1 in MP4. AV1
-  encodes more slowly than x264 and some older players and editors cannot open
-  it; VP9 and lossless FFV1 (MKV) are alternatives.
-- Comparison playback copies are VP9/Opus WebM.
+- H.264/HEVC videos need a user-installed FFmpeg on Linux. macOS uses its own
+  codecs, and Windows its Media Foundation codecs through `localsr-media.exe`
+  (HEVC needs an installed HEVC transform); a format neither covers needs a
+  user-installed FFmpeg there too.
+- The desktop defaults to Automatic: HEVC through the system encoder for SDR MP4
+  exports where macOS or Windows Media Foundation passed the encode probe, AV1
+  otherwise. The Python API defaults to AV1 in MP4. AV1 encodes more slowly than
+  x264 and some older players and editors cannot open it; VP9 and lossless FFV1
+  (MKV) are alternatives.
+- Playback copies are MP4 through the system codecs on a Mac (H.264, HEVC above
+  2304 px) and VP9/Opus WebM on Windows and Linux.
 - HDR preservation exports 10-bit AV1, VP9 or FFV1, or HEVC Main 10 through the
   user's FFmpeg (libx265).
 - Linux AppImages cannot play H.264 in the comparison player without conversion.
@@ -295,13 +299,17 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
 4. **Proprietary GPU runtimes next to AGPL LocalSR and LGPL FFmpeg.** Since 0.7.0
    LocalSR's own code is under the GNU AGPL v3. The NVIDIA CUDA and cuDNN
    libraries, Intel's OpenMP runtime and MKL (which PyTorch bundles or links
-   into its x86 CPU builds), DirectML
-   and parts of ROCm are not System Libraries in the AGPL's sense when a package
-   carries them, so the AGPL alone would not allow conveying them with LocalSR.
-   The section 7 additional permission in `LICENSE-EXCEPTIONS` allows it for the
-   GPU and accelerator runtimes of NVIDIA, Intel, Microsoft and AMD, and keeps
-   their source out of LocalSR's Corresponding Source; they stay under their
-   vendors' terms. Only the copyright holder can grant that permission, so code
+   into its x86 CPU builds), DirectML, the Microsoft Visual C++ runtime
+   libraries the Windows builds ship (vcruntime140, msvcp140, vcomp140,
+   concrt140) and parts of ROCm are not System Libraries in the AGPL's sense
+   when a package carries them, so the AGPL alone would not allow conveying them
+   with LocalSR. The section 7 additional permission in `LICENSE-EXCEPTIONS`
+   allows it for the GPU and accelerator runtimes of NVIDIA, Intel, Microsoft
+   and AMD, and keeps their source out of LocalSR's Corresponding Source; they
+   stay under their vendors' terms. Since 24 December 2026 its Microsoft entry
+   reads, in the owner's approved wording: "DirectML, and the Microsoft Visual
+   C++ runtime libraries (vcruntime140, msvcp140, vcomp140, concrt140) as
+   distributed by Microsoft". Only the copyright holder can grant that permission, so code
    under the GPL or AGPL from others must not be linked into the worker (it
    already leaves out GNU readline for this reason). Up to 0.6.4 LocalSR was MIT
    and needed no permission.

@@ -251,6 +251,26 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     );
   });
 
+  it('lists Mage-Flow-Edit-Turbo in Labs with its disclosure and MIT attribution', async () => {
+    const user = userEvent.setup();
+    renderLibrary();
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByRole('heading', { name: /^Mage-Flow-Edit-Turbo/ })).toBeTruthy();
+    expect(detail.querySelector('.title-line .pill.labs')?.textContent?.trim()).toBe('Labs');
+    const description = detail.querySelector('.model-description')?.textContent ?? '';
+    expect(description).toContain(
+      'Microsoft says its Mage models are “released for research purposes only and are not intended for product or service deployment”.',
+    );
+    expect(description).toContain(
+      'LocalSR runs this model without Microsoft’s own content filter.',
+    );
+    expect(description).toContain('LocalSR is not endorsed by Microsoft.');
+    expect(within(detail).getByRole('button', { name: 'MIT ↗' })).toBeTruthy();
+    expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
+  });
+
   it('lets a too-heavy edit model download once its licence is ticked, as its title says (D2-03)', async () => {
     const user = userEvent.setup();
     const download = vi.fn(async () => {});
@@ -984,10 +1004,17 @@ describe('Generative', () => {
   afterEach(() => {
     for (const model of demoSnapshot().catalog.photo_models ?? []) model.installed = false;
   });
-  /** A 12 GB graphics card; the engine lists Kandinsky ImageSR unless `feature` is false. */
+  /** A 12 GB graphics card; the engine lists Kandinsky ImageSR unless `feature` is false, and
+   * Flash (Labs) only with `flash` (its switch on), else the marker that the switch exists. */
   function card(
     snapshot: AppSnapshot,
-    options: { feature?: boolean; installed?: string[]; chosen?: string; vramGb?: number } = {},
+    options: {
+      feature?: boolean;
+      flash?: boolean;
+      installed?: string[];
+      chosen?: string;
+      vramGb?: number;
+    } = {},
   ) {
     snapshot.capabilities.devices = [
       {
@@ -1007,7 +1034,14 @@ describe('Generative', () => {
       minimum_protocol_version: 1,
       engine_id: 'test',
       engine_version: '0.7.0',
-      features: options.feature === false ? ['image'] : ['image', 'image_kandinsky_sr'],
+      features:
+        options.feature === false
+          ? ['image']
+          : [
+              'image',
+              'image_kandinsky_sr',
+              options.flash ? 'image_kandinsky_sr_flash' : 'image_kandinsky_sr_flash_labs',
+            ],
       model_formats: [],
       video_engines: [],
     };
@@ -1044,9 +1078,22 @@ describe('Generative', () => {
       }
       return rows;
     };
-    // The AMD-only INT8 is left out on this NVIDIA card: two sizes.
+    // The AMD-only INT8 is left out on this NVIDIA card: two sizes. Flash (Labs) stays out
+    // while its switch in Settings › Labs is off.
     expect(rowsAfterHead()).toEqual(['Kandinsky ImageSR 2.02 sizes']);
     const withRows = counts();
+    cleanup();
+    renderLibrary((snapshot) => card(snapshot, { flash: true }), { slot: 'primary' });
+    // With the switch on, Flash is a row of its own family.
+    expect(rowsAfterHead()).toEqual([
+      'Kandinsky ImageSR 2.02 sizes',
+      'Kandinsky ImageSR 2.0 Flash Q8',
+    ]);
+    const flashRow = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Flash/ });
+    expect(text(flashRow)).toContain('Labs');
+    const withFlash = counts();
+    expect(withFlash['For this job']).toBe(withRows['For this job'] + 1);
+    expect(withFlash['Upscale photos']).toBe(withRows['Upscale photos'] + 1);
     cleanup();
     renderLibrary((snapshot) => card(snapshot, { feature: false }), { slot: 'primary' });
     const without = counts();
@@ -1060,6 +1107,7 @@ describe('Generative', () => {
     renderLibrary((snapshot) => card(snapshot), { task: 'edit', slot: 'edit' });
     await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
     expect(screen.getByText('Generative · Labs')).toBeTruthy();
+    // Flash stays out while its Labs switch is off.
     expect(screen.getAllByRole('button', { name: /^Kandinsky ImageSR 2\.0/ })).toHaveLength(1);
   });
 
@@ -1078,7 +1126,7 @@ describe('Generative', () => {
   it('tags a variant the card cannot hold in Quantisations and disables Use for this job', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
-    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ });
     await user.click(row);
     const detail = screen.getByLabelText('Model details');
     const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
@@ -1095,7 +1143,7 @@ describe('Generative', () => {
   it('shows the facts, Creativity example stops, the licences of both parts and two files, and no video lines', async () => {
     const user = userEvent.setup();
     const { openLicense } = renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
-    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }));
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByRole('heading', { name: 'Kandinsky ImageSR 2.0' })).toBeTruthy();
     expect(within(detail).getByText('Labs')).toBeTruthy();
@@ -1139,7 +1187,7 @@ describe('Generative', () => {
     renderLibrary((snapshot) => card(snapshot, { chosen: 'kandinsky_imagesr_2_q8' }), {
       slot: 'primary',
     });
-    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ });
     expect(within(row).getByText('Chosen')).toBeTruthy();
     expect(row.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('heading', { name: 'Kandinsky ImageSR 2.0' })).toBeTruthy();
@@ -1293,6 +1341,7 @@ describe('Examples', () => {
       'flux3_image_klein_q8_0', // borrows Q4_K_M's picture
       'kandinsky_5_i2i_lite_int8', // new 0.8.0 Labs Kandinsky 5.0 I2I Lite: no own picture yet
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
+      'kandinsky_imagesr_2_flash_q8', // new Flash Labs model: no own picture yet
       'kandinsky_imagesr_2_int8', // borrows Q8's picture
       'kandinsky_vsr_2_q8', // the benchmark clip is local and no example is bundled
       'localsr_anime_x4_v1', // new 0.7.0 domain model: no own picture yet
@@ -1322,6 +1371,7 @@ describe('Examples', () => {
       'deepfilternet3',
       'dpdfnet8_48khz_hr',
       'kandinsky_5_i2i_lite_int8',
+      'kandinsky_imagesr_2_flash_q8',
       'kandinsky_vsr_2_q8',
       'localsr_anime_x4_v1',
       'localsr_diagnosis_v2',
@@ -2011,6 +2061,48 @@ describe('Library rows', () => {
     expect(seed.querySelector('.time')?.textContent).toContain('per frame · estimate');
   });
 
+  it('gives a video model that cannot run here no time, from the host either (GUI test R2 B2-18)', async () => {
+    const user = userEvent.setup();
+    const api = await import('./lib/api');
+    const estimate = {
+      seconds: 0.3,
+      low: 0.1,
+      high: 0.7,
+      source: 'measured',
+      measured_at: 1,
+      parts: [],
+    };
+    const times = vi.spyOn(api, 'modelTimes').mockResolvedValue(
+      ['seedvr2_3b', 'flashvsr_v11', 'rife_4_26'].map((model_id) => ({
+        model_id,
+        estimate,
+      })) as Awaited<ReturnType<typeof api.modelTimes>>,
+    );
+    renderLibrary((snapshot) => {
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: [],
+        model_formats: [],
+        video_engines: [],
+      };
+    });
+    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
+    const list = within(screen.getByLabelText('Models'));
+    // RIFE runs here and takes the host's time; the Unavailable rows show none.
+    await waitFor(() =>
+      expect(list.getByRole('button', { name: /^RIFE/ }).textContent).toContain('per frame'),
+    );
+    for (const name of [/^SeedVR2-3B/, /^FlashVSR v1\.1/]) {
+      const row = list.getByRole('button', { name });
+      expect(row.textContent).toContain('Unavailable');
+      expect(row.textContent).not.toContain('per frame');
+    }
+    times.mockRestore();
+  });
+
   it('shows a measured edit and the Lightning add-on one edit each', async () => {
     const user = userEvent.setup();
     renderLibrary(
@@ -2541,22 +2633,47 @@ describe('Coming soon', () => {
     await user.click(screen.getByRole('button', { name }));
   };
 
-  it('stand-ins show no licence in the row or in the details (M30)', async () => {
+  it("LocalSR's own stand-ins show their planned licence, a third-party one none (M30)", async () => {
     const user = userEvent.setup();
-    renderLibrary(undefined, {
-      slot: 'primary',
-      task: 'upscale',
-      content: 'photo',
-      quality: 'quick',
-    });
+    renderLibrary(
+      (snapshot) => {
+        const own = snapshot.catalog.models.find((m) => m.model_id === 'localsr_scans_m_x4_v1')!;
+        // The demo catalog is shared between tests: add the third-party stand-in to a copy.
+        snapshot.catalog = {
+          ...snapshot.catalog,
+          models: [
+            ...snapshot.catalog.models,
+            {
+              ...own,
+              model_id: 'other_lab_photo_x4',
+              name: 'Other Lab Photo',
+              display_name: 'Other Lab Photo',
+              author: 'Other Lab',
+              license_name: 'Apache-2.0',
+            },
+          ],
+        };
+      },
+      { slot: 'primary', task: 'upscale', content: 'photo', quality: 'quick' },
+    );
     const list = screen.getByLabelText('Models');
     await openGroup(user, /^Upscale photos/);
     const row = within(list).getByRole('button', { name: 'LocalSR Scans M, coming soon' });
-    expect(row.querySelector('.pill')).toBeNull();
+    expect(row.querySelector('.pill')?.textContent).toBe('Planned licence: PolyForm Shield 1.0.0');
     await user.click(row);
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByText('Status')).toBeTruthy();
-    expect(within(detail).queryByText('Licence')).toBeNull();
+    expect(within(detail).getByText('Planned licence')).toBeTruthy();
+    expect(within(detail).getByText('PolyForm Shield 1.0.0')).toBeTruthy();
+    await user.click(within(detail).getByRole('button', { name: 'About Status' }));
+    expect(within(detail).getByText(/The licence shown is the planned one\.$/)).toBeTruthy();
+
+    const other = within(list).getByRole('button', { name: 'Other Lab Photo, coming soon' });
+    expect(other.querySelector('.pill')).toBeNull();
+    await user.click(other);
+    const otherDetail = screen.getByLabelText('Model details');
+    expect(within(otherDetail).queryByText('Planned licence')).toBeNull();
+    expect(within(otherDetail).queryByText(/Apache-2\.0/)).toBeNull();
   });
 
   it('stand-ins sit under Coming soon at the end of their group', async () => {
@@ -2608,7 +2725,8 @@ describe('Coming soon', () => {
         expect(row.querySelector('.right b')).toBeNull();
         expect(row.querySelector('.right')?.textContent?.trim()).toBe('Coming soon');
         expect(row.querySelector('.pill.soon')).toBeNull();
-        expect(row.querySelector('.pills .pill')).toBeNull();
+        // Every stand-in here is LocalSR's own: it shows the licence it is planned to ship under.
+        expect(row.querySelector('.pills .pill')?.textContent).toMatch(/^Planned licence: \S/);
         const name = row.querySelector('.name')?.textContent?.trim() ?? '';
         expect(row.getAttribute('aria-label')).toBe(`${name}, coming soon`);
       }
@@ -2708,6 +2826,7 @@ describe('Coming soon', () => {
     expect(within(detail).getByText('Coming soon')).toBeTruthy();
     expect(within(detail).getByText('about 240 MB')).toBeTruthy();
     expect(within(detail).queryByText('PolyForm-Shield-1.0.0')).toBeNull();
+    expect(within(detail).getByText('PolyForm Shield 1.0.0')).toBeTruthy();
     expect(within(detail).getByText('By')).toBeTruthy();
 
     await user.click(within(detail).getByRole('button', { name: 'About Status' }));

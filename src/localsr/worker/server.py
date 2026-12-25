@@ -24,7 +24,8 @@ os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.52")
 
 from localsr import __version__
 from localsr.core.disk_space import failure_fields, require_video_room
-from localsr.core.edition import INTEL_MAC_MISSING_FEATURES, is_intel_mac_edition
+from localsr.core.edit_memory import CPU_FALLBACK_FEATURE
+from localsr.core.edition import missing_features
 from localsr.core.eta import RemainingTime
 from localsr.core.image_formats import FITS_FEATURE, is_video_input
 from localsr.core.model_catalog import (
@@ -399,6 +400,9 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         # `expand` and `expand_lora_path` on an edit_job_request (Labs): make a photo larger and
         # fill the new area. Listed always; the host offers it only when the user turned it on.
         "edit_expand",
+        # An edit_job_request on device "cpu" runs a catalog `cpu_fallback` bundle (FLUX.2 klein
+        # 4B) on the CPU backend: the editor of a computer with no GPU that can edit.
+        CPU_FALLBACK_FEATURE,
         "precision_auto",
         "automatic_device",
         # stage_picture_max_dimension on a photo job and the stage_result message.
@@ -495,10 +499,12 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     if inverse_telecine_available():
         features.append("video_inverse_telecine")
     from localsr.core.kandinsky_sr import FEATURE as KANDINSKY_FEATURE
+    from localsr.core.kandinsky_sr import FLASH_FEATURE as KANDINSKY_FLASH_FEATURE
     from localsr.core.kandinsky_sr import runtime_issue as kandinsky_issue
 
     if kandinsky_issue() is None:
-        features.append(KANDINSKY_FEATURE)
+        # Flash (Labs) runs on the same runtime; the host hides it while its Labs switch is off.
+        features.extend([KANDINSKY_FEATURE, KANDINSKY_FLASH_FEATURE])
     import localsr.core.vosr_sr as vosr_sr
 
     if vosr_sr.runtime_issue() is None:
@@ -516,8 +522,9 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         features.append("video_kandinsky_vsr")
     if _reads_tflite():
         features.extend(["face_detection", "face_aware"])
-    if is_intel_mac_edition():
-        features = [feature for feature in features if feature not in INTEL_MAC_MISSING_FEATURES]
+    missing = missing_features()
+    if missing:
+        features = [feature for feature in features if feature not in missing]
     return features
 
 
@@ -723,6 +730,18 @@ def _device_lost(error: BaseException) -> bool:
         seen.add(id(current))
         current = current.__cause__ or current.__context__
     return False
+
+
+def _note_device_lost(error: BaseException, device: object) -> bool:
+    """Whether the job's failure needs a new engine (``_device_lost``). On the Windows ROCm
+    edition a HIP failure also marks the job's GPU as crashed, so Automatic moves the work to
+    DirectML on the same GPU (core/windows_rocm.py)."""
+    if isinstance(device, str) and device.startswith("cuda:"):
+        from localsr.core.windows_rocm import hip_failure, record_hip_crash
+
+        if hip_failure(error, _sticky_gpu_error):
+            record_hip_crash(device, error)
+    return _device_lost(error)
 
 
 def _video_scratch_directory(data: dict[str, Any]) -> str | None:
@@ -1022,13 +1041,16 @@ class WorkerServer:
                 if stop.is_set():
                     self._emit_prepare_progress(data, "skipped", 0.0, "Stopped")
                     return
+                from localsr.image_models.kandinsky_sr.flash import FlashConfig
                 from localsr.image_models.kandinsky_sr.mlx_cache import prepare as mlx_prepare
                 from localsr.image_models.kandinsky_sr.transformer import TransformerConfig
 
                 transformer_path, _ = kandinsky_sr.bundle_files(photo_model, verified_dir)
                 mlx_prepare(
                     transformer_path,
-                    config=TransformerConfig(),
+                    config=FlashConfig()
+                    if kandinsky_sr.is_flash(photo_model)
+                    else TransformerConfig(),
                     status=_on_status,
                     cancel_event=stop,
                 )
@@ -3012,7 +3034,7 @@ class WorkerServer:
                         send_message(BenchmarkCancelled(job_id=job_id))
                     except Exception as error:  # noqa: BLE001
                         traceback.print_exc(file=sys.stderr)
-                        self.restart_after_job = _device_lost(error)
+                        self.restart_after_job = _note_device_lost(error, data.get("device"))
                         send_message(
                             BenchmarkFailed(
                                 job_id=job_id,
@@ -3162,7 +3184,7 @@ class WorkerServer:
             send_message(JobCancelled(job_id=job_id))
         except Exception as e:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _device_lost(e)
+            self.restart_after_job = _note_device_lost(e, data.get("device"))
             if self._engine is not None:
                 _release_engine_under_pressure(self._engine)
             send_message(
@@ -3258,7 +3280,7 @@ class WorkerServer:
             WorkerServer._run_speed_probe(self, job_id, data)
         except Exception as error:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _device_lost(error)
+            self.restart_after_job = _note_device_lost(error, data.get("device"))
             send_message(
                 SpeedProbeDone(
                     job_id=job_id,
@@ -3784,7 +3806,7 @@ class WorkerServer:
         # into a job_failed message instead of killing the worker.
         except Exception as e:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _device_lost(e)
+            self.restart_after_job = _note_device_lost(e, data.get("device"))
             send_message(
                 JobFailed(
                     job_id=job_id,
@@ -3895,7 +3917,7 @@ class WorkerServer:
             )
         except Exception as error:  # noqa: BLE001 - the process boundary, as for one job
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _device_lost(error)
+            self.restart_after_job = _note_device_lost(error, jobs[0].get("device"))
             for job in remaining:
                 job_id = str(job["job_id"])
                 if job_id in started and job_id not in terminal:
@@ -4693,7 +4715,7 @@ class WorkerServer:
                 frames_processed=state["done"],
                 elapsed_seconds=float(elapsed),
                 inference_seconds=float(elapsed),
-                notes=" ".join(export_notes),
+                notes=" ".join(dict.fromkeys(export_notes)),
             )
         )
 
@@ -5667,8 +5689,10 @@ DEFERRED_IMPORTS = (
     "localsr.core.video_io",
     "localsr.core.video_memory",
     "localsr.core.vosr_sr",
+    "localsr.core.windows_rocm",
     "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
+    "localsr.image_models.kandinsky_sr.flash",
     "localsr.image_models.kandinsky_sr.transformer",
     "localsr.video_models.flashvsr.mlx_cache",
     "localsr.video_models.kandinsky_vsr.engine",
@@ -5714,6 +5738,7 @@ def _model_imports() -> tuple[str, ...]:
         )
     return (
         "diffusers.models.autoencoders.autoencoder_kl",
+        "diffusers.models.autoencoders.autoencoder_tiny",
         "gguf",
         "localsr.core.diagnosis",
         "localsr.core.diagnosis_measures",

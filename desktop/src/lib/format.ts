@@ -3,13 +3,44 @@ import {
   formatDuration as formatDurationIntl,
   formatNumber,
 } from './i18n/format';
-import { translate, type Translator } from './i18n';
+import { translate, type MessageKey, type Translator } from './i18n';
 
 export function formatBytes(bytes: number, decimals?: number, locale?: string): string {
   return formatBytesIntl(bytes, decimals, locale);
 }
 
+export type TimeUnit = 's' | 'min' | 'h' | 'd';
+
+const TIME_UNIT_KEYS: Record<TimeUnit, MessageKey> = {
+  s: 'estimate.time.unitSecond',
+  min: 'estimate.time.unitMinute',
+  h: 'estimate.time.unitHour',
+  d: 'estimate.time.unitDay',
+};
+
+/** A figure and its time unit in the language of the window: `14 min`, `14 分钟`. */
+export function timeAmount(amount: string, unit: TimeUnit, tr: Translator = translate): string {
+  return `${amount} ${tr(TIME_UNIT_KEYS[unit])}`;
+}
+
+/** The unit marks of a duration written with `s`, `min`, `h` and `d` (`1 h 20 min`), in the
+ * language of the window. Every shown duration goes through this or {@link timeAmount}. */
+export function localTimeUnits(text: string, tr: Translator = translate): string {
+  return text.replace(/\b(\d+(?:[.,]\d+)?) (s|min|h|d)\b/g, (_, amount: string, unit: TimeUnit) =>
+    timeAmount(amount, unit, tr),
+  );
+}
+
 export function formatDuration(seconds: number, locale?: string): string {
+  return localTimeUnits(formatDurationIntl(seconds, locale));
+}
+
+/** A video's length: a clip under a second keeps its hundredths, so one frame never reads
+ *  `0 s` (GUI test R2 B2-10). */
+export function formatClipLength(seconds: number, locale?: string): string {
+  if (Number.isFinite(seconds) && seconds > 0 && seconds < 0.995) {
+    return `${formatNumber(Math.round(seconds * 100) / 100, { maximumFractionDigits: 2 }, locale)} s`;
+  }
   return formatDurationIntl(seconds, locale);
 }
 
@@ -36,7 +67,7 @@ export function formatVideoClock(seconds: number): string {
 /** Timeline end label: rounds to the nearest second so e.g. 11.6 s reads 0:12 (W-22 #10). */
 export function formatTimelineEnd(seconds: number, fractional = false): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
-  if (fractional) return `${seconds.toFixed(2)} s`;
+  if (fractional) return timeAmount(seconds.toFixed(2), 's');
   return formatVideoClock(seconds);
 }
 
@@ -65,6 +96,16 @@ function roughDurationParts(seconds: number, perFrame: boolean): RoughDurationPa
  * every figure; under a second is "under 1 s". `perFrame` gives one decimal under ten seconds.
  */
 export function formatRoughDuration(
+  seconds: number,
+  perFrame = false,
+  tr: Translator = translate,
+): string {
+  return localTimeUnits(plainRoughDuration(seconds, perFrame, tr), tr);
+}
+
+/** {@link formatRoughDuration} with the plain `s`, `min` and `h` marks, for code that reads the
+ * figure back (timeText's ranges and spoken text) before it is shown. */
+export function plainRoughDuration(
   seconds: number,
   perFrame = false,
   tr: Translator = translate,

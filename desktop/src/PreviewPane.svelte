@@ -1341,6 +1341,12 @@
   }
 
   $: handleStagePreviewChange(stagePreview);
+  // A video run's frame is named, so it does not read as a finished result (GUI test R2 B2-12).
+  $: shownStepLabel =
+    stepLabel ||
+    (processing && selectedMedia?.kind === 'video' && videoSourcePreview
+      ? $t('viewer.video.livePreview')
+      : '');
   $: displayedSourcePreview =
     (processing &&
       !holdingOriginal &&
@@ -1451,9 +1457,27 @@
     const height = hud ? Math.ceil(hud.getBoundingClientRect().height) : 0;
     if (height > 0) canvasWell.style.setProperty('--video-hud-room', `${height + 10}px`);
     else canvasWell.style.removeProperty('--video-hud-room');
+    // The Original / Split / Result switch and the playback notes sit above the video bar;
+    // the picture is fitted above them, so they never cover it (GUI test R2 B2-08).
+    const well = canvasWell.getBoundingClientRect();
+    let top = well.bottom;
+    if (hud) {
+      for (const overlay of canvasWell.querySelectorAll<HTMLElement>(
+        '.comparison-view-pill, .playback-note, .viewer-banner, .playback-preparation',
+      )) {
+        if (overlay.closest('.video-comparison')) continue;
+        const box = overlay.getBoundingClientRect();
+        if (box.height > 0) top = Math.min(top, box.top);
+      }
+    }
+    const room = Math.ceil(well.bottom - top) - (height + 10);
+    if (room > 0) canvasWell.style.setProperty('--video-overlay-room', `${room + 6}px`);
+    else canvasWell.style.removeProperty('--video-overlay-room');
   }
   $: if (canvasWell) {
     void videoComparison;
+    void videoPreparation;
+    void videoWaiting;
     void patchBar;
     void sectionPressed;
     void tick().then(syncVideoHudRoom);
@@ -3246,6 +3270,9 @@
                 : videoFps}
             sequence={playableSequence}
             sequenceFrames={playableSequence ? selectedMedia.frame_count : 0}
+            sourceFrames={!hasVideoResult && !playableSequence && !sectionClipShown
+              ? selectedMedia.frame_count
+              : 0}
             keptFrames={videoComparison.enhanced_url && !sectionClipShown
               ? (showingUnfinished?.frames ?? 0)
               : 0}
@@ -3711,9 +3738,9 @@
           </span>
         {/if}
       {/each}
-      {#if processing && stepLabel && !holdingOriginal && !resultPreview && !pairShown}
+      {#if processing && shownStepLabel && !holdingOriginal && !resultPreview && !pairShown}
         <div class="step-label" aria-hidden="true">
-          <span class="activity-dot"></span><span>{stepLabel}</span>
+          <span class="activity-dot"></span><span>{shownStepLabel}</span>
         </div>
       {/if}
       {#if activeSequenceProxy && selectedMedia}

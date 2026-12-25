@@ -44,6 +44,20 @@
       "portable_zip": "LocalSR-v0.8.0-beta-Windows-DirectML-x86_64-portable.zip"
     },
     {
+      "id": "windows-x86_64-rocm",
+      "filename": "LocalSR-v0.8.0-beta-Windows-ROCm-x86_64.exe",
+      "platform": "windows",
+      "architecture": "x86_64",
+      "backend": "AMD-ROCm",
+      "signing": "unsigned-direct-installer",
+      "update_target": "windows-x86_64-rocm-native",
+      "tier": "B",
+      "optional": true,
+      "labs": true,
+      "external_engine": true,
+      "portable_zip": "LocalSR-v0.8.0-beta-Windows-ROCm-x86_64-portable.zip"
+    },
+    {
       "id": "linux-x86_64-cpu",
       "filename": "LocalSR-v0.8.0-beta-Linux-CPU-x86_64.AppImage",
       "platform": "linux",

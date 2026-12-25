@@ -18,9 +18,11 @@
     sdrOnlyFormat,
     sdrToHdrOffered,
     containerChoices,
+    movNeedsUserFfmpeg,
     containerPatch,
     imageFormatChoices,
     imageQualityName,
+    isRawName,
     outputFormatPatch,
     photoBitDepthPatch,
     photoDepthRow,
@@ -66,11 +68,17 @@
     (foundFfmpeg.length
       ? $t('output.ffmpeg.found', { path: foundFfmpeg[0] })
       : $t('enhance.panel.fits.none'));
-  $: codecSuffix = system
-    ? $t('output.videoCodec.viaSystem', { system: system.label })
-    : foundFfmpeg.length
+  $: userFfmpeg = settings.external_ffmpeg_path ?? '';
+  $: ffmpegSuffix =
+    userFfmpeg.trim() || foundFfmpeg.length
       ? $t('output.videoCodec.viaFfmpeg')
       : $t('output.videoCodec.needsFfmpeg');
+  $: codecSuffix = system
+    ? $t('output.videoCodec.viaSystem', { system: system.label })
+    : ffmpegSuffix;
+  // ProRes 422 HQ comes from the system codecs only where they write ProRes (macOS); elsewhere
+  // the FFmpeg the user selected writes it.
+  $: proresHqSuffix = system?.encode?.includes('prores') ? codecSuffix : ffmpegSuffix;
 
   $: imageFormats = imageFormatChoices(
     capabilities,
@@ -95,14 +103,22 @@
   $: transparent = setsAlpha(settings);
   $: savedFormat = savedPhotoFormat(settings);
   $: photoDepth = photoDepthRow(settings, selectedMedia);
+  $: dngFallback =
+    savedFormat === 'dng' && selectedMedia?.kind === 'image' && !isRawName(selectedMedia.path);
   $: qualityName = imageQualityName(savedFormat);
   $: photoDepthOptions = [
     { value: 'auto' as PhotoBitDepth, label: $t('settings.general.previewPatch.auto') },
     { value: '8' as PhotoBitDepth, label: $t('output.bitDepth.bits', { bits: 8 }) },
     { value: '16' as PhotoBitDepth, label: $t('output.bitDepth.bits', { bits: 16 }) },
   ];
-  $: containers = containerChoices(capabilities, settings.video_container, features, $t);
-  $: codecs = codecsForContainer(settings.video_container ?? 'mp4', capabilities);
+  $: containers = containerChoices(
+    capabilities,
+    settings.video_container,
+    features,
+    $t,
+    userFfmpeg,
+  );
+  $: codecs = codecsForContainer(settings.video_container ?? 'mp4', capabilities, userFfmpeg);
   // Lossless FFV1, ProRes and the image sequences have no quality setting.
   $: hasCrf =
     settings.video_container !== 'sequence' &&
@@ -149,6 +165,7 @@
     containers.some((choice) => choice.value === 'sequence')
       ? $t('output.container.tipSequence')
       : '',
+    movNeedsUserFfmpeg(capabilities, userFfmpeg) ? $t('output.container.tipMovFfmpeg') : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -185,7 +202,7 @@
       case 'prores':
         return tr('output.videoCodec.prores', { suffix: codecSuffix });
       case 'prores_hq':
-        return tr('output.videoCodec.proresHq', { suffix: codecSuffix });
+        return tr('output.videoCodec.proresHq', { suffix: proresHqSuffix });
       case 'png16':
         return tr('output.videoCodec.png16');
       case 'tiff16':
@@ -200,7 +217,9 @@
   }
 
   function chooseContainer(value: UiSettings['video_container']): void {
-    updateSettings(containerPatch(value, codec, codecsForContainer(value ?? 'mp4', capabilities)));
+    updateSettings(
+      containerPatch(value, codec, codecsForContainer(value ?? 'mp4', capabilities, userFfmpeg)),
+    );
   }
 </script>
 
@@ -240,6 +259,10 @@
           </option>{/each}
       </select>
     </div>
+    {#if dngFallback}
+      <!-- DNG holds camera RAW photos only: the open photo is saved as a 16-bit TIFF (A2-16). -->
+      <p class="model-description">{$t('output.format.tipDng')}</p>
+    {/if}
     {#if photoDepth.shown}
       <div class="field-row">
         <span class="label-with-tip">

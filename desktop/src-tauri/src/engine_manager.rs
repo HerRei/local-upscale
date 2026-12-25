@@ -130,11 +130,14 @@ fn backend_sort_rank(backend: &str) -> (u8, &str) {
     (rank, backend)
 }
 
-pub(crate) fn backend_supported_on_os(os: &str, backend: &str) -> bool {
+/// The engine backends a build for `os`/`arch` can run. On macOS that follows the processor:
+/// Metal on Apple silicon, the processor in the Intel Mac edition (`darwin-x86_64-cpu-native`),
+/// so an Intel Mac is never offered an arm64 Metal engine and Apple silicon never a CPU one.
+pub(crate) fn backend_supported_on_os(os: &str, arch: &str, backend: &str) -> bool {
     match os {
-        "windows" => matches!(backend, "cpu" | "directml" | "cuda" | "qnn"),
+        "windows" => matches!(backend, "cpu" | "directml" | "cuda" | "rocm" | "qnn"),
         "linux" => matches!(backend, "cpu" | "cuda" | "rocm" | "xpu"),
-        "macos" => matches!(backend, "mps"),
+        "macos" => backend == default_bundled_backend(os, arch),
         _ => backend == "cpu",
     }
 }
@@ -307,7 +310,7 @@ pub(crate) fn parse_feed_engines_for(
             || !backend
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            || !backend_supported_on_os(os, backend)
+            || !backend_supported_on_os(os, arch, backend)
         {
             continue;
         }
@@ -1030,7 +1033,7 @@ pub(crate) async fn install_engine_for(
     state.engines.cancel.store(false, Ordering::SeqCst);
 
     gpu_notice::ensure_engine_supported(backend)?;
-    if !backend_supported_on_os(os, backend) {
+    if !backend_supported_on_os(os, arch, backend) {
         return Err(invalid(format!(
             "The {backend} engine is not available on this platform"
         )));
@@ -2265,7 +2268,7 @@ pub(crate) fn import_engine_for(
         engine_payload::parse_manifest(&manifest_bytes).map_err(|e| invalid(e.to_string()))?;
     let backend = normalized_manifest_backend(&parsed.backend)?;
     gpu_notice::ensure_engine_supported(&backend)?;
-    if !backend_supported_on_os(os, &backend) {
+    if !backend_supported_on_os(os, arch, &backend) {
         return Err(invalid(format!(
             "The {backend} engine payload is not supported on {os}"
         )));

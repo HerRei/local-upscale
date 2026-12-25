@@ -157,9 +157,15 @@ export interface EditModel {
    * The bundle runs on the CPU backend on every computer (Mage-Flow-Edit-Turbo: its GPU output
    * was blank on Metal and noise under Vulkan). The engine keeps all of it in system memory
    * and ignores the GPU placement; `peak_unified_bytes` is then what it needs free beside a
-   * dedicated GPU too. Absent otherwise.
+   * dedicated GPU too. Absent otherwise. On a computer with no GPU that can edit, the host
+   * also marks the `cpu_fallback` bundles `cpu_only` (`editing.rs::on_this_computer`).
    */
   cpu_only?: boolean;
+  /**
+   * The bundle runs on the CPU where no GPU can edit (FLUX.2 klein 4B): the editor of such a
+   * computer, slower than on a GPU. Absent otherwise.
+   */
+  cpu_fallback?: boolean;
   /**
    * What a 512 px edit (a Reflections tile, on a step model) needs free on a Mac without the
    * reserve for other apps, as the engine admits it; the catalog carries it. 0 on a step model
@@ -616,8 +622,11 @@ export interface CapabilityInfo {
   gpu_suggestion?: {
     name: string;
     download: 'DirectML' | 'CUDA' | 'ROCm' | 'intel-driver';
-    /** Set when `download` is the edition running: what keeps the GPU away (R1-01). */
-    unusable?: 'kfd' | 'driver';
+    /** Set when `download` is the edition running: what keeps the GPU away (R1-01). `arch`:
+     * ROCm has no code for the card's architecture, in any edition (PA-02). */
+    unusable?: 'kfd' | 'driver' | 'arch';
+    /** The card's architecture (e.g. `gfx1010`) when `unusable` is `arch`. */
+    arch?: string;
   } | null;
   /** An Intel NPU the machine has but cannot use yet (its compiler is missing). */
   npu_hint?: { name: string; missing: 'compiler'; distro?: string } | null;
@@ -625,6 +634,18 @@ export interface CapabilityInfo {
   npu_architectures?: string[];
   /** Automatic default device choice and why it landed there (C24). */
   device_choice?: DeviceChoice;
+  /**
+   * Windows ROCm edition: an AMD GPU ROCm cannot serve, because the engine has no kernels for
+   * its target (`arch`) or HIP did not start (`init`), and the route that runs instead.
+   */
+  rocm_fallback?: RocmFallback | null;
+}
+
+export interface RocmFallback {
+  name: string;
+  reason: 'arch' | 'init';
+  arch?: string | null;
+  uses: 'directml' | 'rocm' | 'cpu';
 }
 
 export interface EngineInfo {
@@ -804,6 +825,8 @@ export interface UiSettings {
   suggestions?: boolean;
   /** Labs: Recover (SeedVR2-3B Q4) for single photos; off until the user turns it on. */
   photo_recover?: boolean;
+  /** Labs: Kandinsky ImageSR 2.0 Flash, fast one-step generative upscaling; off by default. */
+  photo_flash?: boolean;
   /** Labs: Live ×2, fast 2× video on the Neural Engine; off until the user turns it on. */
   live_video?: boolean;
   /** Settings › Labs › Expand: make a photo larger and fill the new area. Off by default. */
@@ -1988,6 +2011,8 @@ export interface Estimate {
   class_name?: string;
   shared_count?: number;
   improve?: { models: number; of: number; seconds: number; blocked?: ImproveEstimateBlock };
+  /** How many jobs the time covers: what Start would queue, without the files it skips. */
+  jobs?: number;
 }
 
 export type ModelTimeAnswer = { model_id: string; estimate: Estimate | null };

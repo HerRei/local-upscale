@@ -3252,6 +3252,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.preview_patch_shown = current.preview_patch_shown;
     incoming.suggestions = current.suggestions;
     incoming.photo_recover = current.photo_recover;
+    incoming.photo_flash = current.photo_flash;
     incoming.live_video = current.live_video;
     incoming.expand = current.expand;
     incoming.hardware_video_encode = current.hardware_video_encode;
@@ -3494,6 +3495,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             }
             "suggestions" => settings.suggestions = bool_value()?,
             "photo_recover" => settings.photo_recover = bool_value()?,
+            "photo_flash" => settings.photo_flash = bool_value()?,
             "live_video" => settings.live_video = bool_value()?,
             "expand" => settings.expand = bool_value()?,
             "hardware_video_encode" => settings.hardware_video_encode = bool_value()?,
@@ -4306,33 +4308,7 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
         });
         let photo_input = input_for_photo(state, base_input, &item, true)?;
         if photo_has_work(&photo_input) {
-            let refusal = if let Some(target) = photo_input
-                .target_size
-                .as_ref()
-                .filter(|_| photo_input.task == "upscale" && item.width > 0 && item.height > 0)
-            {
-                target
-                    .validate_for_photo(&photo_input.output_format, item.width, item.height)
-                    .err()
-            } else if matches!(photo_input.task.as_str(), "upscale" | "denoise")
-                && item.width > 0
-                && item.height > 0
-            {
-                let scale = if photo_input.task == "denoise" {
-                    1
-                } else {
-                    photo_input.output_scale.max(1)
-                };
-                crate::target_size::validate_scale_for_photo(
-                    &photo_input.output_format,
-                    scale,
-                    item.width,
-                    item.height,
-                )
-                .err()
-            } else {
-                None
-            };
+            let refusal = photo_size_refusal(&photo_input, &item);
             // One photo that cannot be written at this size and format is left out, and the
             // rest start.
             if let Some(reason) = refusal {
@@ -4733,6 +4709,41 @@ fn input_for_photo(
 }
 
 /// Whether anything is left to run on a photo once the steps it has no paint for are gone.
+/// Why Start leaves this photo out at this size and format, or None when it can run. The
+/// estimate asks the same, so a photo Start skips is not counted in the time (A2-06).
+fn photo_size_refusal(
+    photo_input: &StartBatchInput,
+    item: &crate::types::MediaItem,
+) -> Option<String> {
+    if let Some(target) = photo_input
+        .target_size
+        .as_ref()
+        .filter(|_| photo_input.task == "upscale" && item.width > 0 && item.height > 0)
+    {
+        target
+            .validate_for_photo(&photo_input.output_format, item.width, item.height)
+            .err()
+    } else if matches!(photo_input.task.as_str(), "upscale" | "denoise")
+        && item.width > 0
+        && item.height > 0
+    {
+        let scale = if photo_input.task == "denoise" {
+            1
+        } else {
+            photo_input.output_scale.max(1)
+        };
+        crate::target_size::validate_scale_for_photo(
+            &photo_input.output_format,
+            scale,
+            item.width,
+            item.height,
+        )
+        .err()
+    } else {
+        None
+    }
+}
+
 fn photo_has_work(input: &StartBatchInput) -> bool {
     input.task == "video"
         || !((no_restore_model(input) || upscale_skips_sr(input)) && !has_work_at_1x(input))
@@ -5103,7 +5114,13 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
                     "This engine cannot check the saved edit. Use the current engine or Upscale & restore.",
                 );
             }
-            if data["device"] == "cpu" && !crate::editing::request_runs_on_cpu(data) {
+            // FLUX.2 klein 4B on the CPU needs an engine with the CPU route.
+            let cpu_route =
+                crate::editing::has_cpu_fallback(data["model_id"].as_str().unwrap_or(""));
+            if data["device"] == "cpu"
+                && (!crate::editing::request_runs_on_cpu(data)
+                    || cpu_route && !has(crate::editing::CPU_FALLBACK_FEATURE))
+            {
                 return Some(
                     "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or Upscale & restore.",
                 );
@@ -6977,7 +6994,8 @@ pub(crate) fn start_estimate_items(
         // As Start queues it: a step that needs paint only on a painted photo, and a photo
         // left with nothing to run is not queued. Reading the paint takes the database lock.
         let mut photo_input = input_for_photo(state, &input, &media, false)?;
-        if !photo_has_work(&photo_input) {
+        // As Start: a photo it leaves out at this size and format is not in the time.
+        if !photo_has_work(&photo_input) || photo_size_refusal(&photo_input, &media).is_some() {
             continue;
         }
         // As the job carries it; a model still to download only means no measured time yet.
@@ -8314,6 +8332,23 @@ fn with_media_server<T>(
     f(server.as_ref().expect("media server was initialized"))
 }
 
+/// Whether the codec probe accepts each of the two probed files as this webview plays it.
+fn playable_files(
+    inputs: &[&Path; 2],
+    info: &[crate::video_preview::PreviewStreamInfo],
+    playback_codecs: &[String],
+) -> [bool; 2] {
+    let accepted = |index: usize| {
+        info.len() == 2
+            && crate::video_preview::supports_direct_playback(
+                inputs[index],
+                &info[index],
+                playback_codecs,
+            )
+    };
+    [accepted(0), accepted(1)]
+}
+
 fn resolve_video_comparison_target(
     state: &AppState,
     media_id: &str,
@@ -8387,6 +8422,8 @@ fn video_comparison_sources(
     // A finished pair can use the real files when both are supported by this
     // webview. Section clips retain the compositor's exact source-frame trim.
     let mut both_supported = false;
+    // Whether the codec probe accepted each file of the pair as it is (PA-07), once known.
+    let mut pair_playable: Option<[bool; 2]> = None;
     if let Some(path) = enhanced.as_ref() {
         if !force_compatible && target.start_frame.is_none() && target.end_frame.is_none() {
             let inputs = [original.as_path(), path.as_path()];
@@ -8396,15 +8433,15 @@ fn video_comparison_sources(
                 worker::codec_helper_command(state, app)?,
                 Arc::clone(&cancel),
             ) {
+                let playable = playable_files(&inputs, &info, &playback_codecs);
+                pair_playable = Some(playable);
                 both_supported = info.len() == 2
                     && (info[0].fps - info[1].fps).abs() < 0.001
                     && (info[0].frames == info[1].frames
                         || target
                             .kept_frames
                             .is_some_and(|kept| kept <= info[0].frames && kept == info[1].frames))
-                    && inputs.iter().zip(&info).all(|(path, info)| {
-                        crate::video_preview::supports_direct_playback(path, info, &playback_codecs)
-                    });
+                    && playable.iter().all(|playable| *playable);
             }
         }
     }
@@ -8482,19 +8519,43 @@ fn video_comparison_sources(
                 );
             }
             // An odd stream or a helper error falls back to the two files side by side, as
-            // before windowed playback, when both play as they are (no whole-clip copy, #269).
-            Err(error)
-                if crate::video_preview::combined_preview_falls_back(
+            // before windowed playback, when both play as they are (no whole-clip copy, #269)
+            // and the codec probe accepts each of them (PA-07).
+            Err(error) => {
+                let inputs = [original.as_path(), enhanced_path.as_path()];
+                let playable = match pair_playable {
+                    Some(playable) => playable,
+                    // A section clip skipped the probe above: ask it now, for files the
+                    // fallback could play at all.
+                    None if !force_compatible
+                        && inputs
+                            .iter()
+                            .all(|path| !crate::video_preview::needs_conversion(path)) =>
+                    {
+                        state
+                            .video_preview
+                            .probe_finished_pair(
+                                &inputs,
+                                &state.paths.work_root,
+                                worker::codec_helper_command(state, app)?,
+                                Arc::clone(&cancel),
+                            )
+                            .map(|info| playable_files(&inputs, &info, &playback_codecs))
+                            .unwrap_or([false, false])
+                    }
+                    None => [false, false],
+                };
+                if !crate::video_preview::combined_preview_falls_back(
                     &error,
                     force_compatible,
-                    &[original.as_path(), enhanced_path.as_path()],
-                ) =>
-            {
+                    &[(inputs[0], playable[0]), (inputs[1], playable[1])],
+                ) {
+                    return Err(error);
+                }
                 eprintln!(
                     "LocalSR: combined preview conversion failed, falling back to dual video sources: {error}"
                 );
             }
-            Err(error) => return Err(error),
         }
     }
 
@@ -8502,8 +8563,9 @@ fn video_comparison_sources(
         // The source alone (no result yet). A file this webview plays as it is needs no copy;
         // anything else plays from the 10 s window around the playhead, never from a copy of
         // the whole clip (issue #269).
+        // MP4 and MOV are probed too (PA-07): WebView2 without the HEVC Video Extensions, and the
+        // Linux AppImage for H.264/HEVC, open them but show no picture.
         let directly_playable = !force_compatible
-            && crate::video_preview::needs_conversion(&original)
             && crate::video_preview::may_play_directly(&original)
             && state
                 .video_preview
@@ -9386,7 +9448,9 @@ fn is_disk_full_io(error: &std::io::Error) -> bool {
     false
 }
 
-fn map_save_copy_io_error(error: std::io::Error, source: &Path) -> AppError {
+/// The sentence for a copy that could not be written in `folder`: it names the folder and
+/// why, as a run's output folder does (A2-13).
+fn map_save_copy_io_error(error: std::io::Error, source: &Path, folder: &Path) -> AppError {
     if is_disk_full_io(&error) {
         return AppError::Validation("There is not enough room on that disk.".into());
     }
@@ -9395,16 +9459,24 @@ fn map_save_copy_io_error(error: std::io::Error, source: &Path) -> AppError {
     {
         return AppError::Validation("The result is no longer where it was saved.".into());
     }
-    if matches!(
-        error.kind(),
-        std::io::ErrorKind::PermissionDenied
-            | std::io::ErrorKind::ReadOnlyFilesystem
-            | std::io::ErrorKind::NotFound
-            | std::io::ErrorKind::IsADirectory
-    ) {
-        return AppError::Validation("LocalSR may not write to that folder.".into());
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied => AppError::Validation(format!(
+            "LocalSR cannot write in \"{}\": permission was denied. Choose another folder.",
+            folder.display()
+        )),
+        std::io::ErrorKind::ReadOnlyFilesystem => AppError::Validation(format!(
+            "LocalSR cannot write in \"{}\" because that disk is read-only. Choose another folder.",
+            folder.display()
+        )),
+        std::io::ErrorKind::NotFound => AppError::Validation(format!(
+            "The folder \"{}\" could not be found (it may have been moved, renamed or ejected).",
+            folder.display()
+        )),
+        std::io::ErrorKind::IsADirectory => {
+            AppError::Validation("That name is a folder. Choose another name.".into())
+        }
+        _ => AppError::Io(error),
     }
-    AppError::Io(error)
 }
 
 fn is_already_exists_io(error: &std::io::Error) -> bool {
@@ -9563,12 +9635,16 @@ pub(crate) fn save_result_copy(
     let parent = destination
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
-        .ok_or_else(|| AppError::Validation("LocalSR may not write to that folder.".into()))?;
+        .ok_or_else(|| {
+            AppError::Validation("LocalSR cannot write there. Choose another folder.".into())
+        })?;
     let name = destination
         .file_name()
         .and_then(|value| value.to_str())
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| AppError::Validation("LocalSR may not write to that folder.".into()))?
+        .ok_or_else(|| {
+            AppError::Validation("LocalSR cannot write there. Choose another folder.".into())
+        })?
         .to_owned();
     let temporary = parent.join(format!(".localsr-copy-{}.tmp", Uuid::new_v4()));
     let result = reflink_copy::reflink_or_copy(source, &temporary)
@@ -9587,7 +9663,7 @@ pub(crate) fn save_result_copy(
             if no_replace && is_already_exists_io(&error) {
                 AppError::Validation(format!("{name} is already there. Choose another name."))
             } else {
-                map_save_copy_io_error(error, source)
+                map_save_copy_io_error(error, source, parent)
             }
         });
     if result.is_err() {
@@ -10053,6 +10129,21 @@ pub async fn choose_output_directory(
         crate::settings::reject_engine_folder(folder, "output folder", &engine_roots)?;
     }
     Ok(accept_output_pick(&state, picked))
+}
+
+/// The free bytes a job may use in a just-picked output folder, when they are under 1 GB:
+/// the window then says that larger results will not fit there (A2-12). None when there is
+/// room, or when the folder's volume cannot be read (the start check says that).
+#[tauri::command]
+pub fn output_folder_room(path: String) -> Option<u64> {
+    output_folder_room_on(&crate::disk_room::volume_of(Path::new(&path)).ok()?)
+}
+
+pub(crate) fn output_folder_room_on(volume: &crate::disk_room::Volume) -> Option<u64> {
+    let room = volume
+        .free
+        .saturating_sub(crate::disk_room::reserve_for_need(volume, 0));
+    (room < 1_000_000_000).then_some(room)
 }
 
 fn accept_output_pick(state: &AppState, picked: Option<PathBuf>) -> Option<String> {
@@ -11204,6 +11295,8 @@ pub fn open_custom_model_tutorial() -> AppResult<()> {
 pub(crate) fn edit_unsupported_message(build: &crate::types::BuildInfo) -> String {
     if build.is_intel_mac() {
         "Editing is not in the Intel Mac edition. Use Fix.".into()
+    } else if build.edition.as_deref() == Some("windows-arm") {
+        "Editing is not in the Windows on ARM edition. Use Fix.".into()
     } else {
         "This worker does not support editing. Update LocalSR.".into()
     }
@@ -11753,6 +11846,24 @@ fn validate_recover_labs(
     Ok(())
 }
 
+const FLASH_LABS_OFF: &str = "Kandinsky ImageSR 2.0 Flash is a Labs experiment. Turn it on in Settings › Labs, or choose another model.";
+
+/// Kandinsky ImageSR 2.0 Flash (Labs) runs, in a job or the preview patch, only once the user
+/// turned it on in Settings › Labs.
+fn validate_flash_labs(
+    catalog: &crate::types::CatalogManifest,
+    input: &StartBatchInput,
+    settings: &crate::types::UiSettings,
+) -> AppResult<()> {
+    let flash = input.task == "upscale"
+        && crate::catalog::photo_model(catalog, &input.model_id)
+            .is_some_and(crate::catalog::is_flash);
+    if flash && !settings.photo_flash {
+        return Err(AppError::Validation(FLASH_LABS_OFF.into()));
+    }
+    Ok(())
+}
+
 const LIVE_LABS_OFF: &str =
     "Live ×2 is a Labs experiment. Turn it on in Settings › Labs, or choose another model.";
 
@@ -11803,6 +11914,7 @@ fn prepare_start_input(
         &*lock(&state.settings)?,
         scope,
     )?;
+    validate_flash_labs(&*lock(&state.catalog)?, input, &*lock(&state.settings)?)?;
     validate_live_labs(&*lock(&state.catalog)?, input, &*lock(&state.settings)?)?;
     match scope {
         StartScope::Job => validate_start(input, state)?,
@@ -12280,6 +12392,11 @@ fn photo_bundle_feature(model: &crate::types::CatalogVideoModel) -> (&'static st
         (
             crate::catalog::RECOVER_FEATURE,
             "This engine cannot run Recover. Update LocalSR or choose another model.",
+        )
+    } else if crate::catalog::is_flash(model) {
+        (
+            crate::catalog::FLASH_FEATURE,
+            "This engine cannot run Kandinsky ImageSR 2.0 Flash. Update LocalSR or choose another model.",
         )
     } else if model.engine_kind == "vosr" {
         (
@@ -15852,7 +15969,17 @@ fn unsupported_media_sentence(paths: &[PathBuf], os: &str, names: String) -> Str
         .iter()
         .any(|&reason| reason != UnsupportedMediaReason::Other)
     {
-        format!("{names} are not photo or video formats LocalSR can read on {os_label}.")
+        // Only HEIC and JPEG XL depend on the system; the rest are read on none (A2-18).
+        let heic = reasons.contains(&UnsupportedMediaReason::Heic);
+        let jxl = reasons.contains(&UnsupportedMediaReason::JpegXl);
+        let kinds = match (heic, jxl) {
+            (true, true) => "HEIC and JPEG XL photos",
+            (true, false) => "HEIC photos",
+            _ => "JPEG XL photos",
+        };
+        format!(
+            "{names} are not photo or video formats LocalSR can read. It cannot read {kinds} on {os_label}."
+        )
     } else {
         format!("{names} are not photo or video formats LocalSR can read.")
     }

@@ -1,6 +1,6 @@
 import type { DownloadFailure } from './downloadProgress';
 import type { MediaFacts } from './fixRows';
-import { formatDuration } from './format';
+import { formatClipLength } from './format';
 import { translate, type Translator } from './i18n';
 import type { AreaFacts, PaintBounds } from './maskPaint';
 import type { PlanState } from './jobPlanClient';
@@ -115,7 +115,7 @@ export function mediaFacts(media: MediaItem | undefined, tr: Translator = transl
   }
   if (media.kind === 'video') {
     const fps = media.fps > 0 ? `${Number(media.fps.toFixed(3))} fps` : '';
-    const duration = media.duration_seconds > 0 ? formatDuration(media.duration_seconds) : '';
+    const duration = media.duration_seconds > 0 ? formatClipLength(media.duration_seconds) : '';
     const hdr = media.hdr_format || '';
     return [fps, duration, hdr].filter(Boolean).join(' · ');
   }
@@ -400,6 +400,8 @@ export interface EnhancePanelView {
   customModelNeedsOptIn: boolean;
   /** True on the Intel Mac edition where unverified pickle checkpoint approval is disabled. */
   intelMacEdition?: boolean;
+  /** True on the Windows on ARM edition, whose build has no editing runtime. */
+  windowsArmEdition?: boolean;
   licenseReviewModel: CatalogModel | undefined;
   preparing: boolean;
   hasNothingToRun: boolean;

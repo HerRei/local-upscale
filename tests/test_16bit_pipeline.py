@@ -1570,6 +1570,54 @@ def test_a_10bit_avif_keeps_its_high_bits(tmp_path):
     assert (preview["source_format"], preview["bits"]) == ("avif", 10)
 
 
+def _packaged_demuxers_only(monkeypatch) -> None:
+    """``av.open`` as the bundled FFmpeg answers it: a format name outside codec-policy.json's
+    demuxers does not exist there and PyAV raises ValueError (PA-05). The PyPI wheel also has
+    an output-only ``avif`` format, so without this the tests read the bytes branch fine."""
+    import json
+
+    import av
+
+    policy = json.loads(
+        (Path(__file__).parents[1] / "packaging" / "ffmpeg" / "codec-policy.json").read_text()
+    )
+    demuxers = set(policy["demuxers"])
+    real_open = av.open
+
+    def packaged_open(file, mode="r", format=None, **kwargs):
+        if mode == "r" and format is not None and format not in demuxers:
+            raise ValueError(f"no container format {format!r}")
+        return real_open(file, mode, format=format, **kwargs)
+
+    monkeypatch.setattr(av, "open", packaged_open)
+
+
+def test_a_10bit_avif_opened_from_verified_bytes_keeps_its_high_bits_in_the_packaged_build(
+    tmp_path, monkeypatch
+):
+    """PA-05: the app always loads a photo from the bytes it verified against the approved file
+    identity, and that branch opened them with ``format="avif"``, a name the bundled FFmpeg
+    lacks (codec-policy.json lists only the mov/mp4 demuxer for ISO-BMFF). The read failed and
+    the photo came out at 8 bits under an "AVIF · 10-bit" probe."""
+    from localsr.core.output_publish import file_identity_of_open_file
+
+    path = tmp_path / "avif_10bit.avif"
+    _write_avif_10bit(path)
+    with open(path, "rb") as handle:
+        identity = file_identity_of_open_file(handle)
+    assert identity is not None
+    _packaged_demuxers_only(monkeypatch)
+
+    wide = (
+        ImageManager()
+        .load(str(path), bit_depth=16, expected_source_file_identity=identity)["tensor"]
+        .permute(1, 2, 0)
+        .numpy()
+    )
+    assert wide.shape == (64, 96, 3)
+    assert len(np.unique(np.round(wide[..., 0] * 65535))) > 256
+
+
 # avifenc's (irot, imir) for each EXIF orientation: irot turns anti-clockwise, imir 0 flips
 # top to bottom and 1 left to right, and the mirror is applied after the turn.
 _AVIF_ORIENTATION_BOXES = {

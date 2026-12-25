@@ -991,13 +991,15 @@ pub fn regular_file_identity(path: &Path) -> io::Result<FileIdentity> {
     file_identity_of_file(&file)
 }
 
+/// A backslash separates path parts only on Windows; on Linux and macOS it is an ordinary
+/// character a file name may hold (A2-03), so only Windows refuses it here.
 fn check_single_component(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name == "."
         || name == ".."
         || name.contains('\0')
         || name.contains('/')
-        || name.contains('\\')
+        || (cfg!(windows) && name.contains('\\'))
     {
         return Err(Error::new(
             ErrorKind::InvalidInput,
@@ -1947,6 +1949,27 @@ mod win {
 mod tests {
     use super::*;
     use std::io::{Seek, SeekFrom, Write};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_is_an_ordinary_file_name_character_on_unix() {
+        // A2-03: `back\slash_like.png` is a legal Linux/macOS name.
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("back\\slash_like.png"), b"photo").unwrap();
+        let dir = VerifiedDirHandle::open_existing(root.path()).unwrap();
+        let mut file = dir.open_media_file_ro("back\\slash_like.png").unwrap();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+        assert_eq!(bytes, b"photo");
+        assert!(check_single_component("a/b.png").is_err());
+        assert!(check_single_component("..").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_backslash_is_a_separator_on_windows() {
+        assert!(check_single_component("back\\slash.png").is_err());
+    }
 
     #[cfg(unix)]
     #[test]

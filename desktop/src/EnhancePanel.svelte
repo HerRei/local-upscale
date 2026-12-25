@@ -110,6 +110,7 @@
   } from './lib/plan';
   import {
     CREATIVITY_PARAM,
+    FAST_PREVIEW_DECODER_PARAM,
     creativityOf,
     listedPhotoModels,
     photoModelNeeds,
@@ -340,6 +341,7 @@
     canTryOthers,
     customModelNeedsOptIn,
     intelMacEdition = false,
+    windowsArmEdition = false,
     licenseReviewModel,
     preparing,
     hasNothingToRun,
@@ -884,7 +886,11 @@
       form: 'foot',
       count: costCount,
       kind:
-        settings.task === 'edit' ? $t('estimate.time.kindEdits') : $t('estimate.time.kindPhotos'),
+        settings.task === 'edit'
+          ? $t('estimate.time.kindEdits')
+          : settings.task === 'video'
+            ? $t('estimate.time.kindVideos')
+            : $t('estimate.time.kindPhotos'),
       deviceName: activeDevice?.name,
       modelName: (id) => modelDisplayName(snapshot, id, true, $t),
       benchmarkRunning: costBenchmarkRunning,
@@ -1483,6 +1489,9 @@
   $: creativityShown =
     Boolean(primaryStage?.photoModel) &&
     Boolean(primaryStage?.photoModel?.parameters?.includes(CREATIVITY_PARAM));
+  $: fastPreviewDecoderShown =
+    Boolean(primaryStage?.photoModel) &&
+    Boolean(primaryStage?.photoModel?.parameters?.includes(FAST_PREVIEW_DECODER_PARAM));
   $: creativityFacts = primaryStage?.photoModel
     ? [
         $t('common.labs'),
@@ -1717,12 +1726,14 @@
               role="radio"
               aria-checked={settings.task === 'edit'}
               tabindex={settings.task === 'edit' ? 0 : -1}
-              disabled={selectedMedia?.kind === 'video' || intelMacEdition}
+              disabled={selectedMedia?.kind === 'video' || intelMacEdition || windowsArmEdition}
               title={intelMacEdition
                 ? $t('common.notInIntelMacEdition')
-                : selectedMedia?.kind === 'video'
-                  ? $t('enhance.panel.task.editPhotosOnly')
-                  : undefined}
+                : windowsArmEdition
+                  ? $t('common.notInWindowsArmEdition')
+                  : selectedMedia?.kind === 'video'
+                    ? $t('enhance.panel.task.editPhotosOnly')
+                    : undefined}
               class:active={settings.task === 'edit'}
               on:keydown={radioGroupKeydown}
               on:click={() => setTask('edit')}
@@ -2701,6 +2712,33 @@
                 onSee={() => seeFixOnPhoto('upscale')}
                 {radioGroupKeydown}
               />{/if}
+            {#if fastPreviewDecoderShown && patchLink === 'photo'}
+              <div class="panel-row panel-switch-row">
+                <div class="panel-key">
+                  <label class="panel-label" for="fast-preview-decoder">
+                    {$t('enhance.panel.fastPreviewDecoder.label')}
+                  </label><HelpTip
+                    label={$t('enhance.panel.fastPreviewDecoder.label')}
+                    text={$t('enhance.panel.fastPreviewDecoder.tip')}
+                  />
+                </div>
+                <input
+                  id="fast-preview-decoder"
+                  class="switch"
+                  type="checkbox"
+                  role="switch"
+                  checked={settings.primary_params?.fast_preview_decoder === true}
+                  disabled={settingsLocked || Boolean(photoModelReason)}
+                  on:change={(event) =>
+                    updateSettings({
+                      primary_params: {
+                        ...settings.primary_params,
+                        fast_preview_decoder: event.currentTarget.checked,
+                      },
+                    })}
+                />
+              </div>
+            {/if}
             {#if videoTuningShown}<VideoTuning
                 primaryParams={settings.primary_params}
                 disabled={settingsLocked || Boolean(temporalUnavailableReason)}
@@ -3267,7 +3305,11 @@
               {#each plan.filter((stage) => stage.kind !== 'edit_addon' && stage.kind !== 'expand_addon') as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
                 {@const name = stage.editModel
                   ? stage.editModel.cpu_only && editPreviews
-                    ? $t('enhance.panel.edit.mageFlowCpu', { model: 'Mage-Flow' })
+                    ? $t('enhance.panel.edit.mageFlowCpu', {
+                        model: stage.editModel.cpu_fallback
+                          ? editFamilyLabel(stage.editModel.family)
+                          : 'Mage-Flow',
+                      })
                     : editFamilyLabel(stage.editModel.family)
                   : stage.custom !== undefined
                     ? (customModels(settings).find(

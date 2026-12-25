@@ -506,9 +506,24 @@
   function soonAuthor(model: ComingSoonModel): string {
     return model.author?.trim() || 'LocalSR';
   }
-  /** Unreleased weights have no decided licence yet, so a stand-in shows none. */
-  function soonLicense(_model: ComingSoonModel): string {
-    return '';
+  /** LocalSR's own planned models are to be published under PolyForm Shield 1.0.0. */
+  const SOON_OWN_LICENCE = 'PolyForm Shield 1.0.0';
+  /**
+   * The licence a stand-in is planned to ship under: LocalSR's own models show the catalog's
+   * planned licence (PolyForm Shield 1.0.0 when it names none); a third-party stand-in shows
+   * none, as its authors decide its licence when they publish it.
+   */
+  function soonLicense(model: ComingSoonModel): string {
+    const author = model.author?.trim() ?? '';
+    const own =
+      model.model_id.startsWith('localsr_') ||
+      !author ||
+      author === 'Hermes Reisner' ||
+      author.startsWith('LocalSR');
+    if (!own) return '';
+    const name = model.license_name?.trim() ?? '';
+    // The catalog spells it as the SPDX id; the library shows the licence's own name.
+    return !name || name === 'PolyForm-Shield-1.0.0' ? SOON_OWN_LICENCE : name;
   }
   function soonSort<T extends ComingSoonModel>(list: readonly T[]): T[] {
     return [...list].sort((left, right) => soonName(left).localeCompare(soonName(right)));
@@ -1343,6 +1358,13 @@
     );
   $: bundleOrVideoEstimate = (model: CatalogVideoModel): BundleEstimate | undefined => {
     const bundle = photoBundles.some((item) => item.model_id === model.model_id);
+    // A model that cannot run here has no time, from the host either (GUI test R2 B2-18).
+    const unavailable = bundle
+      ? photoUnavailable[model.model_id]
+      : videoUnavailable[model.model_id];
+    if (unavailable && snapshot.engine !== null) {
+      return undefined;
+    }
     if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null, !bundle);
     const run = runOf(speeds.runs, model.model_id);
     const unitName = device?.name ?? $t('modelLibrary.device.thisDevice');
@@ -1355,12 +1377,6 @@
           basisText: runBasisText(run, unitName, undefined, $t),
         }
       );
-    }
-    const unavailable = bundle
-      ? photoUnavailable[model.model_id]
-      : videoUnavailable[model.model_id];
-    if (unavailable && snapshot.engine !== null) {
-      return undefined;
     }
     return hardwareBundleEstimate(
       bundle ? 'photo_bundle' : 'video',
@@ -2515,7 +2531,11 @@
             {#if role}<div class="role">{role}</div>{/if}
             {#if soonLicense(model)}
               <div class="pills">
-                <span class="pill">{soonLicense(model)}</span>
+                <span class="pill">
+                  {$t('modelLibrary.comingSoon.plannedLicencePill', {
+                    license: soonLicense(model),
+                  })}
+                </span>
               </div>
             {/if}
           </div>

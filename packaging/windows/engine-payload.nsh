@@ -28,13 +28,13 @@ Var LocalSREngineManaged
     ; The flag does not prove ownership of an existing engine at the install
     ; destination. Keep it: the host uses the verified versioned engine instead.
   ${Else}
-    DetailPrint "Verifying and installing the CUDA inference engine..."
+    DetailPrint "Verifying and installing the inference engine..."
     nsExec::ExecToStack '"$INSTDIR\localsr-next.exe" --install-engine "$INSTDIR\engine-payload.json" "$EXEDIR" "$INSTDIR\engine"'
     Pop $0
     Pop $1
     ${If} $0 != 0
       SetErrorLevel 1
-      MessageBox MB_OK|MB_ICONSTOP "The CUDA engine could not be installed: $1$\r$\n$\r$\nPut all engine parts beside this installer and retry. Download them at https://localsr.com/download/" /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "The inference engine could not be installed: $1$\r$\n$\r$\nPut all engine parts beside this installer and retry. Download them at https://localsr.com/download/" /SD IDOK
       Abort
     ${ElseIf} $1 != ""
       DetailPrint "$1"
@@ -42,6 +42,6 @@ Var LocalSREngineManaged
   ${EndIf}
 !macroend
 
-; CUDA engine uninstall uses the generated release list (LOCALSR_PREVIOUS_ENGINE_ENTRIES
+; The external engine's uninstall (CUDA, ROCm) uses the generated release list (LOCALSR_PREVIOUS_ENGINE_ENTRIES
 ; in build_tauri_preview.py) through pinned handles in Section Uninstall instead of
 ; removing $INSTDIR\engine wholesale, so user files inside engine\ are preserved.

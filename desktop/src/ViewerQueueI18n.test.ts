@@ -33,7 +33,7 @@ import {
 } from './lib/compareOutputs';
 import { generativeTooLargeTitle } from './lib/fixRows';
 import { countText, triggerText } from './lib/foundMarks';
-import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
+import { resetLocaleForTests, setLocalePreference, translate } from './lib/i18n';
 import { areaTip, brushModes, removeTip, repairTip, targetName, textTip } from './lib/maskPaint';
 import { resultActionLabels, trashName } from './lib/outputFormats';
 import { runningText, sideMark } from './lib/previewPatch';
@@ -158,7 +158,7 @@ describe('Lane D i18n extraction (Viewer, Compare, Painting, Find, and Media Que
     const packed = detailLines(details, 4);
     expect(packed[0]).toEqual([details[0]]);
     expect(packed[1]).toEqual([details[1]]);
-    expect(slotElapsedTime({ details })).toContain('31 s');
+    expect(slotElapsedTime({ details })).toContain(`31 ${translate('estimate.time.unitSecond')}`);
 
     expect(
       pickKindBlock([{ kind: 'original', media_id: 'v1' }], { kind: 'original', media_id: 'i1' }, [

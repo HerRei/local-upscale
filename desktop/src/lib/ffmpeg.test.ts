@@ -38,7 +38,7 @@ describe('FFmpeg notice helpers', () => {
     );
   });
 
-  it('does not ask for FFmpeg when the system codecs or a found FFmpeg can write the export', () => {
+  it('does not ask for FFmpeg when the system codecs or the selected FFmpeg can write the export', () => {
     const settings = {
       ...demoSnapshot().settings,
       task: 'video' as const,
@@ -63,10 +63,17 @@ describe('FFmpeg notice helpers', () => {
       ...capabilities,
       media: {
         system_codecs: null,
-        external_ffmpeg: { detected: ['/usr/bin/ffmpeg'], candidates: [] },
+        // A found FFmpeg is only a candidate: LocalSR runs only the one the user selected.
+        external_ffmpeg: { detected: [], candidates: ['/usr/bin/ffmpeg'] },
       },
     };
-    expect(exportNeedsExternalFFmpeg({ ...settings, video_container: 'mkv' }, linux)).toBe(false);
+    expect(exportNeedsExternalFFmpeg({ ...settings, video_container: 'mkv' }, linux)).toBe(true);
+    expect(
+      exportNeedsExternalFFmpeg(
+        { ...settings, video_container: 'mkv', external_ffmpeg_path: '/usr/bin/ffmpeg' },
+        linux,
+      ),
+    ).toBe(false);
     expect(exportNeedsExternalFFmpeg(settings, { ...capabilities, media: null })).toBe(true);
   });
 

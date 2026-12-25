@@ -625,6 +625,7 @@ def _run_video_job(
             "output_video_path": config.output_video_path,
             "container": config.container,
             "video_codec": config.video_codec,
+            "video_bit_depth": config.video_bit_depth,
         },
         output_width,
         output_height,

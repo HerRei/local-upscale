@@ -92,6 +92,13 @@ pub fn validate_scale_for_photo(
     let out_w = u64::from(width).saturating_mul(factor);
     let out_h = u64::from(height).saturating_mul(factor);
     let limit = u64::from(format_max_edge(format));
+    // A native scale has the target size's and the command line's pixel limit too: a
+    // 100 MP photo at 4x (1.6 gigapixels) was offered and ran out of memory (R1-08).
+    if out_w.max(out_h) <= limit && out_w.saturating_mul(out_h) > MAX_OUTPUT_PIXELS {
+        return Err(format!(
+            "a photo of {width} \u{00d7} {height} px at {out_w} \u{00d7} {out_h} px is larger than LocalSR writes"
+        ));
+    }
     if out_w.max(out_h) > limit {
         if format.eq_ignore_ascii_case("webp")
             || format.eq_ignore_ascii_case("jpg")
@@ -453,6 +460,12 @@ mod tests {
         );
         assert!(validate_scale_for_photo("webp", 2, 6000, 4000).is_ok());
         assert!(validate_scale_for_photo("png", 4, 6000, 4000).is_ok());
+        // R1-08: 12000 x 8400 at 4x is 48000 x 33600, 1.6 gigapixels.
+        assert_eq!(
+            validate_scale_for_photo("png", 4, 12_000, 8400).unwrap_err(),
+            "a photo of 12000 \u{00d7} 8400 px at 48000 \u{00d7} 33600 px is larger than LocalSR writes"
+        );
+        assert!(validate_scale_for_photo("png", 2, 12_000, 8400).is_ok());
         assert!(validate_scale_for_photo("webp", 1, 16_383, 1000).is_ok());
         let native_png = validate_scale_for_photo("png", 4, 20_000, 10_000).unwrap_err();
         assert!(native_png.contains("80000"), "{native_png}");

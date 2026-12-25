@@ -1321,6 +1321,16 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
   });
   const row = () => document.querySelector('.foot-cost') as HTMLElement | null;
 
+  it('counts videos as videos, not photos (GUI test R2 B2-09)', () => {
+    const { view } = makeView({ costCount: 3 }, { task: 'video' });
+    render(EnhancePanel, {
+      props: props({ ...view, startAnswer: answer(600), estimateScope: scope }),
+    });
+    const value = row()!.querySelector('.foot-cost-time')!;
+    expect(value.textContent).toContain('for 3 videos');
+    expect(value.textContent).not.toContain('photos');
+  });
+
   it('the estimate is a Time row with no date in its value', () => {
     const { view } = makeView();
     render(EnhancePanel, {
@@ -1445,7 +1455,7 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
     expect(actions.openSettings).toHaveBeenCalledWith('benchmark');
   });
 
-  it('renders measured, anchor, arch and job states as plain measured with no button', () => {
+  it('renders measured and job times as measured, anchor and arch as estimate, with no button (R1-04)', () => {
     const sources: Array<NonNullable<EnhancePanelView['startAnswer']>> = [
       answer(240),
       { ...answer(240), source: 'job', whole_job: true },
@@ -1465,7 +1475,9 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
       },
       { ...answer(240), source: 'arch' },
     ];
-    for (const startAnswer of sources) {
+    // A time taken from another model or from the architecture was not measured (R1-04).
+    const words = ['measured', 'measured', 'estimate', 'estimate'];
+    for (const [index, startAnswer] of sources.entries()) {
       cleanup();
       const { view } = makeView();
       render(EnhancePanel, {
@@ -1476,8 +1488,8 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
       expect(within(footRow).queryByRole('button')).toBeNull();
       expect(footRow.textContent).not.toContain('·');
       expect(footRow.querySelector('.foot-cost-value')?.textContent?.trim()).toBe('4 min');
-      expect(footRow.querySelector('.foot-cost-word')?.textContent?.trim()).toBe('measured');
-      expect(footRow.querySelector('.visually-hidden')?.textContent).toContain('measured');
+      expect(footRow.querySelector('.foot-cost-word')?.textContent?.trim()).toBe(words[index]);
+      expect(footRow.querySelector('.visually-hidden')?.textContent).toContain(words[index]);
     }
   });
 
@@ -1943,5 +1955,67 @@ describe('Edit task in the Intel Mac edition', () => {
     render(EnhancePanel, panelProps(view));
     const appleSilicon = screen.getByRole('radio', { name: 'Edit' }) as HTMLButtonElement;
     expect(appleSilicon.disabled).toBe(false);
+  });
+
+  it('is disabled in the Windows on ARM edition too, which has no editing runtime (T21)', () => {
+    const { view } = makeView();
+    render(EnhancePanel, panelProps({ ...view, windowsArmEdition: true }));
+    const arm = screen.getByRole('radio', { name: 'Edit' }) as HTMLButtonElement;
+    expect(arm.disabled).toBe(true);
+    expect(arm.title).toBe('Not in the Windows on ARM edition');
+  });
+});
+
+describe('Fast preview decoder switch', () => {
+  const panelProps = (view: EnhancePanelView, actions = makeActions()) => ({
+    props: {
+      view,
+      actions,
+      editPrompt: '',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    },
+  });
+
+  it('uses a full-width switch row for models declaring fast_preview_decoder and hides it for INT8', async () => {
+    const user = userEvent.setup();
+    const { snapshot, view } = makeView({}, { task: 'upscale', content: 'photo' });
+    const bundle = (id: string) =>
+      (snapshot.catalog.photo_models ?? []).find((model) => model.model_id === id)!;
+    const withPhotoModel = (id: string) => {
+      const photoModel = bundle(id);
+      const stages: PlanStage[] = [
+        {
+          role: 'primary',
+          kind: 'upscale',
+          label: 'Upscale',
+          photoModel,
+          installed: true,
+          canDownload: true,
+          needsFile: false,
+          sizeBytes: 0,
+        },
+      ];
+      return {
+        ...view,
+        chosenPhotoModel: photoModel,
+        plan: stages,
+        planState: { status: 'ready' as const, stages },
+      };
+    };
+    const actions = makeActions();
+    render(EnhancePanel, panelProps(withPhotoModel('kandinsky_imagesr_2_q8'), actions));
+    const toggle = screen.getByRole('switch', { name: 'Fast preview decoder' });
+    expect(toggle.closest('.panel-row')?.classList.contains('panel-switch-row')).toBe(true);
+    await user.click(toggle);
+    expect(actions.updateSettings).toHaveBeenCalledWith({
+      primary_params: { fast_preview_decoder: true },
+    });
+
+    cleanup();
+    render(EnhancePanel, panelProps(withPhotoModel('kandinsky_imagesr_2_int8')));
+    expect(screen.getByRole('radiogroup', { name: 'Creativity' })).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: 'Fast preview decoder' })).toBeNull();
   });
 });

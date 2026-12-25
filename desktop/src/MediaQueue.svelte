@@ -25,7 +25,7 @@
   import { type OutputGroup } from './lib/compareOutputs';
   import type { TrashErrorState } from './lib/trashOutputs';
   import type { ComparePick, ResultSummary } from './lib/types';
-  import { formatDuration } from './lib/format';
+  import { formatClipLength } from './lib/format';
   import { jobFailureSentence, probeErrorSentence } from './lib/plainError';
   import type { StepNameSettings } from './lib/jobSteps';
   import { needThumbnail } from './lib/needThumbnail';
@@ -964,7 +964,7 @@
                   {media.probe_status === 'pending'
                     ? $t('viewer.activity.preparingPreview')
                     : media.width
-                      ? `${media.width} × ${media.height}${media.kind === 'video' ? ` · ${formatDuration(media.duration_seconds)}` : megapixelPart(media.width, media.height)}`
+                      ? `${media.width} × ${media.height}${media.kind === 'video' ? ` · ${formatClipLength(media.duration_seconds)}` : megapixelPart(media.width, media.height)}`
                       : $t('viewer.activity.preparingPreview')}
                 </span>{/if}
               {#if media.hdr_format}<small class="queue-state">{media.hdr_format} HDR</small>{/if}

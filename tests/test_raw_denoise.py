@@ -601,7 +601,8 @@ def test_the_steps_speed_is_learnt_per_megapixel_of_the_photo(tmp_path, monkeypa
     (timing,) = _raw_timings(tmp_path, monkeypatch, develop)
     assert timing["unit"] == "out_mp"
     assert timing["units"] == pytest.approx(40 * 48 / 1e6)
-    assert timing["seconds"] >= 0.1
+    # Windows' clock ticks in ~16 ms steps: a 0.1 s sleep can read as 0.094 s.
+    assert timing["seconds"] >= 0.08
 
 
 def test_a_photo_the_step_did_not_run_on_teaches_no_speed(tmp_path, monkeypatch):

@@ -64,9 +64,13 @@ available. **Use recommended** returns to automatic selection.
 A Mac prefers models whose 512 px peak uses at most 35% of installed unified memory,
 including Lightning when Quick is active. Qwen Q2_K is excluded from that preference.
 On dedicated cards, the app prefers FLUX.2 klein below 10 GB and the largest admitted
-Qwen variant from 10 GB. Qwen Small remains a manual alternative. Mage-Flow runs on
+Qwen variant from 10 GB. Qwen Small remains a manual alternative. Mage-Flow-Edit-Turbo
+(Labs) is never chosen automatically: when it is chosen in the Model library, it runs on
 the CPU when its free system RAM check passes, including when the selected accelerator
 is DirectML, Intel or a Snapdragon NPU. The selected accelerator setting stays saved.
+When nothing is chosen and no default model runs on the computer (a PC without a supported
+GPU, or a card below every minimum), Edit says "No default editing model runs on this
+computer. Use Upscale & restore."
 
 **Expert** is a card under **Run at low priority**. Closed, it lists the settings that differ
 from automatic; open, it holds **Text encoder** and **VAE** (**Automatic · GPU · CPU** each;
@@ -89,8 +93,9 @@ encoder and the FLUX.2 autoencoder); it is the default family on 16–36 GB Macs
 (16–32 GB with Best), where Qwen Image Edit 2511 needs more than 35% of unified memory.
 Mage-Flow-Edit-Turbo is a four-step, 4B editor (MIT via Comfy-Org's repack and
 johnsor's Q6_K GGUF, with Qwen3-VL-4B-Instruct under Apache-2.0 for text and
-reference vision); it runs on the CPU on every computer and is chosen automatically only beside a
-card too small for Qwen and FLUX.2 klein when system memory holds it. FLUX.3 Image
+reference vision); it runs on the CPU on every computer. It is a Labs model and never chosen
+automatically (Microsoft released it for research only, and LocalSR runs it without Microsoft's
+own content filter; [model licences](model-licenses.md)). FLUX.3 Image
 Klein (5.6B, 16-step distilled editor, Qwen3-VL-4B-Instruct text encoder and FLUX.2
 autoencoder) is offered as an opt-in family under FLUX Kommunity License v1.0
 (`terms_acceptance_required: true`, never chosen automatically as a default). The
@@ -347,12 +352,17 @@ models until the system runs out of memory.
 
 `scripts/build_tauri_preview.py` prepares the editing runtime automatically and
 `packaging/tauri_worker.spec` includes it with the engine. Models remain optional
-downloads. Apple Silicon uses a pinned source build with Metal; Windows CUDA uses
-upstream's SHA-256-pinned native release and CUDA runtime archives. Linux CUDA/ROCm
-editions use the same pinned native Vulkan release, requiring a working Vulkan
-driver on the selected GPU. CPU and DirectML editions do not advertise editing
-on an unsupported device. Inference on XPU/DirectML is not implemented in this
-editing workflow.
+downloads. Apple Silicon uses a pinned source build with Metal. The Windows
+editions use upstream's SHA-256-pinned prebuilt archives (the CPU archive for the
+CPU and DirectML editions; the CUDA 12 archive and its CUDA runtime archive for the
+CUDA edition), with the archives' licence files kept beside them. Linux editions
+build the pinned source with LocalSR's patch: a CPU runtime for the CPU and XPU
+editions and a Vulkan runtime for the CUDA and ROCm editions, which needs a
+working Vulkan driver on the selected GPU. GPU editing runs on Apple silicon and
+on CUDA or ROCm graphics cards that are not integrated, so AMD APUs under ROCm get
+only the editing models that run on the CPU. CPU and DirectML editions do not
+advertise editing on an unsupported device. Inference on XPU/DirectML is not
+implemented in this editing workflow.
 
 Vulkan GPUs are matched by card name, not by PyTorch's device index. Ambiguous
 identical GPUs are refused unless a single device is exposed to Vulkan using

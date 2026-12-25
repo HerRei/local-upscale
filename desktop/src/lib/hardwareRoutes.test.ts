@@ -6,6 +6,7 @@ import {
   groupedHardware,
   hardwareHelpText,
   optionLabel,
+  rocmFallbackNote,
   routeOf,
 } from './hardwareRoutes';
 import { demoSnapshot } from './demo';
@@ -138,6 +139,17 @@ describe('hardware routes', () => {
       text: 'Runs on the CPU. This computer has an NVIDIA GPU, but LocalSR could not start it: its driver may be too old, or CUDA may not support this card.',
       downloads: false,
     });
+    // PA-02: ROCm has no code for the card (an RX 5700 XT), so no download is offered.
+    capabilities.gpu_suggestion = {
+      name: 'an AMD GPU',
+      download: 'ROCm',
+      unusable: 'arch',
+      arch: 'gfx1010',
+    };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: "Runs on the CPU. LocalSR's ROCm engine has no code for an AMD GPU (gfx1010), so it cannot use this card.",
+      downloads: false,
+    });
 
     // Intel's compute driver is a system package: named, not linked.
     capabilities.gpu_suggestion = { name: 'Intel graphics', download: 'intel-driver' };
@@ -226,5 +238,37 @@ describe('hardware routes', () => {
       text: "Runs on the CPU. The NPU (Intel AI Boost) needs Intel's NPU compiler (libnpu_driver_compiler.so from Intel's linux-npu-driver release); Fedora's intel-npu-driver package does not include it.",
       downloads: false,
     });
+  });
+});
+
+describe('rocmFallbackNote', () => {
+  it('says why an AMD GPU runs through DirectML or the CPU in the Windows ROCm edition', () => {
+    expect(
+      rocmFallbackNote({
+        rocm_fallback: {
+          name: 'AMD Radeon RX 5700 XT',
+          reason: 'arch',
+          arch: 'gfx1010',
+          uses: 'directml',
+        },
+      }),
+    ).toBe("AMD ROCm isn't available on the AMD Radeon RX 5700 XT, so LocalSR uses DirectML.");
+    expect(
+      rocmFallbackNote({
+        rocm_fallback: { name: 'AMD Radeon RX 9070 XT', reason: 'init', uses: 'cpu' },
+      }),
+    ).toBe(
+      "AMD ROCm isn't available on the AMD Radeon RX 9070 XT and DirectML did not start, so LocalSR uses the CPU.",
+    );
+  });
+
+  it('stays quiet when ROCm serves another GPU or every GPU', () => {
+    expect(
+      rocmFallbackNote({
+        rocm_fallback: { name: 'AMD Radeon 780M', reason: 'arch', arch: 'gfx1103', uses: 'rocm' },
+      }),
+    ).toBe('');
+    expect(rocmFallbackNote({ rocm_fallback: null })).toBe('');
+    expect(rocmFallbackNote({})).toBe('');
   });
 });

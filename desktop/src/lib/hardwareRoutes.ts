@@ -192,6 +192,23 @@ export function cpuFasterNote(
   });
 }
 
+/**
+ * Windows ROCm edition: why an AMD GPU runs through DirectML (or the CPU) instead of ROCm, the
+ * engine having no ROCm kernels for it or HIP not starting. A HIP crash during a job is the
+ * Automatic skip note instead (`autoSkippedCrashedNote`). Empty when ROCm serves another GPU.
+ */
+export function rocmFallbackNote(
+  capabilities: Pick<CapabilityInfo, 'rocm_fallback'>,
+  tr: Translator = translate,
+): string {
+  const fallback = capabilities.rocm_fallback;
+  if (!fallback || fallback.uses === 'rocm') return '';
+  const device = cleanDeviceName(fallback.name);
+  return fallback.uses === 'directml'
+    ? tr('settings.performance.hardware.rocmFallbackDirectml', { device })
+    : tr('settings.performance.hardware.rocmFallbackCpu', { device });
+}
+
 export interface SkippedCrashedDevice {
   deviceId: string;
   name: string;
@@ -281,6 +298,12 @@ export function cpuHint(
             ? tr('hardware.cpuHint.intelGraphics')
             : name;
     // R1-01: the download the GPU needs is the one running, so the hint names what keeps it away.
+    // PA-02: ROCm has no code for this card, so no download helps.
+    if (gpu.unusable === 'arch')
+      return {
+        text: tr('hardware.cpuHint.rocmUnsupported', { device, arch: gpu.arch ?? '' }),
+        downloads: false,
+      };
     if (gpu.unusable === 'kfd')
       return { text: tr('hardware.cpuHint.rocmNoAccess', { device }), downloads: false };
     if (gpu.unusable)

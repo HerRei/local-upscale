@@ -370,7 +370,7 @@ def fake_coreml(monkeypatch):
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     preparation._abandoned.clear()
     yield SimpleNamespace(
@@ -488,12 +488,58 @@ def test_gpu_unit_is_used_when_the_neural_engine_does_not_match(fake_coreml):
     assert converted.model.active_unit == CORE_ML_GPU
 
 
+_REAL_TIME = coreml_runtime._CoreMLImage._time
+
+
+def test_the_gate_times_both_paths_without_another_warm_up_run(fake_coreml, monkeypatch):
+    """The one-time check (DEFERRED T25, lane 472) already warms both paths it times: its
+    bounded first Core ML prediction runs the same program on the same tile, and its PyTorch
+    reference runs the same fallback call the speed timing runs. Each timing is then its three
+    timed runs, not a fourth warm-up run before them."""
+    monkeypatch.setattr(coreml_runtime._CoreMLImage, "_time", staticmethod(_REAL_TIME))
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="wu")
+    model = converted.model
+    torch_runs = []
+    real_fallback = model._run_fallback
+    monkeypatch.setattr(
+        model, "_run_fallback", lambda tensor: torch_runs.append(1) or real_fallback(tensor)
+    )
+    gates = []
+    real_gate = model._gate
+
+    def spy_gate(state, padded):
+        runner, core_ml_before, torch_before = (
+            state["runner"],
+            state["runner"].calls,
+            len(torch_runs),
+        )
+        result = real_gate(state, padded)
+        gates.append((runner.calls - core_ml_before, len(torch_runs) - torch_before))
+        return result
+
+    monkeypatch.setattr(model, "_gate", spy_gate)
+    run(converted)
+    # Core ML: the bounded prediction + 3 timed. PyTorch: the reference + 3 timed.
+    assert gates == [(4, 4)]
+    verdict = FakeProgram.stores[("wu", (32, 32))][NEURAL_ENGINE]
+    assert verdict["coreml_ms"] is not None and verdict["torch_ms"] is not None
+
+
+def test_timing_a_path_that_is_not_warm_yet_runs_it_once_first():
+    calls = []
+    assert _REAL_TIME(lambda: calls.append(1)) >= 0
+    assert len(calls) == 4
+    calls.clear()
+    _REAL_TIME(lambda: calls.append(1), warm=True)
+    assert len(calls) == 3
+
+
 def test_slower_core_ml_keeps_pytorch(fake_coreml, monkeypatch):
     timings = iter([100.0, 10.0])  # Core ML, then PyTorch
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: next(timings)),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: next(timings)),
     )
     converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="jk")
     run(converted)
@@ -879,7 +925,7 @@ def test_real_conversion_runs_and_matches_pytorch(tmp_path, monkeypatch):
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(0)
     network = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=8, upscale=2).eval()
@@ -916,7 +962,7 @@ def test_real_pulse_conversion_runs_and_matches_pytorch(tmp_path, monkeypatch):
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(0)
     network = PULSE(dim=16, scale=4, n_blocks=2).eval()
@@ -952,7 +998,7 @@ def test_real_faces_nafnet_conversion_passes_gate_on_neural_engine(tmp_path, mon
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(1)
     network = nafnet_arch.NAFNet(
@@ -1007,7 +1053,9 @@ def test_gate_times_fallback_on_fallback_device(fake_coreml, monkeypatch):
         coreml_runtime._CoreMLImage,
         "_time",
         staticmethod(
-            lambda function, synchronize=None, repeats=2: devices.append(synchronize) or 1.0
+            lambda function, synchronize=None, repeats=2, warm=False: (
+                devices.append(synchronize) or 1.0
+            )
         ),
     )
     run(converted)
@@ -1782,7 +1830,7 @@ def test_real_span_small_trace_whole_frame_matches_pytorch(tmp_path, monkeypatch
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(2)
     network = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=8, upscale=2).eval()
@@ -1815,7 +1863,7 @@ def test_real_esrgan_small_trace_matches_pytorch(tmp_path, monkeypatch, shuffle_
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(0)
     in_nc = 3 * (shuffle_factor**2) if shuffle_factor else 3
@@ -1919,7 +1967,7 @@ def test_shuffle_esrgan_photo_partial_edges_match_pytorch(
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(1)
     network = RRDBNet(
@@ -2026,7 +2074,7 @@ def test_benchmark_gate_takes_a_slower_neural_engine_on_accuracy_alone(fake_core
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: next(timings)),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: next(timings)),
     )
     converted = CoreMLImageDescriptor(
         fake_coreml.original, units=(NEURAL_ENGINE,), identity="bench"
@@ -2124,7 +2172,7 @@ def test_coreml_probe_times_optimized_pytorch_path_at_real_tile_shape(fake_corem
     # Execute both timed functions (Core ML, then PyTorch) and report PyTorch faster.
     timings = iter([335.0, 290.0])
 
-    def run_and_time(function, synchronize=None, repeats=2):
+    def run_and_time(function, synchronize=None, repeats=2, warm=False):
         function()
         return next(timings)
 
@@ -2209,7 +2257,7 @@ def test_coreml_probe_times_auto_fp16_pytorch_path_when_production_would_use_fp1
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 20.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 20.0),
     )
     converted.prepare_tiles(16, 4)
     with torch.no_grad():
@@ -2252,7 +2300,7 @@ def test_coreml_force_and_disable_switches(fake_coreml, monkeypatch):
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: next(timings)),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: next(timings)),
     )
     default_desc = CoreMLImageDescriptor(fake_coreml.original, units=(CORE_ML_GPU,), identity="sw")
     run(default_desc)
@@ -2312,7 +2360,7 @@ def test_rejected_coreml_descriptor_uses_gpu_ahead_queue(fake_coreml, monkeypatc
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: next(timings)),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: next(timings)),
     )
     converted = CoreMLImageDescriptor(fake_coreml.original, units=(CORE_ML_GPU,), identity="qa")
     run(converted)
@@ -2667,7 +2715,7 @@ def test_coreml_reprobes_once_after_speed_rejection_expires_by_uses_or_age(tmp_p
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=3: next(timings)),
+        staticmethod(lambda function, synchronize=None, repeats=3, warm=False: next(timings)),
     )
     desc = CoreMLImageDescriptor(original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="ane-busy")
     run(desc)
@@ -3170,7 +3218,7 @@ def test_compact_switch_precedence_and_scoped_verdict_expiry(tmp_path, monkeypat
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=3: next(timings)),
+        staticmethod(lambda function, synchronize=None, repeats=3, warm=False: next(timings)),
     )
 
     def make_scoped():
@@ -3325,7 +3373,7 @@ def test_large_whole_frame_gate_times_optimized_production_precision_pytorch_til
     time_repeats: list[int] = []
     timings = iter([50.0, 10.0])  # Core ML slower than optimized PyTorch
 
-    def run_and_time(function, synchronize=None, repeats=3):
+    def run_and_time(function, synchronize=None, repeats=3, warm=False):
         time_repeats.append(repeats)
         function()
         return next(timings)
@@ -3748,7 +3796,7 @@ def test_real_corrupt_program_or_left_over_staging_falls_back_to_pytorch(tmp_pat
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(0)
     network = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=8, upscale=2).eval()

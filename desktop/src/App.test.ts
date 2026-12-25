@@ -1323,9 +1323,97 @@ describe('Edit task', () => {
     expect(api.startEdit).not.toHaveBeenCalled();
   });
 
-  it('sends Mage-Flow to CPU while the selected accelerator remains DirectML', async () => {
+  it('says plainly that no default edit model runs on a PC without a GPU, offering no Labs model', async () => {
     const snapshot = editSnapshot(16);
     snapshot.engine!.features.push('edit_memory_preview');
+    snapshot.settings.device_id = 'dml:0';
+    snapshot.settings.edit_max_dimension = 0;
+    snapshot.settings.edit_model_id = '';
+    const example = snapshot.capabilities.devices[0];
+    snapshot.capabilities.devices = [
+      { ...example, id: 'dml:0', type: 'directml', name: 'DirectML', is_integrated: false },
+      { ...example, id: 'cpu', type: 'cpu', name: 'CPU', is_integrated: false },
+    ];
+    const mage = editMemoryCases.live
+      .find((entry) => entry.name === 'GPU 2')!
+      .results.find((entry) => entry.model_id === 'mage_flow_edit_turbo_q6_k')!;
+    // Mage would run here, but as a Labs model the engine never picks it by itself.
+    expect(mage.plan).toBeTruthy();
+    expect(mage.automatic).toBe(false);
+    const unsupported = editMemoryCases.live.find((entry) => entry.name === 'CPU Qwen refusal')!
+      .results[0];
+    api.previewEditMemory.mockImplementation(async (device, candidates) => ({
+      device,
+      busy: false,
+      results: candidates.map((candidate) =>
+        candidate.model_id === mage.model_id
+          ? mage
+          : { ...unsupported, device, model_id: candidate.model_id },
+      ) as import('./lib/editing').EditMemoryPreview[],
+    }));
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await waitFor(() =>
+      expect(document.querySelector('.panel-foot .inline-warning')?.textContent).toContain(
+        'No default editing model runs on this computer. Use Upscale & restore.',
+      ),
+    );
+    expect(document.querySelector('.panel-foot')?.textContent).not.toContain('Mage-Flow');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Edit' }).disabled).toBe(true);
+    expect(api.saveSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ edit_model_id: mage.model_id }),
+    );
+    expect(api.startEdit).not.toHaveBeenCalled();
+  });
+
+  it('sends a chosen Mage-Flow (Labs) to CPU while the selected accelerator remains DirectML', async () => {
+    const snapshot = editSnapshot(16);
+    snapshot.engine!.features.push('edit_memory_preview');
+    snapshot.settings.device_id = 'dml:0';
+    snapshot.settings.edit_max_dimension = 0;
+    snapshot.settings.edit_model_id = 'mage_flow_edit_turbo_q6_k';
+    const example = snapshot.capabilities.devices[0];
+    snapshot.capabilities.devices = [
+      { ...example, id: 'dml:0', type: 'directml', name: 'DirectML', is_integrated: false },
+      { ...example, id: 'cpu', type: 'cpu', name: 'CPU', is_integrated: false },
+    ];
+    api.previewEditMemory.mockImplementation(async (device) => ({
+      device,
+      busy: false,
+      results: editMemoryCases.live
+        .find((entry) => entry.name === 'GPU 2')!
+        .results.filter(
+          (entry) => entry.model_id === 'mage_flow_edit_turbo_q6_k',
+        ) as import('./lib/editing').EditMemoryPreview[],
+    }));
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Edit$/);
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    const start = screen.getByRole<HTMLButtonElement>('button', { name: 'Edit' });
+    await waitFor(() => expect(start.disabled).toBe(false));
+    await user.click(start);
+    await waitFor(() =>
+      expect(api.startEdit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          device: 'cpu',
+          model_id: 'mage_flow_edit_turbo_q6_k',
+          max_dimension: 512,
+        }),
+      ),
+    );
+    expect(api.saveSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ device_id: 'cpu' }),
+    );
+  });
+
+  it('sends FLUX.2 klein 4B to the CPU while the selected accelerator remains DirectML', async () => {
+    const snapshot = editSnapshot(16);
+    snapshot.engine!.features.push('edit_memory_preview', 'edit_cpu_fallback');
+    // As the host lists the bundles on a computer with no GPU that can edit.
+    snapshot.edit.models.forEach((model) => {
+      if (model.cpu_fallback) model.cpu_only = true;
+    });
     snapshot.settings.device_id = 'dml:0';
     snapshot.settings.edit_max_dimension = 0;
     const example = snapshot.capabilities.devices[0];
@@ -1344,12 +1432,16 @@ describe('Edit task', () => {
     await user.type(screen.getByLabelText('What to change'), 'Add snow');
     const start = screen.getByRole<HTMLButtonElement>('button', { name: 'Edit' });
     await waitFor(() => expect(start.disabled).toBe(false));
+    // Before Start the window says the edit runs on the CPU and takes minutes.
+    expect(document.querySelector('.panel-foot')?.textContent).toContain(
+      'No GPU here can edit, so FLUX.2 klein 4B runs on the CPU. Expect several minutes per edit, more at larger sizes.',
+    );
     await user.click(start);
     await waitFor(() =>
       expect(api.startEdit).toHaveBeenCalledWith(
         expect.objectContaining({
           device: 'cpu',
-          model_id: 'mage_flow_edit_turbo_q6_k',
+          model_id: 'flux2_klein_4b_q4_0',
           max_dimension: 512,
         }),
       ),
@@ -2374,6 +2466,14 @@ describe('Job activity', () => {
     ];
     return snapshot;
   };
+
+  it('rounds the percent down, so unfinished work never reads 100% (R1-06)', async () => {
+    const snapshot = running();
+    snapshot.runtime.progress = 49.7;
+    await mountRunning(snapshot);
+    const bar = document.querySelector('.status-bar')!;
+    expect(bar.querySelector('strong')?.textContent).toBe('Editing · 49%');
+  });
 
   it('has one progress display for a running edit and names the model in the status bar', async () => {
     await mountRunning(running());
@@ -10674,7 +10774,7 @@ describe('Dialogs and refused host calls', () => {
     );
   });
 
-  it('a failed drop while the Clear question is open reports inline and never clears media', async () => {
+  it('a drop while the Clear question is open cancels the question and never clears media (A2-15)', async () => {
     const user = await mountWith(readySnapshot([image('first', true), image('second')]));
     await user.click(screen.getByRole('button', { name: 'More media actions' }));
     await user.click(screen.getByRole('menuitem', { name: 'Clear' }));
@@ -10685,8 +10785,8 @@ describe('Dialogs and refused host calls', () => {
       expect(screen.getByRole('alert').textContent).toContain('Could not add dropped files'),
     );
     expect(screen.getByRole('alert').textContent).toContain('The file type is not supported.');
-    expect(screen.getByRole('dialog').textContent).toContain('Clear all 2 items');
-    expect(within(screen.getByRole('dialog')).queryByRole('button', { name: 'OK' })).toBeNull();
+    // The question was about the list before the drop: it is gone, not answered with Clear.
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.clearMedia).not.toHaveBeenCalled();
   });
 
@@ -10712,6 +10812,21 @@ describe('Dialogs and refused host calls', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.activeElement).toBe(detailsBtn);
+  });
+
+  it('a start the host refuses names itself on line 1, not the last job (A2-12)', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.runtime.status_title = 'Complete';
+    const user = await mountWith(snapshot);
+    await chooseTask(user, /^Upscale & restore$/);
+    api.startJobs.mockRejectedValueOnce(
+      'Not enough free disk space in "/stick": about 152 MB is needed, but only 34 MB is free, and 38 MB must stay free so the computer keeps working.',
+    );
+    await user.click(screen.getByRole('button', { name: 'Upscale' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Not enough free disk space');
+    const bar = document.querySelector('.status-bar')!;
+    expect(bar.querySelector('strong')?.textContent).toBe('Could not start');
   });
 
   it('answers the Clear question with Cancel on Escape, and puts Cancel first', async () => {
@@ -21961,7 +22076,9 @@ describe('Kandinsky ImageSR', () => {
     const user = await mountWith(kandinskySnapshot());
     const library = await openGreen2UpscalerLibrary(user);
     expect(within(library).getByText('Generative · Labs')).toBeTruthy();
-    const familyRow = within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const familyRow = within(library).getByRole('button', {
+      name: /^Kandinsky ImageSR 2\.0(?! Flash)/,
+    });
     expect(familyRow.textContent).toContain('MIT · Apache-2.0');
     // One row with its size count; the sizes are in the details (GUI check 18 Dec, item 7).
     // The AMD-only INT8 variant is left out on this device: two sizes, Q8 first.
@@ -22312,7 +22429,9 @@ describe('Kandinsky ImageSR', () => {
   it('says on a GPU what it needs and lists the tags by the card`s memory', async () => {
     const user = await mountWith(kandinskySnapshot({ gpuGb: 4 }));
     const library = await openGreen2UpscalerLibrary(user);
-    await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    await user.click(
+      within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }),
+    );
     const quants = within(library).getByRole('list', { name: 'Sizes of this model' });
     const q8Btn = within(quants).getByRole('button', {
       name: /^Compact, Q8, .*, graphics card 4 GB\+ · Mac 16 GB\+/,
@@ -25636,7 +25755,8 @@ describe('video3 regressions', () => {
     await waitFor(() => {
       const strong = document.querySelector('.status-copy strong')?.textContent ?? '';
       const detail = document.querySelector('.status-detail')?.textContent ?? '';
-      expect(strong).toContain('10%');
+      // 29 of 300 frames are done: 9.7 %, rounded down (R1-06).
+      expect(strong).toContain('9%');
       expect(detail).toContain('Frame 30 of 300');
       expect(detail).toContain('ETA');
       expect(detail).not.toContain('measuring first tile');
@@ -25811,6 +25931,89 @@ describe('video3 regressions', () => {
     expect(
       api.saveSettings.mock.calls.some(([saved]) => (saved as UiSettings).content === 'old_video'),
     ).toBe(false);
+  });
+
+  it('B2-01: a Content pick for All videos is not overwritten by selecting another video', async () => {
+    window.localStorage?.removeItem('localsr.manualContentByMedia.v1');
+    onTestFinished(() => {
+      window.localStorage?.removeItem('localsr.manualContentByMedia.v1');
+    });
+    // The second clip guesses Old video (interlaced SD); its settings are the shared ones.
+    const first = { ...video('first-clip', true), width: 1920, height: 1080 };
+    const old = {
+      ...video('old-clip'),
+      name: 'interlaced_tff.mp4',
+      width: 720,
+      height: 576,
+      fps: 25,
+      field_order: 'tff' as const,
+    };
+    const snap = readySnapshot([first, old]);
+    snap.settings.task = 'video';
+    snap.settings.content = 'photo';
+    snap.settings.auto_detect_content = true;
+    const user = await mountWith(snap);
+    keepSavedSettings(snap);
+    const live = structuredClone(snap);
+    api.saveSettings.mockImplementation(async (settings: UiSettings) => {
+      live.settings = structuredClone(settings);
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      live.media = live.media.map((item) => ({ ...item, selected: item.id === id }));
+    });
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(live));
+
+    await user.click(await screen.findByRole('button', { name: /^Content,/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: /^Film/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Content, Film' })).toBeTruthy());
+    api.saveSettings.mockClear();
+
+    await user.click(screen.getAllByRole('button', { name: /interlaced_tff\.mp4/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain(
+        'interlaced_tff.mp4',
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.getByRole('button', { name: 'Content, Film' })).toBeTruthy();
+    expect(
+      api.saveSettings.mock.calls.some(([saved]) => (saved as UiSettings).content === 'old_video'),
+    ).toBe(false);
+  });
+
+  it('B2-04: a finished video keeps its export note on the status line over the GPU hint', async () => {
+    const clip = video('captions', true);
+    const snap = readySnapshot([clip]);
+    snap.settings.task = 'video';
+    snap.settings.device_id = 'cpu';
+    snap.capabilities.gpu_suggestion = { name: 'an AMD GPU', download: 'ROCm' };
+    snap.runtime.status_title = 'Complete';
+    snap.runtime.status_detail = 'Subtitles incompatible with MP4 were omitted.';
+    snap.runtime.last_output_path = '/out/captions_2x.mp4';
+    snap.jobs = [
+      {
+        id: 'job-1',
+        media_id: 'captions',
+        media_name: 'captions.mp4',
+        media_kind: 'video',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/captions_2x.mp4',
+        error: 'Subtitles incompatible with MP4 were omitted.',
+        created_at: 1,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(snap));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(snap));
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Complete'),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('.status-detail')?.textContent?.trim()).toBe(
+        'Subtitles incompatible with MP4 were omitted.',
+      ),
+    );
   });
 });
 
@@ -29908,7 +30111,9 @@ describe('W-25 per-photo settings in plan, Start, recipes and Suggest', () => {
     api.setMediaSettings.mockClear();
 
     const library = await openGreen2UpscalerLibrary(user);
-    await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    await user.click(
+      within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }),
+    );
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
 
     expect(api.setMediaSettings).not.toHaveBeenCalled();
@@ -30500,6 +30705,65 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
     await user.click(screen.getAllByRole('button', { name: /p2\.png/i })[0]);
     await waitFor(() =>
       expect(document.querySelector('.status-copy strong')?.textContent?.trim()).toBe('Cancelled'),
+    );
+  });
+
+  it('names the failed photo and its reason under the summary (A2-14)', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const state = readySnapshot([p1, p2]);
+    state.settings.task = 'upscale';
+    await mountWith(state);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+    const fire = () => (api.listenForStateChange.mock.calls.at(-1)?.[0] as () => void)();
+    const record = (fields: Partial<JobRecord>): JobRecord => ({
+      id: 'j1',
+      media_id: 'p1',
+      media_name: 'p1.png',
+      media_kind: 'image',
+      status: 'queued',
+      progress: 0,
+      output_path: '',
+      error: '',
+      created_at: 1001,
+      ...fields,
+    });
+
+    // The run starts: both photos wait or run.
+    const lineOne = () => document.querySelector('.status-copy strong')?.textContent?.trim();
+    const idle = lineOne();
+    state.runtime.active_job_id = 'j1';
+    state.runtime.status_title = 'Upscaling';
+    state.jobs = [
+      record({ id: 'j2', media_id: 'p2', media_name: 'p2.png', created_at: 1002 }),
+      record({ status: 'running' }),
+    ];
+    fire();
+    await waitFor(() => expect(lineOne()).not.toBe(idle));
+
+    // It ends with the second photo failed.
+    state.runtime.active_job_id = '';
+    state.runtime.status_title = 'Complete';
+    state.jobs = [
+      record({
+        id: 'j2',
+        media_id: 'p2',
+        media_name: 'p2.png',
+        created_at: 1002,
+        status: 'failed',
+        error_code: 'model_missing',
+      }),
+      record({ status: 'completed', progress: 100, output_path: '/out/p1.png' }),
+    ];
+    state.runtime.queue_summary = { done: 1, failed: 1, cancelled: 0, skipped: 0, seconds: 60 };
+    fire();
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent?.trim()).toBe(
+        '1 done · 1 failed · 1 min',
+      ),
+    );
+    expect(document.querySelector('.status-line-2 .status-detail')?.textContent?.trim()).toBe(
+      'p2.png: The model for this job is no longer installed. Download it and add the job again.',
     );
   });
 
@@ -32027,13 +32291,24 @@ describe('real-app findings (lane 457)', () => {
     return current;
   };
 
+  it('says when a dropped folder holds nothing of its own (A2-11)', async () => {
+    await mountWith(readySnapshot([image('first', true)]));
+    api.addFolder.mockResolvedValueOnce({ media_ids: [], mode: 'photos', results_left_out: 0 });
+    dropFiles(['/home/tester/folder with spaces']);
+    await waitFor(() =>
+      expect(document.querySelector('.status-bar')?.textContent ?? '').toContain(
+        '“folder with spaces” holds no photos or videos of its own. Folders inside it are not added.',
+      ),
+    );
+  });
+
   it('adds the readable files of a drop and names every file it left out (R1-02)', async () => {
     const user = await mountWith(readySnapshot([image('first', true)]));
     const names = ['a.heic', 'b.jxl', 'c.exr', 'd.psd', 'e.ico'];
     const short =
-      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read on Linux.';
+      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read. It cannot read HEIC and JPEG XL photos on Linux.';
     const every =
-      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read on Linux.';
+      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read. It cannot read HEIC and JPEG XL photos on Linux.';
     api.addFolder.mockRejectedValue('selected path is not a directory');
     api.addMedia.mockResolvedValueOnce({
       ids: ['good'],
@@ -32056,9 +32331,9 @@ describe('real-app findings (lane 457)', () => {
   it('lists every file in Details when nothing in a drop can be read (R1-02)', async () => {
     const user = await mountWith(readySnapshot([image('first', true)]));
     const short =
-      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read on Linux.';
+      'a.heic, b.jxl, c.exr, and 2 more are not photo or video formats LocalSR can read. It cannot read HEIC and JPEG XL photos on Linux.';
     const every =
-      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read on Linux.';
+      'a.heic, b.jxl, c.exr, d.psd, and e.ico are not photo or video formats LocalSR can read. It cannot read HEIC and JPEG XL photos on Linux.';
     api.addFolder.mockRejectedValue('selected path is not a directory');
     api.addMedia.mockRejectedValueOnce({ message: short, detail: every });
     dropFiles(['/x/a.heic', '/x/b.jxl', '/x/c.exr', '/x/d.psd', '/x/e.ico']);
@@ -32080,10 +32355,12 @@ describe('real-app findings (lane 457)', () => {
         /^Interrupted/,
       ),
     );
+    // The system ended the engine: most often for memory, which the line says without
+    // claiming it (A2-14).
     expect(document.querySelector('.status-copy')?.textContent ?? '').toContain(
-      'ran out of memory',
+      'The system stopped the engine, most often because memory ran out.',
     );
     const row = document.querySelector('.media-pane .media-row');
-    expect(row?.textContent ?? '').toMatch(/out of memory/i);
+    expect(row?.textContent ?? '').toContain('Stopped by system');
   });
 });

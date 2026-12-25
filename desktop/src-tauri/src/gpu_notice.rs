@@ -324,14 +324,30 @@ pub fn select_best_adapter(adapters: &[DxgiAdapter]) -> Option<&DxgiAdapter> {
     select_best_hardware_adapter(adapters, true)
 }
 
+/// Intel adapters with less dedicated memory than this are integrated graphics (UHD, Iris Xe,
+/// Core Ultra Arc iGPUs report about 128 MB); every discrete Arc card has 4 GB or more.
+const INTEL_DISCRETE_MIN_DEDICATED: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Whether the DirectML engine is worth advising for this adapter. Not for Intel integrated
+/// graphics: on a UHD 620 (lane 278) DirectML took 3-4.6x as long as the CPU (Quick 40 s vs
+/// 10 s, Photo S 30 s vs 9.8 s, Real-ESRGAN 119 s vs 25.7 s), and the DirectML engine's
+/// Automatic falls back to the CPU there after its first-tile check anyway.
+fn directml_helps(adapter: &DxgiAdapter) -> bool {
+    match GpuVendor::from_pci_id(adapter.vendor_id) {
+        GpuVendor::Intel => adapter.dedicated_video_memory >= INTEL_DISCRETE_MIN_DEDICATED,
+        GpuVendor::Amd | GpuVendor::Nvidia => true,
+        GpuVendor::Other(_) => false,
+    }
+}
+
 /// Format the one-line GPU download suggestion for the highest-ranked adapter.
 pub fn download_notice_for_adapters(adapters: &[DxgiAdapter]) -> Option<String> {
     let adapter = select_best_adapter(adapters)?;
     let name = clean_adapter_name(&adapter.name);
     let download = match GpuVendor::from_pci_id(adapter.vendor_id) {
         GpuVendor::Nvidia => "CUDA",
-        GpuVendor::Amd | GpuVendor::Intel => "DirectML",
-        GpuVendor::Other(_) => return None,
+        GpuVendor::Amd | GpuVendor::Intel if directml_helps(adapter) => "DirectML",
+        GpuVendor::Amd | GpuVendor::Intel | GpuVendor::Other(_) => return None,
     };
     Some(format!(
         "Your {name} can run LocalSR much faster with the {download} edition."
@@ -397,20 +413,22 @@ fn windows_nvidia_seen(adapters: &[DxgiAdapter]) -> Vec<String> {
 }
 
 /// On Windows, a CUDA block recommends DirectML when a Direct3D 12 hardware adapter is
-/// present (including an integrated GPU beside a Fermi or Kepler card without it), and the
-/// CPU engine with a reason when no adapter supports Direct3D 12.
+/// present that DirectML is faster on (an AMD integrated GPU beside a Fermi or Kepler card
+/// counts, an Intel one does not), and the CPU engine with a reason otherwise.
 #[cfg(any(windows, test))]
 fn windows_blocked_recommendation(
     block: &CudaBlock,
     adapters: &[DxgiAdapter],
 ) -> EngineRecommendation {
     match select_best_adapter(adapters) {
-        Some(adapter) => blocked_recommendation_with_note(
+        Some(adapter) if directml_helps(adapter) => blocked_recommendation_with_note(
             block,
             "directml",
             Some(clean_adapter_name(&adapter.name)),
             false,
         ),
+        // DirectML runs on this integrated GPU, but slower than the CPU.
+        Some(_) => blocked_recommendation_with_note(block, "cpu", None, false),
         None => blocked_recommendation_with_note(block, "cpu", None, true),
     }
 }
@@ -458,8 +476,8 @@ pub fn recommend_for_dxgi_adapters(adapters: &[DxgiAdapter]) -> EngineRecommenda
     };
     let backend = match GpuVendor::from_pci_id(adapter.vendor_id) {
         GpuVendor::Nvidia => "cuda",
-        GpuVendor::Amd | GpuVendor::Intel => "directml",
-        GpuVendor::Other(_) => "cpu",
+        GpuVendor::Amd | GpuVendor::Intel if directml_helps(adapter) => "directml",
+        GpuVendor::Amd | GpuVendor::Intel | GpuVendor::Other(_) => "cpu",
     };
     EngineRecommendation {
         backend: backend.into(),
@@ -565,11 +583,102 @@ fn linux_nvidia_seen(gpus: &[LinuxGpu]) -> Vec<String> {
     )
 }
 
+/// GPU architectures LocalSR's Linux ROCm engine runs on: the torch 2.13.0+rocm7.2 wheel's
+/// arch list that also has a rocBLAS Tensile library (the engine ships gfx906's itself).
+/// RDNA1 (gfx1010/1012), Polaris (gfx803), Vega 10 (gfx900), most APUs and gfx1031/1032
+/// without `HSA_OVERRIDE_GFX_VERSION` are not in it: on those the ROCm engine cannot run a
+/// job, so LocalSR stays on the CPU (PA-02). Keep in step with `ROCM_ENGINE_ARCHES` in
+/// src/localsr/core/rocm_env.py (tests/test_rocm_arch_gate.py compares them).
 #[cfg(any(target_os = "linux", test))]
-fn linux_blocked_recommendation(block: &CudaBlock, gpus: &[LinuxGpu]) -> EngineRecommendation {
+const ROCM_ENGINE_ARCHES: &[&str] = &[
+    "gfx906", "gfx908", "gfx90a", "gfx942", "gfx950", "gfx1030", "gfx1100", "gfx1101", "gfx1102",
+    "gfx1150", "gfx1151", "gfx1200", "gfx1201",
+];
+
+/// Decode KFD's `gfx_target_version` (90006 -> gfx906, 100300 -> gfx1030).
+#[cfg(any(target_os = "linux", test))]
+fn gfx_from_target_version(code: u32) -> Option<String> {
+    let (major, minor, stepping) = (code / 10_000, (code / 100) % 100, code % 100);
+    (major > 0 && minor < 16 && stepping < 16).then(|| format!("gfx{major}{minor:x}{stepping:x}"))
+}
+
+/// Decode `HSA_OVERRIDE_GFX_VERSION` ("10.3.0" -> gfx1030), which ROCm applies to every card.
+#[cfg(any(target_os = "linux", test))]
+fn gfx_from_override(value: &str) -> Option<String> {
+    let parts: Vec<u32> = value
+        .trim()
+        .split('.')
+        .map(|part| part.parse().ok())
+        .collect::<Option<_>>()?;
+    match parts.as_slice() {
+        [major, minor, stepping] if *major > 0 && *minor < 16 && *stepping < 16 => {
+            Some(format!("gfx{major}{minor:x}{stepping:x}"))
+        }
+        _ => None,
+    }
+}
+
+/// The GPU architectures in KFD topology node `properties` texts (CPU nodes have none, or 0),
+/// with ROCm's own override applied. None when a GPU node cannot be read.
+#[cfg(any(target_os = "linux", test))]
+fn kfd_gpu_arches(properties: &[String], hsa_override: Option<&str>) -> Option<Vec<String>> {
+    let mut arches = Vec::new();
+    for text in properties {
+        let code = text.lines().find_map(|line| {
+            let mut fields = line.split_whitespace();
+            (fields.next() == Some("gfx_target_version"))
+                .then(|| fields.next()?.parse::<u32>().ok())
+                .flatten()
+        });
+        match code {
+            None | Some(0) => continue,
+            Some(code) => arches.push(gfx_from_target_version(code)?),
+        }
+    }
+    if let Some(value) = hsa_override.filter(|value| !value.trim().is_empty()) {
+        let arch = gfx_from_override(value)?;
+        arches.iter_mut().for_each(|entry| *entry = arch.clone());
+    }
+    Some(arches)
+}
+
+#[cfg(target_os = "linux")]
+fn read_kfd_gpu_arches() -> Option<Vec<String>> {
+    let nodes = std::fs::read_dir("/sys/class/kfd/kfd/topology/nodes").ok()?;
+    let properties: Vec<String> = nodes
+        .filter_map(Result::ok)
+        .filter_map(|node| std::fs::read_to_string(node.path().join("properties")).ok())
+        .collect();
+    kfd_gpu_arches(
+        &properties,
+        std::env::var("HSA_OVERRIDE_GFX_VERSION").ok().as_deref(),
+    )
+}
+
+/// Whether the ROCm engine can use one of the AMD GPUs. Unknown (no KFD reading, or no GPU
+/// node in it) keeps the ROCm advice; only a reading where every card is outside
+/// `ROCM_ENGINE_ARCHES` turns it to the CPU.
+#[cfg(any(target_os = "linux", test))]
+fn rocm_runs_on(amd_arches: Option<&[String]>) -> bool {
+    match amd_arches {
+        Some(arches) if !arches.is_empty() => arches
+            .iter()
+            .any(|arch| ROCM_ENGINE_ARCHES.contains(&arch.as_str())),
+        _ => true,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_blocked_recommendation(
+    block: &CudaBlock,
+    gpus: &[LinuxGpu],
+    amd_arches: Option<&[String]>,
+) -> EngineRecommendation {
     match gpus.iter().find(|gpu| gpu.vendor == GpuVendor::Amd) {
-        Some(amd) => blocked_recommendation(block, "rocm", Some(amd.name.clone())),
-        None => blocked_recommendation(block, "cpu", None),
+        Some(amd) if rocm_runs_on(amd_arches) => {
+            blocked_recommendation(block, "rocm", Some(amd.name.clone()))
+        }
+        _ => blocked_recommendation(block, "cpu", None),
     }
 }
 
@@ -581,12 +690,20 @@ fn recommend_for_linux_outputs(
     lspci_output: Option<&str>,
     probe: Option<&NvidiaProbe>,
     cached: Option<&StoredVerdict>,
+    amd_arches: Option<&[String]>,
 ) -> (EngineRecommendation, Option<StoredVerdict>) {
     let gpus = lspci_output.map(parse_lspci_gpus).unwrap_or_default();
-    let amd = gpus.iter().find(|gpu| gpu.vendor == GpuVendor::Amd);
+    // PA-02: an AMD GPU ROCm has no code for is no reason to advise the ROCm engine.
+    let amd = gpus
+        .iter()
+        .find(|gpu| gpu.vendor == GpuVendor::Amd)
+        .filter(|_| rocm_runs_on(amd_arches));
     let (block, store) = judge_nvidia(&linux_nvidia_seen(&gpus), probe, cached);
     if let Some(block) = block {
-        return (linux_blocked_recommendation(&block, &gpus), store);
+        return (
+            linux_blocked_recommendation(&block, &gpus, amd_arches),
+            store,
+        );
     }
     let nvidia_name = probe
         .and_then(|probe| probe.cards.first().map(|card| card.name.clone()))
@@ -863,17 +980,30 @@ fn detect_linux(
 ) -> EngineRecommendation {
     let lspci = run_tool_with_timeout("lspci", &["-nn"], LSPCI_TIMEOUT);
     let gpus = lspci.as_deref().map(parse_lspci_gpus).unwrap_or_default();
+    let amd_arches = gpus
+        .iter()
+        .any(|gpu| gpu.vendor == GpuVendor::Amd)
+        .then(read_kfd_gpu_arches)
+        .flatten();
     let cached = load_verdict(cache);
     if let Some(block) = cached_old_cards(&linux_nvidia_seen(&gpus), cached.as_ref()) {
-        provisional(linux_blocked_recommendation(&block, &gpus));
+        provisional(linux_blocked_recommendation(
+            &block,
+            &gpus,
+            amd_arches.as_deref(),
+        ));
     }
     // Without lspci, ask nvidia-smi anyway.
     let has_nvidia = lspci.is_none() || gpus.iter().any(|gpu| gpu.vendor == GpuVendor::Nvidia);
     let probe = has_nvidia
         .then(|| probe_nvidia(NVIDIA_SMI_TIMEOUT))
         .flatten();
-    let (recommendation, verdict) =
-        recommend_for_linux_outputs(lspci.as_deref(), probe.as_ref(), cached.as_ref());
+    let (recommendation, verdict) = recommend_for_linux_outputs(
+        lspci.as_deref(),
+        probe.as_ref(),
+        cached.as_ref(),
+        amd_arches.as_deref(),
+    );
     keep_verdict(cache, cached.as_ref(), verdict);
     recommendation
 }
@@ -1159,15 +1289,15 @@ mod tests {
         );
 
         let intel = [adapter(
-            "Intel(R) UHD Graphics 620",
+            "Intel(R) Arc(TM) A770 Graphics",
             0x8086,
-            128 * 1024 * 1024,
+            16 * GIB,
             false,
             true,
         )];
         assert_eq!(
             download_notice_for_adapters(&intel).as_deref(),
-            Some("Your Intel UHD Graphics 620 can run LocalSR much faster with the DirectML edition.")
+            Some("Your Intel Arc A770 Graphics can run LocalSR much faster with the DirectML edition.")
         );
 
         let nvidia = [adapter(
@@ -1181,6 +1311,61 @@ mod tests {
             download_notice_for_adapters(&nvidia).as_deref(),
             Some("Your NVIDIA GeForce RTX 4070 can run LocalSR much faster with the CUDA edition.")
         );
+    }
+
+    #[test]
+    fn intel_integrated_graphics_get_no_directml_advice() {
+        // Lane 278 on a UHD 620: DirectML took 3-4.6x as long as the CPU (Quick 40 s vs 10 s,
+        // Photo S 30 s vs 9.8 s, Real-ESRGAN 119 s vs 25.7 s), and the DirectML engine's
+        // Automatic then runs on the CPU, so the download would gain nothing.
+        for name in [
+            "Intel(R) UHD Graphics 620",
+            "Intel(R) Iris(R) Xe Graphics",
+            "Intel(R) Arc(TM) 140V GPU (16GB)",
+        ] {
+            let igpu = [adapter(name, 0x8086, 128 * 1024 * 1024, false, true)];
+            assert_eq!(download_notice_for_adapters(&igpu), None, "{name}");
+            assert_eq!(
+                recommend_for_dxgi_adapters(&igpu),
+                EngineRecommendation {
+                    backend: "cpu".into(),
+                    adapter_name: None,
+                    cuda_unavailable_reason: None,
+                },
+                "{name}"
+            );
+        }
+        // A discrete Arc card beside the iGPU keeps the DirectML advice.
+        let hybrid = [
+            adapter(
+                "Intel(R) UHD Graphics 770",
+                0x8086,
+                128 * 1024 * 1024,
+                false,
+                true,
+            ),
+            adapter(
+                "Intel(R) Arc(TM) A380 Graphics",
+                0x8086,
+                6 * GIB,
+                false,
+                true,
+            ),
+        ];
+        assert_eq!(recommend_for_dxgi_adapters(&hybrid).backend, "directml");
+        assert_eq!(
+            download_notice_for_adapters(&hybrid).as_deref(),
+            Some("Your Intel Arc A380 Graphics can run LocalSR much faster with the DirectML edition.")
+        );
+        // AMD integrated graphics keep it (not measured slower).
+        let amd_apu = [adapter(
+            "AMD Radeon(TM) 780M",
+            0x1002,
+            512 * 1024 * 1024,
+            false,
+            true,
+        )];
+        assert_eq!(recommend_for_dxgi_adapters(&amd_apu).backend, "directml");
     }
 
     #[test]
@@ -1365,6 +1550,85 @@ mod tests {
         );
     }
 
+    fn kfd_node(target: u32) -> String {
+        format!("cpu_cores_count 0\nsimd_count 120\ngfx_target_version {target}\nvendor_id 4098\n")
+    }
+
+    #[test]
+    fn kfd_topology_gives_the_gpu_architectures_with_rocms_override() {
+        let cpu = "cpu_cores_count 24\ngfx_target_version 0\n".to_string();
+        let nodes = [cpu, kfd_node(90006), kfd_node(120000)];
+        assert_eq!(
+            kfd_gpu_arches(&nodes, None),
+            Some(vec!["gfx906".to_string(), "gfx1200".to_string()])
+        );
+        // RX 6700 XT (gfx1031) is run as gfx1030 when the user sets the override.
+        assert_eq!(
+            kfd_gpu_arches(&[kfd_node(100301)], Some("10.3.0")),
+            Some(vec!["gfx1030".to_string()])
+        );
+        assert_eq!(
+            kfd_gpu_arches(&[kfd_node(100301)], Some("")),
+            Some(vec!["gfx1031".to_string()])
+        );
+        // An override ROCm cannot read means unknown, not a guess.
+        assert_eq!(kfd_gpu_arches(&[kfd_node(100301)], Some("ten")), None);
+        assert_eq!(gfx_from_target_version(90010), Some("gfx90a".to_string()));
+        assert_eq!(gfx_from_target_version(100100), Some("gfx1010".to_string()));
+    }
+
+    #[test]
+    fn amd_gpus_rocm_has_no_code_for_are_not_advised_the_rocm_engine() {
+        let navi10 = "\
+0a:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Navi 10 [Radeon RX 5600 OEM/5600 XT / 5700/5700 XT] [1002:731f] (rev c1)
+";
+        let cpu = EngineRecommendation {
+            backend: "cpu".into(),
+            adapter_name: None,
+            cuda_unavailable_reason: None,
+        };
+        for arch in [
+            "gfx1010", "gfx1012", "gfx803", "gfx900", "gfx1031", "gfx1032", "gfx1103",
+        ] {
+            let arches = vec![arch.to_string()];
+            let (recommendation, _) =
+                recommend_for_linux_outputs(Some(navi10), None, None, Some(&arches));
+            assert_eq!(recommendation, cpu, "{arch}");
+        }
+        for arch in [
+            "gfx906", "gfx1030", "gfx1100", "gfx1151", "gfx1200", "gfx1201",
+        ] {
+            let arches = vec![arch.to_string()];
+            let (recommendation, _) =
+                recommend_for_linux_outputs(Some(navi10), None, None, Some(&arches));
+            assert_eq!(recommendation.backend, "rocm", "{arch}");
+        }
+        // One supported card is enough; no KFD reading keeps the ROCm advice.
+        let mixed = vec!["gfx1010".to_string(), "gfx1100".to_string()];
+        let (recommendation, _) =
+            recommend_for_linux_outputs(Some(navi10), None, None, Some(&mixed));
+        assert_eq!(recommendation.backend, "rocm");
+        let (recommendation, _) = recommend_for_linux_outputs(Some(navi10), None, None, None);
+        assert_eq!(recommendation.backend, "rocm");
+        let (recommendation, _) = recommend_for_linux_outputs(Some(navi10), None, None, Some(&[]));
+        assert_eq!(recommendation.backend, "rocm");
+        // An NVIDIA card the CUDA engine cannot use beside an RDNA1 card: the CPU, not ROCm.
+        let both = format!(
+            "{navi10}01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GP104 [GeForce GTX 1070] [10de:1b81] (rev a1)\n"
+        );
+        let rdna1 = vec!["gfx1010".to_string()];
+        let (recommendation, _) = recommend_for_linux_outputs(
+            Some(&both),
+            Some("NVIDIA GeForce GTX 1070, 6.1, 581.15\n")
+                .and_then(smi)
+                .as_ref(),
+            None,
+            Some(&rdna1),
+        );
+        assert_eq!(recommendation.backend, "cpu");
+        assert!(recommendation.cuda_unavailable_reason.is_some());
+    }
+
     #[test]
     fn linux_lspci_and_nvidia_smi_outputs_recommend_expected_backends() {
         let lspci_nvidia = "\
@@ -1464,7 +1728,7 @@ mod tests {
         output: Option<&str>,
         cached: Option<&StoredVerdict>,
     ) -> (EngineRecommendation, Option<StoredVerdict>) {
-        recommend_for_linux_outputs(lspci, output.and_then(smi).as_ref(), cached)
+        recommend_for_linux_outputs(lspci, output.and_then(smi).as_ref(), cached, None)
     }
 
     fn nvidia_adapter(name: &str) -> DxgiAdapter {
@@ -1663,14 +1927,14 @@ mod tests {
         }
         // A driver too old to know compute_cap answers the names-and-driver query only.
         let names = NvidiaProbe::parse("GeForce GTX 560, 340.108\n", false);
-        let (recommendation, _) = recommend_for_linux_outputs(None, names.as_ref(), None);
+        let (recommendation, _) = recommend_for_linux_outputs(None, names.as_ref(), None, None);
         assert_eq!(recommendation.backend, "cpu");
         assert!(recommendation
             .cuda_unavailable_reason
             .unwrap()
             .contains("Update your NVIDIA driver"));
         let names = NvidiaProbe::parse("NVIDIA GeForce RTX 3080, 585.1\n", false);
-        let (recommendation, _) = recommend_for_linux_outputs(None, names.as_ref(), None);
+        let (recommendation, _) = recommend_for_linux_outputs(None, names.as_ref(), None, None);
         assert_eq!(recommendation.backend, "cuda");
         assert_eq!(
             recommendation.adapter_name.as_deref(),
@@ -1735,7 +1999,7 @@ mod tests {
     }
 
     #[test]
-    fn fermi_without_direct3d_12_recommends_cpu_with_reason_and_keeps_igpu_directml() {
+    fn fermi_without_direct3d_12_recommends_cpu_with_reason_and_keeps_amd_igpu_directml() {
         let fermi_only = [adapter("NVIDIA GeForce GTX 560", 0x10DE, GIB, false, false)];
         // Both with compute capability (2.1) and on an older driver that only answers
         // name+driver, Fermi lacks Direct3D 12 and must fall back to CPU with a reason.
@@ -1768,7 +2032,8 @@ mod tests {
             .as_deref()
             .is_some_and(|text| text.contains("Direct3D 12")));
 
-        // If a Direct3D 12 integrated GPU is also present, DirectML can run on it.
+        // An Intel integrated GPU beside it runs DirectML slower than the CPU (lane 278), so
+        // the CPU engine is advised, without claiming that DirectML cannot run.
         let fermi_plus_igpu = [
             adapter(
                 "Intel(R) UHD Graphics 630",
@@ -1784,11 +2049,29 @@ mod tests {
             Some("GeForce GTX 560, 2.1, 391.35\n"),
             None,
         );
-        assert_eq!(hybrid_rec.backend, "directml");
-        assert_eq!(
-            hybrid_rec.adapter_name.as_deref(),
-            Some("Intel UHD Graphics 630")
+        assert_eq!(hybrid_rec.backend, "cpu");
+        let reason = hybrid_rec.cuda_unavailable_reason.as_deref().unwrap();
+        assert!(reason.contains("CPU engine"), "{reason}");
+        assert!(!reason.contains("Direct3D 12"), "{reason}");
+
+        // A Direct3D 12 AMD GPU beside it still runs DirectML.
+        let fermi_plus_amd = [
+            adapter(
+                "AMD Radeon(TM) 780M",
+                0x1002,
+                512 * 1024 * 1024,
+                false,
+                true,
+            ),
+            fermi_only[0].clone(),
+        ];
+        let (amd_rec, _) = windows(
+            &fermi_plus_amd,
+            Some("GeForce GTX 560, 2.1, 391.35\n"),
+            None,
         );
+        assert_eq!(amd_rec.backend, "directml");
+        assert_eq!(amd_rec.adapter_name.as_deref(), Some("AMD Radeon 780M"));
     }
 
     #[test]

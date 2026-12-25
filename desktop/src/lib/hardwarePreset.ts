@@ -409,9 +409,10 @@ export function choosePhotoBundleForPreset(
   device?: DeviceInfo,
   systemRamTotal?: number,
 ): CatalogVideoModel | undefined {
-  // Recover (Labs) restores damaged photos and is chosen by hand only.
+  // Recover and Kandinsky ImageSR Flash (both Labs) are chosen by hand only.
   const bundles = available(availableBundles).filter(
-    (bundle) => bundle.engine_kind !== 'seedvr2_photo',
+    (bundle) =>
+      bundle.engine_kind !== 'seedvr2_photo' && bundle.family !== 'kandinsky_imagesr_2_flash',
   );
   if (!bundles.length) return undefined;
   const tier = classifyHardware(device, systemRamTotal);

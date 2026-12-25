@@ -375,6 +375,16 @@ export function editRunsOnCpu(model: Pick<EditModel, 'cpu_only'> | undefined): b
 }
 
 /**
+ * Whether the bundle runs on the CPU because no GPU here can edit (`cpu_fallback`, marked
+ * `cpu_only` by the host on such a computer): FLUX.2 klein 4B, minutes per edit.
+ */
+export function editOnCpuRoute(
+  model: Pick<EditModel, 'cpu_only' | 'cpu_fallback'> | undefined,
+): boolean {
+  return editRunsOnCpu(model) && Boolean(model?.cpu_fallback);
+}
+
+/**
  * A CPU-only bundle beside a dedicated card: system memory decides, as on a Mac, with the
  * host's reserve instead of macOS's (`edit_memory._plan_on_host`). A Mac's own rules stand.
  */
@@ -515,7 +525,19 @@ export function editReserve(total: number, unified = true): number {
  * GPU (`_plan_on_host` asks for the same estimate).
  */
 export function editPeakEstimate(model: EditModel, quick = false): number {
+  if (editOnCpuRoute(model)) return editCpuRouteMemory(model, 512);
   return (quick ? model.peak_unified_quick_bytes : undefined) ?? model.peak_unified_bytes ?? 0;
+}
+
+/**
+ * System memory an edit on the CPU route needs at `limit` px: the whole bundle, as sd-cli maps
+ * it, and a quarter GiB for every 512 x 512 px area beyond the first
+ * (`edit_memory.cpu_route_memory`, from the peaks measured with real weights).
+ */
+function editCpuRouteMemory(model: Pick<EditModel, 'files'>, limit: number): number {
+  const mapped = model.files.reduce((sum, file) => sum + file.size_bytes, 0);
+  const growth = Math.max(0, (limit / 512) ** 2 - 1);
+  return mapped + Math.floor((EDIT_GIB / 4) * growth);
 }
 
 /** Whether the edit runs with the model's speed add-on: Quick is offered and chosen. */
@@ -569,9 +591,11 @@ export function recommendAnyEditModel(
     }
   }
   for (const family of EDIT_FAMILIES) {
-    const fit = models
-      .filter((model) => model.family === family.id && editModelFits(model, capabilities, device))
-      .at(-1);
+    const fits = models.filter(
+      (model) => model.family === family.id && editModelFits(model, capabilities, device),
+    );
+    // On the CPU route the smallest size edits fastest, as the engine prefers it.
+    const fit = editOnCpuRoute(fits[0]) ? fits[0] : fits.at(-1);
     if (fit) return fit;
   }
   return undefined;
@@ -855,6 +879,11 @@ export function editSystemMemoryNeededForSize(
   const totalRam = capabilities.system_ram_total;
   const hostMemory = editInHostMemory(model, device);
 
+  if (hostMemory && editOnCpuRoute(model)) {
+    const reserve = editReserve(totalRam, false);
+    const required = editCpuRouteMemory(model, limit);
+    return { required, reserve, totalNeeded: required + reserve };
+  }
   if (device.id === 'mps' || hostMemory) {
     const reserve = editReserve(totalRam, device.id === 'mps');
     const encoders = roleBytes(model.files, 'text_encoder') + roleBytes(model.files, 'vision');
@@ -1106,7 +1135,8 @@ function editHostRecommendedSize(
   addon?: EditModel,
 ): number {
   const total = capabilities.system_ram_total;
-  if (!total) return 512;
+  // On the CPU route one edit at 512 px takes minutes: a larger size is chosen by hand.
+  if (!total || editOnCpuRoute(model)) return 512;
   for (const candidate of [1024, 768] as const) {
     const { totalNeeded } = editSystemMemoryNeededForSize(
       model,

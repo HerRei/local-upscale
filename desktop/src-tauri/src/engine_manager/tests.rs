@@ -4525,9 +4525,14 @@ fn linux_xpu_backend_is_supported_parsed_normalized_and_inferred() {
     use crate::engine_files::test_signing;
     use base64::Engine;
 
-    assert!(backend_supported_on_os("linux", "xpu"));
-    assert!(!backend_supported_on_os("windows", "xpu"));
-    assert!(!backend_supported_on_os("macos", "xpu"));
+    assert!(backend_supported_on_os("linux", "x86_64", "xpu"));
+    assert!(!backend_supported_on_os("windows", "x86_64", "xpu"));
+    // The Windows ROCm edition (windows-x86_64-rocm) updates through its own feed entry.
+    assert!(backend_supported_on_os("windows", "x86_64", "rocm"));
+    assert!(!backend_supported_on_os("macos", "aarch64", "rocm"));
+    assert!(!backend_supported_on_os("macos", "x86_64", "rocm"));
+    assert!(!backend_supported_on_os("macos", "aarch64", "xpu"));
+    assert!(!backend_supported_on_os("macos", "x86_64", "xpu"));
     assert_eq!(normalized_manifest_backend("XPU").unwrap(), "xpu");
     assert_eq!(
         infer_backend_from_id("linux-x86_64-xpu-0123456789ab").as_deref(),
@@ -4630,6 +4635,29 @@ fn linux_xpu_backend_is_supported_parsed_normalized_and_inferred() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].backend, "xpu");
     assert_eq!(entries[0].engine_id, engine_id);
+}
+
+#[test]
+fn macos_engines_follow_the_processor() {
+    // The Intel Mac edition's own engine (feed key darwin-x86_64-cpu-native) is a CPU
+    // engine; Apple silicon runs Metal. Neither is offered the other's engine.
+    assert!(backend_supported_on_os("macos", "x86_64", "cpu"));
+    assert!(!backend_supported_on_os("macos", "x86_64", "mps"));
+    assert!(backend_supported_on_os("macos", "aarch64", "mps"));
+    assert!(!backend_supported_on_os("macos", "aarch64", "cpu"));
+    for backend in ["cuda", "rocm", "directml", "qnn", "xpu"] {
+        assert!(
+            !backend_supported_on_os("macos", "x86_64", backend),
+            "{backend}"
+        );
+        assert!(
+            !backend_supported_on_os("macos", "aarch64", backend),
+            "{backend}"
+        );
+    }
+    // Windows and Linux do not depend on the processor.
+    assert!(backend_supported_on_os("windows", "aarch64", "qnn"));
+    assert!(backend_supported_on_os("linux", "x86_64", "cpu"));
 }
 
 #[test]

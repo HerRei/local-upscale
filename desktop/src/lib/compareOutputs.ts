@@ -17,6 +17,31 @@ function matchesTemplate(fact: string, template: string, placeholder: string): s
   return fact.slice(prefix.length, fact.length - suffix.length);
 }
 
+/** The preset a result ran with, as the panel names it: `Quick`, `Best`, `Custom`. */
+export function resultQualityName(quality: string | undefined, tr: Translator = translate): string {
+  if (!quality) return '';
+  if (quality === 'quick') return tr('benchmark.role.quick');
+  if (quality === 'best') return tr('benchmark.role.best');
+  if (quality === 'custom') return tr('outputs.quality.custom');
+  return quality.charAt(0).toUpperCase() + quality.slice(1);
+}
+
+/** The clean-up fixes a result ran, by name, in their order (`JPEG artifacts`, `Noise`). */
+export function resultFixNames(result: ResultSummary, tr: Translator = translate): string[] {
+  return (result.ui?.fixes ?? []).map((fix) => fixName(fix, tr)).filter(Boolean);
+}
+
+function fixName(fix: string, tr: Translator): string {
+  const names: Record<string, string> = {
+    noise: tr('benchmark.role.noise'),
+    jpeg: tr('modelCatalog.fix.jpeg'),
+    blur: tr('benchmark.role.blur'),
+    colour: tr('benchmark.role.colour'),
+    faces: tr('benchmark.role.faces'),
+  };
+  return names[fix] ?? '';
+}
+
 /** Only facts saved with the job or read from the output itself. */
 export function resultDetails(
   result: ResultSummary,
@@ -37,16 +62,9 @@ export function resultDetails(
     .filter(Boolean);
   if (!labels.length && result.model_label && result.model_label !== 'Unknown model')
     labels.push(result.model_label);
-  const fixNames: Record<string, string> = {
-    noise: tr('benchmark.role.noise'),
-    jpeg: tr('modelCatalog.fix.jpeg'),
-    blur: tr('benchmark.role.blur'),
-    colour: tr('benchmark.role.colour'),
-    faces: tr('benchmark.role.faces'),
-  };
   const fixes = (result.ui?.fixes ?? [])
     .map((fix) => {
-      const name = fixNames[fix];
+      const name = fixName(fix, tr);
       if (!name) return '';
       return noFacesFound && fix === 'faces'
         ? tr('compare.details.noFacesFound', { label: name })

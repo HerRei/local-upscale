@@ -4,12 +4,15 @@ import {
   editJobLabel,
   jobCountText,
   photoJobLabel,
+  queueFailureNote,
   queueMatch,
   queueSummary,
   skippedNote,
   unqueued,
   type WantedJob,
 } from './queueRun';
+import { translate } from './i18n';
+import { plainFailureReason } from './rowRun';
 import type { JobRecord, MediaItem, QueueSummary } from './types';
 
 const job = (over: Partial<JobRecord>): JobRecord => ({
@@ -185,5 +188,52 @@ describe('skippedNote (W-26)', () => {
     expect(skippedNote([webp])).toBe(`1 photo is skipped: ${webp}`);
     expect(skippedNote([webp, webp])).toBe(`2 photos are skipped: ${webp}`);
     expect(skippedNote([webp, 'File missing.'])).toBe('2 photos are skipped. Their rows say why.');
+  });
+});
+
+describe('queueFailureNote (A2-14)', () => {
+  const failed = (over: Partial<JobRecord>): JobRecord =>
+    job({ status: 'failed', progress: 0, ...over });
+
+  it('names the failed photo of the run and says why', () => {
+    const jobs = [
+      job({ id: 'old', media_name: 'old.png', status: 'failed', created_at: 5 }),
+      job({ id: 'a', media_name: 'a.png', status: 'completed', created_at: 10 }),
+      failed({
+        id: 'b',
+        media_name: 'IMG_0412.jpg',
+        error: 'ran out of memory, try Safe memory or a smaller tile',
+        created_at: 11,
+      }),
+    ];
+    // The reason is the one the row's Failed badge gives in its title.
+    const reason = plainFailureReason(jobs[2].error);
+    expect(reason).not.toBe('');
+    expect(queueFailureNote(jobs, 10)).toBe(`IMG_0412.jpg: ${reason}`);
+    // The host's code wins over its text.
+    expect(
+      queueFailureNote([failed({ media_name: 'c.png', error_code: 'model_missing' })], 1),
+    ).toBe(`c.png: ${translate('errors.job.modelMissing')}`);
+    expect(queueFailureNote([failed({ media_name: 'd.png' })], 1)).toBe('d.png did not finish.');
+  });
+
+  it('names the first of several and counts the others', () => {
+    const jobs = [
+      failed({ id: 'c', media_name: 'c.png', created_at: 13 }),
+      failed({ id: 'b', media_name: 'b.png', created_at: 12 }),
+      failed({ id: 'a', media_name: 'a.png', created_at: 11 }),
+    ];
+    expect(queueFailureNote(jobs, 10)).toBe(
+      'a.png and 2 others did not finish. Their rows say why.',
+    );
+    expect(queueFailureNote(jobs.slice(0, 2), 10)).toBe(
+      'b.png and 1 other did not finish. Their rows say why.',
+    );
+  });
+
+  it('says nothing without a failed job of the run, or for a section preview', () => {
+    expect(queueFailureNote([failed({ created_at: 5 })], 10)).toBe('');
+    expect(queueFailureNote([failed({ created_at: 11, section: true })], 10)).toBe('');
+    expect(queueFailureNote([failed({ created_at: 11 })], null)).toBe('');
   });
 });

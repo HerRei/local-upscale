@@ -40,6 +40,70 @@ describe('video comparison player', () => {
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
   });
 
+  it('asks for a compatible copy when a source plays with no picture', async () => {
+    // PA-07: WebView2 without the HEVC Video Extensions loads a HEVC MP4 with its sound but
+    // decodes no picture (videoWidth 0) and fires no error event: a black player.
+    const compatibilityneeded = vi.fn();
+    const { container } = render(VideoComparison, {
+      props: { originalSrc: 'asset://localhost/hevc.mp4', enhancedSrc: '' },
+      events: { compatibilityneeded },
+    });
+    const video = container.querySelector('video')!;
+    Object.defineProperties(video, {
+      videoWidth: { value: 0, configurable: true },
+      videoHeight: { value: 0, configurable: true },
+      readyState: { value: 4, configurable: true },
+    });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.loadedData(video);
+    expect(compatibilityneeded).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert').textContent).toContain('could not be loaded in this player');
+  });
+
+  it('keeps playing a source whose picture decodes', async () => {
+    const compatibilityneeded = vi.fn();
+    const { container } = render(VideoComparison, {
+      props: { originalSrc: 'asset://localhost/h264.mp4', enhancedSrc: '' },
+      events: { compatibilityneeded },
+    });
+    const video = container.querySelector('video')!;
+    Object.defineProperties(video, {
+      videoWidth: { value: 1920, configurable: true },
+      videoHeight: { value: 1080, configurable: true },
+      readyState: { value: 4, configurable: true },
+    });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.loadedData(video);
+    expect(compatibilityneeded).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('asks for a compatible copy when one side of a pair has no picture', async () => {
+    const compatibilityneeded = vi.fn();
+    const { container } = render(VideoComparison, {
+      props: {
+        originalSrc: 'asset://localhost/hevc.mp4',
+        enhancedSrc: 'asset://localhost/result.mp4',
+      },
+      events: { compatibilityneeded },
+    });
+    const [original, result] = Array.from(container.querySelectorAll('video'));
+    for (const [video, width] of [
+      [original, 0],
+      [result, 1920],
+    ] as const) {
+      Object.defineProperties(video, {
+        videoWidth: { value: width, configurable: true },
+        videoHeight: { value: width ? 1080 : 0, configurable: true },
+        readyState: { value: 4, configurable: true },
+      });
+      await fireEvent.loadedMetadata(video);
+      await fireEvent.loadedData(video);
+    }
+    expect(compatibilityneeded).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('alert').textContent).toContain('Original');
+  });
+
   it('exposes one accessible comparison slider and one shared scrubber', async () => {
     render(VideoComparison, {
       originalSrc: 'asset://localhost/original.mp4',
@@ -165,6 +229,44 @@ describe('video comparison player', () => {
     await fireEvent.input(scrubber, { target: { value: '1' } });
     expect(videos[0].currentTime).toBeCloseTo(0.5 / 30);
     expect(videos[1].currentTime).toBeCloseTo(0.5 / 30);
+  });
+
+  it('counts a one-frame source as one frame when the player reports two (GUI test R2 B2-10)', async () => {
+    // A 0.04 s webm whose container says 0.083 s: the probe counted one frame.
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/oneframe.webm',
+      enhancedSrc: '',
+      fps: 24,
+      sourceFrames: 1,
+    });
+    const videos = rendered.container.querySelectorAll('video');
+    for (const video of videos)
+      Object.defineProperty(video, 'duration', { configurable: true, value: 0.083 });
+    for (const video of videos) await fireEvent.loadedMetadata(video);
+    const transport = screen.getByRole('group', { name: 'Video playback controls' });
+    expect(transport.textContent).toContain('1 frame');
+    expect(transport.textContent).not.toContain('2 frames');
+  });
+
+  it('reads the end time at the end of playback (GUI test R2 B2-20)', async () => {
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      fps: 30,
+    });
+    const videos = rendered.container.querySelectorAll('video');
+    for (const video of videos) {
+      Object.defineProperty(video, 'duration', { configurable: true, value: 1.999 });
+      await fireEvent.loadedMetadata(video);
+    }
+    videos[1].currentTime = 1.99;
+    await fireEvent.timeUpdate(videos[1]);
+    const times = [
+      ...screen
+        .getByRole('group', { name: 'Video playback controls' })
+        .querySelectorAll('.transport-time'),
+    ].map((node) => node.textContent?.trim());
+    expect(times).toEqual(['0:02', '0:02']);
   });
 
   it('steps by the kept file’s own rate when the player reports a longer clip', async () => {

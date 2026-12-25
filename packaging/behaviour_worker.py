@@ -9,6 +9,8 @@ Upgrades the handshake-only smoke check (T2) by running:
 3. One short synthetic video job (32x32, 6 frames + mono audio, 2x CPU
    inference) through the JSONL protocol, verified against M17 output
    integrity (dimensions, bit depth, streams, monotonic PTS, valid decode).
+   With ``--system-video-helper`` (macOS) a second one is written as H.264 MP4, which
+   only the system codec helper ``localsr-media`` encodes, and checked with that helper.
 4. M15 child-process census after each job and after shutdown (zero stray
    descendant processes left alive).
 """
@@ -476,6 +478,72 @@ def _verify_video_output_ffprobe(
     }
 
 
+def verify_system_video_output(
+    path: Path,
+    helper: Path,
+    *,
+    expected_width: int,
+    expected_height: int,
+    expected_frames: int,
+    expect_audio: bool = True,
+) -> dict[str, Any]:
+    """Assert an H.264 MP4 the system codec helper wrote, as that helper reads it back.
+
+    The licensing-clean media runtime has no H.264 encoder or decoder, so the helper
+    (``localsr-media probe``) is the reader that the app itself uses for such a file.
+    """
+    if not path.is_file() or path.stat().st_size == 0:
+        raise AssertionError(f"M17: system video output missing or empty: {path}")
+    completed = subprocess.run(
+        [str(helper), "probe", str(path)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    lines = completed.stdout.strip().splitlines()
+    if completed.returncode != 0 or not lines:
+        raise AssertionError(
+            f"M17: {helper.name} could not probe {path.name} (exit {completed.returncode}): "
+            f"{completed.stderr.strip()[-2000:]}"
+        )
+    info = json.loads(lines[-1])
+    video = info.get("video") or {}
+    if not info.get("readable") or not video.get("decodable"):
+        raise AssertionError(f"M17: the system codecs cannot decode the output: {info}")
+    if video.get("codec") != "avc1":
+        raise AssertionError(f"M17: system video codec {video.get('codec')!r} != 'avc1': {info}")
+    dims = (video.get("width"), video.get("height"))
+    if dims != (expected_width, expected_height):
+        raise AssertionError(
+            f"M17: system video dimensions {dims} != expected {(expected_width, expected_height)}."
+        )
+    if video.get("frames") != expected_frames:
+        raise AssertionError(
+            f"M17: system video frame count {video.get('frames')} != expected {expected_frames}."
+        )
+    audio = info.get("audio") or {}
+    if expect_audio and not audio.get("decodable"):
+        raise AssertionError(f"M17: the system video lost its audio stream: {info}")
+    return {
+        "width": expected_width,
+        "height": expected_height,
+        "frames": video["frames"],
+        "codec": video["codec"],
+        "audio_codec": audio.get("codec"),
+        "size_bytes": path.stat().st_size,
+    }
+
+
+def check_neural_engine(devices: list[dict[str, Any]], *, allow_mps_without: bool) -> None:
+    """A worker that lists the Apple GPU must have Core ML on it, unless it is an edition
+    without the Neural Engine (the Intel Mac edition, whose torch may still see Metal)."""
+    mps = next((device for device in devices if device.get("id") == "mps"), None)
+    if mps is not None and not mps.get("neural_engine") and not allow_mps_without:
+        raise AssertionError("Packaged worker cannot load Core ML (coremltools native module).")
+
+
 def collect_descendant_pids(root_pid: int) -> list[dict[str, Any]]:
     """Return live (non-zombie) descendant processes of ``root_pid`` for M15 census."""
     try:
@@ -668,6 +736,8 @@ def run_behaviour_check(
     env: dict[str, str] | None = None,
     run_import_check: bool = True,
     timeout: float = 120.0,
+    allow_mps_without_neural_engine: bool = False,
+    system_video_helper: Path | None = None,
 ) -> dict[str, Any]:
     """Run the full T2 behaviour suite against ``command`` and return a report dict."""
     with tempfile.TemporaryDirectory(prefix="localsr-behaviour-") as tmp:
@@ -684,6 +754,8 @@ def run_behaviour_check(
             root / "input_32x32.mkv", width=32, height=32, frame_count=6, fps=12
         )
         video_out = root / "output_64x64.mkv"
+        system_video_out = root / "output_64x64.mp4"
+        system_video_report: dict[str, Any] | None = None
 
         observed_children: list[int] = []
         session = _WorkerSession(command, env=work_env, log_path=log_path)
@@ -700,11 +772,7 @@ def run_behaviour_check(
             session.send("capabilities_request", {})
             caps = session.wait_for("capabilities_info", timeout=min(timeout, 60.0))
             devices = caps.get("devices", [])
-            mps = next((device for device in devices if device.get("id") == "mps"), None)
-            if mps is not None and not mps.get("neural_engine"):
-                raise AssertionError(
-                    "Packaged worker cannot load Core ML (coremltools native module)."
-                )
+            check_neural_engine(devices, allow_mps_without=allow_mps_without_neural_engine)
 
             # Real tiny photo job on CPU (32x32 -> 64x64)
             session.send("media_probe_request", {"media_path": str(photo_in)})
@@ -781,6 +849,41 @@ def run_behaviour_check(
                 expect_audio=True,
             )
             assert_no_stray_children(worker_pid, phase="after_video_job")
+
+            if system_video_helper is not None:
+                # The same clip as H.264 in MP4 with AAC: on macOS only localsr-media
+                # encodes it (the media runtime has no H.264 encoder).
+                session.send(
+                    "video_job_request",
+                    {
+                        "job_id": "t2-video-system",
+                        "video_path": str(video_in),
+                        "model_path": str(model_path),
+                        "output_video_path": str(system_video_out),
+                        "container": "mp4",
+                        "video_codec": "h264",
+                        "video_bit_depth": 8,
+                        "crf": 18,
+                        "model_kind": "spandrel_image",
+                        "device": "cpu",
+                        "tile_size": 64,
+                        "halo": 8,
+                        "precision": "fp32",
+                        "safe_memory": True,
+                        "output_scale": 2,
+                    },
+                )
+                session.wait_for("job_started", timeout=30.0)
+                session.wait_for("video_job_completed", timeout=timeout)
+                observed_children.extend(c["pid"] for c in collect_descendant_pids(worker_pid))
+                system_video_report = verify_system_video_output(
+                    system_video_out,
+                    system_video_helper,
+                    expected_width=64,
+                    expected_height=64,
+                    expected_frames=6,
+                )
+                assert_no_stray_children(worker_pid, phase="after_system_video_job")
         except Exception:
             session.close(timeout=10.0)
             stderr_tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
@@ -830,8 +933,11 @@ def run_behaviour_check(
         return {
             "passed": True,
             "features": features,
+            "video_engines": engine_info.get("video_engines", []),
+            "devices": devices,
             "photo": photo_report,
             "video": video_report,
+            "system_video": system_video_report,
             "stray_children": 0,
             "import_checked": import_checked,
         }
@@ -857,6 +963,17 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional path to write the JSON behaviour check report",
     )
+    parser.add_argument(
+        "--allow-mps-without-neural-engine",
+        action="store_true",
+        help="Accept MPS reported without Neural Engine / Core ML (Intel Mac edition)",
+    )
+    parser.add_argument(
+        "--system-video-helper",
+        type=Path,
+        default=None,
+        help="macOS: also write an H.264 MP4 through this localsr-media helper and check it",
+    )
     args = parser.parse_args(argv)
 
     worker = args.worker
@@ -876,7 +993,13 @@ def main(argv: list[str] | None = None) -> int:
         run_import_check = not args.skip_import_check
 
     try:
-        report = run_behaviour_check(command, env=env, run_import_check=run_import_check)
+        report = run_behaviour_check(
+            command,
+            env=env,
+            run_import_check=run_import_check,
+            allow_mps_without_neural_engine=args.allow_mps_without_neural_engine,
+            system_video_helper=args.system_video_helper,
+        )
     except Exception as error:  # noqa: BLE001
         print(f"Worker behaviour check failed: {error}", file=sys.stderr)
         return 1

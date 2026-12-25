@@ -32,10 +32,13 @@ from localsr.core.edit_memory import (
     EditMemory,
     EditPlan,
     edit_ceiling,
+    edit_gpu,
     is_kandinsky_i2i,
     mapped_size,
     minimum_unified_memory_gb,
     minimum_vram_gb,
+    on_cpu_route,
+    on_device,
     plan_edit,
     read_edit_memory,
     runs_on_cpu,
@@ -329,11 +332,7 @@ def _edit_plan_options(data: dict) -> dict:
 
 
 def edit_device_supports(device: str, model: dict) -> bool:
-    return (
-        device in {"mps", "cuda"}
-        or re.fullmatch(r"cuda:[0-9]+", device) is not None
-        or (device == "cpu" and runs_on_cpu(model))
-    )
+    return edit_gpu(device) or (device == "cpu" and runs_on_cpu(model))
 
 
 def _preview_preference(model: dict, addon: dict | None, memory: EditMemory) -> tuple:
@@ -349,7 +348,10 @@ def _preview_preference(model: dict, addon: dict | None, memory: EditMemory) -> 
         return (not comfortable, not qwen, not flux, -mapped_size(model))
     discrete = not runs_on_cpu(model)
     qwen_first = memory.gpu_total + 256 * 1024**2 >= 10 * GIB
-    return (not discrete, not (qwen if qwen_first else flux), not qwen, -mapped_size(model))
+    # On the CPU route the smaller size comes first: it downloads and edits faster, and
+    # ggml's Q4_0 kernels are its quickest on a CPU.
+    size = mapped_size(model) if on_cpu_route(model) else -mapped_size(model)
+    return (not discrete, not (qwen if qwen_first else flux), not qwen, size)
 
 
 def preview_edits(
@@ -386,6 +388,7 @@ def preview_edits(
         )
         if model is None:
             continue
+        model = on_device(model, device)
         route = "cpu" if runs_on_cpu(model) else device
         result = {
             "model_id": model_id,
@@ -515,8 +518,9 @@ def plan_or_suggest_alternative(
             # Try the closest smaller catalog size first, preserving the explicit
             # placement, speed and reference requirements. Do not suggest a model
             # that requires accepting additional terms.
+            device = str(data.get("device", "mps"))
             candidates = [
-                candidate
+                on_device(candidate, device)
                 for candidate in edit_catalog()
                 if mapped_size(candidate) < mapped_size(model)
                 and candidate.get("runtime") == model.get("runtime")
@@ -650,11 +654,18 @@ def validate_request(data: dict) -> dict:
         model = next((m for m in edit_catalog() if m["model_id"] == data.get("model_id")), None)
     if model is None:
         raise ValueError("Unknown editing model.")
+    model = on_device(model, str(data.get("device", "mps")))
     if not edit_device_supports(str(data.get("device", "mps")), model):
         raise ValueError(
             "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or Upscale & restore."
         )
     expanding = data.get("expand") is not None
+    if expanding and on_cpu_route(model):
+        # The Expand add-on (a LoRA) is checked on the GPU runtimes only.
+        raise ValueError(
+            "Expand needs an Apple, NVIDIA or AMD GPU. On the CPU, FLUX.2 klein 4B edits but "
+            "does not expand."
+        )
     prompt = data.get("prompt", "")
     if (
         not isinstance(prompt, str)

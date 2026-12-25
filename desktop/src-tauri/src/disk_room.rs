@@ -17,6 +17,9 @@ const SYSTEM_RESERVE: u64 = 8_000_000_000;
 /// The Windows floor leaves room for page-file growth and the OS (see disk_space.py).
 const WINDOWS_SYSTEM_RESERVE: u64 = 3_000_000_000;
 const OTHER_RESERVE: u64 = 1_000_000_000;
+/// A data volume (a USB stick, an SD card, a second drive) keeps a quarter of what a job
+/// writes there, at least this and at most `OTHER_RESERVE` (see disk_space.py, A2-12).
+const OTHER_MIN_RESERVE: u64 = 16_000_000;
 /// Headers, an ICC profile and EXIF around the pixels.
 const SLACK: u64 = 1 << 20;
 /// The output memmap holds three uint8 or uint16 samples per pixel.
@@ -34,6 +37,7 @@ pub struct Volume {
     pub system: bool,
 }
 
+#[cfg(test)]
 pub fn reserve(volume: &Volume) -> u64 {
     reserve_with_override(
         volume,
@@ -42,7 +46,28 @@ pub fn reserve(volume: &Volume) -> u64 {
     )
 }
 
+/// What must stay free beside `need` bytes: on a data volume a quarter of them, between
+/// 16 MB and 1 GB; the system volume keeps its full reserve (A2-12).
+pub fn reserve_for_need(volume: &Volume, need: u64) -> u64 {
+    reserve_with_override_for(
+        volume,
+        &std::env::var("LOCALSR_DISK_RESERVE_BYTES").unwrap_or_default(),
+        cfg!(windows),
+        Some(need),
+    )
+}
+
+#[cfg(test)]
 fn reserve_with_override(volume: &Volume, value: &str, windows: bool) -> u64 {
+    reserve_with_override_for(volume, value, windows, None)
+}
+
+fn reserve_with_override_for(
+    volume: &Volume,
+    value: &str,
+    windows: bool,
+    need: Option<u64>,
+) -> u64 {
     let mut parsed = Some(0_u64);
     let attributes = value.chars().map(decimal_digit).collect::<Option<Vec<_>>>();
     if let Some(digits) = attributes.filter(|digits| !digits.is_empty()) {
@@ -52,7 +77,9 @@ fn reserve_with_override(volume: &Volume, value: &str, windows: bool) -> u64 {
         return parsed.unwrap_or(u64::MAX);
     }
     if !volume.system {
-        OTHER_RESERVE
+        need.map_or(OTHER_RESERVE, |need| {
+            OTHER_RESERVE.min(OTHER_MIN_RESERVE.max(need / 4))
+        })
     } else if windows {
         WINDOWS_SYSTEM_RESERVE
     } else {
@@ -197,7 +224,8 @@ fn shown(folder: &Path) -> &Path {
 
 /// The sentence for a job that needs `need` bytes in `folder`, or None when it fits.
 pub fn refusal(folder: &Path, need: u64, volume: &Volume) -> Option<String> {
-    if need != u64::MAX && volume.free.saturating_sub(reserve(volume)) >= need {
+    let reserve = reserve_for_need(volume, need);
+    if need != u64::MAX && volume.free.saturating_sub(reserve) >= need {
         return None;
     }
     Some(format!(
@@ -205,7 +233,7 @@ pub fn refusal(folder: &Path, need: u64, volume: &Volume) -> Option<String> {
         shown(folder).display(),
         format_size(need),
         format_size(volume.free),
-        format_size(reserve(volume)),
+        format_size(reserve),
     ))
 }
 
@@ -628,6 +656,24 @@ mod tests {
             };
             assert_eq!(reserve(&volume), number(&case[expected]), "{case}");
         }
+        for case in cases["scaled_reserves"].as_array().unwrap() {
+            let volume = Volume {
+                free: 0,
+                total: number(&case["total"]),
+                system: case["system"].as_bool().unwrap(),
+            };
+            let need = Some(number(&case["need"]));
+            assert_eq!(
+                reserve_with_override_for(&volume, "", false, need),
+                number(&case["reserve"]),
+                "{case}"
+            );
+            assert_eq!(
+                reserve_with_override_for(&volume, "", true, need),
+                number(&case["windows_reserve"]),
+                "{case}"
+            );
+        }
         for case in cases["videos"].as_array().unwrap() {
             let bytes = video_bytes(
                 number(&case["width"]),
@@ -781,6 +827,29 @@ mod tests {
             system: false,
         };
         assert!(refusal(Path::new("/out"), need, &other).is_none());
+    }
+
+    #[test]
+    fn a_small_data_volume_takes_a_job_that_fits_it() {
+        // A2-12: a 32 MiB stick with 34 MB free took no job at all behind a 1 GB reserve.
+        let stick = Volume {
+            free: 34_000_000,
+            total: 33_554_432,
+            system: false,
+        };
+        assert!(refusal(Path::new("/stick"), 2_000_000, &stick).is_none());
+        let refused = refusal(Path::new("/stick"), 152_000_000, &stick).unwrap();
+        assert!(refused.contains("38 MB must stay free"), "{refused}");
+        // The system volume keeps its full reserve.
+        assert!(refusal(
+            Path::new("/home"),
+            2_000_000,
+            &Volume {
+                system: true,
+                ..stick
+            }
+        )
+        .is_some());
     }
 
     #[test]

@@ -559,6 +559,7 @@ fn build_application(
                 commands::choose_media_folder,
                 commands::choose_output_directory,
                 commands::preview_output_name,
+                commands::output_folder_room,
                 commands::choose_model_directory,
                 commands::set_model_directory,
                 commands::reset_model_directory,

@@ -320,12 +320,14 @@ def _torch_device(device: str):
 
 def photo_model_device(device: str, *, torch_module=None) -> str:
     """Where the photo model runs for a job on ``device``: there, except on a ROCm gfx906 GPU
-    (Radeon VII), which the engine already knows by ``rocm_env.target_device_is_gfx906``. The
-    app's ROCm torch ships no rocBLAS kernels for gfx906 and aborts the whole process at the
-    first such call (ddp, 22 Dec 2026), which no fallback can catch; the CPU enlarges instead."""
+    (Radeon VII) whose rocBLAS has no GEMM library in this engine (``rocm_env.
+    gfx906_blas_missing``: the torch wheel ships none, and the engine's own gfx906 library is
+    switched on only when every visible GPU is gfx906). rocBLAS then aborts the whole process
+    at the first such call (ddp, 22 Dec 2026), which no fallback can catch; the CPU enlarges
+    instead."""
     from localsr.core import rocm_env
 
-    if rocm_env.target_device_is_gfx906(device, torch_module=torch_module):
+    if rocm_env.gfx906_blas_missing(device, torch_module=torch_module):
         return "cpu"
     return device
 

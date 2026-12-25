@@ -35,6 +35,7 @@
     hardwareHelpText,
     npuNote,
     optionLabel,
+    rocmFallbackNote,
     skippedCrashedDevice,
   } from './lib/hardwareRoutes';
   import { tabFromKey } from './lib/keyboard';
@@ -244,6 +245,10 @@
   $: photoRecoverShown = Boolean(
     snapshot?.engine?.features.includes('image_seedvr2_recover_labs') || settings.photo_recover,
   );
+  // The host lists the marker wherever the engine runs Kandinsky ImageSR 2.0 Flash.
+  $: photoFlashShown = Boolean(
+    snapshot?.engine?.features.includes('image_kandinsky_sr_flash_labs') || settings.photo_flash,
+  );
   // The host lists the marker wherever the engine runs Live ×2 (Apple silicon with Core ML).
   $: liveVideoShown = Boolean(
     snapshot?.engine?.features.includes('video_live_ane_labs') || settings.live_video,
@@ -261,6 +266,7 @@
       settings.suggestions ||
       hardwareVideoShown ||
       photoRecoverShown ||
+      photoFlashShown ||
       liveVideoShown ||
       expandShown)
   )
@@ -270,6 +276,7 @@
     Boolean(settings.suggestions) ||
     hardwareVideoShown ||
     photoRecoverShown ||
+    photoFlashShown ||
     liveVideoShown ||
     expandShown ||
     labsKept;
@@ -303,6 +310,7 @@
   );
   $: hardwareHelpTip = hardwareHelpText(capabilities, platform, snapshot?.build, $t);
   $: npuNoteText = npuNote(capabilities, $t);
+  $: rocmFallbackText = rocmFallbackNote(capabilities, $t);
   $: cpuFaster = devicePickedManually
     ? ''
     : cpuFasterNote(
@@ -1247,6 +1255,11 @@
               })}
             </p>
           {/if}
+          {#if rocmFallbackText}
+            <p class="settings-note" role="status" data-testid="hardware-rocm-fallback">
+              {rocmFallbackText}
+            </p>
+          {/if}
           {#if onnxGpu && !npuSelected}
             <p class="settings-note">
               {settings.device_id.startsWith('directml:')
@@ -1863,6 +1876,28 @@
               aria-describedby="settings-photo-recover-desc"
               checked={settings.photo_recover ?? false}
               on:change={(event) => savePreference('photo_recover', event.currentTarget.checked)}
+            />
+          </div>
+        {/if}
+        {#if photoFlashShown}
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-photo-flash">
+                {$t('settings.labs.photoFlash.label')}
+              </label>
+              <p class="setting-desc" id="settings-photo-flash-desc">
+                {$t('settings.labs.photoFlash.desc')}
+              </p>
+            </div>
+            <input
+              id="settings-photo-flash"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-label={$t('settings.labs.photoFlash.label')}
+              aria-describedby="settings-photo-flash-desc"
+              checked={settings.photo_flash ?? false}
+              on:change={(event) => savePreference('photo_flash', event.currentTarget.checked)}
             />
           </div>
         {/if}

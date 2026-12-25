@@ -120,13 +120,26 @@ jobs:
             Tee-Object "$env:OUT\media-helper.log"
           exit $LASTEXITCODE
 
+      # The soundtrack mux tests (lane 506) make H.264, HEVC and HDR10 HEVC clips with
+      # libx265/libx264 and read the results with ffprobe.
+      - name: Install FFmpeg for the mux tests
+        run: |
+          choco install ffmpeg --version=9.0.1 --yes --no-progress
+          ffmpeg -version | Select-Object -First 1 | Tee-Object -Append "$env:OUT\runner.txt"
+
       - name: Media helper tests
         id: media-tests
         continue-on-error: true
         run: |
           python -X faulthandler -m pytest tests/test_windows_media_helper_protocol.py tests/test_windows_media_helper.py tests/test_hw_video.py -v -rfEs -p no:cacheprovider 2>&1 |
             Tee-Object "$env:OUT\media-helper-tests.log"
-          exit $LASTEXITCODE
+          $code = $LASTEXITCODE
+          # FFmpeg is installed here, so the mux tests must run, not skip.
+          if (Select-String -Path "$env:OUT\media-helper-tests.log" -Pattern 'test_windows_media_helper_protocol\.py::test_mux\S* SKIPPED' -Quiet) {
+            Write-Output "a mux test skipped although FFmpeg is installed"
+            exit 1
+          }
+          exit $code
 
       - name: Video scan tests, repeated (G9)
         id: scan

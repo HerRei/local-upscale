@@ -592,7 +592,9 @@ def _read_avif_wide(source: str | Path | bytes, width: int, height: int) -> np.n
     options = {"max_pixels": str(MAX_INPUT_PIXELS)}
     try:
         if isinstance(source, bytes):
-            opened = av.open(io.BytesIO(source), format="avif", options=options)
+            # FFmpeg reads AVIF (an ISO-BMFF HEIF file) with its mov/mp4 demuxer; "avif" is
+            # only a muxer, and the bundled FFmpeg has no format of that name at all (PA-05).
+            opened = av.open(io.BytesIO(source), format="mov", options=options)
         else:
             opened = av.open(str(source), options={**options, "protocol_whitelist": "file"})
     except (av.FFmpegError, OSError, ValueError):
