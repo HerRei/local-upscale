@@ -600,8 +600,9 @@ class SystemCodecs:
 
     @property
     def muxes_soundtracks(self) -> bool:
-        """Whether the helper can add PCM soundtracks to an already encoded picture."""
-        return self.label == "macOS" and self.version >= 4
+        """Whether the helper can add PCM soundtracks to an already encoded picture
+        (``mux``: the macOS helper from version 4, the Windows helper from version 3)."""
+        return self.version >= {"macOS": 4, "Windows": 3}.get(self.label, sys.maxsize)
 
     def mux_soundtracks(
         self,
@@ -633,8 +634,10 @@ class SystemCodecs:
     def content_light_finalizable(self) -> bool:
         """Whether a PQ export's MaxCLL/MaxFALL can be written after its last frame: the
         encoder must keep the content light level only in the movie's ``clli`` box (a
-        tiny export with the placeholder checks it once per helper and process)."""
-        if self.label != "macOS":
+        tiny export with the placeholder checks it once per helper and process). The
+        Windows helper takes part from the version whose ``mux`` keeps the picture's
+        sample description, so a soundtrack added afterwards keeps that box."""
+        if not (self.label == "macOS" or (self.label == "Windows" and self.version >= 3)):
             return False
         with _detect_lock:
             if self.path in _late_light_probe:

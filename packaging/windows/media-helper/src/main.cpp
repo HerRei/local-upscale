@@ -23,6 +23,8 @@
 //                        [--mastering-display HEX24 [--content-light HEX4]]
 //                        [--audio in.wav]... [--aac-bitrate N] [--rotation DEG]
 //                        [--no-reordering] [--software] < frames
+//   localsr-media mux --video picture.mp4 --output out.mp4 [--container mp4]
+//                     [--audio in.wav]... [--aac-bitrate N]
 //
 // Frame stream (both directions): one JSON header line, then for each frame a
 // 16-byte little-endian record (pts int64, duration int32, payload uint32) and
@@ -85,7 +87,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr int kHelperVersion = 2;
+constexpr int kHelperVersion = 3;
 constexpr const char* kStreamTag = "localsr-media/1";
 constexpr int64_t kTicksPerSecond = 10'000'000;  // Media Foundation's 100 ns unit
 constexpr int64_t kDecodeTimescale = 90'000;
@@ -1122,10 +1124,154 @@ void order_mp4_audio(std::vector<uint8_t>& movie, const std::vector<uint32_t>& i
     movie.swap(ordered);
 }
 
+int64_t rescale(int64_t value, int64_t from, int64_t to) {
+    // value * to / from, rounded half away from zero, without overflow for real timestamps.
+    const long double exact = static_cast<long double>(value) * to / from;
+    return static_cast<int64_t>(exact < 0 ? exact - 0.5L : exact + 0.5L);
+}
+
+uint64_t big_endian64(const std::vector<uint8_t>& bytes, size_t offset) {
+    return (static_cast<uint64_t>(big_endian(bytes, offset, 4)) << 32) | big_endian(bytes, offset + 4, 4);
+}
+
+void put_big_endian(std::vector<uint8_t>& bytes, size_t offset, uint64_t value, size_t size) {
+    for (size_t i = 0; i < size; ++i) bytes[offset + i] = static_cast<uint8_t>(value >> (8 * (size - 1 - i)));
+}
+
+// Put `replacement` where `target` is and correct the sizes of its enclosing boxes.
+bool replace_mp4_box(std::vector<uint8_t>& bytes, const std::vector<Mp4Box>& parents, Mp4Box target,
+                     const std::vector<uint8_t>& replacement) {
+    const int64_t delta = static_cast<int64_t>(replacement.size()) - static_cast<int64_t>(target.end - target.offset);
+    for (const auto& parent : parents) {
+        if (static_cast<int64_t>(parent.end - parent.offset) + delta > UINT32_MAX) return false;
+    }
+    bytes.erase(bytes.begin() + target.offset, bytes.begin() + target.end);
+    bytes.insert(bytes.begin() + target.offset, replacement.begin(), replacement.end());
+    for (const auto& parent : parents) {
+        put_big_endian(bytes, parent.offset, static_cast<uint64_t>(static_cast<int64_t>(parent.end - parent.offset) + delta), 4);
+    }
+    return true;
+}
+
+// A top-level box of a file: where it starts and how long it is.
+struct FileBox {
+    char type[4];
+    uint64_t offset;
+    uint64_t size;
+};
+
+std::vector<FileBox> file_boxes(std::istream& file) {
+    std::vector<FileBox> boxes;
+    file.seekg(0, std::ios::end);
+    const uint64_t end = static_cast<uint64_t>(file.tellg());
+    for (uint64_t offset = 0; end - offset >= 8;) {
+        std::vector<uint8_t> header(16);
+        file.seekg(static_cast<std::streamoff>(offset));
+        if (!file.read(reinterpret_cast<char*>(header.data()), 8)) throw HelperError("unreadable MP4 box");
+        uint64_t size = big_endian(header, 0, 4);
+        if (size == 1) {
+            if (!file.read(reinterpret_cast<char*>(header.data() + 8), 8)) throw HelperError("unreadable MP4 box");
+            size = big_endian64(header, 8);
+        } else if (size == 0) {
+            size = end - offset;
+        }
+        if (size < 8 || size > end - offset) throw HelperError("damaged MP4 box");
+        FileBox box{{}, offset, size};
+        std::memcpy(box.type, header.data() + 4, 4);
+        boxes.push_back(box);
+        offset += size;
+    }
+    return boxes;
+}
+
+void copy_bytes(std::istream& from, uint64_t offset, uint64_t size, std::ostream& to) {
+    std::vector<char> buffer(1 << 20);
+    from.seekg(static_cast<std::streamoff>(offset));
+    while (size > 0) {
+        const auto chunk = static_cast<std::streamsize>(std::min<uint64_t>(size, buffer.size()));
+        if (!from.read(buffer.data(), chunk) || !to.write(buffer.data(), chunk)) throw HelperError("copying media data failed");
+        size -= static_cast<uint64_t>(chunk);
+    }
+}
+
+// A box's timescale and duration fields (mvhd and mdhd share the layout).
+struct Timing {
+    size_t duration;  // offset of the duration field
+    size_t width;     // 4 or 8 bytes
+    uint32_t timescale;
+};
+
+Timing header_timing(const std::vector<uint8_t>& bytes, Mp4Box box) {
+    const bool wide = bytes[box.offset + 8] == 1;
+    return wide ? Timing{box.offset + 32, 8, big_endian(bytes, box.offset + 28, 4)}
+                : Timing{box.offset + 24, 4, big_endian(bytes, box.offset + 20, 4)};
+}
+
+uint64_t read_field(const std::vector<uint8_t>& bytes, size_t offset, size_t width) {
+    return width == 8 ? big_endian64(bytes, offset) : big_endian(bytes, offset, 4);
+}
+
+// One audio trak of a soundtrack-only movie, made ready for the picture's movie: its
+// track number, its durations in the picture's movie timescale, and its chunk offsets
+// where its media data lands in the output.
+template <typename Shift>
+std::vector<uint8_t> moved_audio_track(std::vector<uint8_t> track, uint32_t id, uint32_t from_scale, uint32_t to_scale,
+                                       Shift shift, uint64_t& duration) {
+    const Mp4Box trak{0, track.size()};
+    const auto tkhd = find_mp4_box(track, 8, trak.end, "tkhd");
+    if (!tkhd || tkhd->end - tkhd->offset < 32) throw HelperError("the soundtrack has no track header");
+    const bool wide = track[tkhd->offset + 8] == 1;
+    put_big_endian(track, tkhd->offset + (wide ? 28 : 20), id, 4);
+    const size_t length_at = tkhd->offset + (wide ? 36 : 28);
+    const uint64_t length = static_cast<uint64_t>(
+        rescale(static_cast<int64_t>(read_field(track, length_at, wide ? 8 : 4)), from_scale, to_scale));
+    if (!wide && length > UINT32_MAX) throw HelperError("the soundtrack is too long for its track header");
+    put_big_endian(track, length_at, length, wide ? 8 : 4);
+    duration = length;
+    if (const auto edts = find_mp4_box(track, 8, trak.end, "edts")) {
+        if (const auto elst = find_mp4_box(track, edts->offset + 8, edts->end, "elst")) {
+            const bool wide_list = track[elst->offset + 8] == 1;
+            const size_t entry = wide_list ? 20 : 12;
+            const uint32_t count = big_endian(track, elst->offset + 12, 4);
+            if (elst->end - elst->offset < 16 + size_t{count} * entry) throw HelperError("damaged soundtrack edit list");
+            for (uint32_t i = 0; i < count; ++i) {
+                const size_t at = elst->offset + 16 + size_t{i} * entry;
+                const auto value = static_cast<int64_t>(read_field(track, at, wide_list ? 8 : 4));
+                put_big_endian(track, at, static_cast<uint64_t>(rescale(value, from_scale, to_scale)), wide_list ? 8 : 4);
+            }
+        }
+    }
+    std::vector<Mp4Box> parents{trak};
+    for (const char* type : {"mdia", "minf", "stbl"}) {
+        const auto child = find_mp4_box(track, parents.back().offset + 8, parents.back().end, type);
+        if (!child) throw HelperError("the soundtrack has no sample table");
+        parents.push_back(*child);
+    }
+    const Mp4Box stbl = parents.back();
+    auto offsets = find_mp4_box(track, stbl.offset + 8, stbl.end, "stco");
+    const bool large = !offsets;
+    if (large) offsets = find_mp4_box(track, stbl.offset + 8, stbl.end, "co64");
+    if (!offsets || offsets->end - offsets->offset < 16) throw HelperError("the soundtrack has no chunk offsets");
+    const uint32_t count = big_endian(track, offsets->offset + 12, 4);
+    const size_t width = large ? 8 : 4;
+    if (offsets->end - offsets->offset < 16 + size_t{count} * width) throw HelperError("damaged soundtrack chunk offsets");
+    std::vector<uint64_t> moved;
+    for (uint32_t i = 0; i < count; ++i) moved.push_back(shift(read_field(track, offsets->offset + 16 + i * width, width)));
+    // Behind a picture of more than 4 GB, the offsets need the 64-bit table.
+    const bool wide_offsets = large || std::any_of(moved.begin(), moved.end(), [](uint64_t at) { return at > UINT32_MAX; });
+    std::vector<uint8_t> table(16 + moved.size() * (wide_offsets ? 8 : 4));
+    put_big_endian(table, 0, table.size(), 4);
+    std::memcpy(table.data() + 4, wide_offsets ? "co64" : "stco", 4);
+    put_big_endian(table, 12, count, 4);
+    for (size_t i = 0; i < moved.size(); ++i) put_big_endian(table, 16 + i * (wide_offsets ? 8 : 4), moved[i], wide_offsets ? 8 : 4);
+    if (!replace_mp4_box(track, parents, *offsets, table)) throw HelperError("the soundtrack track is too large");
+    return track;
+}
+
 // Reopen only after Finalize and release of the URL sink. The standard MP4
 // sink writes moov at EOF, so no encoded samples or their offsets need moving.
-bool write_mp4_metadata(const std::filesystem::path& path, std::optional<bool> bt709,
-                        bool multiple_audio, const std::vector<uint32_t>& audio_ids) {
+template <typename Change>
+bool rewrite_mp4_movie(const std::filesystem::path& path, Change change) {
     std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
     std::vector<uint8_t> movie;
     const auto offset = read_mp4_movie(file, movie);
@@ -1133,8 +1279,7 @@ bool write_mp4_metadata(const std::filesystem::path& path, std::optional<bool> b
     const size_t size = movie.size();
     file.seekg(0, std::ios::end);
     if (file.tellg() - *offset != static_cast<std::streamoff>(size)) return false;
-    if (bt709 && !set_mp4_bt709(movie, *bt709)) return false;
-    if (multiple_audio) order_mp4_audio(movie, audio_ids);
+    if (!change(movie)) return false;
     file.seekp(*offset);
     file.write(reinterpret_cast<const char*>(movie.data()), static_cast<std::streamsize>(movie.size()));
     file.close();
@@ -1145,6 +1290,15 @@ bool write_mp4_metadata(const std::filesystem::path& path, std::optional<bool> b
         if (error) return false;
     }
     return true;
+}
+
+bool write_mp4_metadata(const std::filesystem::path& path, std::optional<bool> bt709,
+                        bool multiple_audio, const std::vector<uint32_t>& audio_ids) {
+    return rewrite_mp4_movie(path, [&](std::vector<uint8_t>& movie) {
+        if (bt709 && !set_mp4_bt709(movie, *bt709)) return false;
+        if (multiple_audio) order_mp4_audio(movie, audio_ids);
+        return true;
+    });
 }
 
 std::vector<uint8_t> mp4_description(IMFMediaType* type) {
@@ -1246,12 +1400,6 @@ struct Layout {
         return luma_row(width) * height + chroma_row(width) * ((height + 1) / 2);
     }
 };
-
-int64_t rescale(int64_t value, int64_t from, int64_t to) {
-    // value * to / from, rounded half away from zero, without overflow for real timestamps.
-    const long double exact = static_cast<long double>(value) * to / from;
-    return static_cast<int64_t>(exact < 0 ? exact - 0.5L : exact + 0.5L);
-}
 
 std::pair<UINT32, UINT32> frame_rate(double fps) {
     if (!(fps > 0.0)) fps = 30.0;
@@ -2422,6 +2570,25 @@ private:
     bool done_ = false;
 };
 
+// One AAC track per WAV, in order: the same tracks for `encode` and `mux`.
+std::vector<std::unique_ptr<AudioFeed>> open_soundtracks(IMFSinkWriter* writer, const std::vector<std::string>& wavs,
+                                                         UINT32 aac_bitrate) {
+    std::vector<std::unique_ptr<AudioFeed>> tracks;
+    for (const auto& wav : wavs) tracks.push_back(std::make_unique<AudioFeed>(writer, wav, aac_bitrate));
+    return tracks;
+}
+
+// The AAC tracks' sink identifiers in the order they were added, for order_mp4_audio.
+std::vector<uint32_t> soundtrack_ids(IMFSinkWriter* writer, const std::vector<std::unique_ptr<AudioFeed>>& tracks) {
+    std::vector<uint32_t> ids;
+    if (tracks.size() > 1) {
+        for (const auto& track : tracks) {
+            if (const auto id = track->track_id(writer)) ids.push_back(*id);
+        }
+    }
+    return ids;
+}
+
 class Encoder {
 public:
     Encoder(const std::string& path, const VideoSettings& settings, const std::vector<std::string>& wavs,
@@ -2495,7 +2662,7 @@ public:
         if (FAILED(writer_->SetInputMediaType(video_stream_, input.Get(), encoding.Get()))) {
             throw HelperError(encoder_refusal(settings));
         }
-        for (const auto& wav : wavs) audio_.push_back(std::make_unique<AudioFeed>(writer_.Get(), wav, aac_bitrate));
+        audio_ = open_soundtracks(writer_.Get(), wavs, aac_bitrate);
 
         const HRESULT started = writer_->BeginWriting();
         if (FAILED(started)) {
@@ -2543,12 +2710,7 @@ public:
     void finish() {
         if (frames_ == 0) throw HelperError("no frames were received");
         for (auto& audio : audio_) audio->feed(writer_.Get(), -1);
-        std::vector<uint32_t> audio_ids;
-        if (audio_.size() > 1) {
-            for (const auto& audio : audio_) {
-                if (const auto id = audio->track_id(writer_.Get())) audio_ids.push_back(*id);
-            }
-        }
+        const std::vector<uint32_t> audio_ids = soundtrack_ids(writer_.Get(), audio_);
         const HRESULT hr = writer_->Finalize();
         if (FAILED(hr)) throw HelperError("finishing " + path_ + " failed (HRESULT " + hr_text(hr) + ")");
         writer_.Reset();
@@ -2711,6 +2873,141 @@ void command_encode(const Arguments& args) {
     result["encoder"] = encoder->name();
     result["hardware"] = encoder->hardware();
     result["rate_control"] = encoder->rate_control();
+    print_json(result);
+}
+
+// Add AAC soundtracks to a picture `encode` already wrote, as `encode` would have
+// with the same WAVs. Each WAV is encoded exactly as `encode` encodes it, into a
+// soundtrack-only MP4 beside the output; the output is then the picture file with
+// that media data appended and the soundtrack tracks added to its movie header. The
+// picture's own bytes, sample table, timing and sample description (parameter sets,
+// colour, HDR10 mastering display and content light level) stay as they are, and no
+// video decoder or encoder runs (so this also works for HEVC without the HEVC Video
+// Extensions).
+void command_mux(const Arguments& args) {
+    args.only("mux", {"video", "output", "container", "audio", "aac-bitrate"});
+    const std::string video = args.text("video");
+    const std::string output = args.text("output");
+    if (video.empty() || output.empty()) throw HelperError("mux needs --video and --output");
+    const std::string container = args.text("container", "mp4");
+    if (container != "mp4") {
+        throw HelperError("Windows system codecs write H.264 and HEVC into MP4. Choose MP4, or select an FFmpeg "
+                          "you installed for MKV or MOV.");
+    }
+    const UINT32 aac_bitrate = static_cast<UINT32>(std::clamp<long long>(args.integer("aac-bitrate", 192000), 0, 1 << 30));
+    if (!args.values.count("audio")) throw HelperError("mux needs --audio");
+    const std::vector<std::string> wavs = args.values.at("audio");
+
+    std::ifstream picture(std::filesystem::path(widen(video)), std::ios::binary);
+    if (!picture) throw HelperError("cannot read " + video);
+    const auto picture_boxes = file_boxes(picture);
+    // The Media Foundation sink writes moov after the media data: everything before
+    // it keeps its offsets, so the picture's chunk offsets stay valid.
+    if (picture_boxes.empty() || std::memcmp(picture_boxes.back().type, "moov", 4) != 0 ||
+        std::count_if(picture_boxes.begin(), picture_boxes.end(),
+                      [](const FileBox& box) { return std::memcmp(box.type, "moov", 4) == 0; }) != 1) {
+        throw HelperError(video + " is not an MP4 movie with its header at the end");
+    }
+    std::vector<uint8_t> movie;
+    const auto movie_offset = read_mp4_movie(picture, movie);
+    if (!movie_offset || static_cast<uint64_t>(*movie_offset) != picture_boxes.back().offset) {
+        throw HelperError(video + " has no readable movie header");
+    }
+    picture.close();
+
+    const std::wstring wide = widen(output);
+    const std::wstring soundtrack_path = wide + L".soundtrack.mp4";
+    struct Remove {
+        std::wstring path;
+        ~Remove() { DeleteFileW(path.c_str()); }
+    } remove_soundtrack{soundtrack_path};
+    DeleteFileW(wide.c_str());
+    {
+        Session session;
+        ComPtr<IMFAttributes> attrs = attributes(1);
+        attrs->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
+        ComPtr<IMFSinkWriter> writer;
+        check(mf.CreateSinkWriterFromURL(soundtrack_path.c_str(), nullptr, attrs.Get(), &writer),
+              "creating the soundtrack for " + output);
+        auto audio = open_soundtracks(writer.Get(), wavs, aac_bitrate);
+        check(writer->BeginWriting(), "starting the soundtrack for " + output);
+        for (auto& track : audio) track->feed(writer.Get(), -1);
+        const std::vector<uint32_t> audio_ids = soundtrack_ids(writer.Get(), audio);
+        const HRESULT finished = writer->Finalize();
+        if (FAILED(finished)) throw HelperError("finishing the soundtrack failed (HRESULT " + hr_text(finished) + ")");
+        writer.Reset();
+        if (audio.size() > 1 &&
+            !rewrite_mp4_movie(std::filesystem::path(soundtrack_path),
+                               [&](std::vector<uint8_t>& sound) { order_mp4_audio(sound, audio_ids); return true; })) {
+            throw HelperError("ordering the soundtracks for " + output + " failed");
+        }
+    }
+
+    std::ifstream sound(std::filesystem::path(soundtrack_path), std::ios::binary);
+    const auto sound_boxes = file_boxes(sound);
+    std::vector<uint8_t> sound_movie;
+    if (!read_mp4_movie(sound, sound_movie)) throw HelperError("the soundtrack has no movie header");
+    const auto tracks = mp4_audio_tracks(sound_movie);
+    if (tracks.size() != wavs.size()) throw HelperError("the soundtrack has " + std::to_string(tracks.size()) + " tracks");
+
+    if (!CopyFileW(widen(video).c_str(), wide.c_str(), FALSE)) {
+        throw HelperError("copying " + video + " failed (error " + std::to_string(GetLastError()) + ")");
+    }
+    std::error_code error;
+    std::filesystem::resize_file(std::filesystem::path(wide), static_cast<uint64_t>(*movie_offset), error);
+    if (error) throw HelperError("preparing " + output + " failed: " + error.message());
+    std::fstream out(std::filesystem::path(wide), std::ios::binary | std::ios::in | std::ios::out);
+    out.seekp(0, std::ios::end);
+    // Where each of the soundtrack file's media data boxes lands in the output.
+    std::vector<std::pair<FileBox, uint64_t>> media;
+    for (const auto& box : sound_boxes) {
+        if (std::memcmp(box.type, "mdat", 4) != 0) continue;
+        media.emplace_back(box, static_cast<uint64_t>(out.tellp()));
+        copy_bytes(sound, box.offset, box.size, out);
+    }
+    const auto shift = [&](uint64_t offset) {
+        for (const auto& [box, at] : media) {
+            if (offset >= box.offset && offset < box.offset + box.size) return offset - box.offset + at;
+        }
+        throw HelperError("a soundtrack chunk lies outside its media data");
+    };
+
+    const auto moov = find_mp4_box(movie, 0, movie.size(), "moov");
+    const auto mvhd = moov ? find_mp4_box(movie, moov->offset + 8, moov->end, "mvhd") : std::nullopt;
+    const auto sound_moov = find_mp4_box(sound_movie, 0, sound_movie.size(), "moov");
+    const auto sound_mvhd = sound_moov ? find_mp4_box(sound_movie, sound_moov->offset + 8, sound_moov->end, "mvhd") : std::nullopt;
+    if (!mvhd || !sound_mvhd || mvhd->end - mvhd->offset < 108) throw HelperError("damaged movie header");
+    const Timing timing = header_timing(movie, *mvhd);
+    const uint32_t sound_scale = header_timing(sound_movie, *sound_mvhd).timescale;
+    if (timing.timescale == 0 || sound_scale == 0) throw HelperError("damaged movie timescale");
+    const size_t next_id_at = mvhd->end - 4;
+    uint32_t next_id = big_endian(movie, next_id_at, 4);
+    uint64_t duration = read_field(movie, timing.duration, timing.width);
+    std::vector<uint8_t> added;
+    for (const auto& track : tracks) {
+        uint64_t length = 0;
+        const std::vector<uint8_t> source(sound_movie.begin() + track.track.offset, sound_movie.begin() + track.track.end);
+        const auto moved = moved_audio_track(source, next_id++, sound_scale, timing.timescale, shift, length);
+        added.insert(added.end(), moved.begin(), moved.end());
+        duration = std::max(duration, length);
+    }
+    if (timing.width == 4 && duration > UINT32_MAX) throw HelperError("the soundtrack is too long for this movie header");
+    put_big_endian(movie, timing.duration, duration, timing.width);
+    put_big_endian(movie, next_id_at, next_id, 4);
+    // The new tracks follow the picture's last track.
+    size_t insert_at = moov->offset + 8;
+    for (size_t offset = moov->offset + 8; const auto trak = find_mp4_box(movie, offset, moov->end, "trak");) {
+        insert_at = trak->end;
+        offset = trak->end;
+    }
+    if (!replace_mp4_box(movie, {*moov}, Mp4Box{insert_at, insert_at}, added)) throw HelperError("the movie header is too large");
+    out.seekp(0, std::ios::end);
+    out.write(reinterpret_cast<const char*>(movie.data()), static_cast<std::streamsize>(movie.size()));
+    out.close();
+    if (!out) throw HelperError("writing " + output + " failed");
+    Json result = Json::object();
+    result["output"] = output;
+    result["audio_tracks"] = static_cast<long long>(tracks.size());
     print_json(result);
 }
 
@@ -3006,7 +3303,7 @@ int wmain(int argc, wchar_t** argv) {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
     try {
-        if (argc < 2) throw HelperError("usage: localsr-media version|selftest|probe|decode|canencode|encode ...");
+        if (argc < 2) throw HelperError("usage: localsr-media version|selftest|probe|decode|canencode|encode|mux ...");
         const std::string command = narrow(argv[1]);
         const Arguments args(argc, argv, 2);
         if (command == "version") {
@@ -3020,6 +3317,8 @@ int wmain(int argc, wchar_t** argv) {
             command_decode(args);
         } else if (command == "encode") {
             command_encode(args);
+        } else if (command == "mux") {
+            command_mux(args);
         } else if (command == "canencode") {
             command_canencode(args);
         } else {
