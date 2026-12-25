@@ -2,6 +2,8 @@
 //! C2/C4/C5/C6 (FITS + 16-bit), C8 (Suggest offers), C9 (edit_kinds + #219 RAM + skipped fix),
 //! C12 (remove_generative), C13 (find_stamps + remove_find), C14 (skipped_before_start).
 
+use crate::test_sparse::SparseLen;
+
 use std::{
     fs,
     path::Path,
@@ -55,6 +57,7 @@ fn test_state(root: &Path, features: &[&str]) -> Arc<AppState> {
                 is_integrated: false,
                 recommended_tile_sizes: vec![256],
                 neural_engine: false,
+                identity: None,
             },
             DeviceInfo {
                 id: "cuda:0".into(),
@@ -67,6 +70,7 @@ fn test_state(root: &Path, features: &[&str]) -> Arc<AppState> {
                 is_integrated: false,
                 recommended_tile_sizes: vec![256],
                 neural_engine: false,
+                identity: None,
             },
         ],
         ..CapabilityInfo::default()
@@ -163,6 +167,11 @@ fn c2_c4_c5_c6_fits_settings_media_fields_and_bit_depth_resolution() {
         16
     );
     assert_eq!(resolve_photo_bit_depth("png", Some("auto"), 8, Some(8)), 8);
+    // A 10-bit AVIF is high bit depth (R1-03).
+    assert_eq!(
+        resolve_photo_bit_depth("png", Some("auto"), 8, Some(10)),
+        16
+    );
     assert_eq!(resolve_photo_bit_depth("png", Some("auto"), 8, None), 8);
     assert_eq!(resolve_photo_bit_depth("png", Some("8"), 16, Some(16)), 8);
     assert_eq!(resolve_photo_bit_depth("tif", Some("16"), 8, Some(8)), 16);
@@ -213,7 +222,7 @@ fn c8_suggest_offers_emitted_in_order_and_applied_with_cost_and_undo() {
                 let file = model_root.join(&model.filename);
                 let handle = fs::File::create(&file).unwrap();
                 if model.size_bytes > 0 {
-                    handle.set_len(model.size_bytes).unwrap();
+                    handle.set_sparse_len(model.size_bytes).unwrap();
                 }
                 model.installed = true;
                 model.installed_path = Some(file.to_string_lossy().into_owned());
@@ -390,7 +399,7 @@ fn c9_cpu_ram_and_custom_gguf_refusal_before_start() {
         (&vae, 256 * 1024 * 1024),
     ] {
         let f = fs::File::create(p).unwrap();
-        f.set_len(size).unwrap();
+        f.set_sparse_len(size).unwrap();
         state.grants.grant_model_file(p);
     }
     let custom_mage = CustomEditModel {
@@ -434,6 +443,7 @@ fn c9_cpu_ram_and_custom_gguf_refusal_before_start() {
         edit_allow_over_minimum: Some(allow_over),
         speed: "full".into(),
         reference_ids: Vec::new(),
+        expand: None,
     };
 
     let err = commands::start_edit_checked(&state, make_input(1024, false))
@@ -559,6 +569,16 @@ fn c9_named_skipped_fix_notification_and_job_notes() {
 }
 
 #[test]
+fn b82_failure_notification_follows_notify_on_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = test_state(dir.path(), &["image"]);
+    lock(&state.settings).unwrap().notify_on_finish = true;
+    assert!(worker::failed_notice_allowed(&state));
+    lock(&state.settings).unwrap().notify_on_finish = false;
+    assert!(!worker::failed_notice_allowed(&state));
+}
+
+#[test]
 fn c12_remove_generative_share_threshold_and_disjoint_blobs() {
     let dir = tempfile::tempdir().unwrap();
     let state = test_state(dir.path(), &["image", "image_remove_objects_generative"]);
@@ -615,7 +635,7 @@ fn c12_remove_generative_share_threshold_and_disjoint_blobs() {
             .unwrap_err()
             .to_string();
     assert!(
-        gen_err.contains("15 %"),
+        gen_err.contains("15%"),
         "expected generative size-limit error, got: {gen_err}"
     );
 

@@ -234,7 +234,7 @@ describe('benchmark v4 in the window', () => {
     const note = screen.getByText(/Takes about 5 min/).closest('.benchmark-hw-note');
     const tips = note?.querySelectorAll('.help-tip-text') ?? [];
     expect(tips).toHaveLength(1);
-    expect(tips[0].textContent).toMatch(/each kind of model/);
+    expect(tips[0].textContent).toMatch(/each kind of upscale and fix model/);
     expect(tips[0].textContent).toMatch(/does not change the score/);
   });
 
@@ -308,6 +308,24 @@ describe('benchmark v4 in the window', () => {
     expect(archCell.textContent).toContain('estimate');
     // After a run: what was measured and what is an estimate; rough estimates are not counted.
     expect(screen.getByText(/1 measured · 1 estimated · shorter is faster/)).toBeTruthy();
+  });
+
+  it('names rows as the library does, without the catalog role suffix (D2-06)', async () => {
+    const snap = v4Snapshot(true);
+    render(BenchmarkPanel, {
+      snapshot: snap,
+      onRows: async () => [
+        { ...rows[0], model_id: 'span_photo_x4', name: 'SPAN 4x NomosUni — Quick' },
+        { ...rows[1], model_id: 'not_in_catalog', name: 'Real-ESRGAN ×2 — Compact' },
+      ],
+    });
+    const table = await screen.findByRole('table', {
+      name: 'How long models take on this computer',
+    });
+    expect(within(table).getByRole('rowheader', { name: 'SPAN ×4 NomosUni' })).toBeTruthy();
+    expect(
+      within(table).getByRole('rowheader', { name: /^Real-ESRGAN ×2/ }).textContent,
+    ).not.toContain('—');
   });
 
   it('keeps estimated ranges in the non-wrapping time column', async () => {

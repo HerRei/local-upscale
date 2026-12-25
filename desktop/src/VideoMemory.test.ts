@@ -89,7 +89,8 @@ it('explains FlashVSR by its tiles and windows, with no SeedVR2 numbers and noth
   const text = screen.getByLabelText('FlashVSR memory').textContent ?? '';
   expect(text).toMatch(/Apple GPU · automatic memory management/);
   expect(text).toMatch(/tiles sized to this Mac's memory, so there is no memory setting/);
-  expect(text).toMatch(/windows of 37 frames; each starts with 8\s+frames of run-up/);
+  expect(text).toMatch(/windows of up to 37 frames, each with up to 8\s+frames of run-up/);
+  expect(text).toMatch(/with less free memory, the windows are shorter/);
   expect(text).toMatch(/Requested output: 3840 × 2160\. Jobs on large\s+frames can take hours\./);
   expect(text).not.toMatch(/SeedVR2|VAE|per clip|offload|GiB|Capacity/);
   expect(screen.queryByRole('checkbox')).toBeNull();
@@ -129,8 +130,63 @@ it('keeps the SeedVR2 panel as it was', () => {
   const text = screen.getByLabelText('SeedVR2 memory').textContent ?? '';
   expect(text).toMatch(/Up to 5 frames per clip · 128 px VAE tiles\./);
   expect(text).toMatch(/Requested output: 720 × 1280\. Memory saving keeps\s+this size\./);
-  expect(text).toMatch(/10\.00 GiB\s+shared memory\./);
+  expect(text).toMatch(/10 GB shared memory\./);
 });
+
+it('gives the card as whole GB, like the rest of the window (GUI campaign B04)', () => {
+  render(VideoMemory, {
+    model: { engine_kind: 'seedvr2', temporal_window: 21, temporal_overlap: 0 },
+    device: { id: 'cuda:0', total_memory: 16 * 1024 ** 3 } as never,
+    outputDimensions: '7680 × 4320 · 4×',
+  });
+  const text = screen.getByLabelText('SeedVR2 memory').textContent ?? '';
+  expect(text).toMatch(/16 GB device capacity\. Capacity is not a guarantee/);
+  expect(text).not.toMatch(/GiB/);
+});
+
+it('zh-CN: the sentences join with 。 and no ASCII full stop or stray spaces (GUI campaign B11)', () => {
+  setLocalePreference('zh-CN');
+  render(VideoMemory, {
+    model: { engine_kind: 'seedvr2', temporal_window: 21, temporal_overlap: 0 },
+    device: { id: 'cuda:0', total_memory: 16 * 1024 ** 3 } as never,
+    outputDimensions: '7680 × 4320 · 4×',
+  });
+  const panel = document.querySelector('.memory-panel') as HTMLElement;
+  const paragraphs = [...panel.querySelectorAll('p')].map((p) => p.textContent ?? '');
+  const requested = paragraphs.find((p) => p.includes('7680 × 4320')) ?? '';
+  expect(requested).toMatch(/^目标输出：7680 × 4320 · 4×。\S/);
+  for (const text of paragraphs) {
+    expect(text).not.toMatch(/。 /);
+    expect(text).not.toMatch(/×\. /);
+  }
+});
+
+it('zh-CN automatic panel: no ASCII full stop after the size (GUI campaign B11)', () => {
+  setLocalePreference('zh-CN');
+  render(VideoMemory, {
+    model: { engine_kind: 'flashvsr', temporal_window: 37, temporal_overlap: 8 },
+    device: { id: 'cuda:0', total_memory: 16 * 1024 ** 3 } as never,
+    outputDimensions: '7680 × 4320 · 4×',
+  });
+  const text = document.querySelector('.memory-panel')?.textContent ?? '';
+  expect(text).toMatch(/目标输出：7680 × 4320 · 4×。处理/);
+});
+
+it.each(['cpu', 'xpu:0', 'directml:0'])(
+  'says SeedVR2 cannot run on %s instead of showing a plan',
+  (id) => {
+    render(VideoMemory, {
+      model: { engine_kind: 'seedvr2', temporal_window: 21, temporal_overlap: 0 },
+      device: { id, total_memory: 16 * 1024 ** 3 } as never,
+      outputDimensions: '720 × 1280',
+    });
+    const text = screen.getByLabelText('SeedVR2 memory').textContent ?? '';
+    expect(text).toMatch(
+      /Redraw needs an NVIDIA graphics card with the CUDA engine, an AMD card with the ROCm engine on Linux, or an Apple silicon Mac\./,
+    );
+    expect(text).not.toMatch(/Up to 5 frames per clip/);
+  },
+);
 
 it.each(['flashvsr', 'kandinsky_vsr', 'other_vsr'])(
   'never advises Reduce GPU memory on %s OOM where that setting is not shown',
@@ -151,7 +207,7 @@ it.each(['flashvsr', 'kandinsky_vsr', 'other_vsr'])(
     const recovery = document.querySelector('.recovery')?.textContent ?? '';
     expect(recovery).not.toMatch(/Reduce GPU memory|Memory saving/i);
     expect(recovery).toMatch(/Close other programs that use the GPU/i);
-    expect(recovery).toMatch(/smaller Output resolution/i);
+    expect(recovery).toMatch(/smaller Size or Target/i);
     expect(recovery).toMatch(/another video model|tiled HAT-S/i);
   },
 );
@@ -305,6 +361,6 @@ it('renders accurate German SeedVR2 CUDA plan and OOM recovery text (ß, du)', (
   expect(text).not.toMatch(/512\s*px|Bis zu 9 Frames pro Clip/);
   const recovery = document.querySelector('.recovery')?.textContent ?? '';
   expect(recovery).toMatch(/Schließe andere Programme/);
-  expect(recovery).toMatch(/Wähle eine kleinere Ausgabeauflösung/);
+  expect(recovery).toMatch(/Wähle eine kleinere Größe oder ein kleineres Ziel/);
   expect(recovery).not.toMatch(/GPU-Speicher reduzieren.*aktivier/i);
 });

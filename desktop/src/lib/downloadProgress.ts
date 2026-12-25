@@ -1,4 +1,4 @@
-import { backendDetail } from './backendText';
+import { backendDetail, splitModelNamePrefix } from './backendText';
 import { formatBytes } from './format';
 import { formatNumber, translate, type Translator } from './i18n';
 
@@ -337,9 +337,23 @@ export function downloadFailureText(
         : translate('download.failure.damaged'),
     };
   }
+  // The host puts the model's name in front of its message (downloads.rs with_model_name), and
+  // for an edit model that name carries the variant the row's name leaves out (bug hunt F3).
+  const named = splitModelNamePrefix(failure.message);
+  if (named) {
+    return {
+      title: translate('download.failure.failedTitle'),
+      detail: withName
+        ? translate('backend.format.namedDetail', { name: named.name, detail: named.detail })
+        : named.detail,
+    };
+  }
+  // The row names the model already: drop the host's name, variant included, from the text.
+  const nameEnd = failure.message.indexOf(': ');
+  const head = nameEnd > 0 ? failure.message.slice(0, nameEnd) : '';
   const raw =
-    !withName && failure.name && failure.message.startsWith(`${failure.name}: `)
-      ? failure.message.slice(failure.name.length + 2)
+    !withName && failure.name && (head === failure.name || head.startsWith(`${failure.name} · `))
+      ? failure.message.slice(nameEnd + 2)
       : failure.message;
   return {
     title: translate('download.failure.failedTitle'),

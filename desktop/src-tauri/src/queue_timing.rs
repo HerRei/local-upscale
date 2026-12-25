@@ -69,8 +69,13 @@ pub fn work_profile_of(
     let photo_bundle = (!video && !resized_only)
         .then(|| photo_bundle_factor(data, None))
         .flatten();
+    // Recover runs at 1× too, in passes of its own: the work is the result's megapixels.
+    let recover = (!video && !resized_only)
+        .then(|| recover_factor(data, None))
+        .flatten();
     let skipped_upscale_stage = output_scale_one
         && photo_bundle.is_none()
+        && recover.is_none()
         && data
             .get("stages")
             .and_then(Value::as_array)
@@ -133,6 +138,10 @@ pub fn work_profile_of(
         // extrapolate a small clip's speed to an unmeasured 4K configuration.
         data.insert("input_shape".into(), json!([width, height]));
         count
+    } else if let Some(factor) = recover {
+        data.remove("tile_size");
+        data.remove("halo");
+        f64::from(width) * f64::from(height) * f64::from(factor).powi(2) / 1e6
     } else if let Some(factor) = photo_bundle {
         // Its own tiles, so the tile and halo settings are no part of the work.
         data.remove("tile_size");
@@ -201,7 +210,9 @@ pub(crate) fn photo_bundle_factor(
         .iter()
         .find(|stage| stage["kind"] == "upscale")
         .and_then(|stage| stage["model_id"].as_str())
-        .filter(|id| *id != crate::catalog::VOSR_MODEL_ID)
+        .filter(|id| {
+            *id != crate::catalog::VOSR_MODEL_ID && *id != crate::catalog::RECOVER_MODEL_ID
+        })
         .and_then(crate::catalog::photo_bundle_scales)?;
     let scale = target_scale
         .map(u64::from)
@@ -213,6 +224,29 @@ pub(crate) fn photo_bundle_factor(
         2
     } else {
         4
+    })
+}
+
+/// The factor Recover runs a photo job at: x1 at 1×, else x2 or x4 (`factor_for` in
+/// `core/seedvr2_photo.py`). None when the job's main model is not Recover.
+pub(crate) fn recover_factor(
+    data: &serde_json::Map<String, Value>,
+    target_scale: Option<u32>,
+) -> Option<u32> {
+    data.get("stages")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|stage| stage["kind"] == "upscale")
+        .and_then(|stage| stage["model_id"].as_str())
+        .filter(|id| *id == crate::catalog::RECOVER_MODEL_ID)?;
+    let scale = target_scale
+        .map(u64::from)
+        .or_else(|| data.get("output_scale").and_then(Value::as_u64))
+        .unwrap_or(4);
+    Some(match scale {
+        0 | 1 => 1,
+        2 => 2,
+        _ => 4,
     })
 }
 

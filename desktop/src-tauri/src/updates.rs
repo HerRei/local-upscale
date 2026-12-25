@@ -738,6 +738,38 @@ pub(crate) fn channel(state: &AppState) -> String {
         .filter(|s| matches!(s.as_str(), "stable" | "beta"))
         .unwrap_or("beta".into())
 }
+/// Saves the release channel when it is chosen, not only after a check succeeds: a choice made
+/// offline or without a check used to fall back to Beta at the next launch (bug hunt F7). An
+/// update checked or staged for the other channel no longer applies, so a staged one is
+/// refused (the panel discards it first) and a checked one is forgotten.
+#[tauri::command]
+pub fn set_update_channel(state: State<'_, Arc<AppState>>, channel: String) -> AppResult<()> {
+    set_update_channel_checked(&state, &channel)
+}
+
+pub(crate) fn set_update_channel_checked(state: &AppState, chosen: &str) -> AppResult<()> {
+    crate::distribution::require_direct_updates()?;
+    if !matches!(chosen, "stable" | "beta") {
+        return Err(invalid("Unknown update channel"));
+    }
+    let _busy = acquire(&state.updates.busy)?;
+    require_no_swap_recovery_pending(&state.paths)?;
+    if lock(&state.updates.staged)?.is_some() {
+        return Err(invalid(
+            "Discard the downloaded update before changing channels",
+        ));
+    }
+    if channel(state) == chosen {
+        return Ok(());
+    }
+    fs::create_dir_all(&state.paths.next_root)?;
+    update_storage::write_atomic(
+        &state.paths.next_root.join("update-channel.json"),
+        chosen.as_bytes(),
+    )?;
+    *lock(&state.updates.checked)? = None;
+    Ok(())
+}
 fn swap_recovery_pending(paths: &crate::paths::AppPaths) -> bool {
     !crate::macos_bundle_installer::is_macos_swap_journal_absent(
         &paths
@@ -838,7 +870,7 @@ fn validated_discover_url(value: Option<&str>) -> String {
 #[tauri::command]
 pub fn open_update_discover(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     let status = lock(&state.updates.status)?;
-    open::that_detached(validated_discover_url(Some(&status.discover_url)))?;
+    crate::host_open::that_detached(validated_discover_url(Some(&status.discover_url)))?;
     Ok(())
 }
 
@@ -881,7 +913,7 @@ pub fn open_store_updates(state: State<'_, Arc<AppState>>) -> AppResult<()> {
             "Finish or cancel processing before opening Store updates",
         ));
     }
-    open::that_detached("ms-windows-store://downloadsandupdates")?;
+    crate::host_open::that_detached("ms-windows-store://downloadsandupdates")?;
     Ok(())
 }
 fn launch_check_allowed(settings: &crate::types::UiSettings) -> bool {
@@ -3258,7 +3290,7 @@ fn chosen_backend_for_host(paths: &crate::paths::AppPaths, host: &HostEngine) ->
     {
         return meta.backend;
     }
-    if host.backend == "cuda" {
+    if !host.allows_backend(host.backend) {
         if let Some(fallback) = host.cuda_fallback {
             return fallback.to_owned();
         }
@@ -3338,7 +3370,7 @@ fn engine_id_allows_start(paths: &crate::paths::AppPaths, host: &HostEngine, id:
     if id == host.compiled_id {
         return host.allows_backend(host.backend);
     }
-    !id.contains("-cuda-")
+    !id.contains("-cuda-") && (!id.contains("-cuda12-") || host.allows_backend("cuda12"))
 }
 
 fn worker_candidate_ids(
@@ -3349,7 +3381,7 @@ fn worker_candidate_ids(
     let (mut ids, active) = configured_engine_ids(paths, host);
     let Some(fallback) = host.cuda_fallback.filter(|_| {
         !host.store
-            && (host.backend == "cuda"
+            && (!host.allows_backend(host.backend)
                 || active
                     .as_deref()
                     .is_some_and(|id| !engine_id_allows_start(paths, host, id)))
@@ -3524,8 +3556,8 @@ pub(crate) fn worker_engine_choice(
 
 /// Whether the engine beside the app must name the engine it is (`--install-engine` writes
 /// `engine_payload::BUNDLED_ENGINE_ID_FILE`) before a host built for `compiled_id` runs it.
-/// Every package carries its engine and an update replaces it, except the Windows CUDA
-/// installer (`external_engine` in ci/tauri-targets.json): it installs its engine from
+/// Every package carries its engine and an update replaces it, except the Windows CUDA and
+/// ROCm installers (`external_engine` in ci/tauri-targets.json): they install their engine from
 /// separate parts, and an update the updater manages keeps the folder as an earlier version
 /// left it (packaging/windows/engine-payload.nsh). A development build (no id) runs what it
 /// ships.
@@ -3537,11 +3569,11 @@ pub(crate) fn bundled_engine_needs_name(
     os: &str,
     store: bool,
 ) -> bool {
-    !store && !compiled_id.is_empty() && os == "windows" && backend == "cuda"
+    !store && !compiled_id.is_empty() && os == "windows" && matches!(backend, "cuda" | "rocm")
 }
 
 /// Whether `executable`, the engine beside the app, is the engine this host was built for.
-/// On Windows CUDA only an engine this version's installer named with the host's id is: an
+/// On Windows CUDA and ROCm only an engine this version's installer named with the host's id is: an
 /// unnamed one was left by an earlier installer, one with another id by another version.
 pub(crate) fn bundled_engine_is_hosts(executable: &Path, host: &HostEngine) -> bool {
     !bundled_engine_needs_name(host.compiled_id, host.backend, host.os, host.store)
@@ -3588,8 +3620,8 @@ pub(crate) struct HostEngine<'a> {
 }
 
 impl HostEngine<'_> {
-    fn allows_backend(&self, backend: &str) -> bool {
-        backend != "cuda" || self.cuda_fallback.is_none()
+    pub(crate) fn allows_backend(&self, backend: &str) -> bool {
+        !crate::types::nvidia_backend_blocked(backend, self.cuda_fallback)
     }
 
     fn compatible_bundle(&self, bundled: Option<PathBuf>) -> Option<PathBuf> {
@@ -6429,7 +6461,7 @@ fn restart_service() -> AppResult<bool> {
         {
             // A normal child relaunch is killed when a systemd service's main
             // process exits. Ask the user manager to restart this exact unit.
-            let status = std::process::Command::new("systemctl")
+            let status = crate::host_open::host_command("systemctl")
                 .args(["--user", "--no-block", "restart", unit])
                 .status()?;
             if status.success() {

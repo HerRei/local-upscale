@@ -4,6 +4,7 @@ import type {
   CapabilityInfo,
   CatalogManifest,
   CatalogVideoModel,
+  DeviceInfo,
   EngineInfo,
   PhotoPlanEntry,
   TaskKind,
@@ -21,12 +22,49 @@ const GIB = 1024 ** 3;
 /** The engine feature that runs photo bundles. */
 export const PHOTO_BUNDLE_FEATURE = 'image_kandinsky_sr';
 const VOSR_FEATURE = 'image_vosr';
+/** Recover (Labs): SeedVR2-3B Q4 on single photos (`core/seedvr2_photo.py`). */
+export const RECOVER_MODEL_ID = 'seedvr2_recover_3b_q4';
+export const RECOVER_ENGINE_KIND = 'seedvr2_photo';
+/** The host lists this only while the user's switch in Settings › Labs is on. */
+export const RECOVER_FEATURE = 'image_seedvr2_recover';
+/** The host lists this wherever the engine runs Recover: the Labs switch can be offered. */
+export const RECOVER_LABS_FEATURE = 'image_seedvr2_recover_labs';
 
-function bundleFeature(model: Pick<CatalogVideoModel, 'engine_kind'>): string {
+/** Kandinsky ImageSR 2.0 Flash (Labs): the 2B one-step photo model, a family of its own. */
+export const FLASH_FAMILY = 'kandinsky_imagesr_2_flash';
+/** The host lists this only while the user's switch in Settings › Labs is on. */
+export const FLASH_FEATURE = 'image_kandinsky_sr_flash';
+/** The host lists this wherever the engine runs Flash: the Labs switch can be offered. */
+export const FLASH_LABS_FEATURE = 'image_kandinsky_sr_flash_labs';
+
+function bundleFeature(
+  model: Pick<CatalogVideoModel, 'engine_kind'> & { family?: string },
+): string {
+  if (model.engine_kind === RECOVER_ENGINE_KIND) return RECOVER_FEATURE;
+  if (model.family === FLASH_FAMILY) return FLASH_FEATURE;
   return model.engine_kind === 'vosr' ? VOSR_FEATURE : PHOTO_BUNDLE_FEATURE;
+}
+
+/**
+ * Where Recover's time is not measured on this kind of hardware, a note that says so: AMD
+ * cards other than the Radeon VII (the RX 9060 XT was not measured). Macs are timed (an M1 Pro,
+ * lane 441). Empty for other models and measured hardware.
+ */
+export function recoverTimeNote(
+  modelId: string,
+  device: Pick<DeviceInfo, 'type' | 'name'> | null | undefined,
+  tr: Translator = translate,
+): string {
+  if (modelId !== RECOVER_MODEL_ID || !device) return '';
+  const type = device.type.toLowerCase();
+  if (type === 'rocm' && !/radeon vii\b/i.test(device.name))
+    return tr('modelLibrary.photoBundle.recover.amdNotTimed');
+  return '';
 }
 /** Kandinsky ImageSR's creativity: 0 keeps closest to the photo, 8 invents most. */
 export const CREATIVITY_PARAM = 'creativity';
+/** Optional TAEF1 preview-patch decoder parameter for Kandinsky ImageSR bundles. */
+export const FAST_PREVIEW_DECODER_PARAM = 'fast_preview_decoder';
 export const CREATIVITY_MIN = 0;
 export const CREATIVITY_MAX = 8;
 /** The release default (`model_index.json` one_step_t_by_factor). */
@@ -42,7 +80,7 @@ type PhotoBundle = Pick<
   | 'gpu_only'
   | 'engine_kind'
 > &
-  Partial<Pick<CatalogVideoModel, 'model_id' | 'unsupported_backends' | 'installed'>>;
+  Partial<Pick<CatalogVideoModel, 'model_id' | 'unsupported_backends' | 'installed' | 'family'>>;
 type Engine = Pick<EngineInfo, 'features'> | null | undefined;
 type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'> &
   Partial<Pick<CapabilityInfo, 'system_ram_available'>>;
@@ -311,6 +349,26 @@ export function photoModelUnavailable(
       tag: tr('performance.v3.unavailable'),
     };
   }
+  if (
+    model.engine_kind === RECOVER_ENGINE_KIND &&
+    !engine.features.includes(RECOVER_FEATURE) &&
+    engine.features.includes(RECOVER_LABS_FEATURE)
+  ) {
+    return {
+      reason: tr('modelLibrary.photoBundle.unavail.recoverLabsOff'),
+      tag: tr('modelLibrary.photoBundle.unavail.recoverLabsOffTag'),
+    };
+  }
+  if (
+    model.family === FLASH_FAMILY &&
+    !engine.features.includes(FLASH_FEATURE) &&
+    engine.features.includes(FLASH_LABS_FEATURE)
+  ) {
+    return {
+      reason: tr('modelLibrary.photoBundle.unavail.flashLabsOff'),
+      tag: tr('modelLibrary.photoBundle.unavail.flashLabsOffTag'),
+    };
+  }
   if (!engine.features.includes(bundleFeature(model))) {
     return {
       reason: options?.intelMac
@@ -336,6 +394,17 @@ export function photoModelUnavailable(
     (options?.liveAvailableRam ?? 0) > 0
       ? options!.liveAvailableRam!
       : (capabilities.system_ram_available ?? 0);
+  if (
+    model.engine_kind === RECOVER_ENGINE_KIND &&
+    deviceId !== 'cpu' &&
+    deviceId !== 'mps' &&
+    !/^cuda(?::\d+)?$/.test(deviceId)
+  ) {
+    return {
+      reason: tr('modelLibrary.photoBundle.unavail.unsupportedDeviceReason', { name, alternative }),
+      tag: tr('modelLibrary.photoBundle.req.notOnDevice'),
+    };
+  }
   if (model.engine_kind === 'vosr') {
     if (deviceId === 'cpu') {
       return {
@@ -425,8 +494,10 @@ export function photoModelUnavailable(
     }
     const residentPeak = model.peak_vram_bytes ?? 0;
     const gpuFree = gpu?.free_memory ?? 0;
+    // Flash never streams its blocks: the worker's plan preview says when it does not fit.
     const needsStream =
       model.engine_kind === 'kandinsky_sr' &&
+      model.family !== FLASH_FAMILY &&
       residentPeak > 0 &&
       (gpuFree > 0 ? gpuFree < residentPeak : memory > 0 && memory * GIB < residentPeak);
     if (needsStream && installed > 0 && installed <= 8) {
@@ -465,7 +536,9 @@ export function photoModelUnavailable(
       : undefined;
   }
   return {
-    reason: tr('modelLibrary.photoBundle.unavail.unsupportedDeviceCpuOrGpu', { name }),
+    reason: model.gpu_only
+      ? tr('modelLibrary.photoBundle.unavail.unsupportedDeviceGpu', { name })
+      : tr('modelLibrary.photoBundle.unavail.unsupportedDeviceCpuOrGpu', { name }),
     tag: tr('modelLibrary.photoBundle.req.notOnDevice'),
   };
 }

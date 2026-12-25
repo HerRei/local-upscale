@@ -14,7 +14,12 @@
   } from './lib/compareRegions';
   import * as api from './lib/api';
   import type { CompareVideoSlot } from './lib/types';
-  import { SingleVideoCompareSync } from './lib/compare-video-sync';
+  import {
+    COMPARE_WINDOW_SECONDS,
+    SingleVideoCompareSync,
+    WindowedComparePlayer,
+    type ComparePlayer,
+  } from './lib/compare-video-sync';
   import { croppedBoxView, croppedSlotDraw, slotFrameSize } from './lib/compareVideoCrop';
   import { createCompareWebglRenderer, type CompareWebglRenderer } from './lib/compareVideoWebgl';
   import VideoTransport from './VideoTransport.svelte';
@@ -119,6 +124,9 @@
     duration: number;
     slots: CompareVideoSlot[];
     loaded: boolean;
+    /** The playback copy is the 10 s window from here of a timeline this long (lane 437). */
+    windowStart?: number;
+    fullDuration?: number;
   };
   const emptyVideoState = (): VideoState => ({
     status: 'idle',
@@ -147,6 +155,17 @@
   let seekTimer: ReturnType<typeof setTimeout> | undefined;
   let preparedItemSet = '';
   let sync: SingleVideoCompareSync | undefined;
+  /** What the clock plays: the combined video, or the window of the timeline it holds. */
+  let clockVideo: ComparePlayer | undefined;
+  let windowAudio: WindowedComparePlayer | undefined;
+  /** The next window, made ahead of time while this one plays. */
+  let windowPrefetch: {
+    start: number;
+    force: boolean;
+    generation: number;
+    id: string;
+    descriptor: Promise<Awaited<ReturnType<typeof api.prepareCompareVideo>>>;
+  } | null = null;
   let playing = false;
   let currentTime = savedState?.desiredTime ?? 0;
   let desiredTime = savedState?.desiredTime ?? 0;
@@ -191,7 +210,8 @@
     }
     playing = nextPlaying;
     currentTime = sync?.time ?? desiredTime;
-    duration = sync?.duration ?? 0;
+    // While the next window loads, the timeline keeps its length.
+    duration = sync?.duration ?? videoState.fullDuration ?? 0;
     frames = sync?.frames ?? 0;
     frame = sync?.frame ?? 0;
     limited = nextLimited;
@@ -369,6 +389,7 @@
         sync?.tick();
         paintAll(false, metadata?.presentedFrames);
         updateTransport(false);
+        prefetchWindow();
         clock();
       });
       return;
@@ -378,8 +399,47 @@
       sync?.tick();
       paintAll(false);
       updateTransport(false);
+      prefetchWindow();
       clock();
     });
+  }
+  /** Five seconds before a playing window ends, the next one is made ahead of time. */
+  function prefetchWindow(): void {
+    const player = clockVideo;
+    if (!(player instanceof WindowedComparePlayer) || !player.continues || !sync?.playing) return;
+    const start = player.start + COMPARE_WINDOW_SECONDS;
+    // A running request is the host's active one; a prefetch would cancel it.
+    if (requestId || windowPrefetch?.start === start || sync.time < player.end - 5) return;
+    const id = crypto.randomUUID();
+    const descriptor = prepareVideo(generation, id, fallbackUsed, engineBusy, start);
+    // A prefetch that fails or is replaced costs nothing; the real request reports its own error.
+    descriptor.catch(() => {});
+    windowPrefetch = { start, force: fallbackUsed, generation, id, descriptor };
+  }
+  function dropWindowPrefetch(): void {
+    if (windowPrefetch) void cancelVideo(windowPrefetch.id).catch(() => {});
+    windowPrefetch = null;
+  }
+  /**
+   * The clock left the loaded window (a seek, or playback reached its end): load the window
+   * that holds `time` in place, then play on from there if it was playing.
+   */
+  function requestWindow(time: number, resume = sync?.requestedPlayback ?? wantedPlayback): void {
+    if (destroyed) return;
+    desiredTime = time;
+    wantedPlayback = resume;
+    // The old clock must not drive the element while it loads another window.
+    sync = undefined;
+    clockVideo = undefined;
+    combinedVideo?.pause();
+    audioElement?.pause();
+    stopClock();
+    stopSeekRepaint();
+    updateTransport();
+    const revision = preparationRevision;
+    preparationQueue = preparationQueue
+      .catch(() => {})
+      .then(() => prepareCompare(revision, fallbackUsed, false, time));
   }
   function applyAudioSelection(): void {
     if (!sync) return;
@@ -388,7 +448,18 @@
       sync.setAudio(null);
       return;
     }
-    sync.setAudio(audioElement, slot.duration || videoState.duration, slot.audio_url);
+    sync.setAudio(
+      windowedAudio(audioElement),
+      slot.duration || videoState.duration,
+      slot.audio_url,
+    );
+  }
+  /** A window's sound file starts where its window does. */
+  function windowedAudio(audio: HTMLAudioElement): ComparePlayer {
+    const start = videoState.windowStart;
+    if (start === undefined) return audio;
+    if (windowAudio?.start !== start) windowAudio = new WindowedComparePlayer(audio, start);
+    return windowAudio;
   }
   function rebuild(): void {
     const time = sync && sync.duration > 0 ? sync.time : desiredTime;
@@ -397,11 +468,21 @@
     stopClock();
     if (!combinedVideo || !videoState.loaded) {
       sync = undefined;
+      clockVideo = undefined;
       updateTransport();
       return;
     }
+    clockVideo =
+      videoState.windowStart !== undefined && videoState.fullDuration
+        ? new WindowedComparePlayer(
+            combinedVideo,
+            videoState.windowStart,
+            videoState.fullDuration,
+            requestWindow,
+          )
+        : combinedVideo;
     sync = new SingleVideoCompareSync(
-      combinedVideo,
+      clockVideo,
       items.map((item, index) => {
         const slot = videoState.slots[index];
         return {
@@ -557,14 +638,14 @@
   function combinedPlayer(video: HTMLVideoElement) {
     const stalled = () => {
       if (!videoState.loaded) return;
-      sync?.stall(video);
+      sync?.stall(clockVideo ?? video);
       updateTransport();
       clock();
     };
     const ready = (forcePaint: boolean) => {
       if (!videoState.loaded) return;
       paintAll(forcePaint);
-      const pending = sync?.ready(video);
+      const pending = sync?.ready(clockVideo ?? video);
       // Linux WebKit (GStreamer) hands drawImage the previous frame for a moment after
       // a seek completes; paint again once the final seek has landed.
       if (!video.seeking) repaintAfterSeek();
@@ -585,6 +666,16 @@
       rebuild();
     };
     const ended = () => {
+      const player = clockVideo;
+      if (
+        player instanceof WindowedComparePlayer &&
+        player.continues &&
+        (sync?.playing || sync?.requestedPlayback)
+      ) {
+        // The end of the window is not the end of the videos: play on in the next one.
+        requestWindow(player.start + COMPARE_WINDOW_SECONDS, true);
+        return;
+      }
       sync?.finish();
       paintAll();
       updateTransport();
@@ -625,12 +716,24 @@
     revision: number,
     force = fallbackUsed,
     keepVideo = false,
+    playhead = sync && sync.duration > 0 ? sync.time : desiredTime,
   ): Promise<void> {
     if (destroyed || revision !== preparationRevision) return;
-    const id = crypto.randomUUID();
+    const window = Math.floor(Math.max(0, playhead) / COMPARE_WINDOW_SECONDS);
+    const prefetched =
+      windowPrefetch &&
+      windowPrefetch.generation === generation &&
+      windowPrefetch.force === force &&
+      Math.floor(windowPrefetch.start / COMPARE_WINDOW_SECONDS) === window
+        ? windowPrefetch
+        : null;
+    if (!prefetched) dropWindowPrefetch();
+    windowPrefetch = null;
+    const id = prefetched?.id ?? crypto.randomUUID();
     requestId = id;
     try {
-      const descriptor = await prepareVideo(generation, id, force, engineBusy);
+      const descriptor = await (prefetched?.descriptor ??
+        prepareVideo(generation, id, force, engineBusy, playhead));
       if (destroyed || revision !== preparationRevision) return;
       if (
         keepVideo &&
@@ -647,6 +750,8 @@
           height: descriptor.height,
           duration: descriptor.duration,
           slots: descriptor.slots,
+          windowStart: descriptor.window_start,
+          fullDuration: descriptor.full_duration,
         };
         void tick().then(() => {
           applyAudioSelection();
@@ -666,6 +771,8 @@
         duration: descriptor.duration,
         slots: descriptor.slots,
         loaded: false,
+        windowStart: descriptor.window_start,
+        fullDuration: descriptor.full_duration,
       };
     } catch (error) {
       if (destroyed || revision !== preparationRevision) return;
@@ -683,6 +790,7 @@
     preparationKey = key;
     const revision = ++preparationRevision;
     if (requestId) void cancelVideo(requestId).catch(() => {});
+    dropWindowPrefetch();
     const readyCount = entries.filter((item) => item.status === 'ready').length;
     const nextItemSet =
       entries.length >= 2 && readyCount > 0
@@ -907,6 +1015,7 @@
     stopSeekRepaint();
     preparationRevision++;
     if (requestId) void cancelVideo(requestId).catch(() => {});
+    dropWindowPrefetch();
     sync?.pause();
     stopClock();
     desiredTime = 0;

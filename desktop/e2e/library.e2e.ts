@@ -253,9 +253,9 @@ test.describe('Compare', () => {
     for (const label of [original, span, hat]) await tick(page, label).check();
     await page.getByRole('button', { name: 'Compare these 3' }).click();
 
-    await page.getByRole('button', { name: 'Remove SPAN ×4 from the compare' }).click();
+    await page.getByRole('button', { name: 'Remove SPAN ×4 from Compare' }).click();
     await expect(slots(page)).toHaveCount(2);
-    await page.getByRole('button', { name: 'Remove HAT-S ×4 from the compare' }).click();
+    await page.getByRole('button', { name: 'Remove HAT-S ×4 from Compare' }).click();
     await expect(page.locator('.compare-pane')).toHaveCount(0);
     await expect(slots(page)).toHaveCount(0);
     await mediaTabs(page)
@@ -830,7 +830,7 @@ test.describe('Model library times and sizes', () => {
 
 test.describe('Coming soon models', () => {
   const COMING_SOON_TIP =
-    'Still being trained or tested. Each model ships in an update once it beats what LocalSR uses today in a blind test.';
+    'Not released yet. A model ships in a later update only if it beats what LocalSR uses today in a blind test. The licence shown is the planned one.';
 
   test('a coming-soon model can be read but not downloaded', async ({ page }) => {
     await openApp(page, {
@@ -868,7 +868,7 @@ test.describe('Coming soon models', () => {
     await row.scrollIntoViewIfNeeded();
     await expect(row).toContainText('Coming soon');
     await expect(row.locator('.pill.soon')).toHaveCount(0);
-    await expect(row.locator('.pills .pill')).toHaveText('PolyForm-Shield-1.0.0');
+    await expect(row.locator('.pills .pill')).toHaveText('Planned licence: PolyForm Shield 1.0.0');
     await expect(row.locator('.time')).toHaveCount(0);
 
     // Click and keyboard selection both open the stand-in details pane with no download/use button.
@@ -879,7 +879,9 @@ test.describe('Coming soon models', () => {
     await expect(detail.getByText('Status')).toBeVisible();
     await expect(detail.getByText('Coming soon')).toBeVisible();
     await expect(detail.getByText('about 240 MB')).toBeVisible();
-    await expect(detail.getByText('PolyForm-Shield-1.0.0')).toBeVisible();
+    await expect(detail.getByText('PolyForm-Shield-1.0.0')).toHaveCount(0);
+    await expect(detail.getByText('Planned licence')).toBeVisible();
+    await expect(detail.getByText('PolyForm Shield 1.0.0', { exact: true })).toBeVisible();
     await expect(detail.getByText('By')).toBeVisible();
     await expect(detail.getByRole('button', { name: /^Download/ })).toHaveCount(0);
     await expect(detail.getByRole('button', { name: 'Use for this job' })).toHaveCount(0);

@@ -18,8 +18,8 @@ export interface LocaleOption {
 
 export const SHIPPED_LOCALES: readonly LocaleOption[] = [
   { id: 'en', nativeName: 'English', dir: 'ltr' },
-  { id: 'zh-CN', nativeName: '简体中文', dir: 'ltr', machineTranslated: true },
   { id: 'de', nativeName: 'Deutsch', dir: 'ltr', machineTranslated: true },
+  { id: 'zh-CN', nativeName: '简体中文', dir: 'ltr', machineTranslated: true },
 ] as const;
 
 const MACHINE_TRANSLATED_OPTION_LABELS: Partial<Record<ShippedLocale, string>> = {

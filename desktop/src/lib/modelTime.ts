@@ -430,10 +430,35 @@ export interface BundleEstimate {
 export type BundleKind = 'video' | 'interpolation' | 'edit' | 'photo_bundle' | 'reflection';
 
 /**
+ * Seconds per frame of a video model on an M1 Pro before `hardwareDurationMultiplier`. FlashVSR+ is scaled from
+ * v1.1: on CUDA by one 1920×1024 clip on an RTX 4060 Ti (v1.1 79 s, Turbo 42 s, Base 63 s); Turbo on ROCm by
+ * the RX 9060 XT runs (29 frames 480×270 → 1080p: 0.71× v1.1 with the FP16 decoder, 0.75× with BF16; 45
+ * frames: 0.68-0.80×). Base measured 0.73-0.84× v1.1 there (45 frames), so its CUDA 0.8× holds on ROCm.
+ */
+/**
+ * Live ×2 (Labs) per 720p frame on an M1 Pro, hardware encoding included
+ * (`scripts/live_video_bench.py`). It runs on the Neural Engine, so the GPU multiplier and the
+ * 0.2 s floor of the diffusion models do not apply.
+ */
+export const LIVE_SECONDS_PER_FRAME = 0.05;
+
+export function videoColdSecondsPerFrame(modelId: string, deviceType = ''): number {
+  const id = modelId.toLowerCase();
+  if (id === 'localsr_live_x2_v1') return LIVE_SECONDS_PER_FRAME;
+  const rocm = deviceType.toLowerCase().startsWith('rocm');
+  if (id.includes('flashvsr_plus_turbo')) return rocm ? 18 : 13;
+  if (id.includes('flashvsr_plus_base')) return 20;
+  if (id.includes('flashvsr')) return 25;
+  if (id.includes('7b')) return id.includes('q4') ? 68 : 82;
+  if (id.includes('3b')) return id.includes('q4') ? 36 : 44;
+  return 38;
+}
+
+/**
  * Cold-start seconds for one reference job of a bundle model: a 1080p frame (video,
- * interpolation), a 1 MP photo enlarged to 16 MP (photo bundles), a 12 MP photo (reflection)
- * or one edit. Undefined where no estimate exists. `hardwareTiersDrift.test.ts` holds these
- * against the measured runs in `hardwareMeasurements.json`.
+ * interpolation), a 720p frame (Live ×2), a 1 MP photo enlarged to 16 MP (photo bundles),
+ * a 12 MP photo (reflection) or one edit. Undefined where no estimate exists.
+ * `hardwareTiersDrift.test.ts` holds these against the measured runs in `hardwareMeasurements.json`.
  */
 export function hardwareBundleSeconds(
   kind: BundleKind,
@@ -446,16 +471,20 @@ export function hardwareBundleSeconds(
   const id = modelId.toLowerCase();
   if (kind === 'video') {
     if (id === 'kandinsky_vsr_2_q8') return undefined;
-    let baseM1PerFrame = 38;
-    // FlashVSR+ scaled from v1.1 by one 1920×1024 clip on an RTX 4060 Ti: 79 s, Turbo 42 s, Base 63 s.
-    if (id.includes('flashvsr_plus_turbo')) baseM1PerFrame = 13;
-    else if (id.includes('flashvsr_plus_base')) baseM1PerFrame = 20;
-    else if (id.includes('flashvsr')) baseM1PerFrame = 25;
-    else if (id.includes('7b')) baseM1PerFrame = id.includes('q4') ? 68 : 82;
-    else if (id.includes('3b')) baseM1PerFrame = id.includes('q4') ? 36 : 44;
+    if (id === 'localsr_live_x2_v1') return LIVE_SECONDS_PER_FRAME;
+    const baseM1PerFrame = videoColdSecondsPerFrame(id, hardware?.device?.type ?? deviceId);
     return Math.max(0.2, baseM1PerFrame * mult);
   }
   if (kind === 'interpolation') return Math.max(0.05, 0.38 * mult);
+  if (kind === 'photo_bundle' && id === 'seedvr2_recover_3b_q4') {
+    // Recover (Labs): 25 s model load per photo + 16 MP of result. Seconds per output MP:
+    // Tesla T4 9.6-10.4 (CUDA, scaled by the card class against the T4's 0.38), Radeon VII
+    // 20-22 (ROCm, any card: the RX 9060 XT is not measured), M1 Pro 50 (16 GB, lane 441: 1 MP
+    // in ~64 s, 12 MP in 601 s, 4 MP in 1.1 MP passes 420 s). Mirrors estimate.rs.
+    const type = (hardware?.device?.type ?? deviceId).toLowerCase();
+    const perMp = type === 'rocm' ? 22 : type.startsWith('cuda') ? (10.5 * mult) / 0.38 : 50 * mult;
+    return 25 + 16 * perMp;
+  }
   if (kind === 'photo_bundle') {
     // VOSR 2.0 was measured at ~34.7 s for 4096^2 (25 tiles) on RX 9060 XT (ratio 0.38):
     // 3.65 s/tile * 25 tiles = 91.25 s at M1 Pro baseline (1.0).
@@ -483,7 +512,12 @@ export function hardwareBundleSeconds(
   }
   // kind === 'edit'
   let baseSeconds = 90;
-  if (options?.cpuOnly || id.includes('mage_flow')) {
+  if (options?.cpuOnly && id.includes('flux2_klein')) {
+    // FLUX.2 klein 4B on the CPU route at 512 px: the 8-thread time measured with real weights
+    // (175 s for Q4_0 on a loaded Core Ultra 7 270K Plus), for eight-core desktops. Mirrors
+    // estimate.rs::klein_cpu_seconds.
+    baseSeconds = id.includes('q8') ? 210 : 180;
+  } else if (options?.cpuOnly || id.includes('mage_flow')) {
     baseSeconds = 90;
   } else if (id.includes('flux2_klein')) {
     baseSeconds = (id.includes('q8') ? 95 : 65) * mult;
@@ -527,6 +561,7 @@ export function hardwareBundleEstimate(
     const text = formatRoughDuration(seconds, true, tr);
     if (!text) return undefined;
     const duration = spokenRoughDuration(seconds, true, tr);
+    const live = kind === 'video' && modelId.toLowerCase() === 'localsr_live_x2_v1';
     return {
       cell: {
         text,
@@ -534,11 +569,12 @@ export function hardwareBundleEstimate(
         spoken: tr('modelLibrary.time.spoken.perFrameRough', { duration }),
         duration,
       },
-      job:
-        kind === 'video'
+      job: live
+        ? tr('modelLibrary.time.job.liveCold')
+        : kind === 'video'
           ? tr('modelLibrary.time.job.videoCold')
           : tr('modelLibrary.time.job.interpCold'),
-      basisText,
+      basisText: live ? tr('modelLibrary.time.basis.liveMeasured') : basisText,
     };
   }
   const text = formatRoughDuration(seconds, false, tr);

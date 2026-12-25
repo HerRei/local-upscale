@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { explainPlan, moreDetailText, quickerText } from './explainPlan';
+import { translate, type Translator } from './i18n';
 import type { AutopilotAlternative, AutopilotPlan, Estimate } from './types';
 
 const estimate = (seconds: number, source: Estimate['source'] = 'probe'): Estimate => ({
@@ -62,7 +63,7 @@ describe('explanation and quicker wording', () => {
       ]),
       modelName,
     );
-    expect(rows[0].text).toBe('Photo M: the best photo model at Best that runs well here.');
+    expect(rows[0].text).toBe('Photo M: the best model for Photo at Best that runs well here.');
     expect(rows[0].rejected).toEqual([
       'Not Photo S: about 3 min instead of 1 min.',
       'Not HAT-L: needs 6 GB, this graphics card has 4 GB.',
@@ -163,5 +164,71 @@ describe('explanation and quicker wording', () => {
     expect(moreDetailText(alt, () => 'a model').warning).toBe(
       'Kandinsky ImageSR redraws fine detail. It is not recovered from the photo.',
     );
+  });
+});
+
+describe('the best-model sentence', () => {
+  const upscaler = {
+    element: 'upscaler',
+    action: 'set',
+    chosen: 'a',
+    because: [
+      { code: 'quality_rank', args: {} },
+      { code: 'fits', args: {} },
+    ],
+    rejected: [],
+  } as NonNullable<AutopilotPlan['explain']>[number];
+  const german: Translator = (key, params) => translate(key, params, 'de');
+
+  it('names the content as a word of its own, not glued to "model"', () => {
+    const text = explainPlan(plan([upscaler]), modelName, german)[0].text;
+    expect(text).toBe('Photo M: das beste Modell für Foto bei Best, das hier gut läuft.');
+  });
+
+  it('leaves the content out when the plan has none', () => {
+    const none = { quality: 'best', explain: [upscaler] } as AutopilotPlan;
+    expect(explainPlan(none, modelName)[0].text).toBe(
+      'Photo M: the best model at Best that runs well here.',
+    );
+  });
+
+  it('translates the content word in every explanation sentence (V7)', () => {
+    // A translator that renders the content words in "German" and leaves the rest as keys.
+    const words: Record<string, string> = {
+      'recipes.media.photo': 'Foto',
+      'modelLibrary.group.illustration': 'Illustration',
+    };
+    const de: Translator = (key, params) =>
+      words[key] ?? `${key}${params ? JSON.stringify(params) : ''}`;
+    const rows = explainPlan(
+      plan([
+        {
+          element: 'content',
+          action: 'set',
+          chosen: 'illustration',
+          because: [{ code: 'kept_setting', args: {} }],
+          rejected: [],
+        },
+        {
+          element: 'upscaler',
+          action: 'set',
+          chosen: 'a',
+          because: [{ code: 'content_fit', args: { content: 'illustration' } }],
+          rejected: [
+            {
+              id: 'b',
+              reason: { code: 'not_for_content', args: { content: ['illustration', 'photo'] } },
+            },
+            { id: 'c', reason: { code: 'lower_quality', args: {} } },
+          ],
+        },
+      ]),
+      modelName,
+      de,
+    );
+    expect(rows[0].text).toContain('"content":"Illustration"');
+    expect(rows[1].text).toContain('"content":"Illustration"');
+    expect(rows[1].rejected.join(' ')).toContain('Illustration, Foto');
+    expect(rows[1].rejected.join(' ')).not.toContain('illustration');
   });
 });

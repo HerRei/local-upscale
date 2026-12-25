@@ -292,6 +292,19 @@ def test_set_low_priority_updates_self_and_running_children(tmp_path):
                 for pid in (child_pid,):
                     nice = int(subprocess.check_output(["ps", "-o", "nice=", "-p", str(pid)], text=True).strip())
                     assert nice == 10, f"expected nice 10, got {{nice}}"
+                set_low_priority(False)
+                import os, resource
+                # Raising the priority back needs CAP_SYS_NICE or an RLIMIT_NICE that allows
+                # the old value; without either the kernel refuses and the value stays.
+                soft = resource.getrlimit(resource.RLIMIT_NICE)[0]
+                may_raise = (
+                    os.geteuid() == 0
+                    or soft == resource.RLIM_INFINITY
+                    or 20 - soft <= start_nice
+                )
+                nice = int(subprocess.check_output(["ps", "-o", "nice=", "-p", str(child_pid)], text=True).strip())
+                expected = start_nice if may_raise else 10
+                assert nice == expected, f"expected nice {{expected}} (may raise: {{may_raise}}), got {{nice}}"
             if sys.platform == "darwin":
                 import ctypes
                 libc = ctypes.CDLL("libc.dylib")
@@ -311,6 +324,59 @@ def test_set_low_priority_updates_self_and_running_children(tmp_path):
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT / "src")
     subprocess.run([sys.executable, "-c", code], env=env, check=True)
+
+
+def test_linux_low_priority_switched_off_restores_the_nice_it_lowered(monkeypatch):
+    """Switching Low priority off gives a Linux process back the nice value it had, where the
+    kernel allows raising it again; where it refuses, a later switch still knows that value."""
+    # Imported for this system before the platform is faked below: psutil picks its
+    # platform module at import.
+    import psutil  # noqa: F401
+
+    import localsr.core.child_processes as child_processes
+
+    pid = 4242
+    nice = {pid: 0}
+    allowed = {"raise": True}
+
+    def getpriority(which, who):
+        assert which == os.PRIO_PROCESS
+        return nice[who]
+
+    def setpriority(which, who, value):
+        assert which == os.PRIO_PROCESS
+        if value < nice[who] and not allowed["raise"]:
+            raise PermissionError(13, "Permission denied")
+        nice[who] = value
+
+    monkeypatch.setattr(child_processes.sys, "platform", "linux")
+    monkeypatch.setattr(child_processes.os, "name", "posix")
+    # Windows has no PRIO_PROCESS; it is 0 on Linux and macOS.
+    monkeypatch.setattr(child_processes.os, "PRIO_PROCESS", 0, raising=False)
+    monkeypatch.setattr(child_processes.os, "getpriority", getpriority, raising=False)
+    monkeypatch.setattr(child_processes.os, "setpriority", setpriority, raising=False)
+    monkeypatch.setattr(child_processes, "_normal_nice", {}, raising=False)
+
+    child_processes._apply_pid_priority(pid, True)
+    assert nice[pid] == 10
+    child_processes._apply_pid_priority(pid, False)
+    assert nice[pid] == 0
+
+    # Refused: the value stays low, and the next attempt still restores the first value.
+    child_processes._apply_pid_priority(pid, True)
+    allowed["raise"] = False
+    child_processes._apply_pid_priority(pid, False)
+    assert nice[pid] == 10
+    child_processes._apply_pid_priority(pid, True)
+    allowed["raise"] = True
+    child_processes._apply_pid_priority(pid, False)
+    assert nice[pid] == 0
+
+    # A process started niced by someone else is never raised above where it started.
+    nice[pid] = 15
+    child_processes._apply_pid_priority(pid, True)
+    child_processes._apply_pid_priority(pid, False)
+    assert nice[pid] == 15
 
 
 def test_stop_process_tree_ends_a_program_that_ignores_terminate_and_its_child(tmp_path):

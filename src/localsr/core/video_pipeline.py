@@ -31,12 +31,7 @@ from .face_compositing import blend_tile_outputs, classify_tile
 from .face_detection import FaceMask, detect_faces, face_mask_for_tile_core
 from .frame_interpolation import ORDERS, InterpolationTarget
 from .inference import InferenceEngine
-from .media_codecs import (
-    EXTERNAL_OUTPUT_CODECS,
-    SYSTEM_OUTPUT_CODECS,
-    av1_film_grain_level,
-    validate_output,
-)
+from .media_codecs import av1_film_grain_level, validate_output
 from .sdr_to_hdr import SdrToHdr
 from .steps import STEPS_BY_ID, resolved_step_params
 from .tiling import generate_tiles
@@ -47,16 +42,15 @@ from .video_io import (
     TimedVideoFrame,
     VideoStageError,
     _should_keep_partial,
-    _streams_to_system_pictures,
     check_video_scan,
     count_video_frames,
     decode_timed_frames,
     encode_video,
     frame_rate_from_timestamps,
+    is_partial_output,
+    needs_lossless_master,
     probe_video,
     selected_frame_count,
-    streams_to_system,
-    streams_to_user,
     validate_hdr_encoder,
     written_seconds,
 )
@@ -605,7 +599,9 @@ def _run_video_job(
         else ""
     )
     whole_clip = config.start_frame is None and config.end_frame is None and rate_unchanged
-    stream_args = (
+    # SDR-to-PQ measures MaxCLL/MaxFALL while rendering; the stream routes write them last.
+    late_light = sdr_to_hdr is not None and sdr_to_hdr.hdr_format == "PQ"
+    needs_master = needs_lossless_master(
         config.external_ffmpeg,
         config.video_codec,
         config.container,
@@ -614,26 +610,14 @@ def _run_video_job(
         output_width,
         output_height,
         whole_clip,
-    )
-    # SDR-to-PQ measures MaxCLL/MaxFALL while rendering; the stream routes write them last.
-    late_light = sdr_to_hdr is not None and sdr_to_hdr.hdr_format == "PQ"
-    needs_master = config.video_codec in (EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS) and not (
-        streams_to_system(*stream_args)
-        or streams_to_user(
-            *stream_args,
-            fps=export_fps,
-            hdr_metadata=sdr_to_hdr.metadata()
-            if late_light
-            else probe.hdr_metadata
-            if preserve_hdr and probe.hdr_format == "PQ"
-            else None,
-        )
-        or _streams_to_system_pictures(
-            *stream_args[:-1],
-            audio_source=raw_audio_source if rate_unchanged and not config.slow_motion else None,
-            fps=export_fps,
-            late_light=late_light,
-        )
+        audio_source=raw_audio_source if rate_unchanged and not config.slow_motion else None,
+        fps=export_fps,
+        hdr_metadata=sdr_to_hdr.metadata()
+        if late_light
+        else probe.hdr_metadata
+        if preserve_hdr and probe.hdr_format == "PQ"
+        else None,
+        late_light=late_light,
     )
     require_video_room(
         {
@@ -641,6 +625,7 @@ def _run_video_job(
             "output_video_path": config.output_video_path,
             "container": config.container,
             "video_codec": config.video_codec,
+            "video_bit_depth": config.video_bit_depth,
         },
         output_width,
         output_height,
@@ -736,7 +721,7 @@ def _film_rate_issue(config: VideoJobConfig, probe) -> str:
 
 
 def _scan_filters_loaded() -> bool:
-    """In-memory check for fieldmatch/decimate/idet without writing the probe cache file."""
+    """In-memory check for fieldmatch/decimate/idet/copy without writing the probe cache file."""
     return set(INVERSE_TELECINE_FILTERS) <= set(av.filter.filters_available)
 
 
@@ -1444,7 +1429,7 @@ def _run_video_frames(
                 if ctx.sleep_failure_cause is not None:
                     raise sleep_recovery.SleepRecoveryError(
                         sleep_recovery.sleep_failure_message(
-                            partial_saved=False,
+                            saved_path=None,
                             platform_name=ctx.sleep_platform_name,
                         )
                     ) from ctx.sleep_failure_cause
@@ -1501,14 +1486,14 @@ def _run_video_frames(
         partial_saved = bool(output_path) and Path(str(output_path)).is_file()
         raise sleep_recovery.SleepRecoveryError(
             sleep_recovery.sleep_failure_message(
-                partial_saved=partial_saved,
+                saved_path=str(output_path) if partial_saved else None,
                 platform_name=ctx.sleep_platform_name,
             ),
             partial_output_path=str(output_path) if partial_saved else None,
         ) from ctx.sleep_failure_cause
 
     completed_at = time.perf_counter()
-    partial = output_path != config.output_video_path
+    partial = is_partial_output(output_path, config.output_video_path)
     if config.container == "sequence":
         actual_seconds = probe_video(
             output_path, image_sequence=True, sequence_fps=encode_fps
@@ -1516,14 +1501,19 @@ def _run_video_frames(
     else:
         actual_seconds = written_seconds(output_path)
     missing_frames = total_frames - ctx.frames_processed
+    # An estimated count (duration x average rate) overstates a variable-rate source, so
+    # there only a picture that ends early in time says the file was cut off.
+    estimated = bool(getattr(probe, "frame_count_estimated", False)) and expected_seconds > 0
+    missing_seconds = expected_seconds - actual_seconds if expected_seconds > 0 else 0.0
     if (
         not partial
         and total_frames > 0
         and 0 < ctx.frames_processed < total_frames
         and missing_frames >= 5
         and (
-            missing_frames / total_frames >= 0.05
-            or (expected_seconds > 0 and expected_seconds - actual_seconds >= 2.0)
+            missing_seconds >= max(1.0, 0.05 * expected_seconds)
+            if estimated
+            else missing_frames / total_frames >= 0.05 or missing_seconds >= 2.0
         )
     ):
         note = _truncated_source_note(
@@ -1559,7 +1549,8 @@ def _truncated_source_note(
     if actual_seconds > 0 and expected_seconds > 0:
         return (
             f"Source video ended early after {_format_note_seconds(actual_seconds)} of "
-            f"{_format_note_seconds(expected_seconds)}; the file may be damaged."
+            f"{_format_note_seconds(expected_seconds)} ({actual_frames} of {expected_frames} "
+            "frames); the file may be damaged."
         )
     return (
         f"Source video ended early after {actual_frames} of {expected_frames} frames; "

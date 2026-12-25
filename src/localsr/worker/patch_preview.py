@@ -519,10 +519,14 @@ class PatchRunner:
         cancel_event: threading.Event,
         emit: Callable[[WorkerMessage], None],
         cache: PatchCache,
+        verify_temporal_bundle: Callable[[str, str, str], Any] | None = None,
     ) -> None:
         from localsr.worker.image_job import ImageJobRunner
 
         self.engine = engine
+        # (model_id, engine_kind, bundle_dir) -> the verified bundle folder; raises when the
+        # bundle is not the catalog's. Without it a temporal preview loads nothing.
+        self.verify_temporal_bundle = verify_temporal_bundle
         self.model_adapter = model_adapter
         self.cancel_event = cancel_event
         self.emit = emit
@@ -534,6 +538,7 @@ class PatchRunner:
             cancel_event=cancel_event,
             emit=self._collect,
             emit_preview=lambda _packet: None,
+            patch_preview=True,
         )
         self.source: _Source | None = None
         self.expected_source_id: dict[str, int] | None = None
@@ -1242,6 +1247,18 @@ class PatchRunner:
         self.emit(PatchStage(patch_id=patch_id, stage_index=0, stage_count=1, state="running"))
         step_started = time.monotonic()
 
+        engine_key = (engine_kind, model_id, bundle_dir, str(job["device"]), str(job["precision"]))
+        engine_cached = (
+            self.cache.temporal_engine is not None and self.cache.temporal_engine[0] == engine_key
+        )
+        load_dir = bundle_dir
+        if not engine_cached:
+            # A full job hash-checks the bundle before it loads it (stamp-cached, so only the
+            # first check reads the files); the preview loads the same files, so it does too.
+            if self.verify_temporal_bundle is None:
+                raise ValueError("The preview cannot check this video model's files.")
+            load_dir = str(self.verify_temporal_bundle(model_id, engine_kind, bundle_dir))
+
         # Decode a small 5-frame temporal window centered on `frame` for fast, true temporal context.
         start_f = max(0, frame - 2)
         end_f = frame + 2
@@ -1279,8 +1296,7 @@ class PatchRunner:
         crop_short = max(1, min(crop_w, crop_h))
         crop_res = max(64, int(round(crop_short * ratio)))
 
-        engine_key = (engine_kind, model_id, bundle_dir, str(job["device"]), str(job["precision"]))
-        if self.cache.temporal_engine is not None and self.cache.temporal_engine[0] == engine_key:
+        if engine_cached and self.cache.temporal_engine is not None:
             engine = self.cache.temporal_engine[1]
         else:
             self.cache.release_temporal()
@@ -1288,9 +1304,7 @@ class PatchRunner:
             factory = resolve_video_engine(engine_kind)
             if factory is None:
                 raise ValueError(f"Video AI engine '{engine_kind}' is unavailable.")
-            engine = factory(
-                bundle_dir, str(job["device"]), str(job["precision"]), model_id=model_id
-            )
+            engine = factory(load_dir, str(job["device"]), str(job["precision"]), model_id=model_id)
             self.cache.temporal_engine = (engine_key, engine)
 
         def on_progress(_stage: str, completed: int = 0, total: int = 0) -> None:

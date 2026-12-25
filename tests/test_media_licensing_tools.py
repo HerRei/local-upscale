@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import sys
@@ -294,7 +295,7 @@ def test_source_bundle_requires_the_openvino_plugin_notice(tmp_path: Path):
 
 def test_source_bundle_requires_ubuntu_sources_for_every_host_library(tmp_path: Path):
     inventory = tmp_path / "LocalSR.AppDir"
-    _touch(inventory / "usr/lib/libwebkit2gtk-4.1.so.0")
+    _touch(inventory / "usr/lib/libsoup-3.0.so.0")
     with pytest.raises(SystemExit, match="--apt-sources"):
         build_source_bundle.build(_bundle_arguments(inventory, tmp_path / "out"))
     files = [
@@ -781,11 +782,11 @@ def test_snapshot_reads_retry_server_errors_and_treat_404_as_absent(monkeypatch)
 
     monkeypatch.setattr(build_source_bundle.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(build_source_bundle.time, "sleep", sleeps.append)
-    assert build_source_bundle._snapshot_read("https://snapshot.example/x", 60) == b"source"
-    assert sleeps == list(build_source_bundle.SNAPSHOT_RETRY_SECONDS[:2])
+    assert build_source_bundle._archive_read("https://snapshot.example/x", 60) == b"source"
+    assert sleeps == list(build_source_bundle.ARCHIVE_RETRY_SECONDS[:2])
 
     answers[:] = [_http_error(404)]
-    assert build_source_bundle._snapshot_read("https://snapshot.example/x", 60) is None
+    assert build_source_bundle._archive_read("https://snapshot.example/x", 60) is None
 
 
 def test_snapshot_reads_give_up_after_the_retries(monkeypatch):
@@ -798,8 +799,8 @@ def test_snapshot_reads_give_up_after_the_retries(monkeypatch):
     monkeypatch.setattr(build_source_bundle.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(build_source_bundle.time, "sleep", lambda _s: None)
     with pytest.raises(SystemExit, match="kept failing"):
-        build_source_bundle._snapshot_read("https://snapshot.example/x", 60)
-    assert len(calls) == len(build_source_bundle.SNAPSHOT_RETRY_SECONDS) + 1
+        build_source_bundle._archive_read("https://snapshot.example/x", 60)
+    assert len(calls) == len(build_source_bundle.ARCHIVE_RETRY_SECONDS) + 1
 
 
 def test_apt_sources_uses_verified_cache_and_redownloads_corrupt_entries(
@@ -875,6 +876,280 @@ def test_apt_sources_uses_verified_cache_and_redownloads_corrupt_entries(
     assert len(apt_calls) == 2
     assert (dest3 / tar_name).read_bytes() == archive_body
     assert cached_tars[0].read_bytes() == archive_body
+
+
+# RC2 (run 51430927692): the runner image had gcc-12 12.3.0-1ubuntu1~22.04.4, published to
+# jammy-security on 2026-12-11 and superseded by ~22.04.5 on 2026-12-14. The archive's
+# Sources index lists only the newest version, so apt-get source could not find it, and the
+# snapshot ages (7, 14, ... days) jumped over the three days it was live.
+GCC_VERSION = "12.3.0-1ubuntu1~22.04.4"
+
+
+def test_source_package_spec_maps_binaries_to_their_source_and_version():
+    # Source field without a version: the source has the binary's version.
+    libgcc = f"Package: libgcc-s1\nSource: gcc-12\nVersion: {GCC_VERSION}\nArchitecture: amd64\n"
+    assert build_source_bundle.source_package_spec("libgcc-s1", libgcc) == f"gcc-12={GCC_VERSION}"
+    # Source field with a version that differs from the binary's.
+    rebuilt = (
+        f"Package: libatomic1\nSource: gcc-12 (12.3.0-1ubuntu1~22.04.3)\nVersion: {GCC_VERSION}\n"
+    )
+    assert build_source_bundle.source_package_spec("libatomic1", rebuilt) == (
+        "gcc-12=12.3.0-1ubuntu1~22.04.3"
+    )
+    # The epoch stays: apt and Launchpad both name versions with it.
+    orc = "Package: liborc-0.4-0\nSource: orc\nVersion: 1:0.4.32-2ubuntu0.1\n"
+    assert build_source_bundle.source_package_spec("liborc-0.4-0", orc) == (
+        "orc=1:0.4.32-2ubuntu0.1"
+    )
+    # No version would fetch the newest source instead of the shipped one.
+    with pytest.raises(SystemExit, match="no version"):
+        build_source_bundle.source_package_spec("libdemo1", "Package: libdemo1\n")
+    with pytest.raises(SystemExit, match="no status"):
+        build_source_bundle.source_package_specs("libdemo1", "")
+
+
+def test_source_package_specs_cover_every_installed_architecture():
+    status = (
+        f"Package: libgcc-s1\nArchitecture: amd64\nSource: gcc-12\nVersion: {GCC_VERSION}\n\n"
+        "Package: libgcc-s1\nArchitecture: i386\nSource: gcc-12\n"
+        "Version: 12.3.0-1ubuntu1~22.04.5\n\n"
+        f"Package: libgcc-s1\nArchitecture: armhf\nSource: gcc-12\nVersion: {GCC_VERSION}\n"
+    )
+    assert build_source_bundle.source_package_specs("libgcc-s1", status) == [
+        f"gcc-12={GCC_VERSION}",
+        "gcc-12=12.3.0-1ubuntu1~22.04.5",
+    ]
+
+
+def _fetch_chain(monkeypatch, *, apt_ok: bool, launchpad_ok: bool, snapshot_ok: bool):
+    calls: list[tuple[str, list[str]]] = []
+
+    def fake_run(command, **kwargs):
+        assert command == ["apt-get", "source", "--download-only", f"gcc-12={GCC_VERSION}"]
+        cwd = Path(kwargs["cwd"])
+        calls.append(("apt", sorted(path.name for path in cwd.iterdir())))
+        # A failed apt-get source can leave a partial download behind.
+        (cwd / "gcc-12_12.3.0.orig.tar.gz").write_bytes(b"partial")
+        return argparse.Namespace(returncode=0 if apt_ok else 100)
+
+    def archive(name, ok):
+        def fetch(source, version, destination):
+            assert (source, version) == ("gcc-12", GCC_VERSION)
+            calls.append((name, sorted(path.name for path in destination.iterdir())))
+            return ok
+
+        return fetch
+
+    monkeypatch.setattr(build_source_bundle.subprocess, "run", fake_run)
+    monkeypatch.setattr(build_source_bundle, "launchpad_source", archive("launchpad", launchpad_ok))
+    monkeypatch.setattr(build_source_bundle, "snapshot_source", archive("snapshot", snapshot_ok))
+    return calls
+
+
+def test_source_fetch_tries_apt_then_launchpad_then_snapshot(tmp_path: Path, monkeypatch):
+    calls = _fetch_chain(monkeypatch, apt_ok=True, launchpad_ok=True, snapshot_ok=True)
+    assert build_source_bundle.fetch_source_package("gcc-12", GCC_VERSION, tmp_path) == "apt"
+    assert [name for name, _ in calls] == ["apt"]
+
+    staging = tmp_path / "launchpad"
+    staging.mkdir()
+    calls = _fetch_chain(monkeypatch, apt_ok=False, launchpad_ok=True, snapshot_ok=True)
+    assert build_source_bundle.fetch_source_package("gcc-12", GCC_VERSION, staging) == "launchpad"
+    # Launchpad starts from an empty directory, not apt's partial download.
+    assert calls == [("apt", []), ("launchpad", [])]
+
+    staging = tmp_path / "snapshot"
+    staging.mkdir()
+    calls = _fetch_chain(monkeypatch, apt_ok=False, launchpad_ok=False, snapshot_ok=True)
+    assert build_source_bundle.fetch_source_package("gcc-12", GCC_VERSION, staging) == "snapshot"
+    assert calls == [("apt", []), ("launchpad", []), ("snapshot", [])]
+
+
+def test_source_fetch_fails_the_build_when_no_archive_has_the_version(tmp_path: Path, monkeypatch):
+    calls = _fetch_chain(monkeypatch, apt_ok=False, launchpad_ok=False, snapshot_ok=False)
+    with pytest.raises(SystemExit, match=r"no source package found for gcc-12=12\.3\.0"):
+        build_source_bundle.fetch_source_package("gcc-12", GCC_VERSION, tmp_path)
+    assert [name for name, _ in calls] == ["apt", "launchpad", "snapshot"]
+
+
+def _launchpad(
+    monkeypatch,
+    *,
+    files: dict[str, bytes],
+    dsc_lists: dict[str, bytes] | None = None,
+    listed_digests: dict[str, str] | None = None,
+    published: bool = True,
+    dsc_version: str = GCC_VERSION,
+):
+    """A fake Launchpad serving gcc-12 at GCC_VERSION; returns the URLs it was asked for."""
+    import hashlib
+    import urllib.parse
+
+    dsc_name = f"gcc-12_{GCC_VERSION}.dsc"
+    in_dsc = files if dsc_lists is None else dsc_lists
+    checksums = "".join(
+        f" {hashlib.sha256(body).hexdigest()} {len(body)} {name}\n" for name, body in in_dsc.items()
+    )
+    dsc = (
+        "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nFormat: 3.0 (quilt)\n"
+        f"Source: gcc-12\nBinary: libgcc-s1, libatomic1\nVersion: {dsc_version}\n"
+        f"Checksums-Sha256:\n{checksums}Files:\n x 1 y\n"
+    ).encode()
+    served = {dsc_name: dsc, **files}
+    prefix = f"{build_source_bundle.LAUNCHPAD_SOURCE_FILES}gcc-12/{GCC_VERSION}/"
+    publication = f"{build_source_bundle.LAUNCHPAD_ARCHIVE_API}/+sourcepub/19033416"
+    listing = [
+        {
+            "url": prefix + name,
+            "size": len(body),
+            "sha256": (listed_digests or {}).get(name, hashlib.sha256(body).hexdigest()),
+        }
+        for name, body in served.items()
+    ]
+    asked: list[str] = []
+
+    def urlopen(url, timeout):
+        asked.append(url)
+        if url.startswith(f"{build_source_bundle.LAUNCHPAD_ARCHIVE_API}?"):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            assert query["ws.op"] == ["getPublishedSources"]
+            assert query["exact_match"] == ["true"]
+            hit = published and query["source_name"] == ["gcc-12"]
+            hit = hit and query["version"] == [GCC_VERSION]
+            entries = [
+                {
+                    "self_link": publication,
+                    "source_package_name": "gcc-12",
+                    "source_package_version": GCC_VERSION,
+                    "pocket": "Security",
+                    "status": "Superseded",
+                }
+            ]
+            return _Response(json.dumps({"entries": entries if hit else []}).encode())
+        if url == f"{publication}?ws.op=sourceFileUrls&include_meta=true":
+            return _Response(json.dumps(listing).encode())
+        if url.startswith(prefix) and url[len(prefix) :] in served:
+            return _Response(served[url[len(prefix) :]])
+        raise _http_error(404)
+
+    monkeypatch.setattr(build_source_bundle.urllib.request, "urlopen", urlopen)
+    return asked
+
+
+GCC_FILES = {
+    "gcc-12_12.3.0.orig.tar.gz": b"gcc 12.3.0 upstream source",
+    f"gcc-12_{GCC_VERSION}.debian.tar.xz": b"ubuntu packaging",
+}
+
+
+def test_launchpad_supplies_a_superseded_version_and_checks_every_file(tmp_path: Path, monkeypatch):
+    asked = _launchpad(monkeypatch, files=GCC_FILES)
+    assert build_source_bundle.launchpad_source("gcc-12", GCC_VERSION, tmp_path) is True
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        [f"gcc-12_{GCC_VERSION}.dsc", *GCC_FILES]
+    )
+    for name, body in GCC_FILES.items():
+        assert (tmp_path / name).read_bytes() == body
+    assert build_source_bundle._cached_apt_package_files(tmp_path, f"gcc-12={GCC_VERSION}")
+    assert "version=12.3.0-1ubuntu1~22.04.4" in asked[0]
+
+
+def test_launchpad_without_the_publication_lets_the_next_archive_try(tmp_path: Path, monkeypatch):
+    _launchpad(monkeypatch, files=GCC_FILES, published=False)
+    assert build_source_bundle.launchpad_source("gcc-12", GCC_VERSION, tmp_path) is False
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"listed_digests": {"gcc-12_12.3.0.orig.tar.gz": "0" * 64}}, "SHA-256 Launchpad lists"),
+        ({"dsc_lists": {"gcc-12_12.3.0.orig.tar.gz": b"other"}}, "lists other files"),
+        ({"dsc_version": "12.3.0-1ubuntu1~22.04.5"}, "does not describe"),
+        (
+            {
+                "dsc_lists": {
+                    "gcc-12_12.3.0.orig.tar.gz": b"tampered",
+                    f"gcc-12_{GCC_VERSION}.debian.tar.xz": b"ubuntu packaging",
+                }
+            },
+            "does not match its .dsc digest",
+        ),
+    ],
+)
+def test_launchpad_files_that_do_not_match_fail_the_build(
+    tmp_path: Path, monkeypatch, change, message
+):
+    _launchpad(monkeypatch, files=GCC_FILES, **change)
+    with pytest.raises(SystemExit, match=message):
+        build_source_bundle.launchpad_source("gcc-12", GCC_VERSION, tmp_path)
+
+
+def test_apt_sources_bundles_launchpad_source_when_apt_lacks_the_version(
+    tmp_path: Path, monkeypatch
+):
+    apt_calls = []
+
+    def fake_run(command, **kwargs):
+        if command[:2] == ["dpkg", "-S"]:
+            return argparse.Namespace(
+                stdout="libatomic1:amd64: /usr/lib/x86_64-linux-gnu/libatomic.so.1\n",
+                returncode=0,
+            )
+        if command[:2] == ["dpkg", "-s"]:
+            return argparse.Namespace(
+                stdout=f"Package: libatomic1\nSource: gcc-12\nVersion: {GCC_VERSION}\n",
+                returncode=0,
+            )
+        if command[:3] == ["apt-get", "source", "--download-only"]:
+            apt_calls.append(command[3])
+            return argparse.Namespace(returncode=100)
+        raise AssertionError(command)
+
+    def no_snapshot(*_args):
+        raise AssertionError("snapshot.ubuntu.com is only asked when Launchpad fails")
+
+    monkeypatch.setattr(build_source_bundle.subprocess, "run", fake_run)
+    monkeypatch.setattr(build_source_bundle, "snapshot_source", no_snapshot)
+    _launchpad(monkeypatch, files=GCC_FILES)
+    cache = tmp_path / "cache"
+    out = tmp_path / "out"
+    specs = build_source_bundle.apt_sources(
+        ["usr/lib/libatomic.so.1"], tmp_path / "appdir", out, cache_dir=cache
+    )
+    assert specs == [f"gcc-12={GCC_VERSION}"]
+    assert apt_calls == [f"gcc-12={GCC_VERSION}"]
+    assert sorted(path.name for path in out.iterdir()) == sorted(
+        [f"gcc-12_{GCC_VERSION}.dsc", *GCC_FILES]
+    )
+    assert (cache / "gcc-12" / GCC_VERSION / f"gcc-12_{GCC_VERSION}.dsc").is_file()
+
+    # Without a cache the same files land in the bundle and no staging directory stays.
+    plain = tmp_path / "plain"
+    build_source_bundle.apt_sources(["usr/lib/libatomic.so.1"], tmp_path / "appdir", plain)
+    assert sorted(path.name for path in plain.iterdir()) == sorted(
+        [f"gcc-12_{GCC_VERSION}.dsc", *GCC_FILES]
+    )
+
+
+def test_apt_sources_refuses_apt_files_that_do_not_match_their_dsc(tmp_path: Path, monkeypatch):
+    def fake_run(command, **kwargs):
+        if command[:2] == ["dpkg", "-S"]:
+            return argparse.Namespace(
+                stdout="libdemo1:amd64: /usr/lib/x86_64-linux-gnu/libdemo.so.1\n", returncode=0
+            )
+        if command[:2] == ["dpkg", "-s"]:
+            return argparse.Namespace(stdout="Package: libdemo1\nVersion: 1.0\n", returncode=0)
+        cwd = Path(kwargs["cwd"])
+        (cwd / "libdemo1_1.0.tar.xz").write_bytes(b"demo")
+        (cwd / "libdemo1_1.0.dsc").write_text(
+            f"Checksums-Sha256:\n {'0' * 64} 4 libdemo1_1.0.tar.xz\n"
+        )
+        return argparse.Namespace(returncode=0)
+
+    monkeypatch.setattr(build_source_bundle.subprocess, "run", fake_run)
+    with pytest.raises(SystemExit, match="do not match"):
+        build_source_bundle.apt_sources(["usr/lib/libdemo.so.1"], tmp_path, tmp_path / "out")
 
 
 def test_fetch_extra_sources_verify_only_rejects_mismatched_bytes_without_downloading(
@@ -1540,3 +1815,109 @@ def test_nvidia_tensorrt_docs_naming_and_terms_wording():
     assert "TensorRT libraries built for CUDA 13" in licensing_collapsed
     assert "unmodified CUDA 13 runtime and bindings wheels" not in licensing_collapsed
     assert "[TensorRT acceleration (NVIDIA GPUs)](nvidia-acceleration.md)" in licensing_doc
+
+
+def _fake_elf_tree(root: Path, needs: dict[str, set[str]]) -> dict[str, Path]:
+    """Write ELF stubs; ``needs`` maps a path under the root to its NEEDED entries."""
+    paths = {}
+    for relative in needs:
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\x7fELF" + bytes(12))
+        paths[relative] = path
+    return paths
+
+
+@pytest.mark.parametrize("layout", ["usr/lib", "usr/lib/LocalSR"])
+def test_prune_removes_libraries_only_pruned_plugins_needed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    lib = layout
+    needs = {
+        f"{lib}/gstreamer-1.0/libgstaasink.so": {"libaa.so.1", "libshared.so.1"},
+        f"{lib}/gstreamer-1.0/libgstvpx.so": {"libshared.so.1"},
+        f"{lib}/libaa.so.1": {"libgpm.so.2", "libc.so.6"},
+        f"{lib}/libgpm.so.2": {"libc.so.6"},
+        f"{lib}/libshared.so.1": {"libc.so.6"},
+        "usr/bin/localsr": {"libgstreamer-1.0.so.0"},
+        f"{lib}/libgstreamer-1.0.so.0": {"libc.so.6"},
+    }
+    paths = _fake_elf_tree(tmp_path, needs)
+    by_name = {path.name: needs[key] for key, path in paths.items()}
+    monkeypatch.setattr(
+        build_tauri_preview, "_elf_dynamic", lambda path: (None, by_name.get(path.name, set()))
+    )
+
+    removed = build_tauri_preview.prune_patent_encumbered_media(tmp_path)
+
+    assert {path.name for path in removed} == {"libgstaasink.so", "libaa.so.1", "libgpm.so.2"}
+    assert not paths[f"{lib}/libaa.so.1"].exists()
+    assert not paths[f"{lib}/libgpm.so.2"].exists()
+    assert paths[f"{lib}/libshared.so.1"].exists()
+    assert paths[f"{lib}/gstreamer-1.0/libgstvpx.so"].exists()
+    assert paths[f"{lib}/libgstreamer-1.0.so.0"].exists()
+
+
+def test_prune_keeps_library_needed_by_pruned_and_kept_through_another_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    needs = {
+        "usr/lib/gstreamer-1.0/libgstcacasink.so": {"libcaca.so.0"},
+        "usr/lib/gstreamer-1.0/libgstvpx.so": {"libvpxhelper.so.1"},
+        "usr/lib/libcaca.so.0": {"libncurses.so.6", "libz.so.1"},
+        "usr/lib/libvpxhelper.so.1": {"libz.so.1"},
+        "usr/lib/libncurses.so.6": set(),
+        "usr/lib/libz.so.1": set(),
+    }
+    paths = _fake_elf_tree(tmp_path, needs)
+    by_name = {path.name: needs[key] for key, path in paths.items()}
+    monkeypatch.setattr(
+        build_tauri_preview, "_elf_dynamic", lambda path: (None, by_name.get(path.name, set()))
+    )
+
+    build_tauri_preview.prune_patent_encumbered_media(tmp_path)
+
+    assert not paths["usr/lib/libcaca.so.0"].exists()
+    assert not paths["usr/lib/libncurses.so.6"].exists()
+    assert paths["usr/lib/libz.so.1"].exists()
+    assert paths["usr/lib/libvpxhelper.so.1"].exists()
+
+
+def test_fetch_extra_sources_retries_a_dropped_connection(tmp_path, monkeypatch):
+    import urllib.error
+
+    calls = {"n": 0}
+
+    class Body(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def flaky_urlopen(request, timeout):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise urllib.error.URLError(ConnectionResetError(10054, "reset by peer"))
+        return Body(b"payload")
+
+    monkeypatch.setattr(fetch_extra_sources.urllib.request, "urlopen", flaky_urlopen)
+    partial = tmp_path / "x.tar.partial"
+    request = fetch_extra_sources.urllib.request.Request("https://example.invalid/x.tar")
+    fetch_extra_sources._download(request, partial, sleep=lambda _s: None)
+    assert partial.read_bytes() == b"payload"
+    assert calls["n"] == 3
+
+
+def test_fetch_extra_sources_gives_up_after_the_last_attempt(tmp_path, monkeypatch):
+    import urllib.error
+
+    def always_reset(request, timeout):
+        raise urllib.error.URLError(ConnectionResetError(10054, "reset by peer"))
+
+    monkeypatch.setattr(fetch_extra_sources.urllib.request, "urlopen", always_reset)
+    partial = tmp_path / "x.tar.partial"
+    request = fetch_extra_sources.urllib.request.Request("https://example.invalid/x.tar")
+    with pytest.raises(urllib.error.URLError):
+        fetch_extra_sources._download(request, partial, attempts=2, sleep=lambda _s: None)
+    assert not partial.exists()

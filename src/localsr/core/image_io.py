@@ -545,6 +545,82 @@ def _png_header_bits(source: str | Path | bytes) -> int:
     return 8
 
 
+def _avif_sample_bits(source: str | Path | bytes) -> int:
+    """The bits per sample an AVIF's `pixi` box names, 8 when it names none. The box sits in
+    the file's `meta` box near its start; Pillow's AVIF decoder always delivers 8 bits."""
+    try:
+        if isinstance(source, bytes):
+            head = source[: 1 << 20]
+        else:
+            with open(source, "rb") as file:
+                head = file.read(1 << 20)
+    except OSError:
+        return 8
+    at = head.find(b"pixi")
+    if at < 0 or len(head) <= at + 9:
+        return 8
+    channels = head[at + 8]
+    bits = [b for b in head[at + 9 : at + 9 + channels] if 0 < b <= 16]
+    return max(bits) if bits else 8
+
+
+def _avif_nclx_profile(source: str | Path | bytes) -> bytes | None:
+    """The ICC profile an AVIF without one implies by its `colr nclx` box (Display P3 or
+    BT.2020), ``None`` for sRGB-like, HDR or unnamed colours. Pillow ignores the box."""
+    from .nclx_profile import avif_nclx, nclx_profile
+
+    try:
+        if isinstance(source, bytes):
+            head = source[: 1 << 20]
+        else:
+            with open(source, "rb") as file:
+                head = file.read(1 << 20)
+    except OSError:
+        return None
+    named = avif_nclx(head)
+    return nclx_profile(*named) if named else None
+
+
+def _read_avif_wide(source: str | Path | bytes, width: int, height: int) -> np.ndarray | None:
+    """A high-bit-depth AVIF as float32 RGB in 0..1, through the AV1 decoder LocalSR ships for
+    video, in the colours its video frames get. None when this way does not fit the file (an
+    alpha or grid image, HDR, another size than Pillow reads): the 8-bit decode then stays."""
+    import av
+
+    from .video_io import _frame_rgb
+
+    options = {"max_pixels": str(MAX_INPUT_PIXELS)}
+    try:
+        if isinstance(source, bytes):
+            # FFmpeg reads AVIF (an ISO-BMFF HEIF file) with its mov/mp4 demuxer; "avif" is
+            # only a muxer, and the bundled FFmpeg has no format of that name at all (PA-05).
+            opened = av.open(io.BytesIO(source), format="mov", options=options)
+        else:
+            opened = av.open(str(source), options={**options, "protocol_whitelist": "file"})
+    except (av.FFmpegError, OSError, ValueError):
+        return None
+    with opened as container:
+        streams = container.streams.video
+        if len(streams) != 1:
+            return None
+        stream = streams[0]
+        if getattr(stream.codec_context, "color_trc", None) in (16, 18):
+            return None
+        try:
+            frame = next(container.decode(stream))
+            # FFmpeg turns the AVIF's irot/imir boxes into a display matrix and would rotate
+            # the frame; Pillow reports the same boxes as the EXIF orientation the caller
+            # applies, so the frame is taken as stored.
+            rgb = _frame_rgb(
+                stream, frame, "tone_map", high_depth=True, display_transform=(0, False)
+            )
+        except (StopIteration, av.FFmpegError, ValueError):
+            return None
+    if rgb.ndim != 3 or rgb.shape[:2] != (height, width) or rgb.shape[2] != 3:
+        return None
+    return np.clip(rgb, 0.0, 1.0).astype(np.float32, copy=False)
+
+
 def _detect_source_format_and_bits(
     path: str | Path,
     metadata_img: Image.Image | None,
@@ -570,6 +646,8 @@ def _detect_source_format_and_bits(
     fmt = (metadata_img.format or Path(path).suffix.lstrip(".") or "image").lower()
     if fmt == "png":
         return "png", _png_header_bits(verified_bytes if verified_bytes is not None else path)
+    if fmt == "avif":
+        return "avif", _avif_sample_bits(verified_bytes if verified_bytes is not None else path)
     if fmt == "tiff":
         max_bits = 0
         if isinstance(raw_bits, tuple) and raw_bits:
@@ -676,7 +754,8 @@ def resolve_output_bit_depth(
             bits = probe_source_bits(
                 source_path, expected_source_file_identity=expected_source_file_identity
             )
-        return 16 if (bits or 8) >= 16 else 8
+        # A 10- or 12-bit source (AVIF) is high bit depth too.
+        return 16 if (bits or 8) > 8 else 8
     raise ValueError("photo_bit_depth must be 'auto', '8' or '16'.")
 
 
@@ -1594,6 +1673,20 @@ class ImageManager:
                 "read. Save an unsigned 8-bit or 16-bit copy and add that instead."
             )
 
+        if (
+            metadata_img is not None
+            and metadata_img.format == "AVIF"
+            and not metadata_img.info.get("icc_profile")
+            and (
+                implied := _avif_nclx_profile(
+                    verified_bytes if verified_bytes is not None else path
+                )
+            )
+        ):
+            # Its colours are named only by nclx code points: both load paths treat the
+            # matching profile as an embedded one.
+            metadata_img.info["icc_profile"] = implied
+
         sample_bits = 16
         raw_bits = (
             getattr(metadata_img, "tag_v2", {}).get(258) if metadata_img is not None else None
@@ -1941,6 +2034,19 @@ class ImageManager:
                         pixels16[..., 0] if colour == 4 else pixels16[..., :3]
                     )
                 arr_float = pixels16.astype(np.float32) / 65535.0
+        elif (
+            metadata_img.format == "AVIF"
+            and metadata_img.mode == "RGB"
+            and _avif_sample_bits(verified_bytes if verified_bytes is not None else path) > 8
+        ):
+            wide = _read_avif_wide(
+                verified_bytes if verified_bytes is not None else path,
+                metadata_img.width,
+                metadata_img.height,
+            )
+            if wide is not None:
+                self.original_mode = "RGB"
+                arr_float = apply_exif_orientation(wide, orientation)
         elif metadata_img.format == "TIFF" and metadata_img.mode != "F":
             photometric = getattr(metadata_img, "tag_v2", {}).get(262)
             has_wide_samples = (isinstance(raw_bits, int) and raw_bits > 8) or (
@@ -2058,6 +2164,7 @@ class ImageManager:
         expected_scratch_dir_identity: dict[str, int] | None = None,
         on_picture: Callable[[Image.Image, bytes | None], None] | None = None,
         strip_precompressor: png_writer.StripPrecompressor | None = None,
+        composite_tag: bool = False,
     ):
         """
         Saves the memory-mapped numpy array to the final destination.
@@ -2077,30 +2184,38 @@ class ImageManager:
             identity_kw["expected_dir_identity"] = expected_dir_identity
         if expected_scratch_dir_identity is not None:
             identity_kw["expected_scratch_dir_identity"] = expected_scratch_dir_identity
-        self.save_from_writer(
-            writer_mmap=writer_mmap,
-            destination_path=destination_path,
-            format=format,
-            quality=quality,
-            preserve_metadata=preserve_metadata,
-            icc_profile=icc_profile,
-            safe_exif=safe_exif,
-            scale=scale,
-            output_scale=output_scale,
-            temporary_directory=temporary_directory,
-            cancel_event=cancel_event,
-            **identity_kw,
-            **({"output_bit_depth": output_bit_depth} if output_bit_depth != 8 else {}),
-            **({"raw_source": raw_source} if raw_source is not None else {}),
-            **({"fits_source": fits_source} if fits_source is not None else {}),
-            **({"fits_header": fits_header} if fits_header is not None else {}),
-            **({"fits_mono": fits_mono} if fits_mono is not None else {}),
-            **({"fits_value_range": fits_value_range} if fits_value_range is not None else {}),
-            **({"target_pixels": target_pixels} if target_pixels is not None else {}),
-            **({"ppi": ppi} if ppi is not None else {}),
-            **({"on_picture": on_picture} if on_picture is not None else {}),
-            **({"strip_precompressor": precompressed} if precompressed is not None else {}),
-        )
+        # The save owns the precompressor now. A save that stops before it writes (a Stop,
+        # a failed folder check) must still close it: its strips read the writer's memmap,
+        # and the caller unmaps that next. close() can run twice.
+        try:
+            self.save_from_writer(
+                writer_mmap=writer_mmap,
+                destination_path=destination_path,
+                format=format,
+                quality=quality,
+                preserve_metadata=preserve_metadata,
+                icc_profile=icc_profile,
+                safe_exif=safe_exif,
+                scale=scale,
+                output_scale=output_scale,
+                temporary_directory=temporary_directory,
+                cancel_event=cancel_event,
+                **identity_kw,
+                **({"output_bit_depth": output_bit_depth} if output_bit_depth != 8 else {}),
+                **({"raw_source": raw_source} if raw_source is not None else {}),
+                **({"fits_source": fits_source} if fits_source is not None else {}),
+                **({"fits_header": fits_header} if fits_header is not None else {}),
+                **({"fits_mono": fits_mono} if fits_mono is not None else {}),
+                **({"fits_value_range": fits_value_range} if fits_value_range is not None else {}),
+                **({"target_pixels": target_pixels} if target_pixels is not None else {}),
+                **({"ppi": ppi} if ppi is not None else {}),
+                **({"on_picture": on_picture} if on_picture is not None else {}),
+                **({"strip_precompressor": precompressed} if precompressed is not None else {}),
+                **({"composite_tag": True} if composite_tag else {}),
+            )
+        finally:
+            if precompressed is not None:
+                precompressed.close(cancel=True)
 
     def _alpha_at(self, size: tuple[int, int]) -> Image.Image:
         """The alpha channel as 8-bit, at `size`.
@@ -2140,6 +2255,24 @@ class ImageManager:
                 "was left out."
             )
 
+    def _mark_composite(self, fmt: str, tmp_path: Path, tmp_handle: Any) -> None:
+        """Embed the AI-composite marker in the staged file, before it gets its final name.
+
+        ``tmp_handle`` is the open staged file (read and write) when the save writes through
+        a verified handle; otherwise the staged file is opened by name, never through a link."""
+        if not getattr(self, "_composite_tag", False):
+            return
+        from localsr.core.image_expand import embed_composite_tag
+
+        if tmp_handle is not None:
+            note = embed_composite_tag(tmp_handle, fmt)
+        else:
+            flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(tmp_path, flags), "r+b") as handle:
+                note = embed_composite_tag(handle, fmt)
+        if note:
+            self.notes.append(note)
+
     def save_from_writer(
         self,
         writer_mmap: np.ndarray,
@@ -2165,11 +2298,24 @@ class ImageManager:
         expected_scratch_dir_identity: dict[str, int] | None = None,
         on_picture: Callable[[Image.Image, bytes | None], None] | None = None,
         strip_precompressor: png_writer.StripPrecompressor | None = None,
+        composite_tag: bool = False,
     ):
         """Write the result. ``on_picture`` gets the 8-bit picture as it is about to be
         encoded (upright, RGB or RGBA) and the ICC profile written with it, and must not
-        change it; the file is not complete or in place when it is called."""
+        change it; the file is not complete or in place when it is called.
+
+        ``composite_tag`` writes the AI-composite marker (XMP DigitalSourceType) into the
+        staged file before it is published, or adds a note when the format cannot hold it."""
         self.last_published_sha256: str | None = None
+        self._composite_tag = False
+        if composite_tag:
+            from localsr.core.image_expand import composite_tag_unsupported_note
+
+            note = composite_tag_unsupported_note(format)
+            if note:
+                self.notes.append(note)
+            else:
+                self._composite_tag = True
         self.wrote_in_strips = False
         require_output_bit_depth(format, output_bit_depth)
         # A target size is exact pixels and replaces the output scale.
@@ -2351,7 +2497,10 @@ class ImageManager:
         staged_identity: dict[str, int] | None = None
         if stage_identity is not None:
             tmp_path, tmp_handle = open_owned_temporary_verified(
-                stage_dir, "image", expected_dir_identity=stage_identity
+                stage_dir,
+                "image",
+                expected_dir_identity=stage_identity,
+                mode="w+b" if getattr(self, "_composite_tag", False) else "wb",
             )
             staged_identity = file_identity_of_open_file(tmp_handle)
             if staged_identity is not None:
@@ -2398,6 +2547,7 @@ class ImageManager:
                     else:
                         out_img.save(tmp_handle, format=fmt, **kwargs)
                     tmp_handle.flush()
+                    self._mark_composite(fmt, tmp_path, tmp_handle)
                     # FAT32 and exFAT number a file by its first cluster: pin it as written.
                     staged_identity = file_identity_of_open_file(tmp_handle)
                     if staged_identity is not None:
@@ -2432,6 +2582,7 @@ class ImageManager:
                     _encode_with_macos(out_img, tmp_path, quality, **kwargs)
                 else:
                     out_img.save(tmp_path, format=fmt, **kwargs)
+                self._mark_composite(fmt, tmp_path, None)
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
@@ -2650,7 +2801,10 @@ class ImageManager:
         staged_identity: dict[str, int] | None = None
         if stage_identity is not None:
             tmp_path, tmp_handle = open_owned_temporary_verified(
-                stage_dir, "image", expected_dir_identity=stage_identity
+                stage_dir,
+                "image",
+                expected_dir_identity=stage_identity,
+                mode="w+b" if getattr(self, "_composite_tag", False) else "wb",
             )
             staged_identity = file_identity_of_open_file(tmp_handle)
             if staged_identity is not None:
@@ -2774,12 +2928,14 @@ class ImageManager:
                 with tmp_handle:
                     _write_16bit_target(tmp_handle)
                     tmp_handle.flush()
+                    self._mark_composite(fmt, tmp_path, tmp_handle)
                     # FAT32 and exFAT number a file by its first cluster: pin it as written.
                     staged_identity = file_identity_of_open_file(tmp_handle)
                     if staged_identity is not None:
                         publish_kw["expected_staged_file_identity"] = staged_identity
             else:
                 _write_16bit_target(tmp_path)
+                self._mark_composite(fmt, tmp_path, None)
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")

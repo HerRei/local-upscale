@@ -25,6 +25,14 @@ const OUTPUT = JSON.parse(
   readFileSync(join(process.cwd(), '../scripts/model_examples/recipes.json'), 'utf8'),
 ).output as { budget_bytes: number; max_file_bytes: number };
 
+// The releases whose engine made the pictures: 0.7.0 made the first set, and make_model_examples.py
+// writes the running engine's version (without -beta). A picture from a contributor's or a patch
+// build must not claim a release that cannot make it (FlashVSR+ said 0.7.4, which has no FlashVSR+).
+const RELEASE = (
+  JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { version: string }
+).version.split('-')[0];
+const MADE_BY = ['0.7.0', RELEASE];
+
 function pictures(example: ModelExampleEntry): [string, number, number][] {
   const pairs = [example, ...(example.whole ? [example.whole] : [])];
   return [
@@ -80,7 +88,7 @@ describe('example pictures', () => {
       expect(example.source.author.trim()).not.toBe('');
       expect(example.source.licence.trim()).not.toBe('');
       expect(example.made.settings).not.toMatch(/placeholder/i);
-      expect(example.made.app).toMatch(/^\d+\.\d+\.\d+$/);
+      expect(MADE_BY, `${example.id}: made.app`).toContain(example.made.app);
     }
   });
 

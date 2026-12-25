@@ -336,9 +336,38 @@ describe('the words of a time', () => {
     expect(
       hardwareBundleEstimate('video', 'kandinsky_vsr_2_q8', 'mps', 'Apple M1 Pro', m1Pro),
     ).toBeUndefined();
+    // Live ×2 runs on the Neural Engine at its measured rate, under the diffusion models' floor.
+    const { LIVE_SECONDS_PER_FRAME, videoColdSecondsPerFrame } = await import('./modelTime');
+    expect(LIVE_SECONDS_PER_FRAME).toBeLessThan(0.2);
+    expect(videoColdSecondsPerFrame('localsr_live_x2_v1', 'mps')).toBe(LIVE_SECONDS_PER_FRAME);
+    const liveEst = hardwareBundleEstimate(
+      'video',
+      'localsr_live_x2_v1',
+      'mps',
+      'Apple M1 Pro',
+      m1Pro,
+    );
+    expect(liveEst?.cell.text).toMatch(/^≈ 0\.[1-9] s$/);
+    expect(liveEst?.job).toBe('720p source · per frame · estimate');
+    expect(liveEst?.basisText).toBe(
+      'Measured on the Neural Engine of an M1 Pro, hardware encoding included.',
+    );
 
     const videoClassicCell = timeCell(coremlEst!, sixteen, { forVideo: true });
     expect(videoClassicCell?.basis).toBe('per frame · estimate');
+  });
+
+  it('estimates FLUX.2 klein 4B on the CPU route in minutes, not GPU seconds', async () => {
+    const { hardwareBundleEstimate } = await import('./modelTime');
+    const cpu = (id: string) =>
+      hardwareBundleEstimate('edit', id, 'cpu', 'CPU', undefined, { cpuOnly: true })?.cell.text;
+    expect(cpu('flux2_klein_4b_q4_0')).toBe('≈ 3 min');
+    expect(cpu('flux2_klein_4b_q8_0')).toBe('≈ 4 min');
+    expect(cpu('mage_flow_edit_turbo_q6_k')).toBe('≈ 2 min');
+    // On a GPU it keeps its GPU estimate (65 s on an M1 Pro, scaled by an unknown GPU's class).
+    expect(
+      hardwareBundleEstimate('edit', 'flux2_klein_4b_q4_0', 'mps', 'Apple M1 Pro')?.cell.text,
+    ).toBe('≈ 2 min');
   });
 
   it('matches Apple M1 Pro from device.chip when device.name is generic Apple GPU (Metal)', async () => {
@@ -419,5 +448,42 @@ describe('the words of a time', () => {
     );
     expect(hardwareDurationMultiplier('mps', mac('Apple M5 Pro'))).toBeCloseTo(0.72);
     expect(hardwareDurationMultiplier('mps', mac('Apple M5 Max'))).toBeCloseTo(0.56 * 0.72);
+  });
+  it('times FlashVSR+ Turbo on ROCm by the RX 9060 XT runs, CUDA by the RTX 4060 Ti clip', async () => {
+    const { hardwareBundleEstimate, videoColdSecondsPerFrame } = await import('./modelTime');
+    // Lane 410 (RX 9060 XT, 29 frames 480×270 → 1920×1080): Turbo 1.150 vs v1.1 1.534 s/frame with the BF16
+    // decoder (0.75×), 0.927 vs 1.313 with FP16 (0.71×). The CUDA ratio (42 / 79 s = 0.53×) is too fast there.
+    const ratio = (type: string) =>
+      videoColdSecondsPerFrame('flashvsr_plus_turbo', type)! /
+      videoColdSecondsPerFrame('flashvsr_v11', type)!;
+    expect(ratio('rocm')).toBeGreaterThanOrEqual(0.7);
+    expect(ratio('rocm')).toBeLessThanOrEqual(0.75);
+    // Lane 425 (RX 9060 XT, 45 frames, 6 and 15 tiles): Base 0.73-0.84× v1.1.
+    const base =
+      videoColdSecondsPerFrame('flashvsr_plus_base', 'rocm')! /
+      videoColdSecondsPerFrame('flashvsr_v11', 'rocm')!;
+    expect(base).toBeGreaterThanOrEqual(0.73);
+    expect(base).toBeLessThanOrEqual(0.84);
+    // Unmeasured elsewhere: keep the contributor's CUDA numbers.
+    expect(videoColdSecondsPerFrame('flashvsr_plus_turbo', 'cuda')).toBe(13);
+    expect(videoColdSecondsPerFrame('flashvsr_plus_base', 'cuda')).toBe(20);
+    expect(videoColdSecondsPerFrame('flashvsr_v11', 'cuda')).toBe(25);
+    expect(videoColdSecondsPerFrame('flashvsr_v11', 'rocm')).toBe(25);
+    const card = (type: string) => ({
+      device: {
+        id: `${type}:0`,
+        type,
+        name: 'AMD Radeon RX 9060 XT',
+        total_memory: 16 * 1024 ** 3,
+        free_memory: 15 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: false,
+        recommended_tile_sizes: [256],
+      },
+    });
+    const cell = (type: string) =>
+      hardwareBundleEstimate('video', 'flashvsr_plus_turbo', 'cuda:0', 'GPU', card(type))?.cell
+        .text;
+    expect(cell('rocm')).not.toBe(cell('cuda'));
   });
 });

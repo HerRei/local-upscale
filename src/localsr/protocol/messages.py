@@ -108,11 +108,19 @@ class JobRequest:
     # C5/C6 optional photo settings: left out of the wire message when None.
     fits_stretch: str = "auto"
     photo_bit_depth: str | None = None
+    # Mark the finished file as an AI composite (the picture of an Expand edit); left out when off.
+    composite_tag: bool = False
+    # Faster or Finest (engine feature speed_modes); None (Balanced) stays off the wire.
+    speed_mode: str | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
+        if not data["composite_tag"]:
+            del data["composite_tag"]
         if data["photo_bit_depth"] is None:
             del data["photo_bit_depth"]
+        if data["speed_mode"] is None:
+            del data["speed_mode"]
         if not data["automatic_device"]:
             del data["automatic_device"]
         return json.dumps({"type": "job_request", "data": data})
@@ -163,6 +171,11 @@ class EditJobRequest:
     mask_path: str | None = None
     # Reference images, in order: each one is passed as a further -r after the photo.
     reference_paths: list[str] | None = None
+    # Generative Expand (Labs): pixels added on each side, and the installed add-on file.
+    expand: dict[str, int] | None = None
+    expand_lora_path: str | None = None
+    # The app's photo model for the new area (optional; bicubic without it).
+    expand_upscale_model_path: str | None = None
 
     def to_json(self) -> str:
         # An optional field left at None is left out: the schema takes its absence, and
@@ -251,11 +264,15 @@ class VideoJobRequest:
     av1_film_grain: bool = False
     image_sequence: bool = False
     sequence_fps: float | None = None
+    # Faster or Finest (engine feature speed_modes); None (Balanced) stays off the wire.
+    speed_mode: str | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
         if not data["automatic_device"]:
             del data["automatic_device"]
+        if data["speed_mode"] is None:
+            del data["speed_mode"]
         return json.dumps({"type": "video_job_request", "data": data})
 
 
@@ -726,6 +743,9 @@ class JobCompleted:
     output_sha256: str = ""
     timing_ns: int | None = None
     actual_devices: list[str] = field(default_factory=list)
+    # The fill a Remove objects step with the ``auto`` method used ("classic", "gan",
+    # "generative", or several joined by "+"), so the result names the method that ran.
+    remove_method: str = ""
 
     def to_json(self) -> str:
         data = asdict(self)
@@ -735,6 +755,8 @@ class JobCompleted:
             del data["timing_ns"]
         if not self.actual_devices:
             del data["actual_devices"]
+        if not self.remove_method:
+            del data["remove_method"]
         return json.dumps({"type": "job_completed", "data": data})
 
 

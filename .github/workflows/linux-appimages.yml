@@ -22,6 +22,18 @@ name: Linux AppImages
 # (`deb`) and no feed entry: apt installs its updates, and GPU engines come from the app.
 # Given a release tag, the verified AppImages (split into 1.9 GB parts when larger than
 # GitHub's asset limit), the .deb, engine packages and bundles are attached.
+# The AppImages bundle a pinned upstream WebKitGTK (packaging/linux/webkitgtk.json) instead of
+# Ubuntu 22.04's 2.50.4, which gets no more security updates: the webkitgtk job builds it on
+# 22.04 (cached by pin and patches, about two hours cold) and every AppImage job installs it
+# over 22.04's copy before bundling. The .deb keeps depending on the system's WebKitGTK and is
+# built after 22.04's packages are put back.
+# The CUDA AppImage ships NVSHMEM's host library (torch's CUDA build cannot load without it)
+# built from NVIDIA's Apache-2.0 source (packaging/linux/nvshmem.json): the nvshmem job builds it
+# with CUDA 13.2 on 22.04 (cached by pin), and the CUDA job's worker uses it in place of the
+# nvidia-nvshmem-cu13 wheel's binary, which is under the CUDA Toolkit EULA and not distributable.
+# The CUDA 12 (Legacy) AppImage, a Labs edition for Pascal and Volta cards, does the same with the
+# same NVSHMEM source built with CUDA 12.6 (packaging/linux/nvshmem-cu12.json, the nvshmem-cu12
+# job) in place of the nvidia-nvshmem-cu12 wheel's binary.
 
 on:
   workflow_dispatch:
@@ -35,6 +47,10 @@ on:
         type: boolean
         required: false
         default: true
+      webkit_baseline_run:
+        description: Also probe the CPU AppImage of this earlier run (its run id) with probe_appimage_webkit.py
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -44,8 +60,125 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  webkitgtk:
+    name: Build the pinned WebKitGTK on Ubuntu 22.04
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the build on the large disk
+        run: |
+          sudo mkdir -p /mnt/lsr
+          sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          df -h / /mnt
+      # Keyed on the pin (version, SHA-256, CMake options, recipe) and the patches, not on the
+      # script: its checks change without changing the build. The cached directory also holds
+      # the corresponding source (the tarball, patches, recipe and licence texts).
+      - name: Restore the built WebKitGTK
+        id: cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/webkitgtk
+          key: webkitgtk-ubuntu-22.04-${{ hashFiles('packaging/linux/webkitgtk.json', 'packaging/linux/webkitgtk-*.patch') }}
+      - name: Build it
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LOCALSR_WEBKITGTK_WORK: /mnt/lsr/webkitgtk-work
+        run: scripts/build_webkitgtk.sh build /mnt/lsr/webkitgtk
+      - name: Check it (pinned version, core files, glibc 2.35 and GLIBCXX_3.4.30 at most)
+        run: scripts/build_webkitgtk.sh check-stage /mnt/lsr/webkitgtk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: webkitgtk-jammy
+          path: /mnt/lsr/webkitgtk
+          if-no-files-found: error
+          retention-days: 14
+
+  nvshmem:
+    name: Build NVSHMEM from its Apache-2.0 source on Ubuntu 22.04
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the build on the large disk
+        run: |
+          sudo mkdir -p /mnt/lsr
+          sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          df -h / /mnt
+      # Keyed on the pin (tag, SHA-256, CUDA toolkit packages, CMake options, recipe), not on the
+      # script: its checks change without changing the build. The cached directory also holds the
+      # corresponding source (the tarball, the recipe and NVSHMEM's licence texts).
+      - name: Restore the built NVSHMEM
+        id: cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/nvshmem
+          key: nvshmem-ubuntu-22.04-${{ hashFiles('packaging/linux/nvshmem.json') }}
+      - name: Build it (nvcc only, no GPU)
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LOCALSR_NVSHMEM_WORK: /mnt/lsr/nvshmem-work
+        run: python3 scripts/build_nvshmem.py build /mnt/lsr/nvshmem
+      - name: Check it (pinned source, soname, marker, glibc 2.35 at most)
+        run: |
+          python3 scripts/build_nvshmem.py check-stage /mnt/lsr/nvshmem
+          python3 scripts/verify_appimage_libc.py /mnt/lsr/nvshmem/lib
+          cat /mnt/lsr/nvshmem/source/BUILD-INFO.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nvshmem-jammy
+          path: /mnt/lsr/nvshmem
+          if-no-files-found: error
+          retention-days: 14
+
+  # The same NVSHMEM source, built with CUDA 12.6 for the CUDA 12 (Legacy) Labs AppImage.
+  nvshmem-cu12:
+    name: Build NVSHMEM for CUDA 12 from its Apache-2.0 source on Ubuntu 22.04
+    if: ${{ inputs.labs != false }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the build on the large disk
+        run: |
+          sudo mkdir -p /mnt/lsr
+          sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          df -h / /mnt
+      - name: Restore the built NVSHMEM
+        id: cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/nvshmem
+          key: nvshmem-cu12-ubuntu-22.04-${{ hashFiles('packaging/linux/nvshmem-cu12.json') }}
+      - name: Build it (nvcc only, no GPU)
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LOCALSR_NVSHMEM_WORK: /mnt/lsr/nvshmem-work
+        run: python3 scripts/build_nvshmem.py --pin packaging/linux/nvshmem-cu12.json build /mnt/lsr/nvshmem
+      - name: Check it (pinned source, soname, marker, glibc 2.35 at most)
+        run: |
+          python3 scripts/build_nvshmem.py check-stage /mnt/lsr/nvshmem
+          python3 scripts/verify_appimage_libc.py /mnt/lsr/nvshmem/lib
+          cat /mnt/lsr/nvshmem/source/BUILD-INFO.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nvshmem-cu12-jammy
+          path: /mnt/lsr/nvshmem
+          if-no-files-found: error
+          retention-days: 14
+
   appimage:
     name: Build Linux x86_64 ${{ matrix.backend }} AppImage
+    needs: [webkitgtk, nvshmem]
+    # The CPU and ROCm AppImages do not use NVSHMEM, so a failed nvshmem job stops only the CUDA
+    # one (its download of nvshmem-jammy fails).
+    if: ${{ !cancelled() && needs.webkitgtk.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 360
     strategy:
@@ -189,12 +322,42 @@ jobs:
             ubuntu-sources-22.04-${{ matrix.id }}-
             ubuntu-sources-22.04-
 
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: webkitgtk-jammy
+          path: /mnt/lsr/webkitgtk
+
+      # Removes 22.04's WebKitGTK packages (with --force-depends, so no apt-get install may run
+      # until the restore) and untars the pinned build in their place: Tauri's bundler then copies
+      # it, and no dpkg package can claim it for the source bundle or the dpkg gate.
+      - name: Install the pinned WebKitGTK over Ubuntu 22.04's
+        run: scripts/build_webkitgtk.sh install /mnt/lsr/webkitgtk
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: matrix.backend == 'CUDA'
+        with:
+          name: nvshmem-jammy
+          path: /mnt/lsr/nvshmem
+
+      # The ROCm torch wheel has no rocBLAS GEMM library for gfx906 (Radeon VII); the ROCm worker
+      # ships Fedora 44's gfx906 files, checked against packaging/linux/rocblas-gfx906.json.
+      - name: Fetch the gfx906 rocBLAS library for the ROCm worker
+        if: matrix.backend == 'AMD-ROCm'
+        run: python scripts/fetch_rocblas_gfx906.py fetch /mnt/lsr/rocblas-gfx906
+
       - name: Build, verify and smoke-test the AppImage
+        env:
+          # The CUDA worker ships NVSHMEM built from source in place of the wheel's (tauri_worker.spec).
+          LOCALSR_NVSHMEM_BUILD: ${{ matrix.backend == 'CUDA' && '/mnt/lsr/nvshmem' || '' }}
+          LOCALSR_ROCBLAS_GFX906: ${{ matrix.backend == 'AMD-ROCm' && '/mnt/lsr/rocblas-gfx906' || '' }}
         run: |
           set -o pipefail
           python scripts/build_tauri_preview.py --skip-checks --bundles appimage
           if [ "${{ matrix.backend }}" = CUDA ]; then
             build/tauri-preview/worker-dist/engine/localsr-worker --check-cuda-arch
+          fi
+          if [ "${{ matrix.backend }}" = AMD-ROCm ]; then
+            python scripts/fetch_rocblas_gfx906.py check build/tauri-preview/worker-dist/engine/_internal/rocblas-gfx906
           fi
           BUNDLE="$CARGO_TARGET_DIR/release/bundle/appimage"
           SOURCE=$(find "$BUNDLE" -maxdepth 1 -type f -name '*.AppImage')
@@ -220,6 +383,16 @@ jobs:
           python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 900 \
             --artifact-glob "$ARTIFACT" --report "/mnt/lsr/out/$NAME.smoke.json" \
             --update-target "${{ matrix.id }}" --commit "$GITHUB_SHA"
+          # The host ran the pinned WebKitGTK, loaded from the AppImage rather than the system.
+          python - "/mnt/lsr/out/$NAME.smoke.json" "$(scripts/build_webkitgtk.sh version)" <<'PY'
+          import json, sys
+
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          version, library = report.get("webview_version"), report.get("webview_library") or ""
+          print(f"WebKitGTK {version} from {library}")
+          assert version == sys.argv[2], f"the AppImage ran WebKitGTK {version}, pinned {sys.argv[2]}"
+          assert library and not library.startswith("/usr/"), f"WebKitGTK came from {library!r}, not the AppImage"
+          PY
           python scripts/verify_tauri_release_package.py "$ARTIFACT" \
             --platform linux --architecture x86_64 --report "/mnt/lsr/out/$NAME.architecture.json"
           # The portable zip (#200), for the CPU AppImage only: it downloads the CUDA or ROCm
@@ -239,6 +412,13 @@ jobs:
             --report "/mnt/lsr/out/$NAME.libc.json"
           # The host's graphics stack loads ncurses and Wayland from the system, not the bundle (#203).
           python scripts/verify_appimage_host_libraries.py /mnt/lsr/extract/squashfs-root
+          # Every bundled WebKitGTK file is the pinned build's (GNU build-id), and the core four are there.
+          scripts/build_webkitgtk.sh check-appdir /mnt/lsr/extract/squashfs-root /mnt/lsr/webkitgtk
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            # Every libnvshmem_host is the source build (GNU build-id), NVSHMEM's notices sit beside
+            # it, the wheel's EULA metadata is gone and libtorch_nvshmem.so finds all its symbols.
+            python scripts/build_nvshmem.py check-tree /mnt/lsr/extract/squashfs-root /mnt/lsr/nvshmem
+          fi
           python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
             --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
             --report "/mnt/lsr/out/$NAME.offline-window.json"
@@ -265,6 +445,14 @@ jobs:
           # Corresponding source for exactly what the AppImage contains.
           sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/deb-src.list
           test -s /etc/apt/sources.list.d/deb-src.list
+          # The binaries come from the release, -updates and -security pockets, so the exact
+          # source versions need all three (build_source_bundle.py falls back to Launchpad for
+          # versions the archive has superseded since the runner image was built).
+          codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
+          for pocket in "$codename" "$codename-updates" "$codename-security"; do
+            grep -Eq "^deb-src( \[[^]]*\])? [^ ]+ $pocket( |$)" /etc/apt/sources.list.d/deb-src.list ||
+              { echo "deb-src lacks the $pocket pocket" >&2; exit 1; }
+          done
           sudo apt-get update
           python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output "/mnt/lsr/out/$NAME.nvidia.json"
           # Native files new since the previous release that match a review_on_new entry need
@@ -277,12 +465,16 @@ jobs:
           python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           mapfile -t EXTRA < <(python scripts/fetch_extra_sources.py --platform linux-x86_64 \
             --destination /mnt/lsr/extra-sources)
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            EXTRA+=(--extra-source nvshmem=/mnt/lsr/nvshmem/source)
+          fi
           SOURCE_NAME="LocalSR-v${VERSION}-${{ matrix.source }}"
           python scripts/build_source_bundle.py --inventory /mnt/lsr/extract/squashfs-root \
             --output /mnt/lsr/source --commit "$GITHUB_SHA" \
             --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
             --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
-            "${EXTRA[@]}" --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
+            "${EXTRA[@]}" --extra-source webkitgtk=/mnt/lsr/webkitgtk/source \
+            --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
           # Every copyleft entry the gate matched needs its source in this bundle.
           python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --source-report /mnt/lsr/source/manifest.json --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" source
@@ -332,6 +524,9 @@ jobs:
         if: matrix.backend == 'CPU'
         run: |
           set -o pipefail
+          # The .deb runs on the system's WebKitGTK: put 22.04's own packages back first, so the
+          # host is linked, checked and smoke-tested against them, and apt is consistent again.
+          scripts/build_webkitgtk.sh restore /mnt/lsr/webkitgtk
           # Reuses the worker built above; Tauri's deb bundler adds the host compiled with
           # the .deb's identity. WebKitGTK, GTK and GStreamer come from the system.
           python scripts/build_tauri_preview.py --skip-worker --skip-checks --bundles deb
@@ -369,6 +564,11 @@ jobs:
           fi
           python scripts/verify_shipped_binaries.py "${DEB_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           python scripts/verify_appimage_libc.py "$EXTRACT" --report "/mnt/lsr/out/$NAME.libc.json"
+          # Its host must import no webkit_/jsc_ function that 22.04's WebKitGTK lacks.
+          mapfile -t DEB_HOST < <(find "$EXTRACT/usr/bin" -maxdepth 1 -type f -perm -u+x)
+          test "${#DEB_HOST[@]}" = 1
+          scripts/build_webkitgtk.sh check-symbols "${DEB_HOST[0]}" \
+            /usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0 /usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so.0
           python scripts/verify_tauri_release_package.py "$ARTIFACT" \
             --platform linux --architecture x86_64 --deb-tree "$EXTRACT" \
             --report "/mnt/lsr/out/$NAME.architecture.json"
@@ -392,9 +592,40 @@ jobs:
           python scripts/smoke_tauri_installer.py --backend CPU --timeout 900 \
             --artifact-glob "$ARTIFACT" --report "/mnt/lsr/out/$NAME.smoke.json" \
             --update-target linux-x86_64-cpu-deb --commit "$GITHUB_SHA"
+          # The installed .deb ran the system's WebKitGTK.
+          python - "/mnt/lsr/out/$NAME.smoke.json" "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)" <<'PY'
+          import json, sys
+
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          version, library = report.get("webview_version"), report.get("webview_library") or ""
+          print(f"WebKitGTK {version} from {library} (system package {sys.argv[2]})")
+          assert version and sys.argv[2].startswith(version + "-"), f"the .deb ran WebKitGTK {version}"
+          assert library.startswith("/usr/lib/"), f"the .deb's WebKitGTK came from {library!r}"
+          PY
           (cd /mnt/lsr/out && sha256sum "$NAME" > "$NAME.sha256")
           ls -la /mnt/lsr/out
           df -h / /mnt
+
+      # How the bundled WebKitGTK runs, measured on the running app: the web process and the
+      # libraries must come from the AppImage, whether WebKit's bubblewrap sandbox is active, and
+      # whether a dropped javascript: URI runs in the page (it must not, CVE-2026-146739).
+      - name: Probe the AppImage's WebKitGTK at run time
+        if: matrix.backend == 'CPU'
+        run: |
+          set -o pipefail
+          sudo apt-get install -y -q python3-gi gir1.2-gtk-3.0
+          VERSION=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          NAME="LocalSR-v${VERSION}-${{ matrix.suffix }}"
+          cd /mnt/lsr/out
+          if [ ! -f "$NAME" ]; then cat "$NAME".part-* > "/mnt/lsr/$NAME"; else cp "$NAME" "/mnt/lsr/$NAME"; fi
+          chmod +x "/mnt/lsr/$NAME"
+          rm -rf /mnt/lsr/probe && mkdir -p /mnt/lsr/probe
+          (cd /mnt/lsr/probe && "/mnt/lsr/$NAME" --appimage-extract > /dev/null)
+          cd "$GITHUB_WORKSPACE"
+          python scripts/probe_appimage_webkit.py --appdir /mnt/lsr/probe/squashfs-root \
+            --require-appdir --fail-on-javascript --screenshots /mnt/lsr/out/webkit-probe \
+            --report "/mnt/lsr/out/$NAME.webkit-probe.json"
+          rm -rf /mnt/lsr/probe "/mnt/lsr/$NAME"
 
       # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
       # of older releases, built from their tags, must accept this release's engine package,
@@ -474,6 +705,52 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Only when webkit_baseline_run is given: the same run-time probe on an earlier run's CPU
+  # AppImage (Ubuntu 22.04's WebKitGTK), for comparison. Never part of a release.
+  webkit-probe-baseline:
+    name: Probe an earlier CPU AppImage's WebKitGTK
+    if: ${{ inputs.webkit_baseline_run != '' && inputs.release_tag == '' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Download, extract and probe it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_RUN: ${{ inputs.webkit_baseline_run }}
+        run: |
+          set -o pipefail
+          test -n "$(printf '%s' "$BASELINE_RUN" | tr -d '0-9')" && { echo "run id must be numeric"; exit 1; }
+          sudo apt-get update -q
+          # The probe's own tools, and the graphics stack every desktop has and the AppImage
+          # leaves to the system (#203). The AppImage brings its WebKitGTK.
+          sudo apt-get install -y -q xvfb xdotool imagemagick python3-gi gir1.2-gtk-3.0 \
+            libegl1 libgl1 libgles2 libgbm1 libgl1-mesa-dri
+          sudo mkdir -p /mnt/lsr && sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          gh run download "$BASELINE_RUN" -R "$GITHUB_REPOSITORY" -n linux-x86_64-cpu -D /mnt/lsr/baseline
+          mapfile -t IMAGES < <(find /mnt/lsr/baseline -maxdepth 1 -name '*-CPU-x86_64.AppImage')
+          test "${#IMAGES[@]}" = 1
+          chmod +x "${IMAGES[0]}"
+          mkdir -p /mnt/lsr/probe /mnt/lsr/report
+          (cd /mnt/lsr/probe && "${IMAGES[0]}" --appimage-extract > /dev/null)
+          status=0
+          python3 scripts/probe_appimage_webkit.py --appdir /mnt/lsr/probe/squashfs-root \
+            --screenshots /mnt/lsr/report --report /mnt/lsr/report/baseline-webkit-probe.json || status=$?
+          echo "probe exit $status"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: webkit-probe-baseline
+          path: /mnt/lsr/report
+          if-no-files-found: warn
+          retention-days: 14
+
   attach:
     name: Attach verified AppImages and the .deb to the release
     needs: appimage
@@ -551,8 +828,10 @@ jobs:
 
   appimage-labs:
     name: Build Linux x86_64 ${{ matrix.backend }} (Labs) AppImage
-    needs: plan-labs
-    if: ${{ inputs.labs != false && needs.plan-labs.outputs.has_targets == 'true' }}
+    needs: [plan-labs, webkitgtk, nvshmem-cu12]
+    # Only the CUDA 12 (Legacy) AppImage uses nvshmem-cu12: a failed nvshmem-cu12 job stops only
+    # that leg (its download of nvshmem-cu12-jammy fails).
+    if: ${{ !cancelled() && inputs.labs != false && needs.plan-labs.outputs.has_targets == 'true' && needs.webkitgtk.result == 'success' }}
     continue-on-error: true
     runs-on: ubuntu-22.04
     timeout-minutes: 360
@@ -641,6 +920,26 @@ jobs:
           python scripts/verify_opencv_api.py \
             --python-env /mnt/lsr/venv/bin/python --output /mnt/lsr/out/opencv-api.json
 
+      - name: Install the Vulkan SDK for the CUDA editing runtime
+        if: matrix.backend == 'CUDA'
+        env:
+          VULKAN_SDK_VERSION: "1.4.363.1"
+          VULKAN_SDK_SHA256: b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8
+        run: |
+          # As in the appimage job: stable-diffusion.cpp's Vulkan backend is built from source.
+          sudo apt-get install -y libvulkan-dev
+          ARCHIVE="/mnt/lsr/vulkansdk-linux-x86_64-${VULKAN_SDK_VERSION}.tar.xz"
+          curl -fsSL --retry 3 -o "$ARCHIVE" \
+            "https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/linux/vulkansdk-linux-x86_64-${VULKAN_SDK_VERSION}.tar.xz"
+          echo "${VULKAN_SDK_SHA256}  ${ARCHIVE}" | sha256sum --check
+          mkdir -p /mnt/lsr/vulkan-sdk
+          tar -C /mnt/lsr/vulkan-sdk -xJf "$ARCHIVE"
+          rm "$ARCHIVE"
+          SDK="/mnt/lsr/vulkan-sdk/${VULKAN_SDK_VERSION}/x86_64"
+          "$SDK/bin/glslc" --version
+          echo "VULKAN_SDK=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/bin" >> "$GITHUB_PATH"
+
       - name: Compute Ubuntu source package cache key
         id: apt-source-key
         run: |
@@ -656,10 +955,34 @@ jobs:
             ubuntu-sources-22.04-${{ matrix.id }}-
             ubuntu-sources-22.04-
 
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: webkitgtk-jammy
+          path: /mnt/lsr/webkitgtk
+
+      # Removes 22.04's WebKitGTK packages (with --force-depends, so no apt-get install may run
+      # until the restore) and untars the pinned build in their place: Tauri's bundler then copies
+      # it, and no dpkg package can claim it for the source bundle or the dpkg gate.
+      - name: Install the pinned WebKitGTK over Ubuntu 22.04's
+        run: scripts/build_webkitgtk.sh install /mnt/lsr/webkitgtk
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: matrix.backend == 'CUDA'
+        with:
+          name: nvshmem-cu12-jammy
+          path: /mnt/lsr/nvshmem
+
       - name: Build, verify and smoke-test the Labs AppImage
+        env:
+          # The CUDA 12 worker ships NVSHMEM built from source in place of the wheel's.
+          LOCALSR_NVSHMEM_BUILD: ${{ matrix.backend == 'CUDA' && '/mnt/lsr/nvshmem' || '' }}
         run: |
           set -o pipefail
           python scripts/build_tauri_preview.py --skip-checks --bundles appimage
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            # The kernels of the cards this edition is for: Pascal (sm_60, which sm_61 runs) and Volta.
+            build/tauri-preview/worker-dist/engine/localsr-worker --check-cuda-arch sm_60 sm_70
+          fi
           BUNDLE="$CARGO_TARGET_DIR/release/bundle/appimage"
           SOURCE=$(find "$BUNDLE" -maxdepth 1 -type f -name '*.AppImage')
           test "$(printf '%s\n' "$SOURCE" | sed '/^$/d' | wc -l | tr -d ' ')" = 1
@@ -684,6 +1007,16 @@ jobs:
           python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 900 \
             --artifact-glob "$ARTIFACT" --report "/mnt/lsr/out/$NAME.smoke.json" \
             --update-target "${{ matrix.id }}" --commit "$GITHUB_SHA"
+          # The host ran the pinned WebKitGTK, loaded from the AppImage rather than the system.
+          python - "/mnt/lsr/out/$NAME.smoke.json" "$(scripts/build_webkitgtk.sh version)" <<'PY'
+          import json, sys
+
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          version, library = report.get("webview_version"), report.get("webview_library") or ""
+          print(f"WebKitGTK {version} from {library}")
+          assert version == sys.argv[2], f"the AppImage ran WebKitGTK {version}, pinned {sys.argv[2]}"
+          assert library and not library.startswith("/usr/"), f"WebKitGTK came from {library!r}, not the AppImage"
+          PY
           python scripts/verify_tauri_release_package.py "$ARTIFACT" \
             --platform linux --architecture "${{ matrix.architecture }}" --report "/mnt/lsr/out/$NAME.architecture.json"
           mkdir -p /mnt/lsr/extract
@@ -691,11 +1024,24 @@ jobs:
           python scripts/verify_appimage_libc.py /mnt/lsr/extract/squashfs-root --appimage "$ARTIFACT" \
             --report "/mnt/lsr/out/$NAME.libc.json"
           python scripts/verify_appimage_host_libraries.py /mnt/lsr/extract/squashfs-root
+          # Every bundled WebKitGTK file is the pinned build's (GNU build-id), and the core four are there.
+          scripts/build_webkitgtk.sh check-appdir /mnt/lsr/extract/squashfs-root /mnt/lsr/webkitgtk
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            python scripts/build_nvshmem.py check-tree /mnt/lsr/extract/squashfs-root /mnt/lsr/nvshmem
+          fi
           python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
             --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
             --report "/mnt/lsr/out/$NAME.offline-window.json"
           sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/deb-src.list
           test -s /etc/apt/sources.list.d/deb-src.list
+          # The binaries come from the release, -updates and -security pockets, so the exact
+          # source versions need all three (build_source_bundle.py falls back to Launchpad for
+          # versions the archive has superseded since the runner image was built).
+          codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
+          for pocket in "$codename" "$codename-updates" "$codename-security"; do
+            grep -Eq "^deb-src( \[[^]]*\])? [^ ]+ $pocket( |$)" /etc/apt/sources.list.d/deb-src.list ||
+              { echo "deb-src lacks the $pocket pocket" >&2; exit 1; }
+          done
           sudo apt-get update
           python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output "/mnt/lsr/out/$NAME.nvidia.json"
           # Native files new since the previous release that match a review_on_new entry need
@@ -708,13 +1054,17 @@ jobs:
           python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           mapfile -t EXTRA < <(python scripts/fetch_extra_sources.py --platform "linux-${{ matrix.architecture }}" \
             --destination /mnt/lsr/extra-sources)
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            EXTRA+=(--extra-source nvshmem=/mnt/lsr/nvshmem/source)
+          fi
           STEM="${NAME%.AppImage}"
           SOURCE_NAME="${STEM}-source-and-notices.tar.gz"
           python scripts/build_source_bundle.py --inventory /mnt/lsr/extract/squashfs-root \
             --output /mnt/lsr/source --commit "$GITHUB_SHA" \
             --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
             --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
-            "${EXTRA[@]}" --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
+            "${EXTRA[@]}" --extra-source webkitgtk=/mnt/lsr/webkitgtk/source \
+            --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
           # Every copyleft entry the gate matched needs its source in this bundle.
           python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --source-report /mnt/lsr/source/manifest.json --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" source

@@ -7,15 +7,18 @@ fetched on demand.
 | Package | Engine | Status | Runs on (our machines and user reports) |
 | --- | --- | --- | --- |
 | macOS · Apple Silicon | MPS and Neural Engine | Published | MacBook Pro M1 Pro, 16 GB |
+| macOS · Intel x86-64 | CPU (Intel Mac edition, Labs) | Labs (Tier B), from v0.8.0-beta | Packaged app not yet run on an Intel Mac (Rosetta on Apple silicon only) |
 | Windows · x86-64 | CPU | Published · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); Core i7-8550U |
 | Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published · not code-signed | Intel UHD 620, driver 24.20.100.6286; GeForce RTX 5070 (user report, #149, #150) |
 | Windows · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Windows download (CPU, CUDA and DirectML from v0.7.0-beta; DirectML only before) | From v0.3.2-beta · not code-signed | Core i7-12700H graphics listed as an OpenVINO device (#230); same engine as the Linux row below |
 | Windows · x86-64 | NVIDIA CUDA | Published · not code-signed | GeForce RTX 3050 Laptop 4 GB (#219, #230), RTX 4070 (#160, #194), RTX 5050 (#177) |
+| Windows · x86-64 | AMD ROCm (Radeon RX 6800 / 6900, RX 7000 and RX 9000, Windows 11; DirectML for other AMD GPUs; Labs) | Labs (Tier B), from v0.8.0-beta · not code-signed | — |
 | Linux · x86-64 | CPU | Published | Fedora 44 |
 | Linux · x86-64 | AMD ROCm | Published | Radeon RX 9060 XT 16 GB, ROCm 7.2 |
 | Linux · x86-64 | NVIDIA CUDA | Published | GeForce RTX 5080 (#185) |
 | Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux Tier A download (CPU, CUDA and ROCm; not the Intel XPU Labs edition) | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
 | Linux · x86-64 | Intel XPU (Intel Arc and Core Ultra GPUs, Labs) | Labs (Tier B, untested) | — |
+| Linux · x86-64 | CUDA 12 (Legacy) for NVIDIA Pascal and Volta (GTX 10, P100, V100, Titan V; Labs) | Labs (Tier B) from v0.8.0-beta | — |
 | Windows · ARM64 | Qualcomm QNN (Snapdragon NPU, Labs) | Withheld | — |
 
 The issue numbers are reports on [GitHub Issues](https://github.com/HerRei/local-upscale/issues)
@@ -37,7 +40,8 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
 - **CUDA (Windows and Linux).** Runs on NVIDIA cards with compute capability 7.5 or
   higher (Turing, including the RTX 20 series) and driver 580 or newer; the RTX 50 series
   needs CUDA 13, which the engine uses since v0.5.2-beta (#149). Older cards such as the
-  GTX 1070 can use DirectML on Windows (#208). The CUDA engine contains only the NVIDIA
+  GTX 1070 can use DirectML on Windows (#208), and the Linux CUDA 12 (Legacy) Labs AppImage on
+  Linux. The CUDA engine contains only the NVIDIA
   libraries that NVIDIA's CUDA Toolkit EULA and cuDNN supplement identify as
   distributable (`packaging/nvidia/redistributables.json`, checked on every build);
   files the license does not list are left out. The Windows engine ships as verified parts next to
@@ -61,7 +65,38 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
 - **Reflections (Labs) is not on Windows yet.** It needs the `--cond-file` and `--one-step`
   options of LocalSR's patch to stable-diffusion.cpp, which the editing runtimes built from
   source have (macOS Metal, Linux CPU and Vulkan). The Windows editions ship upstream's prebuilt
-  runtime archives, so their engine does not list the step and the row does not show.
+  runtime archives, so their engine does not list the step and the row does not show. It also
+  runs only on a GPU: the engine lists it when its runtime is a GPU build (Metal or Vulkan) and
+  the computer has Apple silicon or a CUDA or ROCm card that is not integrated, so the Linux CPU
+  and XPU editions do not offer it either.
+- **AMD ROCm on Windows** ships as a Tier B (Labs) edition for Windows 11
+  (`windows-x86_64-rocm`, `LocalSR-v*-Windows-ROCm-x86_64.exe` with its
+  `.engine.tar.gz.part-*` files in the same folder, or the portable zip), built and attached
+  on its own so it never blocks a Tier A release. It runs PyTorch 2.15 from AMD's ROCm 10.2.0
+  Windows wheels with the GPU kernels for the Radeon targets AMD lists for Windows: RDNA 4
+  (`gfx1200`, `gfx1201`: RX 9060, RX 9070, Radeon AI PRO R9700), RDNA 3 (`gfx1100`-`gfx1102`:
+  RX 7900, RX 7800, RX 7700, RX 7600, Radeon PRO W7000) and Navi 21 (`gfx1030`: RX 6800,
+  RX 6800 XT, RX 6900 XT, RX 6950 XT, Radeon PRO W6800). AMD tests ROCm 10.2.0 with
+  AMD Software: Adrenalin Edition 26.11.2. The engine also carries the DirectML edition's
+  ONNX Runtime: other AMD GPUs (such as the RX 6700 XT, RX 6600, RX 5000 and the Radeon
+  integrated graphics) run on DirectML, and so does any AMD GPU whose ROCm runtime does not
+  start or that crashed under ROCm, which Settings > Performance shows in one line. The engine
+  bundles an allowlist of ROCm runtime files (`scripts/collect_win_rocm_runtime.py`), each
+  checked against its wheel `RECORD` SHA-256 hash. Image editing uses upstream
+  stable-diffusion.cpp's Vulkan build for Windows.
+- **CUDA 12 (Legacy) on Linux** is a Tier B (Labs) AppImage (`linux-x86_64-cuda12-legacy`) for
+  NVIDIA cards with compute capability 6.0 to 7.0 (Pascal: GTX 10 series, Tesla P100; Volta:
+  V100, Titan V), which the CUDA 13.2 engine leaves out. Its engine is PyTorch 2.14.1 and
+  TorchVision 0.29.1 for CUDA 12.6, the newest PyTorch with CUDA 12 kernels for `sm_60` and
+  `sm_70` (`sm_61` runs the `sm_60` code); it needs NVIDIA driver 525 or newer. GTX 10 cards
+  (`sm_61`) run FP16 at 1/64 of their FP32 rate, so models compute in FP32 there; the P100
+  (`sm_60`) and Volta use FP16 where a model allows it, and none of them has BF16. On Turing
+  and newer cards the Legacy edition recommends the main CUDA engine, and the main CUDA and CPU
+  AppImages name the Legacy edition when every NVIDIA card is Pascal or Volta. Its NVSHMEM host
+  library is LocalSR's build of NVIDIA's Apache-2.0 NVSHMEM 3.7.2 source with CUDA 12.6
+  (`packaging/linux/nvshmem-cu12.json`), and its NVIDIA files are listed in
+  [NVIDIA licensing](licensing-nvidia.md#cuda-12-legacy-edition). The optional TensorRT pack
+  is CUDA 13 only and is not offered there.
 - **Intel XPU on Linux** ships as a Tier B (Labs, untested) AppImage edition for Intel
   Arc and Core Ultra GPUs (`linux-x86_64-xpu`), built and attached independently so Labs
   failures never block Tier A releases or hotfixes (Labs builds may lag Tier A). It
@@ -72,6 +107,18 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   edition does not ship OpenVINO, so without them LocalSR falls back to the CPU. It has not
   been tested on physical Intel GPU hardware yet. LocalSR is not certified, guaranteed or
   endorsed by Intel.
+- **Intel Mac** ships as a Tier B (Labs) DMG edition for Intel x86-64 Macs with macOS 14
+  or later (`macos-x86_64-cpu`, `LocalSR-v*-macOS-x86_64-Labs.dmg`), built by
+  `scripts/release_macos_intel.sh` after the Apple Silicon build and attached on its own, so
+  a failure never blocks a Tier A release (`LOCALSR_SKIP_LABS=1` leaves it out of a hotfix).
+  It runs on the processor only, with PyTorch 2.2.2, the last upstream release with Intel
+  Mac wheels, and ONNX Runtime 1.23.2: it has no MPS, Core ML (Neural Engine) or MLX, and no
+  editing runtime, so features that need them do not show ("Not in the Intel Mac
+  edition"). It refuses unverified `.pth`, `.pt` and `.ckpt` checkpoints; catalog models and
+  `.safetensors` files work. It is signed, notarized
+  and updates itself through its own feed entry (`darwin-x86_64-cpu-native`). On an Apple
+  Silicon Mac it runs only under Rosetta and says so once; the Apple Silicon edition is much
+  faster there.
 - **Windows ARM64 (Qualcomm QNN, Labs)** is withheld because Qualcomm's QTI AI Stack
   License (in `onnxruntime-qnn`) can be terminated at will, asks the distributor to
   indemnify Qualcomm and forbids reverse engineering, and PyTorch's `win_arm64` CPU
@@ -94,16 +141,20 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   `localsr_faces_x1` checkpoint exception. On Apple M1 Pro with at least 16 GiB of memory,
   `RealESRGAN Compact` at 4× also auto-routes to the Neural Engine for sustained video
   (frames at least 1920×1080, clips of at least 60 frames, 256 px tiles with a 32 px halo).
-  The RealPLKSR upscalers run on the GPU through Core ML, whose program is faster than MPS
-  for them. The RealPLKSR denoiser keeps MPS, because its tiles share the whole photo's
-  group-norm statistics, which a compiled program cannot take. Every other model keeps MPS:
+  The RealPLKSR upscalers (Best) also run on the Neural Engine: their 17×17 kernels do not
+  run there, so the program is converted from an exact rewrite that splits each kernel into
+  9×9 blocks over shifted inputs (`core/plksr_neural_engine.py`), and the GPU program is
+  only the fallback unit. The RealPLKSR denoiser keeps MPS, because its tiles share the
+  whole photo's group-norm statistics, which a compiled program cannot take. Every other
+  model keeps MPS:
   HAT, SwinIR and general NAFNet checkpoints produce broken FP16 output and SCUNet does not
   convert.
-  The first job with a model and tile size converts the checkpoint into an FP16 Core
+  The first job with a model and tile size does not wait for Core ML: the photo runs on
+  PyTorch while a child process of the engine converts the checkpoint into an FP16 Core
   ML program (1 to 40 seconds and up to about 4 GB of memory for RealPLKSR on an M1
   Pro), compiles it and caches it in
-  `~/Library/Caches/LocalSR/coreml`; the program never leaves the Mac. Its first tile
-  then runs both ways. Core ML is kept only if it matches the PyTorch result (at
+  `~/Library/Caches/LocalSR/coreml`; the program never leaves the Mac. The next photos
+  use it, and its first tile then runs both ways. Core ML is kept only if it matches the PyTorch result (at
   least 45 dB PSNR) and is not more than 1.3× slower than MPS, or not slower at all
   for the GPU program; the verdict is stored per Mac, macOS version and toolchain,
   and anything that fails, times out or errors keeps MPS. Each model runs at one
@@ -125,11 +176,13 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   The cleanup keeps Core ML verdicts and GPU crash records. The next model run may
   take longer while its compiled program is rebuilt.
   Measured on the M1 Pro (2026-10-24, 256 px tiles): per tile, SPAN ran 2.0× as
-  fast as MPS FP32, Real-ESRGAN anime 6B 3.4×, FBCNN 2.4× and RealPLKSR 1.3×.
-  Whole images match the MPS output at 52 to 62 dB for SPAN, Real-ESRGAN and FBCNN
-  (FP16 rounding) and 46 dB for RealPLKSR, where the edge windows differ most. Against
+  fast as MPS FP32, Real-ESRGAN anime 6B 3.4× and FBCNN 2.4×. RealPLKSR moved to the
+  Neural Engine in December 2026. Whole images match the MPS output at 52 to 62 dB for
+  SPAN, Real-ESRGAN and FBCNN (FP16 rounding). Against
   an untiled reference the Core ML path is the closer one for RealPLKSR and
   Real-ESRGAN, because their receptive field exceeds the halo.
+  The **Speed** setting changes this route: *Finest* keeps every model on the GPU in
+  PyTorch instead of the Neural Engine, which computes in FP16.
 - **Video on the Neural Engine.** Frames of a video share one size, so SPAN runs
   each frame in one Core ML call (a rectangular program converted once per frame
   size) instead of overlapping tiles. Programs run through Core ML's Objective-C
@@ -207,8 +260,10 @@ Direct builds can also install and switch engines inside the app instead of
 downloading a separate edition:
 
 - **Windows (x86-64):** `cpu`, `directml` and `cuda`.
-- **Linux (x86-64):** `cpu`, `cuda`, `rocm` and `xpu` (Labs).
+- **Linux (x86-64):** `cpu`, `cuda`, `rocm`, `xpu` (Labs) and `cuda12` (the CUDA 12 Legacy
+  engine, Labs).
 - **macOS (Apple Silicon):** `mps` only (unchanged).
+- **macOS (Intel, Labs):** `cpu` only.
 
 The bundled CPU engine stays installed as a fallback if a downloaded or imported
 engine fails to start. After fixing the cause, select Use or reimport the engine

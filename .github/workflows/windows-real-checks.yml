@@ -1,0 +1,297 @@
+name: Windows real checks
+
+# Started by hand only (directly, or through platform-acceptance.yml). Uses GitHub-hosted Windows runners as the real Windows machine
+# for checks that the Windows test laptop would otherwise run (Notes lane 427):
+#   media-and-scan  builds localsr-media.exe as the installer workflow does and drives it
+#                   end to end (H.264/HEVC export, decode, the preview time window), runs the
+#                   video scan check tests several times (the PyAV access violation in
+#                   video_normalization.py), and prints the Windows SDK terms for dbghelp.dll.
+#                   Hosted runners have no GPU: only Media Foundation's software transforms
+#                   can run, hardware encoders and decoders are not tested here.
+#   installer       downloads the CPU installer of an earlier "Windows installers" run, installs
+#                   it silently, starts the engine self-check, runs one real 2x job and a dbghelp.dll import check
+#                   (lane 434: the engine must work without a bundled dbghelp.dll).
+# No secrets, no deployment; the token can only read the repository and its run artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      installer_run:
+        description: Windows installers run whose windows-x86_64-cpu artifact to install (empty skips the installer job)
+        required: false
+        default: "50975842872"
+      scan_repeats:
+        description: How many times to run the video scan tests
+        required: false
+        default: "8"
+  # Lets platform-acceptance.yml (already on the default branch) start these checks on a branch.
+  workflow_call:
+    inputs:
+      installer_run:
+        type: string
+        required: false
+        default: "50975842872"
+      scan_repeats:
+        type: string
+        required: false
+        default: "8"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: windows-real-checks-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Some hosted Windows runners (Azure Xeon 8573C) report AMX in CPUID with no tile palette, and
+  # oneDNN's AMX bf16 kernels then crash with 0xC000001D (oneDNN #5689, runner-images #14483).
+  # No consumer CPU has AMX, so the cap is set here for CI only, not in the app.
+  ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
+
+jobs:
+  media-and-scan:
+    name: Media helper, scan check and SDK terms (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022]
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      OUT: ${{ github.workspace }}\real-checks
+    steps:
+      - name: Enable Win32 long paths
+        run: Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -Value 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+
+      - name: Describe the runner
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:OUT | Out-Null
+          $os = Get-CimInstance Win32_OperatingSystem
+          $gpu = Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion
+          $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          "os=$($os.Caption) $($os.Version) build=$($os.BuildNumber)" | Tee-Object "$env:OUT\runner.txt"
+          "cpu=$cpu" | Tee-Object -Append "$env:OUT\runner.txt"
+          $gpu | Format-Table -AutoSize | Out-String | Tee-Object -Append "$env:OUT\runner.txt"
+
+      - name: Enable Media Foundation on Windows Server
+        run: |
+          if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
+            $mf = Get-WindowsFeature Server-Media-Foundation
+            "Server-Media-Foundation installed=$($mf.Installed)" | Tee-Object -Append "$env:OUT\runner.txt"
+            if ($mf -and -not $mf.Installed) { Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop }
+          }
+
+      - name: Install the Python test environment
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m venv "$env:RUNNER_TEMP\venv"
+          $python = "$env:RUNNER_TEMP\venv\Scripts\python.exe"
+          & $python -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
+          & $python -m pip install --disable-pip-version-check --no-cache-dir "torch==2.15.0" "torchvision==0.29.2" --index-url https://download.pytorch.org/whl/cpu
+          & $python -m pip install --disable-pip-version-check --no-cache-dir -e ".[dev,video,face]"
+          & $python -m pip install --disable-pip-version-check --no-cache-dir "numpy<2" "pytest-xdist==3.9.0"
+          & $python -c "import av, numpy, torch; print('av', av.__version__, av.library_versions, 'numpy', numpy.__version__, 'torch', torch.__version__)" |
+            Tee-Object "$env:OUT\python-env.txt"
+          & $python -m pip freeze | Out-File -Append "$env:OUT\python-env.txt"
+          "$env:RUNNER_TEMP\venv\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build localsr-media.exe
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/build_windows_media_helper.py --force 2>&1 | Tee-Object "$env:OUT\helper-build.log"
+          & build/media-helper/localsr-media.exe version
+
+      - name: Drive the helper end to end
+        id: media
+        continue-on-error: true
+        run: |
+          python scripts/windows_real_checks.py media --helper build/media-helper/localsr-media.exe --out $env:OUT 2>&1 |
+            Tee-Object "$env:OUT\media-helper.log"
+          exit $LASTEXITCODE
+
+      # The soundtrack mux tests (lane 506) make H.264, HEVC and HDR10 HEVC clips with
+      # libx265/libx264 and read the results with ffprobe.
+      - name: Install FFmpeg for the mux tests
+        run: |
+          choco install ffmpeg --version=9.0.1 --yes --no-progress
+          ffmpeg -version | Select-Object -First 1 | Tee-Object -Append "$env:OUT\runner.txt"
+
+      - name: Media helper tests
+        id: media-tests
+        continue-on-error: true
+        run: |
+          python -X faulthandler -m pytest tests/test_windows_media_helper_protocol.py tests/test_windows_media_helper.py tests/test_hw_video.py -v -rfEs -p no:cacheprovider 2>&1 |
+            Tee-Object "$env:OUT\media-helper-tests.log"
+          $code = $LASTEXITCODE
+          # FFmpeg is installed here, so the mux tests must run, not skip.
+          if (Select-String -Path "$env:OUT\media-helper-tests.log" -Pattern 'test_windows_media_helper_protocol\.py::test_mux\S* SKIPPED' -Quiet) {
+            Write-Output "a mux test skipped although FFmpeg is installed"
+            exit 1
+          }
+          exit $code
+
+      - name: Video scan tests, repeated (G9)
+        id: scan
+        continue-on-error: true
+        env:
+          SCAN_REPEATS: ${{ inputs.scan_repeats }}
+        run: |
+          $tests = @('tests/test_video_scan.py', 'tests/test_video_deinterlace.py', 'tests/test_video_stabilise.py',
+                     'tests/test_video_pipeline.py::test_truncated_video_reports_note_and_real_duration')
+          $repeats = [int]$env:SCAN_REPEATS
+          $results = @()
+          for ($i = 1; $i -le $repeats; $i++) {
+            # Alternate one process with four xdist workers, which is how CI met the crash.
+            $xdist = if ($i % 2 -eq 0) { @('-n', '4', '--dist', 'loadfile') } else { @() }
+            $log = "$env:OUT\scan-run-$i.log"
+            python -X faulthandler -m pytest @tests -q -rfE -p no:cacheprovider @xdist *> $log
+            $code = $LASTEXITCODE
+            $crash = Select-String -Path $log -Pattern 'access violation|Fatal Python error|crashed|node down' -Quiet
+            $tail = (Get-Content $log -Tail 1)
+            $results += "run $i xdist=$($xdist.Count -gt 0) exit=$code crash=$crash :: $tail"
+          }
+          $results | Tee-Object "$env:OUT\scan-summary.txt"
+          python -X faulthandler scripts/windows_real_checks.py scan-stress --iterations 300 2>&1 |
+            Tee-Object "$env:OUT\scan-stress.log"
+          $stress = $LASTEXITCODE
+          "scan-stress exit=$stress" | Tee-Object -Append "$env:OUT\scan-summary.txt"
+          if (($results -match 'exit=[1-9]|crash=True') -or $stress -ne 0) { exit 1 }
+
+      - name: Windows SDK terms for dbghelp.dll (R5)
+        id: sdk
+        continue-on-error: true
+        run: |
+          Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10' -Directory | Format-Table Name | Out-String
+          python scripts/windows_real_checks.py sdk-terms --out "$env:OUT\sdk-terms" 2>&1 |
+            Tee-Object "$env:OUT\sdk-terms.log"
+          Write-Output "dbghelp.dll copies in the Python environment (where the engine's copy may come from):"
+          $dlls = @(Get-ChildItem -Path "$env:RUNNER_TEMP\venv", (Split-Path (Get-Command python).Source) -Recurse -Filter dbghelp.dll -ErrorAction SilentlyContinue |
+            ForEach-Object FullName)
+          $dlls += 'C:\Windows\System32\dbghelp.dll'
+          python scripts/windows_real_checks.py dll-info @dlls 2>&1 | Tee-Object "$env:OUT\dbghelp-origins.log"
+          exit $LASTEXITCODE
+
+      - name: Upload logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: real-checks-${{ matrix.os }}
+          path: ${{ env.OUT }}
+          if-no-files-found: warn
+
+      - name: Result
+        if: ${{ always() }}
+        run: |
+          "media=${{ steps.media.outcome }} media-tests=${{ steps.media-tests.outcome }} scan=${{ steps.scan.outcome }} sdk=${{ steps.sdk.outcome }}"
+          if ('${{ steps.media.outcome }}' -ne 'success' -or '${{ steps.media-tests.outcome }}' -ne 'success' -or '${{ steps.scan.outcome }}' -ne 'success') { exit 1 }
+
+  installer:
+    name: Silent install and engine self-check (windows-latest)
+    if: ${{ inputs.installer_run != '' }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      OUT: ${{ github.workspace }}\installer-checks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+
+      - name: Download the CPU installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSTALLER_RUN: ${{ inputs.installer_run }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path $env:OUT, C:\lsr-installer | Out-Null
+          gh run view $env:INSTALLER_RUN --repo $env:GITHUB_REPOSITORY --json headSha,headBranch,conclusion,createdAt |
+            Tee-Object "$env:OUT\installer-run.json"
+          gh run download $env:INSTALLER_RUN --repo $env:GITHUB_REPOSITORY --name windows-x86_64-cpu --dir C:\lsr-installer
+          Get-ChildItem C:\lsr-installer | Format-Table Name, Length | Out-String | Tee-Object "$env:OUT\installer-files.txt"
+
+      - name: Install for all users, start the engine self-check, read the shipped files
+        id: install
+        continue-on-error: true
+        run: |
+          $installer = @(Get-ChildItem C:\lsr-installer -Filter 'LocalSR-*-Windows-CPU-x86_64.exe' -File)[0].FullName
+          $dir = 'C:\Program Files\LocalSR-real-check'
+          $p = Start-Process -FilePath $installer -ArgumentList '/S', '/AllUsers', "/D=$dir" -Wait -PassThru
+          "install exit=$($p.ExitCode)" | Tee-Object "$env:OUT\install.txt"
+          Get-ChildItem $dir | Format-Table Name, Length | Out-String | Tee-Object -Append "$env:OUT\install.txt"
+          $exe = @(Get-ChildItem $dir -Filter 'localsr*.exe' -File | Where-Object Name -notmatch 'uninstall')[0].FullName
+          $env:LOCALSR_SMOKE_REPORT = "$env:OUT\headless-smoke.json"
+          $env:LOCALSR_SMOKE_TIMEOUT_SECONDS = '600'
+          $env:LOCALAPPDATA = "$env:RUNNER_TEMP\smoke-local"
+          $s = Start-Process -FilePath $exe -ArgumentList '--headless-smoke-test' -Wait -PassThru -NoNewWindow
+          "headless smoke exit=$($s.ExitCode)" | Tee-Object -Append "$env:OUT\install.txt"
+          Get-Content "$env:OUT\headless-smoke.json" -ErrorAction SilentlyContinue | Tee-Object -Append "$env:OUT\install.txt"
+          $helper = Join-Path $dir 'engine\localsr-media.exe'
+          if (Test-Path $helper) {
+            & $helper version 2>&1 | Tee-Object -Append "$env:OUT\install.txt"
+            & $helper selftest 2>&1 | Tee-Object -Append "$env:OUT\install.txt"
+            "installed helper selftest exit=$LASTEXITCODE" | Tee-Object -Append "$env:OUT\install.txt"
+          } else {
+            "no engine\localsr-media.exe in the installed app" | Tee-Object -Append "$env:OUT\install.txt"
+          }
+          $dbghelp = @(Get-ChildItem $dir -Recurse -Filter dbghelp.dll | ForEach-Object FullName)
+          if ($dbghelp) { python scripts/windows_real_checks.py dll-info @dbghelp 2>&1 | Tee-Object "$env:OUT\shipped-dbghelp.txt" }
+          else { "no dbghelp.dll in the installed app" | Tee-Object "$env:OUT\shipped-dbghelp.txt" }
+          python -m pip install --quiet numpy pillow safetensors pefile 2>&1 | Tee-Object -Append "$env:OUT\install.txt"
+          python scripts/windows_real_checks.py dbghelp-imports --root $dir --out "$env:OUT\dbghelp" 2>&1 | Tee-Object "$env:OUT\dbghelp-imports.txt"
+          $imports = $LASTEXITCODE
+          "dbghelp import check exit=$imports" | Tee-Object -Append "$env:OUT\install.txt"
+          $worker = Join-Path $dir 'engine\localsr-worker.exe'
+          python scripts/windows_real_checks.py upscale --worker $worker --out "$env:OUT\upscale" 2>&1 | Tee-Object "$env:OUT\upscale.txt"
+          $up = $LASTEXITCODE
+          "installed engine upscale exit=$up" | Tee-Object -Append "$env:OUT\install.txt"
+          $u = @(Get-ChildItem $dir -Filter 'uninstall*.exe' -File)[0].FullName
+          $r = Start-Process -FilePath $u -ArgumentList '/S', '/AllUsers', "_?=$dir" -Wait -PassThru
+          "uninstall exit=$($r.ExitCode)" | Tee-Object -Append "$env:OUT\install.txt"
+          if ($p.ExitCode -ne 0 -or $s.ExitCode -ne 0 -or $imports -ne 0 -or $up -ne 0) { exit 1 }
+
+      - name: Installer smoke test as the installer workflow runs it
+        id: smoke
+        continue-on-error: true
+        run: |
+          $installer = @(Get-ChildItem C:\lsr-installer -Filter 'LocalSR-*-Windows-CPU-x86_64.exe' -File)[0].FullName
+          python scripts/smoke_tauri_installer.py --backend CPU --timeout 1800 --artifact-glob $installer --report "$env:OUT\smoke.json" 2>&1 |
+            Tee-Object "$env:OUT\smoke.log"
+          exit $LASTEXITCODE
+
+      - name: Upload logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: installer-checks
+          path: ${{ env.OUT }}
+          if-no-files-found: warn
+
+      - name: Result
+        if: ${{ always() }}
+        run: |
+          "install=${{ steps.install.outcome }} smoke=${{ steps.smoke.outcome }}"
+          if ('${{ steps.install.outcome }}' -ne 'success' -or '${{ steps.smoke.outcome }}' -ne 'success') { exit 1 }

@@ -75,7 +75,10 @@ describe('the desktop selects the worker’s live plan', () => {
       expect(choice.sizes).toContain(choice.plan.max_dimension);
       expect(choice.available_ram).toBeGreaterThanOrEqual(choice.required_bytes);
     }
-    if (choice?.device === 'cpu') expect(byId.get(choice.model_id)?.cpu_only).toBe(true);
+    if (choice?.device === 'cpu') {
+      const model = byId.get(choice.model_id);
+      expect(model?.cpu_only || model?.cpu_fallback).toBe(true);
+    }
   });
 });
 
@@ -105,7 +108,7 @@ describe("the window reads the engine's edit memory numbers", () => {
   it("has a peak for every model the engine works out, and the engine's number", () => {
     expect(Object.keys(cases.peaks).sort()).toEqual(
       catalog
-        .filter((model) => model.kind !== 'speed_addon')
+        .filter((model) => model.kind !== 'speed_addon' && model.kind !== 'task_addon')
         .map((model) => model.model_id)
         .sort(),
     );
@@ -131,12 +134,20 @@ describe("the window reads the engine's edit memory numbers", () => {
   });
 
   it("judges a CPU-only model by system memory as the engine's host admission does", () => {
-    expect(Object.keys(cases.host_needs_gb)).toEqual(
-      catalog.filter((model) => model.cpu_only).map((model) => model.model_id),
+    // FLUX.2 klein 4B on a computer with no GPU that can edit: the host marks it `cpu_only`.
+    const onCpu = (id: string): EditModel => {
+      const model = byId.get(id)!;
+      return model.cpu_fallback ? { ...model, cpu_only: true } : model;
+    };
+    expect(Object.keys(cases.host_needs_gb).sort()).toEqual(
+      catalog
+        .filter((model) => model.cpu_only || model.cpu_fallback)
+        .map((model) => model.model_id)
+        .sort(),
     );
     expect(cases.host_fits.length).toBeGreaterThan(5);
     for (const [id, gb] of Object.entries(cases.host_needs_gb)) {
-      expect(editHostMemoryGb(byId.get(id)!), id).toBe(gb);
+      expect(editHostMemoryGb(onCpu(id)), id).toBe(gb);
     }
     for (const entry of cases.host_fits) {
       const capabilities = demoSnapshot().capabilities;
@@ -144,7 +155,7 @@ describe("the window reads the engine's edit memory numbers", () => {
       // Whatever card the computer has: the card's memory plays no part.
       for (const card of [nvidia(4), nvidia(24)]) {
         expect(
-          editFitFor(byId.get(entry.model_id)!, capabilities, card),
+          editFitFor(onCpu(entry.model_id), capabilities, card),
           `${entry.model_id} on ${entry.ram_gb} GB with a ${card.total_memory / EDIT_GIB} GB card`,
         ).toBe(entry.fit);
       }

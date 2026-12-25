@@ -61,6 +61,12 @@ pub struct CatalogModel {
     pub recommended_halo: u32,
     #[serde(default)]
     pub shared_tile_statistics: bool,
+    /// The Core ML units the engine runs this checkpoint on, in the order it tries them
+    /// (`CPU_AND_NE` is the Neural Engine, `CPU_AND_GPU` the GPU); empty when it runs on PyTorch.
+    /// Exported from coreml_runtime.catalog_coreml_units, the rule load_model uses, so the host
+    /// keeps no list of its own.
+    #[serde(default)]
+    pub core_ml_units: Vec<String>,
     pub source_url: String,
     pub license_name: String,
     pub license_url: String,
@@ -429,6 +435,10 @@ pub struct JobRecord {
     /// "path_not_allowed" or "cannot_run" (`commands::queued_refusal_code`); None otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    /// Whether the job ran a part of a video (a section preview), read from the recorded
+    /// request, so a failed or stopped preview that left no clip is still told apart.
+    #[serde(default)]
+    pub section: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -448,6 +458,10 @@ pub struct DeviceInfo {
     // Apple GPU: supported models can also run through Core ML on the Neural Engine.
     #[serde(default)]
     pub neural_engine: bool,
+    /// A DirectML adapter's own name (vendor, device, subsystem and revision ids, then its
+    /// description), which stays when Windows changes the `directml:N` order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
 }
 
 /// Per-model-family automatic skip when a device crashed only for that family.
@@ -503,6 +517,10 @@ pub struct CapabilityInfo {
     /// Automatic default device choice and why it landed there (C24).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_choice: Option<DeviceChoice>,
+    /// Windows ROCm edition: an AMD GPU that ROCm cannot serve (no kernels for its target, or
+    /// HIP did not start) and the route that runs instead (`core/windows_rocm.py`).
+    #[serde(default)]
+    pub rocm_fallback: serde_json::Value,
 }
 
 impl CapabilityInfo {
@@ -816,6 +834,14 @@ pub struct UiSettings {
     /// Set once a supporting engine has reported the default hardware choice.
     #[serde(default)]
     pub automatic_device_migrated: bool,
+    /// Host-owned: the identity (`DeviceInfo::identity`) of the hand-picked DirectML adapter,
+    /// so the pick follows it when Windows reorders adapters.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_identity: String,
+    /// Host-owned: the name of a picked adapter that is gone, set when LocalSR switched back
+    /// to Automatic; the Hardware setting says so until the user picks again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_pick_lost: String,
     pub tile_size: u32,
     pub halo: u32,
     pub precision: String,
@@ -858,6 +884,9 @@ pub struct UiSettings {
     // Apple silicon: run supported models through Core ML on the Neural Engine.
     #[serde(default = "default_true")]
     pub neural_engine: bool,
+    /// Run settings › Speed: `faster` or `finest`; None is Balanced (`speed_modes.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mode: Option<String>,
     // Direct builds send version, platform and channel after an update check. New installs
     // start with it on and confirm it in the first-launch setup; a saved choice is kept.
     pub anonymous_update_count: bool,
@@ -962,6 +991,23 @@ pub struct UiSettings {
     /// the user turns it on.
     #[serde(default)]
     pub suggestions: bool,
+    /// Recover (Settings › Labs): SeedVR2-3B Q4 on single photos. Off until the user turns it
+    /// on; while off, the window neither lists the model nor starts a job with it.
+    #[serde(default)]
+    pub photo_recover: bool,
+    /// Kandinsky ImageSR 2.0 Flash (Settings › Labs): fast one-step generative upscaling. Off
+    /// until the user turns it on; while off, the window offers the model only as off in Labs
+    /// and no job starts with it.
+    #[serde(default)]
+    pub photo_flash: bool,
+    /// Live ×2 (Settings › Labs): fast 2× video upscaling on the Neural Engine. Off until the
+    /// user turns it on; while off, the window neither lists the model nor starts a job with it.
+    #[serde(default)]
+    pub live_video: bool,
+    /// Expand (Settings › Labs): make a photo larger and let the editing model fill the new
+    /// area. Off until the user turns it on; nothing of it runs or shows while it is off.
+    #[serde(default)]
+    pub expand: bool,
     /// Opt into driver-probed AV1 encoding and royalty-free hardware decoding.
     #[serde(default)]
     pub hardware_video_encode: bool,
@@ -1270,6 +1316,8 @@ impl Default for UiSettings {
             device_id: "cpu".into(),
             automatic_device: true,
             automatic_device_migrated: false,
+            device_identity: String::new(),
+            device_pick_lost: String::new(),
             tile_size: 256,
             halo: 32,
             precision: "auto".into(),
@@ -1292,6 +1340,7 @@ impl Default for UiSettings {
             video_clean_audio: false,
             video_audio_model: String::new(),
             neural_engine: true,
+            speed_mode: None,
             anonymous_update_count: true,
             completion_sound: false,
             check_updates_at_launch: true,
@@ -1333,6 +1382,10 @@ impl Default for UiSettings {
             preview_patch: default_preview_patch(),
             preview_patch_shown: false,
             suggestions: false,
+            photo_recover: false,
+            photo_flash: false,
+            live_video: false,
+            expand: false,
             hardware_video_encode: false,
             hardware_video_decode: false,
             suggest_look: SuggestLook::Natural,
@@ -2431,6 +2484,15 @@ impl EngineRecommendation {
     }
 }
 
+/// Whether an NVIDIA engine may not run here, given the recommendation's fallback: with
+/// the main CUDA engine ruled out, only the engine recommended instead runs. That is the
+/// CUDA 12 (Legacy) engine on the Pascal and Volta cards its edition runs, so it stays
+/// allowed then; and it is ruled out with the main one everywhere else.
+pub(crate) fn nvidia_backend_blocked(backend: &str, cuda_fallback: Option<&str>) -> bool {
+    matches!(backend, "cuda" | "cuda12")
+        && cuda_fallback.is_some_and(|fallback| fallback != backend)
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EngineCatalogEntry {
     pub backend: String,
@@ -2755,6 +2817,11 @@ pub struct CompareVideoSources {
     pub width: u32,
     pub height: u32,
     pub duration: f64,
+    /// A playback window: where it starts on the shared timeline, and that timeline's length.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_start: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_duration: Option<f64>,
     pub slots: Vec<CompareVideoSlot>,
 }
 
@@ -2841,6 +2908,9 @@ pub struct StartBatchInput {
     pub video_crf: u32,
     #[serde(default = "default_true")]
     pub neural_engine: bool,
+    /// Faster or Finest (`UiSettings::speed_mode`); the window leaves Balanced out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mode: Option<String>,
     pub enable_live_preview: bool,
     pub allow_unsafe_pickle_model: bool,
     #[serde(default = "default_interpolation")]

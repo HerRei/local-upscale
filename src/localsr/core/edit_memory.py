@@ -11,7 +11,7 @@ import math
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from localsr.core.disk_space import format_size
@@ -131,6 +131,53 @@ def runs_on_cpu(model: dict) -> bool:
     return bool(model.get("cpu_only"))
 
 
+# The engine feature that says an edit asked for the CPU runs a ``cpu_fallback`` bundle there.
+CPU_FALLBACK_FEATURE = "edit_cpu_fallback"
+# The automatic size of an edit on the CPU route: at 512 px one edit takes minutes on the CPU,
+# and each larger size about doubles that. A larger size chosen by hand still runs.
+CPU_FALLBACK_AUTO_EDGE = 512
+
+
+def edit_gpu(device: str) -> bool:
+    """Whether native editing can use ``device`` as its GPU: Metal or a CUDA/ROCm card."""
+    return device in {"mps", "cuda"} or re.fullmatch(r"cuda:[0-9]+", device) is not None
+
+
+def on_device(model: dict, device: str) -> dict:
+    """The bundle as an edit on ``device`` runs it. The catalog's ``cpu_fallback`` bundles
+    (FLUX.2 klein 4B) run entirely on the CPU backend when the edit is asked for the CPU or for
+    a device editing cannot use (DirectML, XPU), as a ``cpu_only`` one does; the window asks so
+    only on a computer with no Apple, NVIDIA or AMD GPU that can edit. Any other bundle, and a
+    GPU that can edit, get the bundle as it is."""
+    if model.get("cpu_fallback") and not model.get("cpu_only") and not edit_gpu(device):
+        return {**model, "cpu_only": True}
+    return model
+
+
+def on_cpu_route(model: dict) -> bool:
+    """Whether the bundle runs on the CPU because no GPU can edit here (``on_device``), not
+    because it runs on the CPU on every computer."""
+    return runs_on_cpu(model) and bool(model.get("cpu_fallback"))
+
+
+# What an edit on the CPU route holds in system memory. Measured with real weights on a Core
+# Ultra 7 270K Plus (Linux, sd-cli f036d77 with --mmap, 24 Dec 2026, peak RSS of sd-cli):
+# FLUX.2 klein 4B Q4_0 4.08 GB at 512 px, Q8_0 6.81 GB at 512 px and 6.27 GB at 1024 px, about
+# 77 % of the bundle. sd-cli maps the weights, and the text encoder's pages stay resident while
+# the transformer samples unless the system needs them back, so the peak approaches the whole
+# bundle: the plan takes all of it (about 30 % over each measured peak) and a quarter GiB more
+# for every 512 x 512 px area beyond the first. The measured peak did not grow with the size.
+# tests/test_edit_cpu_fallback.py pins the measured points.
+CPU_ROUTE_GROWTH = GIB // 4
+
+
+def cpu_route_memory(model: dict, limit: int) -> int:
+    """System memory an edit of a bundle on the CPU route needs at ``limit`` px (see
+    CPU_ROUTE_GROWTH)."""
+    growth = max(0.0, (limit / 512) ** 2 - 1)
+    return mapped_size(model) + int(CPU_ROUTE_GROWTH * growth)
+
+
 def reserve_for(total_ram: int, unified: bool = False) -> int:
     """Memory left to the OS and other apps, or a tenth of RAM on larger machines.
 
@@ -208,6 +255,26 @@ def lora_footprint(model: dict, unified: bool) -> int:
     return int(size * LORA_UNIFIED_SHARE) if unified else size
 
 
+# Expand (Labs) enlarges its new area with LocalSR Photo S (image_expand.model_upscaler). The
+# engine loads it before the model runs and keeps it while the model runs (RESIDENT, beside
+# the model process); it enlarges after each model pass, when the model process has exited
+# (PEAK, the whole enlargement of a 1024 x 768 model picture for a 4400 x 5846 canvas).
+# Measured on a 16 GB M1 Pro (MPS, 23 Dec 2026, peak physical footprint by /usr/bin/time -l
+# above a process with torch and MPS started, 177 MB): loaded +107 MiB, enlarging +1.31 GB
+# in 1.9 s (CPU: +0.99 GB in 3.7 s). Rounded up.
+EXPAND_PHOTO_MODEL_RESIDENT_BYTES = 128 * 1024**2
+EXPAND_PHOTO_MODEL_PEAK_BYTES = int(1.25 * GIB)
+
+
+def with_expand_photo_model(plan: EditPlan) -> EditPlan:
+    """``plan`` for an Expand that LocalSR Photo S enlarges: its resident part adds to the
+    edit's need, its peak counts only where it is larger than the edit's own."""
+    required = max(
+        plan.required_ram + EXPAND_PHOTO_MODEL_RESIDENT_BYTES, EXPAND_PHOTO_MODEL_PEAK_BYTES
+    )
+    return replace(plan, required_ram=required)
+
+
 def with_addon(model: dict, addon: dict) -> dict:
     """The bundle as it runs with a speed add-on: its own files and the add-on's."""
     return {**model, "files": [*model["files"], *addon["files"]]}
@@ -247,6 +314,8 @@ def estimate_edit_memory(
         # Beside a discrete GPU, the pread streaming loader keeps host RAM <= 3.3 GB across
         # both phases (never maps the 15.5 GB text encoder or 12 GB DiT into host RAM).
         return int(KANDINSKY_I2I_HOST_STREAM_BYTES * 1.1)
+    if unified and on_cpu_route(model):
+        return cpu_route_memory(model, limit)
     sizes = {f["role"]: f["size_bytes"] for f in model["files"]}
     activations = activation_memory(unified, limit)
     conditioning = (
@@ -397,7 +466,9 @@ def read_edit_memory(device: str) -> EditMemory:
         import torch
 
         if getattr(torch.cuda.get_device_properties(device), "is_integrated", False):
-            raise ValueError("Editing on this device needs a CPU model. Use Mage-Flow or use Fix.")
+            raise ValueError(
+                "Editing on this device needs a CPU model. Use Mage-Flow or Upscale & restore."
+            )
         free, total = torch.cuda.mem_get_info(device)
         return replace(memory, gpu_total=int(total), gpu_free=int(free))
     raise ValueError("Editing requires Apple Silicon Metal or a CUDA/ROCm GPU.")
@@ -554,7 +625,9 @@ def _require_host_memory(model: dict, memory: EditMemory, reserve: int, required
     if memory.free_ram >= needed:
         return
     pool = "free on this Mac" if memory.unified else "of free RAM"
-    name = "Mage-Flow" if runs_on_cpu(model) else "Edit"
+    name = (
+        "FLUX.2 klein 4B" if on_cpu_route(model) else "Mage-Flow" if runs_on_cpu(model) else "Edit"
+    )
     raise EditAdmissionError(
         "host_memory",
         f"{name} needs about {_memory_label(needed, up=True)} GB {pool}. "
@@ -566,6 +639,8 @@ def _require_host_memory(model: dict, memory: EditMemory, reserve: int, required
 def edit_ceiling(model: dict, memory: EditMemory) -> int:
     if memory.unified:
         return 512 if memory.total_ram < 36 * GIB else 768 if memory.total_ram < 48 * GIB else 1024
+    if on_cpu_route(model):
+        return CPU_FALLBACK_AUTO_EDGE
     if runs_on_cpu(model):
         reserve = reserve_for(memory.total_ram)
         return next(
@@ -865,7 +940,7 @@ def plan_edit(
 
     if over_minimum:
         if exact_size and requested_limit != 512:
-            raise EditAdmissionError("size_limit", "This staged plan supports 512 px.")
+            raise EditAdmissionError("size_limit", "Low-memory editing supports 512 px only.")
         limit = ALLOWED_EDIT_DIMENSIONS[-1]
         activations = activation_memory(False, limit)
         process_limit = int(total_bytes * 1.1 + activations)

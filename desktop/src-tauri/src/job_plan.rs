@@ -380,7 +380,7 @@ pub fn resolve_photo_bit_depth(
             Some("16") => 16,
             Some("8") => 8,
             Some("auto") | None => {
-                if legacy_output_bit_depth == 16 || source_bits.is_some_and(|bits| bits >= 16) {
+                if legacy_output_bit_depth == 16 || source_bits.is_some_and(|bits| bits > 8) {
                     16
                 } else {
                     8
@@ -1209,6 +1209,7 @@ pub fn build_start_input(
         precision: settings.precision.clone(),
         safe_memory: settings.safe_memory,
         neural_engine: settings.neural_engine,
+        speed_mode: crate::speed_modes::job_mode(settings.speed_mode.as_deref()),
         deflicker: if using_temporal_video {
             false
         } else {
@@ -1286,6 +1287,7 @@ pub fn plan_job(
 
 #[cfg(test)]
 mod tests {
+    use crate::test_sparse::SparseLen;
     use std::collections::HashSet;
 
     use super::*;
@@ -2437,7 +2439,7 @@ mod tests {
         let model_root = tempfile::tempdir().unwrap();
         for model in &catalog.step_downloads {
             let file = std::fs::File::create(model_root.path().join(&model.filename)).unwrap();
-            file.set_len(model.size_bytes).unwrap();
+            file.set_sparse_len(model.size_bytes).unwrap();
         }
         crate::catalog::refresh_install_state_in(&mut catalog, model_root.path());
         assert!(catalog.step_downloads.iter().all(|m| m.installed));

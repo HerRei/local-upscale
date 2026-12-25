@@ -15,6 +15,7 @@ mod database;
 mod dereflect;
 #[cfg(feature = "devdiag")]
 mod devdiag;
+mod device_identity;
 #[cfg(not(feature = "devdiag"))]
 mod devdiag {
     macro_rules! record {
@@ -45,6 +46,7 @@ mod headless_smoke;
 mod host_contracts_a_tests;
 #[cfg(test)]
 mod host_contracts_b_tests;
+mod host_open;
 mod integrations;
 mod job_plan;
 mod launch;
@@ -70,6 +72,7 @@ mod portable_copy;
 mod preview_cache;
 mod process_priority;
 mod process_tree;
+mod profile_lock;
 mod programs;
 mod protocol;
 mod queue_timing;
@@ -83,6 +86,7 @@ mod sequence_proxy;
 mod settings;
 mod shared_files;
 mod snapshot_changes;
+mod speed_modes;
 mod speed_probe;
 mod speeds;
 mod stamps_find;
@@ -91,7 +95,10 @@ mod stay_awake;
 mod step_results;
 mod steps;
 mod system_accent;
+mod system_dir;
 mod target_size;
+#[cfg(test)]
+mod test_sparse;
 mod text_detect;
 mod thumbnail;
 mod trash;
@@ -101,6 +108,7 @@ mod update_storage;
 mod updates;
 mod verified_dir;
 mod video_preview;
+mod webview_recovery;
 mod worker;
 
 use std::{
@@ -237,16 +245,19 @@ pub fn run() {
     }
 
     crash_reports::install_hook();
-    let mut token_problem = None;
+    let mut early_notices = Vec::new();
     if let Ok(paths) = paths::AppPaths::discover() {
         let enabled = settings::load(&paths).0.crash_reports;
         crash_reports::configure_hook(&paths, enabled);
         crash_reports::cleanup(&paths);
+        // After the window crashed in a loop: this start draws no colour glyphs.
+        #[cfg(target_os = "linux")]
+        early_notices.extend(webview_recovery::apply_safe_start(&paths.next_root));
         // The plugins copy this token into their run files (`plugin_token.rs`); without it
         // they cannot work, which the window says once.
         if paths.portable_copy.is_none() {
             if let Err(error) = plugin_token::ensure(&paths.next_root) {
-                token_problem = Some(format!(
+                early_notices.push(format!(
                     "LocalSR could not make the key its Lightroom and Photoshop plugins use, in {}: {error}. The plugins will report a missing key until it can.",
                     paths.next_root.display()
                 ));
@@ -272,7 +283,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     macos_window::disable_state_restoration("com.localsr.desktop.next");
 
-    let application = match build_application(initial_args, cwd, parsed.smoke_test, token_problem) {
+    let application = match build_application(initial_args, cwd, parsed.smoke_test, early_notices) {
         Ok(application) => application,
         Err(error) if hand_off::is_hand_off_failure(&error) => {
             recover_from_failed_hand_off(&error, restarted)
@@ -381,7 +392,7 @@ fn build_application(
     initial_args: Vec<OsString>,
     initial_cwd: PathBuf,
     smoke_test: bool,
-    token_problem: Option<String>,
+    early_notices: Vec<String>,
 ) -> tauri::Result<tauri::App> {
     let context = app_context();
     let builder = tauri::Builder::default();
@@ -412,13 +423,18 @@ fn build_application(
         .on_webview_event(|webview, event| {
             grant_dropped_webview_paths(webview.app_handle(), event);
         });
+    // Reload once, then stop and say so if it dies again right away (webview_recovery.rs).
     #[cfg(target_os = "macos")]
-    let builder = builder.on_web_content_process_terminate(|webview| {
-        eprintln!("LocalSR webview content process terminated; reloading");
-        let _ = webview.reload();
-    });
+    let builder =
+        builder.on_web_content_process_terminate(webview_recovery::web_content_terminated);
     let builder = builder.setup(move |app| {
-        let state = Arc::new(AppState::new()?);
+        let paths = paths::AppPaths::discover()?;
+        // Before the queue is opened: its start marks running jobs interrupted and sweeps
+        // their scratch, which must never happen to another running instance's jobs.
+        if !profile_lock::hold_at_start(&paths.next_root) {
+            stop_second_instance();
+        }
+        let state = Arc::new(AppState::from_paths(paths)?);
         #[cfg(target_os = "macos")]
         macos_window::route_native_quit(app.handle());
 
@@ -436,8 +452,8 @@ fn build_application(
             &app.package_info().version.to_string(),
         );
         worker::take_previous_gpu_crash(&state);
-        if let Some(problem) = token_problem.clone() {
-            state.add_startup_notice(problem);
+        for notice in early_notices.clone() {
+            state.add_startup_notice(notice);
         }
         let policy = launch_policy();
         let initial_intents =
@@ -473,6 +489,8 @@ fn build_application(
         #[cfg(target_os = "macos")]
         macos_window::configure_main_window(app.handle());
         fit_main_window(app.handle());
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        webview_recovery::watch_main_webview(app.handle(), state.clone());
         let startup_state = state.clone();
         let startup_app = app.handle().clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -501,6 +519,7 @@ fn build_application(
                 updates::install_update,
                 updates::cancel_update,
                 updates::discard_update,
+                updates::set_update_channel,
                 updates::recover_update_settings,
                 engine_manager::refresh_engine_catalog,
                 engine_manager::install_engine,
@@ -547,6 +566,7 @@ fn build_application(
                 commands::choose_media_folder,
                 commands::choose_output_directory,
                 commands::preview_output_name,
+                commands::output_folder_room,
                 commands::choose_model_directory,
                 commands::set_model_directory,
                 commands::reset_model_directory,
@@ -763,6 +783,23 @@ fn should_register_macos_single_instance(identifier: &str) -> bool {
         );
     }
     allowed
+}
+
+/// A second LocalSR on a profile that another running LocalSR holds (`profile_lock`):
+/// say so and end, before anything in the profile is touched.
+fn stop_second_instance() -> ! {
+    const TITLE: &str = "LocalSR is already running";
+    const TEXT: &str = "LocalSR is already open for this account, so this second start ends \
+        without touching its queue. Switch to the LocalSR window that is open, or quit it \
+        before you start LocalSR again.";
+    eprintln!("{TITLE}: {TEXT}");
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Info)
+        .set_title(TITLE)
+        .set_description(TEXT)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+    std::process::exit(0);
 }
 
 /// One running LocalSR at a time. A second start of this copy hands its files to it. A start

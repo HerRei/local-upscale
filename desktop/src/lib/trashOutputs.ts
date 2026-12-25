@@ -183,8 +183,13 @@ export function trashMoveAllDialogTitle(
   });
 }
 
-export function trashMoveAllDialogBody(trash: string, tr: Translator = translate): string {
-  return tr('outputs.trash.confirmBody', { trash });
+/** The dialog body; `count` is 1 for a single output, so the body speaks of one file. */
+export function trashMoveAllDialogBody(
+  trash: string,
+  tr: Translator = translate,
+  count = 2,
+): string {
+  return tr('outputs.trash.confirmBody', { trash, count });
 }
 
 /** ⌘⌫ on macOS, Delete on Windows and Linux. */

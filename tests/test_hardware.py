@@ -153,6 +153,10 @@ def _setup_fake_win_arm64(monkeypatch, tmp_path, *, machine="ARM64", platform="w
     qnn_devices.clear_cache()
     monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
     monkeypatch.setattr(hardware.sys, "platform", platform)
+    # The CPU brand reads the registry on win32, which a Mac or Linux has none of; it is cached
+    # too, so an earlier test's answer would otherwise decide whether this one passes.
+    hardware.cpu_brand.cache_clear()
+    monkeypatch.setattr(hardware, "_raw_cpu_brand", lambda: "Test CPU")
     monkeypatch.setattr(qnn_devices.platform, "machine", lambda: machine)
     monkeypatch.setattr(qnn_devices.platform, "version", lambda: "10.0.26100")
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 8 * gib))
@@ -362,6 +366,8 @@ def test_device_choice_reports_cpu_faster_when_speed_check_favours_cpu(monkeypat
 
 def test_discovers_rocm_and_intel_integrated_xpu(monkeypatch):
     gib = 1024**3
+    # The Linux ROCm engine; Windows HIP adds an arch gate (test_windows_rocm_edition.py).
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 8 * gib))
     monkeypatch.setattr(
         hardware,
@@ -500,6 +506,11 @@ def test_macos_memory_readings_mean_what_the_system_tools_say():
 
 def test_mps_snapshot_exposes_allocator_and_pressure(monkeypatch):
     gib = 1024**3
+    # An Apple silicon Mac: the Intel Mac edition never reports MPS, so the CI smoke on
+    # macos-15-intel must not take this path.
+    monkeypatch.setattr(hardware.sys, "platform", "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 5 * gib))
     monkeypatch.setattr(hardware.torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: True)
@@ -630,6 +641,8 @@ def test_integrated_rocm_gpu_is_budgeted_from_shared_memory(monkeypatch):
     from contextlib import nullcontext
 
     gib = 1024**3
+    # The Linux ROCm engine; Windows HIP adds an arch gate (test_windows_rocm_edition.py).
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
     monkeypatch.setattr(hardware, "_system_memory", lambda: (32 * gib, 20 * gib))
     monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: False)
     monkeypatch.setattr(hardware.torch.version, "hip", "7.2")
@@ -742,6 +755,7 @@ def test_a_cpu_only_edition_names_the_download_for_its_gpu(monkeypatch, tmp_path
     from localsr.core import windows_adapters
 
     cpu = [{"type": "cpu"}]
+    monkeypatch.setattr(hardware, "_edition_gpu_download", lambda: None)
     monkeypatch.setattr(hardware.sys, "platform", "win32")
     adapters = [{"name": "Intel(R) UHD Graphics 620", "vendor_id": 0x8086}]
     monkeypatch.setattr(windows_adapters, "directml_adapters", lambda **_: adapters)
@@ -774,6 +788,39 @@ def test_a_cpu_only_edition_names_the_download_for_its_gpu(monkeypatch, tmp_path
     (tmp_path / "card1" / "device").mkdir(parents=True)
     (tmp_path / "card1" / "device" / "vendor").write_text("0x1002\n")
     assert hardware._gpu_suggestion(cpu) == {"name": "an AMD GPU", "download": "ROCm"}
+
+
+def test_the_rocm_edition_never_offers_the_rocm_download_for_a_gpu_it_cannot_reach(
+    monkeypatch, tmp_path
+):
+    """R1-01: the ROCm AppImage without /dev/kfd said "the ROCm download of LocalSR can use"
+    the AMD GPU, which is the download already running. It says what keeps the GPU away."""
+    cpu = [{"type": "cpu"}]
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
+    monkeypatch.setattr(hardware, "_DRM_ROOT", tmp_path)
+    (tmp_path / "card1" / "device").mkdir(parents=True)
+    (tmp_path / "card1" / "device" / "vendor").write_text("0x1002\n")
+    monkeypatch.setattr(hardware, "_edition_gpu_download", lambda: "ROCm")
+    monkeypatch.setattr(hardware, "_KFD", tmp_path / "kfd")
+    assert hardware._gpu_suggestion(cpu) == {
+        "name": "an AMD GPU",
+        "download": "ROCm",
+        "unusable": "kfd",
+    }
+    # /dev/kfd is there and open to this user: ROCm itself does not take the card.
+    (tmp_path / "kfd").write_text("")
+    assert hardware._gpu_suggestion(cpu)["unusable"] == "driver"
+    # A CPU-only edition still names the ROCm download.
+    monkeypatch.setattr(hardware, "_edition_gpu_download", lambda: None)
+    assert hardware._gpu_suggestion(cpu) == {"name": "an AMD GPU", "download": "ROCm"}
+    # The CUDA edition on an NVIDIA card it cannot use does not offer CUDA either.
+    (tmp_path / "card1" / "device" / "vendor").write_text("0x10de\n")
+    monkeypatch.setattr(hardware, "_edition_gpu_download", lambda: "CUDA")
+    assert hardware._gpu_suggestion(cpu) == {
+        "name": "an NVIDIA GPU",
+        "download": "CUDA",
+        "unusable": "driver",
+    }
 
 
 def _npu(compiler="458781"):
@@ -1248,3 +1295,238 @@ def test_intel_mac_edition_disables_mps_even_when_torch_reports_mps_available(mo
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
     assert hardware.is_intel_mac_edition() is False
     assert hardware.mps_usable() is True
+
+
+def test_intel_mac_edition_lists_no_edit_features(monkeypatch):
+    """The Intel Mac build ships no editing runtime: Edit, its options and Expand are absent
+    (not offered and failing), and every other step the engine has stays listed."""
+    from localsr.core.edition import INTEL_MAC_MISSING_FEATURES
+    from localsr.worker.server import _engine_features
+
+    monkeypatch.setattr(hardware.sys, "platform", "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
+    apple_silicon = set(_engine_features(["spandrel_image"]))
+    assert set(INTEL_MAC_MISSING_FEATURES) <= apple_silicon
+
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "x86_64")
+    intel = set(_engine_features(["spandrel_image"]))
+    assert not intel & set(INTEL_MAC_MISSING_FEATURES)
+    assert intel == apple_silicon - set(INTEL_MAC_MISSING_FEATURES)
+
+    # The edition variable names it too (a Rosetta run of an arm64 dev tree, the host's env).
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.setenv("LOCALSR_EDITION", "macos-intel")
+    assert not set(_engine_features(["spandrel_image"])) & set(INTEL_MAC_MISSING_FEATURES)
+
+
+def test_windows_arm_edition_lists_no_edit_features(monkeypatch):
+    """The Windows on ARM build ships no editing runtime either (supports_edit_runtime is False
+    on win32 arm64, lane 468): Edit, its options and Expand are absent there too. The Intel
+    Mac rules for Metal and pickled checkpoints stay Intel Mac only."""
+    from localsr.core.edition import INTEL_MAC_MISSING_FEATURES, is_intel_mac_edition
+    from localsr.worker.server import _engine_features
+
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
+    monkeypatch.setattr(hardware.sys, "platform", "win32")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "AMD64")
+    x64 = set(_engine_features(["spandrel_image"]))
+    assert set(INTEL_MAC_MISSING_FEATURES) <= x64
+
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "ARM64")
+    arm = set(_engine_features(["spandrel_image"]))
+    assert not arm & set(INTEL_MAC_MISSING_FEATURES)
+    assert arm == x64 - set(INTEL_MAC_MISSING_FEATURES)
+    assert not is_intel_mac_edition()
+
+    # The host names the edition (types.rs BuildInfo: windows + aarch64 + Labs).
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "AMD64")
+    monkeypatch.setenv("LOCALSR_EDITION", "windows-arm")
+    assert not set(_engine_features(["spandrel_image"])) & set(INTEL_MAC_MISSING_FEATURES)
+    assert not is_intel_mac_edition()
+
+
+def test_automatic_never_picks_an_unmeasured_gpu_over_a_measured_cpu(monkeypatch, tmp_path):
+    """Issue 268: the GTX 850M measured slower than the CPU and was dropped; the unmeasured
+    HD 4600 then won by rank. A GPU nobody timed must not replace a CPU that was timed."""
+    import json
+
+    gib = 1024**3
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
+    (tmp_path / "verdicts.json").write_text(
+        json.dumps(
+            {
+                "gtx850m": {
+                    "accepted": True,
+                    "device": "NVIDIA GeForce GTX 850M (DirectML)",
+                    "device_id": "directml:1",
+                    "gpu_ms": 900.0,
+                    "cpu_ms": 300.0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    devices = [
+        {
+            "id": "directml:0",
+            "type": "directml",
+            "name": "Intel(R) HD Graphics 4600 (DirectML)",
+            "total_memory": 8 * gib,
+            "is_integrated": True,
+        },
+        {
+            "id": "directml:1",
+            "type": "directml",
+            "name": "NVIDIA GeForce GTX 850M (DirectML)",
+            "total_memory": 4 * gib,
+            "is_integrated": False,
+        },
+        {
+            "id": "cpu",
+            "type": "cpu",
+            "name": "CPU",
+            "total_memory": 16 * gib,
+            "is_integrated": False,
+        },
+    ]
+    choice = hardware._device_choice(devices)
+    assert choice["device_id"] == "cpu"
+    assert choice["code"] == "cpu_faster"
+    assert choice["slower_name"] == "NVIDIA GeForce GTX 850M"
+
+    # Once the iGPU was timed and is faster than the CPU, Automatic uses it.
+    verdicts = json.loads((tmp_path / "verdicts.json").read_text(encoding="utf-8"))
+    verdicts["hd4600"] = {
+        "accepted": True,
+        "device": "Intel(R) HD Graphics 4600 (DirectML)",
+        "device_id": "directml:0",
+        "gpu_ms": 100.0,
+        "cpu_ms": 300.0,
+    }
+    (tmp_path / "verdicts.json").write_text(json.dumps(verdicts), encoding="utf-8")
+    assert hardware._device_choice(devices) == {"device_id": "directml:0", "code": "picked"}
+
+
+def test_directml_adapters_carry_an_identity_that_survives_a_reorder(monkeypatch, tmp_path):
+    """Issue 268: `directml:N` is the DXGI enumeration order, which Windows changes. The
+    report names each adapter by what DXGI_ADAPTER_DESC1 says about it, never the LUID."""
+    from localsr.core import onnx_runtime, windows_adapters
+
+    _setup_fake_win_arm64(monkeypatch, tmp_path, machine="AMD64", platform="win32")
+    monkeypatch.delenv("LOCALSR_SKIP_DIRECTML_PROBE", raising=False)
+    monkeypatch.setattr(onnx_runtime, "directml_available", lambda: True)
+
+    intel = {
+        "name": "Intel(R) HD Graphics 4600",
+        "dedicated_memory": 128 * 1024**2,
+        "shared_memory": 4 * 1024**3,
+        "uma": True,
+        "vendor_id": 0x8086,
+        "device_id": 0x0416,
+        "subsystem_id": 0x05F31028,
+        "revision": 6,
+        "luid": "0000000000001111",
+    }
+    nvidia = {
+        "name": "NVIDIA GeForce GTX 850M",
+        "dedicated_memory": 4 * 1024**3,
+        "shared_memory": 4 * 1024**3,
+        "uma": False,
+        "vendor_id": 0x10DE,
+        "device_id": 0x1391,
+        "subsystem_id": 0x05F31028,
+        "revision": 162,
+        "luid": "0000000000002222",
+    }
+
+    def report_for(order):
+        adapters = [{**adapter, "index": index} for index, adapter in enumerate(order)]
+        monkeypatch.setattr(windows_adapters, "directml_adapters", lambda **_: adapters)
+        devices = hardware.get_capability_report()["devices"]
+        return {d["identity"]: d["id"] for d in devices if d["type"] == "directml"}
+
+    before = report_for([intel, nvidia])
+    # A new boot: another LUID and the other enumeration order.
+    after = report_for(
+        [{**nvidia, "luid": "0000000000009999"}, {**intel, "luid": "0000000000008888"}]
+    )
+    assert set(before) == set(after)
+    assert before["8086:0416:05f31028:06|Intel(R) HD Graphics 4600"] == "directml:0"
+    assert after["8086:0416:05f31028:06|Intel(R) HD Graphics 4600"] == "directml:1"
+    assert after["10de:1391:05f31028:a2|NVIDIA GeForce GTX 850M"] == "directml:0"
+    assert not any("luid" in identity.lower() or "9999" in identity for identity in after)
+
+
+def test_identical_adapters_get_distinct_identities():
+    from localsr.core.windows_adapters import adapter_identities
+
+    card = {"name": "AMD Radeon RX 6600", "vendor_id": 0x1002, "device_id": 0x73FF}
+    identities = adapter_identities(
+        [card, {"name": "Other", "vendor_id": 1}, dict(card), {"name": "x"}]
+    )
+    assert identities[0] == "1002:73ff:00000000:00|AMD Radeon RX 6600"
+    assert identities[2] == identities[0] + "#2"
+    assert len({i for i in identities if i}) == 3
+    assert identities[3] is None
+
+
+# ---------------------------------------------------------------- what macOS can free (lane 447)
+
+# Readings on the 16 GB M1 Pro with Firefox, Thunderbird, Chrome and two Claude front ends open
+# (23 Dec 2026): vm_stat free + inactive + speculative + purgeable 4.74 GiB (psutil "available"
+# 4.65), anonymous app memory 4.43 GiB, swap 3.78 GiB, pressure level 1 (normal), 52 GiB of disk.
+M1PRO_BROWSER_OPEN = dict(
+    reclaimable=int(4.74 * 1024**3),
+    app_bytes=int(4.43 * 1024**3),
+    swap_used=int(3.78 * 1024**3),
+    pressure_level=1,
+    disk_free=52 * 1024**3,
+)
+
+
+def test_macos_counts_what_the_compressor_can_free_up_to_the_swap_ceiling():
+    gib = 1024**3
+    got = hardware.macos_obtainable(**M1PRO_BROWSER_OPEN)
+    # Compression frees about half of what it squeezes (this Mac: 2.17 pages stored per page).
+    assert got == M1PRO_BROWSER_OPEN["reclaimable"] + M1PRO_BROWSER_OPEN["app_bytes"] // 2
+    # Swap close to the ceiling: only what is left below it counts.
+    near = dict(M1PRO_BROWSER_OPEN, swap_used=int(5.5 * gib))
+    assert hardware.macos_obtainable(**near) == (
+        M1PRO_BROWSER_OPEN["reclaimable"] + hardware.MACOS_SWAP_CEILING - int(5.5 * gib)
+    )
+    over = dict(M1PRO_BROWSER_OPEN, swap_used=7 * gib)
+    assert hardware.macos_obtainable(**over) == M1PRO_BROWSER_OPEN["reclaimable"]
+
+
+def test_macos_counts_no_compression_under_pressure_or_on_a_full_disk():
+    gib = 1024**3
+    for level in (2, 4):  # kern.memorystatus_vm_pressure_level: warn, critical
+        warn = dict(M1PRO_BROWSER_OPEN, pressure_level=level)
+        assert hardware.macos_obtainable(**warn) == M1PRO_BROWSER_OPEN["reclaimable"]
+    # Swap lives on the startup disk: it can only grow into free disk above the reserve.
+    disk = dict(M1PRO_BROWSER_OPEN, disk_free=hardware.MACOS_DISK_RESERVE + gib)
+    assert hardware.macos_obtainable(**disk) == M1PRO_BROWSER_OPEN["reclaimable"] + gib
+    full = dict(M1PRO_BROWSER_OPEN, disk_free=hardware.MACOS_DISK_RESERVE // 2)
+    assert hardware.macos_obtainable(**full) == M1PRO_BROWSER_OPEN["reclaimable"]
+
+
+def test_macos_obtainable_memory_is_none_off_macos(monkeypatch):
+    monkeypatch.setattr(hardware.sys, "platform", "linux")
+    assert hardware.macos_obtainable_memory() is None
+
+
+@macos_only
+def test_macos_obtainable_memory_reads_the_kernel_without_programs(monkeypatch):
+    import subprocess
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a memory reading started a program")
+
+    monkeypatch.setattr(subprocess, "check_output", refuse)
+    monkeypatch.setattr(subprocess, "run", refuse)
+    total, reclaimable = hardware._system_memory()
+    got = hardware.macos_obtainable_memory()
+    gib = 1024**3
+    assert got is not None and reclaimable - gib / 4 <= got <= total
+    assert got <= reclaimable + hardware.MACOS_SWAP_CEILING + gib / 4

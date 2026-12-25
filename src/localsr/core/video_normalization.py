@@ -291,11 +291,19 @@ def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
     first = next(frames, None)
     if first is None:
         return ScanCheck("unknown", "", 0, 0, 0, 0.0)
+    # idet in FFmpeg 8.1 reads the frames before and after the current one with the current
+    # frame's row stride (fixed upstream after 8.1.3, commit 27f61c0ff5). The frames reaching
+    # it can have different strides: the decoder's padded pictures next to make_writable's
+    # copies, and fieldmatch's passed-through frames next to the ones it weaves into buffers
+    # of its own. idet then read other rows or past the end of a picture: verdicts that
+    # changed from run to run, and an access violation on Windows (G9). copy puts every frame
+    # into a buffer of the same pool, so idet only sees one stride.
     graphs = {
-        "": _single_filter_graph(first, "idet", ""),
+        "": _filter_graph_without_rate(first, [("copy", ""), ("idet", "")]),
         **{
             order: _filter_graph_without_rate(
-                first, [("fieldmatch", f"order={order}:combmatch=none"), ("idet", "")]
+                first,
+                [("fieldmatch", f"order={order}:combmatch=none"), ("copy", ""), ("idet", "")],
             )
             for order in ("tff", "bff")
         },
@@ -336,9 +344,9 @@ def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
             for done in pushed:
                 done.result()
             frame.pts = number
-            # The graphs get the picture in buffers of its own, not ones the decoder still holds
-            # for reference: fed those, fieldmatch ended the process with an access violation on
-            # Windows (PyAV 18.1.1, a 64x64 VP9 file); copies run fine (G9, lane 419).
+            # The graphs get the picture in buffers of its own, not ones the decoder may still
+            # write to (lane 419). The crash that change was made for was idet's stride bug
+            # above, which the copy filter fixes.
             frame.make_writable()
             pushed = [pool.submit(push, name, frame) for name in graphs]
             previous = _scan_motion(luma, previous, changes, top_diffs, bot_diffs, moving_combs)

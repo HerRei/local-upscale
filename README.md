@@ -77,14 +77,15 @@ size, licence and source before you download it. The
 [model guide](docs/models/README.md) describes them.
 
 <!-- release-candidate -->
-v0.8.0-beta is in preparation; the downloads below are still v0.7.3-beta.
+v0.8.0-beta is in preparation; the downloads below are still v0.7.4-beta.
 [Draft release notes](docs/releases/v0.8.0-beta.md).
 <!-- /release-candidate -->
 
 ## Runs on
 
 - **Mac:** Apple Silicon (M1 or newer) with macOS 14 or later. Models run on the Neural
-  Engine and the GPU.
+  Engine and the GPU. From v0.8.0-beta, Intel Macs with macOS 14 or later get the Intel
+  Mac edition, a Labs build that runs on the processor only and leaves out some features.
 - **NVIDIA:** RTX 20 series cards and newer with CUDA, on Windows and Linux, with driver
   580 or newer. Older NVIDIA cards run with DirectML on Windows.
 - **AMD:** ROCm on Linux and DirectML on Windows.
@@ -214,9 +215,10 @@ plugins in [integrations/](integrations/LICENSE).
 
 Models are not part of LocalSR and keep their authors' licences, which the app
 shows before each download. Most are under Apache-2.0, MIT, BSD-3-Clause or
-CC BY 4.0. LocalSR Faces and Photo Check are under the PolyForm Shield License
-1.0.0: you can use what they make from your photos and videos freely, but not the
-models themselves in a competing app or to train another model. FLUX.3 Image Klein is under the FLUX Kommunity License,
+CC BY 4.0. LocalSR Faces, Photo Check and Live ×2 are under the PolyForm Shield
+License 1.0.0: you can use what they make from your photos and videos freely, but
+not the models themselves in a competing app or to train another model. Live ×2 was
+trained on frames from REDS (Nah et al., CC BY 4.0) and public-domain NTIA and NASA video. FLUX.3 Image Klein is under the FLUX Kommunity License,
 which the app asks you to accept before it downloads it.
 [Model licences](docs/model-licenses.md) lists each one.
 

@@ -58,8 +58,8 @@
       "mps_runs": 0,
       "rocm": null,
       "rocm_runs": 0,
-      "relative_time": 0.0,
-      "reason": "not measured yet: same network and size as localsr_quick_x4_v1 (0.075); measure it with scripts/make_model_examples.py --measure on the Mac and the AMD card"
+      "relative_time": 0.075,
+      "reason": ""
     },
     "localsr_best_x4_v1": {
       "mps": 0.112,
@@ -90,8 +90,8 @@
       "mps_runs": 0,
       "rocm": null,
       "rocm_runs": 0,
-      "relative_time": 0.0,
-      "reason": "not measured yet: same network and size as localsr_quick_x4_v1 (0.075); measure it with scripts/make_model_examples.py --measure on the Mac and the AMD card"
+      "relative_time": 0.075,
+      "reason": ""
     },
     "localsr_old_video_m_x4_v1": {
       "mps": null,

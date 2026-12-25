@@ -183,9 +183,11 @@
 </div>
 
 <style>
+  /* Flex, not a fixed breakpoint: the buttons move under the text only when both cannot share a
+     line, so an 880 px window keeps the one-row banner it has room for (GUI campaign E1). */
   .gpu-download-notice {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-5);
     padding: 10px 14px;
@@ -212,7 +214,11 @@
     stroke-linecap: round;
     stroke-linejoin: round;
   }
+  .glyph {
+    flex: none;
+  }
   .text {
+    flex: 1 1 280px;
     display: grid;
     gap: var(--space-2);
     min-width: 0;
@@ -240,6 +246,8 @@
     display: flex;
     gap: var(--space-3);
     flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-left: auto;
   }
   .buttons :global(.button) {
     min-height: 0;
@@ -254,14 +262,5 @@
   .buttons :global(.button.primary:disabled) {
     background: var(--accent);
     color: var(--on-accent);
-  }
-  @media (max-width: 899px) {
-    .gpu-download-notice {
-      grid-template-columns: auto minmax(0, 1fr);
-    }
-    .buttons {
-      grid-column: 1 / -1;
-      justify-content: flex-end;
-    }
   }
 </style>

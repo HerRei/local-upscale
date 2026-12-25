@@ -26,12 +26,19 @@
   export let showMask: (on: boolean) => void = () => {};
   export let addReferences: () => void = () => {};
   export let removeReferences: (ids: string[]) => void = () => {};
+  /** The mask and reference tools, their shelf and notes; off for Expand's own prompt. */
+  export let tools = true;
+  /** Another name and placeholder for the box (Expand: what the new area should show). */
+  export let ariaLabel = '';
+  export let placeholder = '';
+  /** Marks the box of Expand's prompt, so code that fills the Change prompt leaves it alone. */
+  export let promptKind: 'change' | 'expand' = 'change';
 
   let shelfEl: HTMLUListElement | undefined;
   let referenceButton: HTMLButtonElement | undefined;
 
-  $: hasMask = features.includes('edit_mask');
-  $: hasReferences = features.includes('edit_references');
+  $: hasMask = tools && features.includes('edit_mask');
+  $: hasReferences = tools && features.includes('edit_references');
   $: hasFoot = hasMask || hasReferences;
   $: hasRoom = limit > 0 && references.length < limit;
   $: shelfOpen = hasReferences && (references.length > 0 || (dropCount > 0 && hasRoom));
@@ -96,10 +103,11 @@
   <textarea
     bind:this={field}
     class="edit-prompt"
-    aria-label={$t('enhance.panel.edit.whatToChange')}
+    data-prompt={promptKind === 'expand' ? 'expand' : undefined}
+    aria-label={ariaLabel || $t('enhance.panel.edit.whatToChange')}
     rows="4"
     maxlength="4000"
-    placeholder={$t('edit.composer.placeholder')}
+    placeholder={placeholder || $t('edit.composer.placeholder')}
     bind:value
     on:input={syncPromptHeight}></textarea>
   {#if shelfOpen}

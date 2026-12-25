@@ -10,6 +10,10 @@
   import MaskPaint from './MaskPaint.svelte';
   import FindMarks from './FindMarks.svelte';
   import PaintBar from './PaintBar.svelte';
+  import ExpandOverlay from './ExpandOverlay.svelte';
+  import { atSideLimit, isEmpty, NO_SIDES, sideLimit } from './lib/expand';
+  import { expandPhotoModelMissing, plannedRoom, viewMargin } from './lib/expandUi';
+  import { expandShape, expandSides, setExpand } from './lib/expandStore';
   import RemoveFill from './RemoveFill.svelte';
   import RemoveFind from './RemoveFind.svelte';
   import TextFind from './TextFind.svelte';
@@ -317,6 +321,13 @@
   export let onTextSensitivity: (value: number) => void = () => {};
   export let onRetryTextFind: () => void = () => {};
   export let catalogModels: readonly CatalogModel[] = [];
+  /**
+   * Edit › Mode = Expand for the open photo (Labs on, the engine lists it): the frame and its
+   * handles are live while the viewer shows the original.
+   */
+  export let expandActive = false;
+  /** The open photo is being processed: the planned area stays, without handles. */
+  export let expandLocked = false;
   export let stepSettings: Pick<UiSettings, 'step_stages'> | undefined = undefined;
   export let updateStepSettings: ((patch: Partial<UiSettings>) => void) | undefined = undefined;
   export let settingsLocked = false;
@@ -709,9 +720,12 @@
   let videoComparison: VideoComparisonSources | null = null;
   let videoPlayer: VideoComparison | undefined;
   $: videoPlayerReady = Boolean(videoPlayer);
+  /** The video could not be opened for playback (the viewer shows its error bar). */
+  export let videoFailed = false;
   let videoComparisonKey = '';
   let videoComparisonError = '';
   let videoComparisonErrorRaw: unknown = '';
+  $: videoFailed = Boolean(videoComparisonError) && !videoPlayer;
   const isDeferredPlayback = (error: unknown): boolean =>
     String(error).includes('current video is done');
   let disposed = false;
@@ -1327,6 +1341,12 @@
   }
 
   $: handleStagePreviewChange(stagePreview);
+  // A video run's frame is named, so it does not read as a finished result (GUI test R2 B2-12).
+  $: shownStepLabel =
+    stepLabel ||
+    (processing && selectedMedia?.kind === 'video' && videoSourcePreview
+      ? $t('viewer.video.livePreview')
+      : '');
   $: displayedSourcePreview =
     (processing &&
       !holdingOriginal &&
@@ -1437,9 +1457,27 @@
     const height = hud ? Math.ceil(hud.getBoundingClientRect().height) : 0;
     if (height > 0) canvasWell.style.setProperty('--video-hud-room', `${height + 10}px`);
     else canvasWell.style.removeProperty('--video-hud-room');
+    // The Original / Split / Result switch and the playback notes sit above the video bar;
+    // the picture is fitted above them, so they never cover it (GUI test R2 B2-08).
+    const well = canvasWell.getBoundingClientRect();
+    let top = well.bottom;
+    if (hud) {
+      for (const overlay of canvasWell.querySelectorAll<HTMLElement>(
+        '.comparison-view-pill, .playback-note, .viewer-banner, .playback-preparation',
+      )) {
+        if (overlay.closest('.video-comparison')) continue;
+        const box = overlay.getBoundingClientRect();
+        if (box.height > 0) top = Math.min(top, box.top);
+      }
+    }
+    const room = Math.ceil(well.bottom - top) - (height + 10);
+    if (room > 0) canvasWell.style.setProperty('--video-overlay-room', `${room + 6}px`);
+    else canvasWell.style.removeProperty('--video-overlay-room');
   }
   $: if (canvasWell) {
     void videoComparison;
+    void videoPreparation;
+    void videoWaiting;
     void patchBar;
     void sectionPressed;
     void tick().then(syncVideoHudRoom);
@@ -2191,6 +2229,14 @@
       onPaint(event.shiftKey ? redo(paintHistory) : undo(paintHistory));
     } else if (event.ctrlKey && key === 'y') {
       onPaint(redo(paintHistory));
+    } else if (
+      (event.key === '[' || event.key === ']') &&
+      !event.metaKey &&
+      (!event.ctrlKey || event.altKey)
+    ) {
+      // German, Swiss and French Mac layouts type [ ] with Option, Windows ones with AltGr
+      // (Ctrl+Alt); ⌘[ and Ctrl+[ stay free.
+      onPaintSize(stepBrush(brush, event.key, paintImage));
     } else if (command || event.altKey) {
       return false;
     } else if (key === 'n') {
@@ -2201,8 +2247,6 @@
       paintMode = 'paint';
     } else if (key === 'e') {
       paintMode = 'erase';
-    } else if (event.key === '[' || event.key === ']') {
-      onPaintSize(stepBrush(brush, event.key, paintImage));
     } else if (event.key === 'Escape') {
       if (event.defaultPrevented) return false;
       // An open popover of the bar (Find marks) takes this Escape and closes.
@@ -2713,6 +2757,70 @@
     if (!slowResult) comparisonView = 'split';
   }
 
+  // Expand mode keeps room round the photo: a quarter of its size on each side (half once a side
+  // passes 20 %), and always the whole new size. The room changes when a drag ends or a value is
+  // typed, never during a drag. A result in view (Split, Result, its own framing) shows no frame;
+  // Original brings it back. While the photo is processed the planned area stays, without handles.
+  let expandRoom = 1;
+  // Entering Expand, or opening another photo in it, on a photo with a result shows the
+  // Original once, so the frame and its handles are in view (GUI R2 C2-07). A view chosen
+  // afterwards stays.
+  let expandOriginalFor = '';
+  $: {
+    const key =
+      expandActive && selectedMedia?.kind === 'image' && canCompare ? selectedMedia.id : '';
+    if (key !== expandOriginalFor) {
+      expandOriginalFor = key;
+      if (key && !singleFrame && comparisonView !== 'original') comparisonView = 'original';
+    }
+  }
+  $: expandSourceInView = !singleFrame && (!canCompare || shownView === 'original');
+  $: expandShownHere = Boolean(
+    expandActive &&
+    selectedMedia?.kind === 'image' &&
+    expandSourceInView &&
+    (!expandLocked || $expandSides[selectedMedia.id]),
+  );
+  $: expandingHere = expandShownHere && !expandLocked;
+  function refreshExpandMargin(): void {
+    const media = selectedMedia;
+    const sides = media ? $expandSides[media.id] : undefined;
+    const planned = media && sides ? plannedRoom(media, sides) : 1;
+    const next =
+      media && media.kind === 'image' && expandShownHere
+        ? expandingHere
+          ? Math.max(1 + 2 * viewMargin(media, sides ?? NO_SIDES), planned)
+          : planned
+        : 1;
+    if (next === expandRoom) return;
+    expandRoom = next;
+    updateViewport();
+  }
+  $: (expandingHere, expandShownHere, selectedMedia?.id, refreshExpandMargin());
+  // Without handles a change of the expansion (Clear, a shape) refits the view at once.
+  $: if (!expandingHere && selectedMedia) {
+    void $expandSides[selectedMedia.id];
+    refreshExpandMargin();
+  }
+  $: expandHere = selectedMedia ? ($expandSides[selectedMedia.id] ?? NO_SIDES) : NO_SIDES;
+  $: expandHint = !expandingHere
+    ? ''
+    : selectedMedia &&
+        sideLimit(selectedMedia, 'left') === 0 &&
+        sideLimit(selectedMedia, 'top') === 0
+      ? $t('expand.panel.tooSmall')
+      : isEmpty(expandHere)
+        ? $t('expand.hint.start')
+        : selectedMedia && atSideLimit(selectedMedia, expandHere)
+          ? $t('expand.hint.cap')
+          : expandPhotoModelMissing(catalogModels)
+            ? $t('expand.hint.bicubic')
+            : '';
+  const reducedMotion = (): boolean =>
+    typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  $: expandStageMotion =
+    expandingHere && !reducedMotion() ? ';transition:width 200ms ease,height 200ms ease' : '';
+
   /** Fit keeps the divider where it was put. */
   export function fitView(): void {
     videoPlayer?.fitView();
@@ -2766,10 +2874,12 @@
       1,
       singleFrame?.height || selectedMedia?.height || previewNaturalHeight,
     );
-    const fitted = fitSize(
+    const room = expandRoom;
+    const whole = fitSize(
       { width: canvasWidth, height: canvasHeight },
       { width: sourceWidth, height: sourceHeight },
     );
+    const fitted = { width: whole.width / room, height: whole.height / room };
     stageWidth = fitted.width;
     stageHeight = fitted.height;
     const limits = zoomLimits({ width: sourceWidth, height: sourceHeight }, fitted);
@@ -3166,6 +3276,9 @@
                 : videoFps}
             sequence={playableSequence}
             sequenceFrames={playableSequence ? selectedMedia.frame_count : 0}
+            sourceFrames={!hasVideoResult && !playableSequence && !sectionClipShown
+              ? selectedMedia.frame_count
+              : 0}
             keptFrames={videoComparison.enhanced_url && !sectionClipShown
               ? (showingUnfinished?.frames ?? 0)
               : 0}
@@ -3210,7 +3323,7 @@
         {/key}
       {:else if sourcePreview}
         <SplitComparison
-          stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
+          stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})${expandStageMotion}`}
           split={splitActive}
           view={shownView}
           peeking={holdingOriginal && !painting}
@@ -3314,6 +3427,22 @@
             ></div>
           {/if}
         </SplitComparison>
+        {#if expandShownHere && selectedMedia}
+          {@const expandId = selectedMedia.id}
+          <ExpandOverlay
+            media={{ width: selectedMedia.width, height: selectedMedia.height }}
+            stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})${expandStageMotion}`}
+            scale={(stageWidth * zoom) / Math.max(1, selectedMedia.width)}
+            sides={expandHere}
+            shape={$expandShape}
+            editing={expandingHere}
+            onChange={(next) => setExpand(expandId, next)}
+            onCommit={refreshExpandMargin}
+          />
+          {#if expandHint}
+            <p class="viewer-note expand-hint">{expandHint}</p>
+          {/if}
+        {/if}
         {#if paintsHere && selectedMedia}
           <MaskPaint
             bind:this={maskPaint}
@@ -3615,9 +3744,9 @@
           </span>
         {/if}
       {/each}
-      {#if processing && stepLabel && !holdingOriginal && !resultPreview && !pairShown}
+      {#if processing && shownStepLabel && !holdingOriginal && !resultPreview && !pairShown}
         <div class="step-label" aria-hidden="true">
-          <span class="activity-dot"></span><span>{stepLabel}</span>
+          <span class="activity-dot"></span><span>{shownStepLabel}</span>
         </div>
       {/if}
       {#if activeSequenceProxy && selectedMedia}
@@ -3686,6 +3815,16 @@
 </section>
 
 <style>
+  /* Expand's hint, where the bar used to be: centred near the top of the viewer. */
+  /* Top centre, where the bar was; one line while it fits, wrapped in a narrow viewer. */
+  .expand-hint {
+    top: 16px;
+    bottom: auto;
+    left: 50%;
+    width: max-content;
+    transform: translateX(-50%);
+    text-align: center;
+  }
   .pair-loading {
     position: absolute;
     inset: 0;

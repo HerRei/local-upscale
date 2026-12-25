@@ -248,7 +248,7 @@ def _install_fake_coreml(monkeypatch, model_path: Path):
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     preparation._abandoned.clear()
 

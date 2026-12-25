@@ -131,10 +131,13 @@ def _patch_sleep_detector(monkeypatch, os_variant: str, clock: _ControllableCloc
     monkeypatch.setattr(sleep_recovery, "reset_gpu_after_sleep", lambda *a, **k: None)
 
 
-def _expected_sleep_message(os_variant: str, *, partial_saved: bool = True) -> str:
+def _expected_sleep_message(os_variant: str, *, saved_as: str | None = None) -> str:
     subject = "The Mac" if os_variant == "darwin" else "The computer"
     base = f"{subject} went to sleep while this video was processing (for example, the lid was closed)."
-    return f"{base} The finished part is saved." if partial_saved else base
+    # Bug hunt V7: the host shows no file for a failed job, so the message says where it is.
+    if saved_as is None:
+        return base
+    return f"{base} The finished part is saved in the output folder as {saved_as}."
 
 
 def _run_temporal_video(
@@ -347,7 +350,10 @@ def test_temporal_sleep_retry_failure_stops_with_plain_message_and_keeps_partial
             tmp_path, monkeypatch, factory, frames=12, window=2, overlap=0, device="mps"
         )
 
-    expected_msg = _expected_sleep_message(os_variant, partial_saved=True)
+    partial_path = getattr(caught.value, "partial_output_path", None)
+    assert partial_path is not None
+    expected_msg = _expected_sleep_message(os_variant, saved_as=Path(partial_path).name)
+    assert "_partial_" in expected_msg
     assert str(caught.value) == expected_msg
     assert "kIOGPU" not in str(caught.value)
     assert "Impacting Interactivity" not in str(caught.value)
@@ -507,7 +513,9 @@ def test_frame_by_frame_directml_retry_failure_keeps_partial_and_plain_message(
             keep_partial=lambda: False,
         )
 
-    expected = _expected_sleep_message("win32", partial_saved=True)
+    partial_path = getattr(caught.value, "partial_output_path", None)
+    assert partial_path is not None
+    expected = _expected_sleep_message("win32", saved_as=Path(partial_path).name)
     assert str(caught.value) == expected
     assert "887A0005" not in str(caught.value)
     assert "DXGI" not in str(caught.value)

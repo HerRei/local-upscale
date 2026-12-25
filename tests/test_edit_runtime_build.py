@@ -18,6 +18,7 @@ SPEC.loader.exec_module(build)
 
 def fixture_archive(monkeypatch, tmp_path, entries):
     monkeypatch.setattr(build, "ROOT", tmp_path)
+    monkeypatch.setitem(build.ARCHIVE_NOTICES, "fixture.zip", frozenset())
     cache = tmp_path / ".cache"
     cache.mkdir()
     archive = cache / "fixture.zip"
@@ -221,7 +222,13 @@ def test_prebuilt_edit_runtime_includes_libwebp_and_libwebm_notices(tmp_path):
         (source / relative).write_text(f"notice for {relative}\n", encoding="utf-8")
     destination = tmp_path / "prebuilt"
     destination.mkdir()
-    build.write_notices(source, destination, build.REVISION, "CPU")
+    build.write_notices(
+        source,
+        destination,
+        build.REVISION,
+        "CUDA",
+        archive_notices=build.ARCHIVE_NOTICES["sd-master-f036d77-bin-win-cuda12-x64.zip"],
+    )
 
     for copied in (
         "thirdparty-libwebp-COPYING",
@@ -232,3 +239,102 @@ def test_prebuilt_edit_runtime_includes_libwebp_and_libwebm_notices(tmp_path):
         assert (destination / copied).is_file(), f"missing bundled notice {copied}"
     summary = (destination / "SOURCE-NOTICES.txt").read_text(encoding="utf-8")
     assert "libwebp" in summary and "libwebm" in summary
+    assert "BoringSSL (Apache-2.0, boringssl.txt)" in summary and "cpp-httplib (MIT)" in summary
+    assert "CUTLASS kernels (BSD-3-Clause, cutlass.txt)" in summary
+
+
+# The licence notices each pinned upstream archive carries, read from the archives at
+# f036d77 (24 Dec): upstream's Windows build links BoringSSL into sd-cli.exe and, for
+# cuda12, CUTLASS into stable-diffusion.dll, and packs their licences beside them.
+NOTICE_HEADINGS = {
+    "boringssl.txt": "## BoringSSL Apache-2.0 notice",
+    "cutlass.txt": "## CUTLASS BSD-3-Clause notice",
+    "ggml.txt": "- **Native image-editing runtime**",
+    "stable-diffusion.cpp.txt": "- **Native image-editing runtime**",
+    "libwebm.txt": "## libwebp and libwebm BSD-3-Clause and Additional IP Rights Grant notices",
+    "libwebp.txt": "## libwebp and libwebm BSD-3-Clause and Additional IP Rights Grant notices",
+}
+
+
+def test_windows_archives_keep_their_licence_notices(monkeypatch, tmp_path):
+    _, asset = fixture_archive(
+        monkeypatch,
+        tmp_path,
+        [
+            ("sd-cli.exe", b"fixture"),
+            ("stable-diffusion.dll", b"library"),
+            ("boringssl.txt", b"BoringSSL licence"),
+            ("cutlass.txt", b"CUTLASS licence"),
+            ("start-server.bat", b"not wanted"),
+        ],
+    )
+    monkeypatch.setitem(
+        build.ARCHIVE_NOTICES, asset[0], frozenset({"boringssl.txt", "cutlass.txt"})
+    )
+    destination = tmp_path / "runtime"
+    destination.mkdir()
+    build.unpack_verified_release(asset, destination)
+    assert (destination / "boringssl.txt").read_bytes() == b"BoringSSL licence"
+    assert (destination / "cutlass.txt").read_bytes() == b"CUTLASS licence"
+    assert not (destination / "start-server.bat").exists()
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        ([("sd-cli.exe", b"x")], "boringssl.txt"),
+        ([("sd-cli.exe", b"x"), ("boringssl.txt", b"l"), ("new.txt", b"l")], "new.txt"),
+    ],
+)
+def test_an_archive_whose_notices_changed_is_refused(monkeypatch, tmp_path, entries, message):
+    _, asset = fixture_archive(monkeypatch, tmp_path, entries)
+    monkeypatch.setitem(build.ARCHIVE_NOTICES, asset[0], frozenset({"boringssl.txt"}))
+    destination = tmp_path / "runtime"
+    destination.mkdir()
+    with pytest.raises(ValueError, match=message):
+        build.unpack_verified_release(asset, destination)
+
+
+def test_an_archive_without_a_reviewed_notice_list_is_refused(monkeypatch, tmp_path):
+    _, asset = fixture_archive(monkeypatch, tmp_path, [("sd-cli.exe", b"x")])
+    monkeypatch.delitem(build.ARCHIVE_NOTICES, asset[0], raising=False)
+    destination = tmp_path / "runtime"
+    destination.mkdir()
+    with pytest.raises(ValueError, match="notice list"):
+        build.unpack_verified_release(asset, destination)
+
+
+def test_every_pinned_archive_names_its_notices_and_they_are_documented():
+    import json
+
+    pinned = {name for name, _ in build.PREBUILT.values()} | {build.WINDOWS_CUDA_RUNTIME[0]}
+    assert pinned <= set(build.ARCHIVE_NOTICES)
+    for (_, backend), (name, _) in build.PREBUILT.items():
+        notices = build.ARCHIVE_NOTICES[name]
+        # sd-cli.exe links BoringSSL statically in every upstream Windows build.
+        assert "boringssl.txt" in notices, name
+        assert ("cutlass.txt" in notices) == (backend == "CUDA"), name
+    assert build.ARCHIVE_NOTICES[build.WINDOWS_CUDA_RUNTIME[0]] == frozenset()
+    text = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    for notices in build.ARCHIVE_NOTICES.values():
+        for notice in notices:
+            assert NOTICE_HEADINGS[notice] in text, notice
+    # The BoringSSL and CUTLASS texts are quoted from the archives, not paraphrased.
+    assert "Licenses for support code" in text and "Copyright (c) 2009 The Go Authors" in text
+    assert "Copyright (c) 2017 - 2025 NVIDIA CORPORATION & AFFILIATES" in text
+    assert "Copyright (c) 2017 yhirose" in text
+
+    entries = {
+        entry["id"]: entry
+        for entry in json.loads(
+            (ROOT / "packaging/third-party/binaries.json").read_text(encoding="utf-8")
+        )["entries"]
+    }
+    sd_cli = entries["edit-runtime-sd-cli-windows"]
+    assert sd_cli["platforms"] == ["windows"]
+    assert "Apache-2.0" in sd_cli["licence"] and "BoringSSL" in sd_cli["component"]
+    # The package gate (--check-notices) then fails if the copied licence is missing.
+    assert sd_cli["notice"] == "engine/_internal/edit/boringssl.txt"
+    library = entries["edit-runtime-sd-library-windows"]
+    assert "BSD-3-Clause" in library["licence"] and "CUTLASS" in library["component"]
+    assert library["notice"] == "THIRD_PARTY_NOTICES.md#CUTLASS BSD-3-Clause notice"

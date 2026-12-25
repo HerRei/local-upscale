@@ -68,10 +68,14 @@ pub struct Estimate {
     pub zero_extra: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+    /// A hardware class id from `Estimator::hardware`; the window shows it in the user's language.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub improve: Option<Improve>,
+    /// How many jobs this time covers: the files Start would queue, without those it skips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -110,6 +114,14 @@ struct SpeedClasses {
     safe_memory_seconds: f64,
     kandinsky_tile_seconds: f64,
     vosr_tile_seconds: f64,
+    /// Recover (Labs), warm seconds per output MP by backend: Tesla T4 9.6-10.4 (CUDA, scaled
+    /// by the GPU class against the T4's), Radeon VII 20-22 (ROCm, the RX 9060 XT is not
+    /// measured), and M1 Pro 50 (16 GB, lane 441: 1 MP in one pass ~64 s, 12 MP in 35 passes
+    /// of 0.5 MP 601 s; 4 MP in six 1.1 MP passes took 420 s, short of memory). Each photo
+    /// loads the model again.
+    recover_seconds_per_mp: HashMap<String, f64>,
+    recover_cuda_reference_ratio: f64,
+    recover_load_seconds: f64,
     ordinary_probe_seconds: f64,
     kandinsky_probe_seconds: f64,
 }
@@ -121,6 +133,9 @@ fn classes() -> &'static SpeedClasses {
             .expect("bundled speed classes")
     })
 }
+
+/// How far past the largest measured run a whole-job time may be scaled.
+const WHOLE_JOB_STRETCH: f64 = 4.0;
 
 #[derive(Clone)]
 pub(crate) struct WorkRun {
@@ -159,6 +174,22 @@ fn text<'a>(value: &'a Value, key: &str, default: &'a str) -> &'a str {
         .unwrap_or(default)
 }
 
+/// Seconds of one FLUX.2 klein 4B edit on the CPU route at `edge` px, before this computer has
+/// measured one. Measured with real weights on a loaded 24-core Core Ultra 7 270K Plus (24 Dec
+/// 2026): Q4_0 at 512 px 96 s on all cores and 175 s on 8 threads, Q8_0 112 s at 512 px and
+/// 314 s at 1024 px, 2.8 times the 512 px time: loading and text encoding take about two fifths
+/// of a 512 px edit whatever the size, sampling the rest, which grows with the pixels. The seed
+/// is the 8-thread time, for the eight-core desktops of PCs without a GPU that can edit.
+pub(crate) fn klein_cpu_seconds(model_id: &str, edge: u32) -> f64 {
+    let at_512 = if model_id.contains("q8") {
+        210.0
+    } else {
+        180.0
+    };
+    let area = (f64::from(edge) / 512.0).powi(2);
+    at_512 * (0.4 + 0.6 * area)
+}
+
 fn integer(value: &Value, key: &str, default: u32) -> u32 {
     value[key]
         .as_u64()
@@ -186,12 +217,23 @@ fn catalog_unit(model: Option<&CatalogModel>) -> &'static str {
     }
 }
 
+/// Whether the engine runs this model on the Neural Engine: Core ML tries the Neural Engine
+/// first for it (the catalog's `core_ml_units`), and it does not share the photo's tile
+/// statistics (a compiled program cannot take them).
 pub(crate) fn supports_neural_engine(model: &CatalogModel) -> bool {
     !model.shared_tile_statistics
-        && matches!(
-            model.architecture.as_str(),
-            "SPAN" | "ESRGAN" | "FBCNN" | "PULSE"
-        )
+        && model
+            .core_ml_units
+            .first()
+            .is_some_and(|unit| unit == NEURAL_ENGINE_UNIT)
+}
+
+/// Core ML's compute-unit name for the Neural Engine (coreml_runtime.NEURAL_ENGINE).
+pub(crate) const NEURAL_ENGINE_UNIT: &str = "CPU_AND_NE";
+
+/// Whether the engine runs this model through Core ML at all, on the Neural Engine or the GPU.
+pub(crate) fn runs_on_core_ml(model: &CatalogModel) -> bool {
+    !model.shared_tile_statistics && !model.core_ml_units.is_empty()
 }
 
 fn route_neural(model: Option<&CatalogModel>, device: &str, neural: bool) -> bool {
@@ -229,7 +271,9 @@ pub(crate) fn work_for(catalog: &CatalogManifest, request: &Value, media: &Media
             neural_engine: route_neural(
                 model,
                 device,
-                device == "neural-engine" || data["neural_engine"] != false,
+                // Finest never takes the Core ML route (core/speed_modes.py).
+                (device == "neural-engine" || data["neural_engine"] != false)
+                    && data["speed_mode"] != "finest",
             ),
             unit,
             units,
@@ -269,7 +313,19 @@ pub(crate) fn work_for(catalog: &CatalogManifest, request: &Value, media: &Media
     let photo_bundle = data.as_object().and_then(|data| {
         crate::queue_timing::photo_bundle_factor(data, target.as_ref().map(|plan| plan.model_scale))
     });
-    if let Some(bundle_factor) = photo_bundle.filter(|_| !video && !resample_only) {
+    let recover = data.as_object().and_then(|data| {
+        crate::queue_timing::recover_factor(data, target.as_ref().map(|plan| plan.model_scale))
+    });
+    if let Some(recover_factor) = recover.filter(|_| !video && !resample_only) {
+        // Recover runs its own passes over the whole result: the work is its megapixels.
+        stages.push(work(
+            &id,
+            "upscale",
+            "out_mp",
+            input_mp * f64::from(recover_factor).powi(2),
+            recover_factor,
+        ));
+    } else if let Some(bundle_factor) = photo_bundle.filter(|_| !video && !resample_only) {
         stages.push(work(
             &id,
             "upscale",
@@ -418,6 +474,7 @@ impl Estimate {
             device_name,
             class_name,
             improve: None,
+            jobs: None,
         }
     }
 
@@ -581,12 +638,14 @@ impl<'a> Estimator<'a> {
             .or_else(|| (!work.device.is_empty()).then(|| work.device.clone()))
     }
 
+    /// The hardware class a rough estimate scales from, as a stable id the window translates
+    /// (`cpu`, `apple_m1_pro`, `integrated_gpu`, `discrete_gpu`), and its speed ratio.
     fn hardware(&self, work: &Work) -> (String, f64) {
         let class = classes();
         let dev = self.device(work);
         let kind = dev.map_or(work.device.as_str(), |d| d.device_type.as_str());
         if kind == "cpu" {
-            return ("CPU class".into(), class.cpu);
+            return ("cpu".into(), class.cpu);
         }
         if matches!(kind, "mps" | "neural-engine") {
             let name = dev
@@ -609,10 +668,10 @@ impl<'a> Estimator<'a> {
                 } else {
                     1.0
                 });
-            return ("Apple M1 Pro class".into(), generation * tier);
+            return ("apple_m1_pro".into(), generation * tier);
         }
         if dev.is_some_and(|d| d.is_integrated) {
-            return ("integrated GPU class".into(), class.integrated_gpu);
+            return ("integrated_gpu".into(), class.integrated_gpu);
         }
         let gb = dev.map_or(0, |d| d.total_memory >> 30);
         let ratio = class
@@ -620,7 +679,7 @@ impl<'a> Estimator<'a> {
             .iter()
             .find(|(minimum, _)| gb >= *minimum)
             .map_or(class.unknown_gpu, |(_, ratio)| *ratio);
-        ("discrete GPU class".into(), ratio)
+        ("discrete_gpu".into(), ratio)
     }
 
     fn relative(&self, id: &str) -> Option<f64> {
@@ -638,6 +697,8 @@ impl<'a> Estimator<'a> {
             "tile1024" => class.kandinsky_tile_seconds,
             "run" => class.fixed_seconds.get(id).copied().unwrap_or(1.0),
             "frame" if work.stage == "interpolate" => 0.38,
+            // Live ×2: 34 ms per 720p frame on an M1 Pro Neural Engine, 41 ms in the stream.
+            "frame" if id == "localsr_live_x2_v1" => 0.05,
             "frame" if id.contains("flashvsr") => 42.0,
             "frame" if id.contains("7b") => {
                 if id.contains("q4") {
@@ -654,6 +715,10 @@ impl<'a> Estimator<'a> {
                 }
             }
             "frame" => 38.0,
+            // FLUX.2 klein 4B on the CPU route (a PC with no GPU that can edit).
+            "edit" if work.device == "cpu" && id.contains("flux2_klein") => {
+                return klein_cpu_seconds(id, integer(request, "max_dimension", 512));
+            }
             "edit" if work.device == "cpu" => return 90.0,
             "edit" if id.contains("qwen") => {
                 let steps = integer(request, "steps", 40);
@@ -698,6 +763,9 @@ impl<'a> Estimator<'a> {
                     85.0
                 }) / 12.0
             }
+            _ if id == crate::catalog::RECOVER_MODEL_ID => {
+                return self.recover_rate(work, ratio);
+            }
             _ if id.is_empty() => 0.10,
             _ => {
                 let base = if work.neural_engine {
@@ -719,6 +787,27 @@ impl<'a> Estimator<'a> {
             }
         };
         base * ratio
+    }
+
+    /// Recover's seconds per output MP on this device, its model load spread over the photo.
+    fn recover_rate(&self, work: &Work, ratio: f64) -> f64 {
+        let class = classes();
+        let kind = self
+            .device(work)
+            .map_or(work.device.as_str(), |d| d.device_type.as_str());
+        let rate = |key: &str| {
+            class
+                .recover_seconds_per_mp
+                .get(key)
+                .copied()
+                .unwrap_or(50.0)
+        };
+        let per_mp = match kind {
+            "rocm" => rate("rocm"),
+            "cuda" => rate("cuda") * ratio / class.recover_cuda_reference_ratio,
+            _ => rate("mps") * ratio,
+        };
+        per_mp + class.recover_load_seconds / work.units.max(0.01)
     }
 
     fn fits_row(&self, row: &SpeedRow, work: &Work) -> bool {
@@ -925,6 +1014,12 @@ impl<'a> Estimator<'a> {
             &media.hdr_format,
         );
         let runs = self.runs.get(&key)?;
+        // Runs of much less work are mostly fixed cost: their rate would multiply that cost by
+        // the size of this photo (A2-06). The stage rates answer for it instead.
+        let largest = runs.iter().map(|r| r.units).fold(0.0, f64::max);
+        if units > largest * WHOLE_JOB_STRETCH {
+            return None;
+        }
         let samples: Vec<_> = runs.iter().map(|r| (r.units, r.seconds)).collect();
         let (rate, spread) = crate::queue_timing::typical_rate_and_spread(&samples)?;
         let seconds = rate * units;
@@ -1144,6 +1239,7 @@ pub(crate) fn for_jobs(
     let Some(mut estimate) = Estimate::sum(parts) else {
         return Ok(None);
     };
+    estimate.jobs = Some(items.len());
     drop(db);
     let blocked = if queued {
         Some(crate::speed_probe::Block::QueueBusy)
@@ -1193,6 +1289,8 @@ pub(crate) fn reference_work(
             if scale > 1 { "upscale" } else { "restore" },
             catalog_unit(Some(model)),
         )
+    } else if id == crate::catalog::RECOVER_MODEL_ID {
+        (4, "upscale", "out_mp")
     } else if crate::catalog::photo_model(catalog, id).is_some() {
         (4, "upscale", "tile1024")
     } else if catalog.video_models.iter().any(|m| m.model_id == id) {

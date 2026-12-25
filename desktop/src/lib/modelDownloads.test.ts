@@ -187,7 +187,7 @@ describe('model downloads controller', () => {
     await controller.runDownload(first);
     expect(api.downloadModel).not.toHaveBeenCalled();
     expect(reportError).toHaveBeenCalledWith('Review the model terms', '', {
-      message: 'Confirm the model-specific license before downloading.',
+      message: 'Confirm the model-specific licence before downloading.',
     });
 
     terms.first = true;

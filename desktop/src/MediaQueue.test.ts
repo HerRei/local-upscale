@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MediaQueue from './MediaQueue.svelte';
 import type { JobRecord, MediaItem } from './lib/types';
+import { setLocalePreference } from './lib/i18n';
 
 // The real action, with its updates counted: an update means the row was gone through again.
 const thumbnailUpdates = vi.hoisted(() => ({ count: 0 }));
@@ -783,7 +784,7 @@ describe('W-23 queue add, reorder, and remove queued', () => {
     expect(row(container, 1).querySelector('.drag-grip')).toBeNull();
     expect(row(container, 2).querySelector('.drag-grip')).toBeNull();
     expect(row(container, 5).querySelector('.drag-grip')).toBeNull();
-    expect(row(container, 5).querySelector('.queue-state')?.textContent).toBe('Not in the queue');
+    expect(row(container, 5).querySelector('.queue-state')?.textContent).toBe('Not in this run');
     const grip3 = row(container, 3).querySelector<HTMLButtonElement>('.drag-grip');
     const grip4 = row(container, 4).querySelector<HTMLButtonElement>('.drag-grip');
     expect(grip3).not.toBeNull();
@@ -955,5 +956,34 @@ describe('W-22 #7 and #14: probe error rows', () => {
     await fireEvent.click(row(container, 2).querySelector<HTMLButtonElement>('button.row-retry')!);
     expect(retryJob).toHaveBeenCalledTimes(1);
     expect(retryJob).toHaveBeenCalledWith('j-path');
+  });
+});
+
+describe('GUI campaign rows (lane 452)', () => {
+  it('marks a photo the window leaves out of Upscale all as Skipped, with the reason (A-09)', () => {
+    const reason = 'A photo of 20000 × 200 px at 80000 × 800 px is larger than LocalSR writes.';
+    const { container } = render(MediaQueue, {
+      props: { ...props([], 2), skipReasons: new Map([['p2', reason]]) },
+    });
+    expect(row(container, 1).querySelector('.queue-state.skipped')).toBeNull();
+    const badge = row(container, 2).querySelector<HTMLElement>('.queue-state.skipped');
+    expect(badge?.textContent?.trim()).toBe('Skipped');
+    expect(badge?.title).toBe(reason);
+  });
+
+  it('writes the megapixels in the reader`s number format and leaves out 0.0 MP (A-10)', () => {
+    const tiny = { ...media(2), width: 1, height: 1 };
+    const sized = { ...media(1), width: 1600, height: 1067 };
+    setLocalePreference('de');
+    try {
+      const { container } = render(MediaQueue, {
+        props: { ...props([], 2), items: [sized, tiny] },
+      });
+      expect(row(container, 1).textContent).toContain('1600 × 1067 · 1,7 MP');
+      expect(row(container, 2).textContent).toContain('1 × 1');
+      expect(row(container, 2).textContent).not.toContain('MP');
+    } finally {
+      setLocalePreference('en');
+    }
   });
 });

@@ -180,5 +180,35 @@
       "bytes": 25000000000,
       "text": "25.0 GB"
     }
+  ],
+  "scaled_reserves": [
+    {
+      "total": 32000000,
+      "system": false,
+      "need": 2000000,
+      "reserve": 16000000,
+      "windows_reserve": 16000000
+    },
+    {
+      "total": 64000000000,
+      "system": false,
+      "need": 152000000,
+      "reserve": 38000000,
+      "windows_reserve": 38000000
+    },
+    {
+      "total": 4000000000000,
+      "system": false,
+      "need": 40000000000,
+      "reserve": 1000000000,
+      "windows_reserve": 1000000000
+    },
+    {
+      "total": 500000000000,
+      "system": true,
+      "need": 2000000,
+      "reserve": 8000000000,
+      "windows_reserve": 3000000000
+    }
   ]
 }

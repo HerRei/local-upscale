@@ -348,14 +348,14 @@ pub fn pause_resume_item_with(paused: bool, strings: &NativeStrings) -> (&'stati
         (
             MENU_RESUME_ID,
             strings
-                .get("native.tray.resumeQueue", "Resume queue")
+                .get("native.tray.resumeQueue", "Resume Queue")
                 .to_owned(),
         )
     } else {
         (
             MENU_PAUSE_ID,
             strings
-                .get("native.tray.pauseQueue", "Pause queue")
+                .get("native.tray.pauseQueue", "Pause Queue")
                 .to_owned(),
         )
     }
@@ -845,7 +845,7 @@ mod tests {
         assert_eq!(format_current_job_line(&snap), "Queue paused");
         assert_eq!(
             pause_resume_item(false),
-            (MENU_PAUSE_ID, "Pause queue".to_owned())
+            (MENU_PAUSE_ID, "Pause Queue".to_owned())
         );
         let mut idle = sample_snapshot();
         idle.active_job_id.clear();
@@ -862,7 +862,7 @@ mod tests {
         );
         assert_eq!(
             pause_resume_item(true),
-            (MENU_RESUME_ID, "Resume queue".to_owned())
+            (MENU_RESUME_ID, "Resume Queue".to_owned())
         );
     }
 

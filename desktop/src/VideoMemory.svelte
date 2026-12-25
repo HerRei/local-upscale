@@ -1,6 +1,6 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
-  import { t } from './lib/i18n';
+  import { activeLocale, formatNumber, t } from './lib/i18n';
   import type { CatalogVideoModel, DeviceInfo, VideoMemoryStatus } from './lib/types';
   import { videoEngineName } from './lib/videoEngines';
 
@@ -18,6 +18,13 @@
   export let memoryEngine = '';
   const dispatch = createEventDispatcher<{ change: boolean }>();
   const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+  /** A card's or a Mac's memory as the rest of the window gives it: whole GB. */
+  const capacity = (bytes: number) =>
+    `${formatNumber(Math.round(bytes / 1024 ** 3), { useGrouping: false })} GB`;
+  // Chinese runs sentences together after 。; the other languages put a space between them.
+  $: gap = $activeLocale === 'zh-CN' ? '' : ' ';
+  /** `Requested output: {{size}}.` around the size, which the panel sets in bold. */
+  $: requested = $t('videoMemory.requestedOutput', { size: '\u0000' }).split('\u0000');
   $: shared = device?.id.startsWith('mps');
   $: separateGpu = device?.id.startsWith('cuda');
   $: engine = model?.engine_kind ?? 'seedvr2';
@@ -76,10 +83,9 @@
       {/if}
     </p>
     <p>
-      {$t('videoMemory.requestedOutputLabel')}
-      <strong>
+      {requested[0]}<strong>
         {outputDimensions || $t('videoMemory.chooseVideo')}
-      </strong>{`. ${$t('videoMemory.largeFramesHours')}`}
+      </strong>{`${requested[1] ?? ''}${gap}${$t('videoMemory.largeFramesHours')}`}
     </p>
   {:else}
     {#if separateGpu}<label class="memory-choice">
@@ -95,30 +101,38 @@
         {shared ? $t('videoMemory.appleAuto') : $t('videoMemory.seedvr2Heading')}
       </strong>{/if}
     <p>
-      {#if separateGpu}
-        {$t('videoMemory.seedvr2CudaPlan')}
-        {lowMemory ? $t('videoMemory.seedvr2LowMem') : $t('videoMemory.seedvr2FullGpu')}
-      {:else}
-        {$t('videoMemory.seedvr2SmallClips')}
-        {#if shared}
-          {$t('videoMemory.seedvr2Apple')}
-        {:else if device?.id.startsWith('xpu') || device?.id.startsWith('directml')}
-          {$t('videoMemory.seedvr2Unsupported')}
-        {/if}
-      {/if}
-      {$t('videoMemory.seedvr2SeamsNote')}
+      <!-- Redraw runs only on CUDA/ROCm and Apple GPUs (core/video_memory.py). -->
+      {[
+        ...(separateGpu
+          ? [
+              $t('videoMemory.seedvr2CudaPlan'),
+              lowMemory ? $t('videoMemory.seedvr2LowMem') : $t('videoMemory.seedvr2FullGpu'),
+            ]
+          : device && !shared
+            ? [$t('videoMemory.seedvr2Unsupported')]
+            : [
+                $t('videoMemory.seedvr2SmallClips'),
+                ...(shared ? [$t('videoMemory.seedvr2Apple')] : []),
+              ]),
+        $t('videoMemory.seedvr2SeamsNote'),
+      ].join(gap)}
     </p>
     <p>
-      {$t('videoMemory.requestedOutputLabel')}
-      <strong>
+      {requested[0]}<strong>
         {outputDimensions || $t('videoMemory.chooseVideo')}
-      </strong>{`. ${$t('videoMemory.memorySavingKeepsSize')}`}
+      </strong>{`${requested[1] ?? ''}${gap}${$t('videoMemory.memorySavingKeepsSize')}`}
     </p>
     <p>
-      {#if device?.total_memory}{$t(
-          shared ? 'videoMemory.capacityShared' : 'videoMemory.capacityDevice',
-          { size: gib(device.total_memory) },
-        )}{' '}{/if}{$t('videoMemory.capacityCaveat')}
+      {[
+        ...(device?.total_memory
+          ? [
+              $t(shared ? 'videoMemory.capacityShared' : 'videoMemory.capacityDevice', {
+                size: capacity(device.total_memory),
+              }),
+            ]
+          : []),
+        $t('videoMemory.capacityCaveat'),
+      ].join(gap)}
     </p>
   {/if}
   {#if memory}

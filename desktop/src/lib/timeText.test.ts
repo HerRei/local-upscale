@@ -30,6 +30,23 @@ describe('timeText', () => {
     expect(text.spoken).toBe('about 2 to 8 minutes, estimate');
   });
   it.each([
+    ['en', 'cpu', 'A rough estimate for CPU class.'],
+    ['de', 'cpu', 'Grobe Schätzung für die CPU-Klasse.'],
+    ['zh-CN', 'cpu', '适用于CPU 级别的粗略预估。'],
+    ['de', 'apple_m1_pro', 'Grobe Schätzung für die Klasse Apple M1 Pro.'],
+    ['de', 'Apple M1 Pro class', 'Grobe Schätzung für die Klasse Apple M1 Pro.'],
+    ['de', 'discrete_gpu', 'Grobe Schätzung für die Klasse dedizierte GPU.'],
+  ] as const)('names the hardware class in %s for %s (D2-07)', (locale, className, title) => {
+    setLocalePreference(locale);
+    try {
+      expect(timeText(estimate({ class_name: className }), { form: 'line' }).title).toContain(
+        title,
+      );
+    } finally {
+      resetLocaleForTests();
+    }
+  });
+  it.each([
     ['en', 'up to 3 s', 'up to 3 seconds', 'estimate', 'about under'],
     ['de', 'bis 3 s', 'bis 3 Sekunden', 'Schätzung', 'etwa unter'],
   ] as const)(
@@ -52,6 +69,30 @@ describe('timeText', () => {
       }
     },
   );
+  it('writes Chinese estimates with 秒, 分钟 and 小时, ranges and counts included (C7)', () => {
+    setLocalePreference('zh-CN');
+    try {
+      const range = timeText(estimate(), { form: 'line' });
+      expect(range.text).toBe('约 2 至 8 分钟');
+      const counted = timeText(estimate({ seconds: 1680, low: 1500, high: 1800 }), {
+        form: 'foot',
+        count: 12,
+        kind: 'edits',
+      });
+      expect(counted.text).toBe('25 至 30 分钟（12 edits）');
+      expect(timeText(estimate({ low: 40, high: 180 }), { form: 'foot' }).text).toBe(
+        '40 秒 至 3 分钟',
+      );
+      expect(
+        timeText(estimate({ seconds: 4800, low: 4800, high: 4800 }), { form: 'cell' }).text,
+      ).toBe('≈ 1 小时 20 分钟');
+      // The spoken text keeps its own words.
+      expect(range.spoken).toContain('分钟');
+      expect(range.spoken).not.toContain('min');
+    } finally {
+      resetLocaleForTests();
+    }
+  });
   it('uses the old host number as a job estimate', () => {
     expect(timeText(240, { form: 'cell' })).toMatchObject({ text: '≈ 4 min', label: '' });
   });
@@ -321,7 +362,7 @@ describe('timeText foot form', () => {
     );
   });
 
-  it('labels measured, job, anchor and arch times as plain measured without "about"', () => {
+  it('labels measured and job times as plain measured without "about"', () => {
     const at = new Date('2026-12-12T10:00:00').getTime() / 1000;
     const cases: Array<[string, Estimate | number, string]> = [
       [
@@ -384,14 +425,46 @@ describe('timeText foot form', () => {
         'Estimated from speed tests of similar models on this computer.',
       ],
     ];
-    for (const [, value, expectedTitle] of cases) {
+    for (const [name, value, expectedTitle] of cases) {
       const result = foot(value);
+      // R1-04 / A2-06: a time scaled from another model or similar models was not measured.
+      const word = name === 'anchor' || name === 'arch' ? 'estimate' : 'measured';
       expect(result.text).toBe('4 min');
-      expect(result.label).toBe('measured');
+      expect(result.label).toBe(word);
       expect(result.action).toBeUndefined();
       expect(result.title).toBe(expectedTitle);
-      expect(result.spoken).toBe('about 4 minutes, measured');
+      expect(result.spoken).toBe(`about 4 minutes, ${word}`);
     }
+  });
+
+  it('says "today" without "on" for a time measured today (A2-10)', () => {
+    const today = new Date('2026-12-13T10:00:00').getTime() / 1000;
+    const anchorPart = {
+      model_id: 'm',
+      stage: 'upscale',
+      seconds: 240,
+      source: 'anchor' as const,
+      measured_at: today,
+      anchor_model_id: 'Photo M',
+    };
+    expect(
+      foot(estimate({ source: 'anchor', measured_at: today, parts: [anchorPart] })).title,
+    ).toBe('Estimated from how fast Photo M ran here today.');
+    expect(
+      foot(estimate({ source: 'job', whole_job: true, measured_at: today, seconds: 7 })).title,
+    ).toBe('From your own jobs on Apple GPU, last run today.');
+    expect(
+      foot(
+        estimate({
+          source: 'job',
+          seconds: 7,
+          measured_at: today,
+          parts: [{ ...anchorPart, source: 'job', anchor_model_id: undefined, stale: 'version' }],
+        }),
+      ).title,
+    ).toBe(
+      'Measured today, before an update. The benchmark measures it again. Opens the benchmark, which measures this computer.',
+    );
   });
 
   it('offers Measure it when no time exists and plain measuring… while the benchmark runs', () => {

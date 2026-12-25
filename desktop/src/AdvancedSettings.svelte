@@ -7,6 +7,8 @@
     editDevice,
     editExpert,
     editExpertChanges,
+    editFamilyLabel,
+    editOnCpuRoute,
     editRecommendedSize,
     editRunsOnCpu,
     editSizeAssessment,
@@ -83,8 +85,18 @@
   $: hasPlacement = Boolean(device) && features.includes('edit_placement');
   $: hasExpert = Boolean(device) && features.includes('edit_expert');
   $: isMac = device?.id === 'mps';
+  // FLUX.2 klein 4B and FLUX.3 klein: Automatic puts the text encoder and the VAE on a Mac's GPU
+  // when they fit (core/edit_memory.py UNIFIED_STAGED_GPU_FAMILIES); Qwen keeps them on the CPU.
+  $: macStaged =
+    isMac && ['flux2-klein-4b', 'flux-3-image-klein'].includes(editModel?.family ?? '');
   // A CPU-only bundle (Mage-Flow) runs on the CPU on every computer: its parts stay there.
   $: cpuOnly = editRunsOnCpu(editModel);
+  // FLUX.2 klein 4B where no GPU can edit: on the CPU here, not on every computer.
+  $: cpuRoute = editOnCpuRoute(editModel);
+  $: cpuModel = cpuRoute ? editFamilyLabel(editModel?.family ?? '') : 'Mage-Flow';
+  $: cpuTitle = cpuRoute
+    ? $t('edit.expert.cpuFallbackTitle', { model: cpuModel })
+    : $t('edit.expert.mageFlowCpuTitle');
   $: vramOptions = editVramOptions(device, $t);
   $: displayedTextEncoder = cpuOnly ? ('cpu' as const) : expert.textEncoder;
   $: displayedVae = cpuOnly ? ('cpu' as const) : expert.vae;
@@ -176,7 +188,9 @@
         <span class="label-with-tip">
           <label for="edit-size">{$t('modelLibrary.fact.editSize')}</label><HelpTip
             label={$t('modelLibrary.fact.editSize')}
-            text={$t('edit.advanced.sizeTip')}
+            text={hasExpert && !isMac
+              ? $t('edit.advanced.sizeTip')
+              : $t('edit.advanced.sizeTipNoExpert')}
           />
         </span><select
           id="edit-size"
@@ -347,10 +361,12 @@
                       </span><HelpTip
                         label={$t('customEditModel.role.textEncoder')}
                         text={cpuOnly
-                          ? $t('edit.expert.textEncoderCpuTip')
-                          : isMac
-                            ? $t('edit.expert.textEncoderMacTip')
-                            : $t('edit.expert.textEncoderGpuTip')}
+                          ? $t('edit.expert.textEncoderCpuTip', { model: cpuModel })
+                          : macStaged
+                            ? $t('edit.expert.textEncoderMacStagedTip')
+                            : isMac
+                              ? $t('edit.expert.textEncoderMacTip')
+                              : $t('edit.expert.textEncoderGpuTip')}
                       />
                     </span>
                     <div
@@ -359,7 +375,7 @@
                       class="seg-inline placement"
                       role="radiogroup"
                       aria-labelledby="edit-text-encoder-label"
-                      title={cpuOnly ? $t('edit.expert.mageFlowCpuTitle') : undefined}
+                      title={cpuOnly ? cpuTitle : undefined}
                     >
                       {#each placementOptions as option (option.value)}
                         {@const chosen = displayedTextEncoder === option.value}
@@ -370,7 +386,7 @@
                           tabindex={chosen ? 0 : -1}
                           class:active={chosen}
                           disabled={cpuOnly}
-                          title={cpuOnly ? $t('edit.expert.mageFlowCpuTitle') : undefined}
+                          title={cpuOnly ? cpuTitle : undefined}
                           on:keydown={placementKeydown}
                           on:click={() => updateSettings({ edit_text_encoder: option.value })}
                         >
@@ -384,10 +400,12 @@
                       <span class="field-label" id="edit-vae-label">VAE</span><HelpTip
                         label="VAE"
                         text={cpuOnly
-                          ? $t('edit.expert.vaeCpuTip')
-                          : isMac
-                            ? $t('edit.expert.vaeMacTip')
-                            : $t('edit.expert.vaeGpuTip')}
+                          ? $t('edit.expert.vaeCpuTip', { model: cpuModel })
+                          : macStaged
+                            ? $t('edit.expert.vaeMacStagedTip')
+                            : isMac
+                              ? $t('edit.expert.vaeMacTip')
+                              : $t('edit.expert.vaeGpuTip')}
                       />
                     </span>
                     <div
@@ -395,7 +413,7 @@
                       class="seg-inline placement"
                       role="radiogroup"
                       aria-labelledby="edit-vae-label"
-                      title={cpuOnly ? $t('edit.expert.mageFlowCpuTitle') : undefined}
+                      title={cpuOnly ? cpuTitle : undefined}
                     >
                       {#each placementOptions as option (option.value)}
                         {@const chosen = displayedVae === option.value}
@@ -406,7 +424,7 @@
                           tabindex={chosen ? 0 : -1}
                           class:active={chosen}
                           disabled={cpuOnly}
-                          title={cpuOnly ? $t('edit.expert.mageFlowCpuTitle') : undefined}
+                          title={cpuOnly ? cpuTitle : undefined}
                           on:keydown={placementKeydown}
                           on:click={() => updateSettings({ edit_vae: option.value })}
                         >

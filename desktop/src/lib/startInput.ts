@@ -161,6 +161,10 @@ export function buildStartInput(
     precision: settings.precision,
     safe_memory: settings.safe_memory,
     neural_engine: settings.neural_engine ?? true,
+    // Run settings › Speed; Balanced is left out, so its start input stays the same.
+    ...(settings.speed_mode === 'faster' || settings.speed_mode === 'finest'
+      ? { speed_mode: settings.speed_mode }
+      : {}),
     deflicker: hidesSteps ? false : settings.deflicker,
     deflicker_window: settings.deflicker_window,
     video_container: settings.video_container,
@@ -244,6 +248,7 @@ export interface BuildEditStartInputOptions {
   editAllowAnySize?: boolean;
   editAllowOverMinimum?: boolean;
   referenceIds?: string[];
+  expand?: { left: number; top: number; right: number; bottom: number };
   askOutputDirectory?: string;
   launchIds?: string[];
 }
@@ -286,6 +291,7 @@ export function buildEditStartInput(
       ? { edit_allow_over_minimum: options.editAllowOverMinimum }
       : {}),
     ...(options.referenceIds?.length ? { reference_ids: options.referenceIds } : {}),
+    ...(options.expand ? { expand: options.expand } : {}),
   };
 }
 

@@ -526,13 +526,16 @@ function makeSnapshotForProfile(profile: DeviceProfileSpec): AppSnapshot {
     media: {
       image_output: [...profile.imageOutput],
       system_codecs: profile.systemCodecs,
+      // The engine never uses an FFmpeg it finds (17351adfe): the profile's FFmpeg is the one
+      // the user selected under Settings → Storage.
       external_ffmpeg: {
-        detected: [...(profile.externalFfmpeg ?? [])],
-        candidates: [],
+        detected: [],
+        candidates: [...(profile.externalFfmpeg ?? [])],
       },
     },
   };
   snapshot.capabilities = capabilities;
+  snapshot.settings.external_ffmpeg_path = profile.externalFfmpeg?.[0] ?? '';
   snapshot.engine = {
     protocol_version: 1,
     minimum_protocol_version: 1,
@@ -871,14 +874,24 @@ function evaluateOfferedCombination(
   }
 
   if (isVideo) {
-    const containers = containerChoices(snapshot.capabilities, undefined, features);
+    const containers = containerChoices(
+      snapshot.capabilities,
+      undefined,
+      features,
+      undefined,
+      settings.external_ffmpeg_path,
+    );
     if (!containers.some((c) => c.value === settings.video_container)) {
       return {
         status: 'not_offered',
         why: `video container ${settings.video_container} is not offered on ${profile.id}`,
       };
     }
-    const codecs = codecsForContainer(settings.video_container, snapshot.capabilities);
+    const codecs = codecsForContainer(
+      settings.video_container,
+      snapshot.capabilities,
+      settings.external_ffmpeg_path,
+    );
     const codec = (settings.video_codec ?? 'auto') as VideoCodec;
     if (!codecs.includes(codec)) {
       return {
@@ -1054,7 +1067,7 @@ function evaluateOfferedCombination(
   const hasNothingToRun = noRestoreModel && !hasVideoOnlyWork && !hasStepWork;
   const nothingToRunReason =
     settings.task === 'video'
-      ? 'Nothing to run. Pick what to fix, or turn on De-flicker, Frame rate or Clean up audio.'
+      ? 'Nothing to run. Pick what to fix, or turn on De-flicker, Frames or Clean up audio.'
       : paintOnlyWork
         ? 'Nothing to run. Paint over the marks first, or pick another fix.'
         : 'Nothing to run. Pick what to fix, or choose a larger size.';
@@ -1564,7 +1577,11 @@ describe('F1: offered means it runs (pairwise setting enumeration)', () => {
     for (const profile of Object.values(DEVICE_PROFILES)) {
       const snapshot = makeSnapshotForProfile(profile);
       for (const targetContainer of containers) {
-        const holds = codecsForContainer(targetContainer, snapshot.capabilities);
+        const holds = codecsForContainer(
+          targetContainer,
+          snapshot.capabilities,
+          snapshot.settings.external_ffmpeg_path,
+        );
         for (const startCodec of codecs) {
           const patch = containerPatch(targetContainer, startCodec, holds);
           const nextCodec = (patch.video_codec ?? startCodec) as VideoCodec;

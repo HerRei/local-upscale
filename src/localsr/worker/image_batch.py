@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import psutil
 import torch
 from PIL import Image
 
@@ -65,6 +64,7 @@ from localsr.core.output_publish import open_verified_source_bytes, open_verifie
 from localsr.core.output_writer import OutputWriter
 from localsr.core.partial_image import fill_unfinished, partial_output_path, saved_tiles
 from localsr.core.pipeline import PipelineStageError, resolve_image_pipeline
+from localsr.core.speed_modes import FINEST, speed_mode_of
 from localsr.core.target_size import require_format_edges
 from localsr.core.tiling import generate_tiles
 from localsr.protocol.messages import (
@@ -130,6 +130,9 @@ def _has_resolved_depth(data: Mapping[str, Any]) -> bool:
 def batch_settings(data: Mapping[str, Any]) -> dict[str, Any] | None:
     """The recipe a photo shares with its batch, or None when it needs the normal runner."""
     if data.get("device") != "mps" or not data.get("neural_engine", True):
+        return None
+    if speed_mode_of(data) == FINEST:
+        # Finest keeps the Neural Engine out: the normal runner takes the GPU route.
         return None
     if data.get("target_size") is not None:
         # Each photo resolves its own size from its own pixels; the normal runner does that.
@@ -323,8 +326,10 @@ def save_bytes(
 def default_memory_budget() -> int:
     """What saves may hold at once: a quarter of the memory, 2 GiB when unknown."""
     # psutil works on every platform; os.sysconf does not exist on Windows.
+    from localsr.core.system_memory import total_memory_bytes
+
     try:
-        total = int(psutil.virtual_memory().total)
+        total = total_memory_bytes()
     except (OSError, RuntimeError, AttributeError):
         return 2 * 2**30
     return total // 4 if total > 0 else 2 * 2**30
@@ -455,6 +460,8 @@ class _Photo:
             self.preview,
             clock=batch.clock,
             rate=batch.rate,
+            # The backend the batch's model settled on, for the batch speed it reports.
+            backend=lambda stage: batch.engine.backend_of(stage.model_path),
         )
         target_pixels = (
             (int(data["target_pixels"][0]), int(data["target_pixels"][1]))

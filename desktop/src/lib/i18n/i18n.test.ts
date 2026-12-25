@@ -132,11 +132,11 @@ describe('catalog coverage gating (80% threshold)', () => {
     expect(catalogCoverage('en')).toBe(1);
     expect(catalogCoverage('de')).toBe(1);
     expect(catalogCoverage('zh-CN')).toBeGreaterThanOrEqual(MIN_LOCALE_COVERAGE);
-    expect(selectableLocales().map((o) => o.id)).toEqual(['en', 'zh-CN', 'de']);
+    expect(selectableLocales().map((o) => o.id)).toEqual(['en', 'de', 'zh-CN']);
     expect(selectableLocales({ includeIncomplete: true }).map((o) => o.id)).toEqual([
       'en',
-      'zh-CN',
       'de',
+      'zh-CN',
     ]);
   });
 
@@ -293,6 +293,19 @@ describe('locale catalogs integrity', () => {
     expect(result.errors).toEqual([]);
     const enRaw = readFileSync(resolve(desktopRoot, 'src/locales/en.json'), 'utf8');
     expect(Object.keys(JSON.parse(enRaw)).length).toBeGreaterThan(20);
+  });
+
+  it('zh-CN has every Live ×2 string German has (bug hunt F6)', () => {
+    const desktopRoot = resolve(__dirname, '../../..');
+    const read = (name: string): Record<string, string> =>
+      JSON.parse(readFileSync(resolve(desktopRoot, `src/locales/${name}.json`), 'utf8'));
+    const en = read('en');
+    const zh = read('zh-CN');
+    const live = Object.keys(en).filter(
+      (key) => /(^|\.)live[A-Z]/.test(key) || key.includes('live_x2') || key.includes('liveVideo'),
+    );
+    expect(live.length).toBeGreaterThanOrEqual(14);
+    expect(live.filter((key) => !(key in zh))).toEqual([]);
   });
 
   it('catches duplicate keys, unsorted JSON, unknown keys, placeholder mismatches, incomplete plurals, and unused keys', () => {

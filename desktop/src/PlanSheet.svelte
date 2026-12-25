@@ -30,7 +30,7 @@
     type PlanStage,
   } from './lib/plan';
   import { slowMotionName } from './lib/planLine';
-  import { formatBytes } from './lib/format';
+  import { formatBytes, keepSizeTogether } from './lib/format';
   import { fixLabel } from './lib/modelCopy';
   import { pickerOptions, type PickerOption } from './lib/modelPicker';
   import { creativityLabel, creativityOf, photoModelUnavailable } from './lib/photoBundles';
@@ -55,7 +55,12 @@
     ModelDownloadStatus,
     UiSettings,
   } from './lib/types';
-  import { frameByFrameTip, severalFramesTip, videoModelShortName } from './lib/videoEngines';
+  import {
+    frameByFrameTip,
+    isLiveVideo,
+    videoModelShortName,
+    videoModelTip,
+  } from './lib/videoEngines';
 
   export let snapshot: AppSnapshot;
   /** Row names as the plan line writes them; falls back to the host label. */
@@ -300,7 +305,9 @@
                 .filter(Boolean)
                 .join(' · ')
             : stage.videoModel
-              ? $t('plan.sheet.severalFramesMeta')
+              ? isLiveVideo(stage.videoModel)
+                ? $t('plan.sheet.liveMeta')
+                : $t('plan.sheet.severalFramesMeta')
               : stage.photoModel
                 ? stage.photoModel.parameters?.includes('creativity')
                   ? $t('plan.sheet.creativityMeta', {
@@ -362,13 +369,13 @@
         {#if stage.fix === 'colour' || stage.model?.purposes.includes('colorize')}<span
             class="label-with-tip"
           >
-            {stepNames[index] ?? stage.label}<HelpTip
+            {keepSizeTogether(stepNames[index] ?? stage.label)}<HelpTip
               label={$t('benchmark.role.colour')}
               text={settings.task === 'video'
                 ? $t('plan.sheet.colourVideoTip')
                 : $t('enhance.fix.colour.notePhoto')}
             />
-          </span>{:else}{stepNames[index] ?? stage.label}{/if}
+          </span>{:else}{keepSizeTogether(stepNames[index] ?? stage.label)}{/if}
       </span>
       <div class="name" title={name || undefined}>{name}</div>
       <div class="plan-end">
@@ -511,7 +518,7 @@
               title={settingsLocked ? $t('shell.enhance.lockedTitle') : undefined}
               on:click={() => openFromSheet('fix', stage.fix)}
             >
-              {fixCount > 0
+              {fixCount > 1
                 ? $t('enhance.fix.allModelsEllipsis', { count: fixCount })
                 : $t('enhance.fix.openInLibraryEllipsis')}
             </button>
@@ -551,7 +558,7 @@
             </span>{:else}{#if stage.videoModel}<span class="label-with-tip">
                 {meta}<HelpTip
                   label={$t('plan.sheet.videoModelsTipLabel')}
-                  text={`${severalFramesTip($t)} ${frameByFrameTip($t)}`}
+                  text={`${videoModelTip(stage.videoModel, $t)} ${frameByFrameTip($t)}`}
                 />
               </span>{:else}{meta}{/if}{#if meta && warning}{' · '}{/if}{#if warning}<span>
                 {warning}

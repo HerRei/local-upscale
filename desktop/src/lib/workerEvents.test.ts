@@ -336,9 +336,9 @@ describe('desktop state', () => {
       }));
     const writing = 'Writing a 6,400 × 4,800 PNG (31 MP).';
     progress({ detail: writing, estimated_remaining_seconds: 6 });
-    expect(snapshot.runtime.status_detail).toBe('Writing a 6,400 × 4,800 PNG (31 MP) · ETA ≈ 6 s');
+    expect(snapshot.runtime.status_detail).toBe('Writing a 6400 × 4800 PNG (31 MP) · ETA ≈ 6 s');
     progress({ detail: writing, estimated_remaining_seconds: 0 });
-    expect(snapshot.runtime.status_detail).toBe(writing);
+    expect(snapshot.runtime.status_detail).toBe('Writing a 6400 × 4800 PNG (31 MP).');
   });
 
   it('counts only the main model’s tiles toward a kept part', () => {
@@ -482,6 +482,25 @@ describe('desktop state', () => {
       'LocalSR Photo M läuft auf der CPU, weil directml:0 andere Ergebnisse liefert.',
     );
     expect(automaticCpuFallbackShown(translated!, de)).toBe(true);
+  });
+
+  it('capitalises the fallback noun at a sentence start and keeps it lower case inside engine text (V4)', () => {
+    const snapshot = demoSnapshot();
+    const de = (key: Parameters<typeof translate>[0], params?: Parameters<typeof translate>[1]) =>
+      translate(key, params, 'de');
+    expect(
+      formatEngineStatus(
+        'Zzz runs on the CPU because directml:0 gives different results.',
+        snapshot,
+      ),
+    ).toBe('This model runs on the CPU because directml:0 gives different results.');
+    expect(
+      formatEngineStatus(
+        'Zzz runs on the CPU because directml:0 gives different results.',
+        snapshot,
+        de,
+      ),
+    ).toBe('Dieses Modell läuft auf der CPU, weil directml:0 andere Ergebnisse liefert.');
   });
 
   it('recognises and localizes the crash, timeout, and compiler-missing automatic CPU fallbacks', () => {
@@ -1099,6 +1118,20 @@ it('clears preparation notices on progress and hides whole-frame tiles', () => {
     data: { job_id: 'j', frame_index: 11, total_frames: 246, completed_tiles: 2, total_tiles: 8 },
   });
   expect(snapshot.runtime.status_detail).toContain('Tile 2 / 8');
+  // A slow read names its time; the next progress clears it the same way (A2-08).
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'engine_status',
+    data: {
+      job_id: 'j',
+      message: 'Reading fbcnn_color.pth. 30 s so far; the job stops in 150 s if it is not ready.',
+    },
+  });
+  expect(snapshot.runtime.hardware_note).toContain('30 s');
+  snapshot = applyWorkerEnvelope(snapshot, {
+    type: 'video_tile_progress',
+    data: { job_id: 'j', frame_index: 12, total_frames: 246, completed_tiles: 1, total_tiles: 8 },
+  });
+  expect(snapshot.runtime.hardware_note).toBe('');
 });
 
 it('tracks multiple active and queued model downloads independently', () => {

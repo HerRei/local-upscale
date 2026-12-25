@@ -327,11 +327,13 @@ def test_beta_contract_requires_the_update_target_of_every_edition(tmp_path):
         "windows-x86_64-cuda": "windows-x86_64-cuda-native",
         "windows-x86_64-cpu": "windows-x86_64-cpu-native",
         "windows-x86_64-directml": "windows-x86_64-directml-native",
+        "windows-x86_64-rocm": "windows-x86_64-rocm-native",
         "linux-x86_64-cpu": "linux-x86_64-cpu-native",
         "linux-x86_64-cpu-deb": "linux-x86_64-cpu-deb",
         "linux-x86_64-cuda": "linux-x86_64-cuda-native",
         "linux-x86_64-rocm": "linux-x86_64-rocm-native",
         "linux-x86_64-xpu": "linux-x86_64-xpu-native",
+        "linux-x86_64-cuda12-legacy": "linux-x86_64-cuda12-native",
         "macos-x86_64-cpu": "darwin-x86_64-cpu-native",
     }
     del manifest["artifacts"][3]["update_target"]

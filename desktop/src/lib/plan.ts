@@ -160,7 +160,7 @@ export function fitFor(model: { vram_estimate_mb: number }, device?: DeviceInfo)
 
 export const FIT_LABELS: Record<Fit, string> = {
   runs: 'Runs well here',
-  heavy: 'Heavy here · safe-memory mode',
+  heavy: 'Heavy here · Safe memory mode helps',
   too_heavy: 'Too heavy for this device',
   unknown: '',
 };
@@ -184,6 +184,7 @@ export interface PlanStage {
     | 'video'
     | 'edit'
     | 'edit_addon'
+    | 'expand_addon'
     | 'deflicker'
     | 'interpolate'
     | 'audio_denoise'

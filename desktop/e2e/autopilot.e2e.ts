@@ -265,7 +265,7 @@ test('the helper model missing downloads it instead of running a check', async (
 }, testInfo) => {
   await open(page, missing());
   await suggestButton(page).click();
-  await expect(card(page).getByText('Downloading the check… 0 %')).toBeVisible();
+  await expect(card(page).getByText('Downloading the check model… 0%')).toBeVisible();
   expect(await hostCalls(page, 'download_model')).toHaveLength(1);
   expect(await hostCalls(page, 'request_diagnosis')).toHaveLength(0);
   await shot(page, '7-model-missing', testInfo);
@@ -276,9 +276,9 @@ test('the download shows its progress, then the photo is checked without a secon
 }, testInfo) => {
   await open(page, missing());
   await suggestButton(page).click();
-  await expect(card(page).getByText('Downloading the check… 0 %')).toBeVisible();
+  await expect(card(page).getByText('Downloading the check model… 0%')).toBeVisible();
   await progressDownload(page, DIAGNOSIS, 42);
-  await expect(card(page).getByText('Downloading the check… 42 %')).toBeVisible();
+  await expect(card(page).getByText('Downloading the check model… 42%')).toBeVisible();
   await expect(card(page).getByRole('button', { name: 'Cancel' })).toBeVisible();
   await shot(page, '8-downloading', testInfo);
   await progressDownload(page, DIAGNOSIS, 100, { phase: 'verifying' });
@@ -309,10 +309,10 @@ test('a failed download says so with Try again, and a second try starts it again
   await suggestButton(page).click();
   await progressDownload(page, DIAGNOSIS, 10);
   await failDownload(page, DIAGNOSIS, 'HTTP 503', { reason: 'server' });
-  await expect(card(page).getByText('Could not download the check.')).toBeVisible();
+  await expect(card(page).getByText('Could not download the check model.')).toBeVisible();
   await shot(page, '10-download-failed', testInfo);
   await card(page).getByRole('button', { name: 'Try again' }).click();
-  await expect(card(page).getByText(/^Downloading the check… \d+ %$/)).toBeVisible();
+  await expect(card(page).getByText(/^Downloading the check model… \d+%$/)).toBeVisible();
   await finishDownload(page, DIAGNOSIS);
   await expect(card(page).getByText('Found: Strong noise')).toBeVisible();
 });

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { backendDetail } from './lib/backendText';
+  import { isIntelMacEdition } from './lib/buildEdition';
   import Progress from './Progress.svelte';
   import { onMount, tick } from 'svelte';
   import { available, comingSoon, comingSoonTip, isComingSoon } from './lib/comingSoon';
@@ -22,7 +23,15 @@
   } from './lib/dereflect';
   import { keptTrialSettings, trialIncompatibility, trialTime } from './lib/modelTrials';
   import { modelDisplayName } from './lib/modelNames';
-  import { fixLabel, modelDescription, modelRole, modelSummary, stepLabel } from './lib/modelCopy';
+  import { expandAddonOf } from './lib/expandUi';
+  import {
+    fixLabel,
+    modelDescription,
+    modelRole,
+    modelRuntimeLabel,
+    modelSummary,
+    stepLabel,
+  } from './lib/modelCopy';
   import {
     choosePresetModel,
     displayName,
@@ -105,9 +114,11 @@
     severalFramesTip,
     videoAvailability,
     videoEngineName,
+    videoFamilySummary,
     videoModelShortName,
     videoModelSummary,
     videoModelsForJob,
+    LIVE_ENGINE_KIND,
   } from './lib/videoEngines';
   import {
     estimateModelTrials,
@@ -375,6 +386,13 @@
   const COMING_SOON_COLLAPSE_THRESHOLD = 3;
   let soonOpenByGroup: Partial<Record<GroupId, boolean>> = {};
   let selectedOwnPath = '';
+  // Another model in the details pane starts at its name and example, not where the last one was
+  // scrolled to (GUI campaign A-04).
+  let detailEl: HTMLElement | undefined;
+  $: resetDetailScroll(selectedId);
+  function resetDetailScroll(_id: string): void {
+    if (detailEl) detailEl.scrollTop = 0;
+  }
   let trialIds: string[] = [];
   let trialEstimates: TrialEstimate[] = [];
   let estimateKey = '';
@@ -391,12 +409,16 @@
     (model) => isStepModel(model) && model.installed,
   );
   $: videoModels = available(snapshot.catalog.video_models);
+  // The Intel Mac edition has no editing runtime and runs no temporal video engine.
+  $: intelMac = isIntelMacEdition(snapshot.build);
+  $: if (intelMac && group === 'edit') group = context.slot === 'browse' ? 'photos' : 'job';
   $: videoUnavailable = videoAvailability(
     videoModels,
     snapshot.engine,
     snapshot.capabilities,
     settings.device_id,
     $t,
+    intelMac,
   );
   $: jobVideoModels =
     context.slot === 'primary'
@@ -428,11 +450,16 @@
         {
           plan: photoPlans[model.model_id],
           liveAvailableRam: busy ? 0 : snapshot.runtime.live_system_ram_available,
+          intelMac,
         },
         $t,
       ),
     ]),
   );
+  // The device rules the model out (not its memory): a time for it would be for nowhere.
+  $: notOnThisDevice = (unavailable: { tag?: string } | undefined): boolean =>
+    unavailable?.tag === $t('modelLibrary.photoBundle.req.notOnCpu') ||
+    unavailable?.tag === $t('modelLibrary.photoBundle.req.notOnDevice');
   $: chosenPhotoId =
     settings.task === 'upscale' &&
     photoBundles.some((model) => model.model_id === settings.selected_model_id)
@@ -479,9 +506,24 @@
   function soonAuthor(model: ComingSoonModel): string {
     return model.author?.trim() || 'LocalSR';
   }
+  /** LocalSR's own planned models are to be published under PolyForm Shield 1.0.0. */
+  const SOON_OWN_LICENCE = 'PolyForm Shield 1.0.0';
+  /**
+   * The licence a stand-in is planned to ship under: LocalSR's own models show the catalog's
+   * planned licence (PolyForm Shield 1.0.0 when it names none); a third-party stand-in shows
+   * none, as its authors decide its licence when they publish it.
+   */
   function soonLicense(model: ComingSoonModel): string {
-    if ('licenses' in model && model.licenses?.length) return photoModelLicences(model);
-    return model.license_name;
+    const author = model.author?.trim() ?? '';
+    const own =
+      model.model_id.startsWith('localsr_') ||
+      !author ||
+      author === 'Hermes Reisner' ||
+      author.startsWith('LocalSR');
+    if (!own) return '';
+    const name = model.license_name?.trim() ?? '';
+    // The catalog spells it as the SPDX id; the library shows the licence's own name.
+    return !name || name === 'PolyForm-Shield-1.0.0' ? SOON_OWN_LICENCE : name;
   }
   function soonSort<T extends ComingSoonModel>(list: readonly T[]): T[] {
     return [...list].sort((left, right) => soonName(left).localeCompare(soonName(right)));
@@ -517,9 +559,17 @@
     ...comingSoon(snapshot.edit.step_models ?? []),
   ];
   // The speed add-ons (Quick's Lightning file) list with their model while the engine can use them.
-  $: editAddons = available(snapshot.edit.addons ?? []).filter((addon) =>
-    (snapshot.engine?.features ?? []).includes(EDIT_LIGHTNING_FEATURE),
+  $: editAddons = available(snapshot.edit.addons ?? []).filter(
+    (addon) =>
+      addon.kind === 'speed_addon' &&
+      (snapshot.engine?.features ?? []).includes(EDIT_LIGHTNING_FEATURE),
   );
+  // The Expand add-on (Labs) lists with FLUX.2 klein 4B once Settings › Labs › Expand is on.
+  $: expandAddonShown = settings.expand
+    ? expandAddonOf(snapshot.edit.addons, snapshot.engine?.features)
+    : undefined;
+  const addonName = (model: Pick<EditModel, 'name' | 'kind'>): string =>
+    model.kind === 'task_addon' ? $t('expand.addon.name') : editAddonName(model);
   $: chosenEdit =
     settings.edit_model_id === '__custom__'
       ? undefined
@@ -699,12 +749,7 @@
         };
       }
       const baseLabel = videoFamilyTitle(members[0]);
-      const summaryMember = members.find((m) => m.summary?.trim());
-      const rawSummary = (
-        summaryMember
-          ? modelSummary(summaryMember, $t)
-          : videoModelSummary(members[0], $t).replace(/\b(?:Sharp\s+)?Q\d+\s+/i, '')
-      ).replace(/,\s*(?:Q\d+\S*|BF16|FP16|FP8)(?=\s*(?:\]|$))/i, '');
+      const rawSummary = videoFamilySummary(members, $t);
       return {
         id,
         label: baseLabel,
@@ -842,12 +887,22 @@
 
   $: flashVsrModels = videoModels.filter((model) => model.engine_kind === 'flashvsr');
   $: kandinskyVsrModels = videoModels.filter((model) => model.engine_kind === 'kandinsky_vsr');
+  $: liveVideoModels = videoModels.filter((model) => model.engine_kind === LIVE_ENGINE_KIND);
   $: seedVrModels = videoModels.filter(
-    (model) => model.engine_kind !== 'flashvsr' && model.engine_kind !== 'kandinsky_vsr',
+    (model) =>
+      model.engine_kind !== 'flashvsr' &&
+      model.engine_kind !== 'kandinsky_vsr' &&
+      model.engine_kind !== LIVE_ENGINE_KIND,
   );
   $: videoFamilies = groupVideoFamilies(videoModels);
   $: seedVrFamilies = groupVideoFamilies(seedVrModels);
-  $: jobVideoFamilies = groupVideoFamilies(jobVideoModels);
+  // Live ×2 runs frame by frame: in a job it has its own head, not "Several frames at once".
+  $: jobLiveFamilies = groupVideoFamilies(
+    jobVideoModels.filter((model) => model.engine_kind === LIVE_ENGINE_KIND),
+  );
+  $: jobVideoFamilies = groupVideoFamilies(
+    jobVideoModels.filter((model) => model.engine_kind !== LIVE_ENGINE_KIND),
+  );
   $: listedBundleFamilies = groupVideoFamilies(listedBundles);
   $: jobBundleFamilies = groupVideoFamilies(jobBundles);
   $: groups = [
@@ -859,7 +914,11 @@
           {
             id: 'job' as GroupId,
             label: $t('modelLibrary.group.forThisJob'),
-            count: jobModels.length + jobVideoFamilies.length + jobBundleFamilies.length,
+            count:
+              jobModels.length +
+              jobLiveFamilies.length +
+              jobVideoFamilies.length +
+              jobBundleFamilies.length,
           },
         ]
       : []),
@@ -903,11 +962,15 @@
           },
         ]
       : []),
-    {
-      id: 'edit' as GroupId,
-      label: $t('modelLibrary.group.edit'),
-      count: editFamilies.filter((family) => family.members.length > 0).length,
-    },
+    ...(intelMac
+      ? []
+      : [
+          {
+            id: 'edit' as GroupId,
+            label: $t('modelLibrary.group.edit'),
+            count: editFamilies.filter((family) => family.members.length > 0).length,
+          },
+        ]),
     {
       id: 'installed' as GroupId,
       label: $t('engine.meta.installed'),
@@ -1125,7 +1188,7 @@
   // The accelerator the selected hardware will use for a model: the Neural Engine on a Mac,
   // an Intel NPU elsewhere. Memoised per model id: rows and details read it on every render.
   $: accelerator = (model: CatalogModel) =>
-    runsOnAccelerator(settings, snapshot.capabilities, model.architecture);
+    runsOnAccelerator(settings, snapshot.capabilities, model);
   $: fitLines = new Map(
     models.map((model) => [
       model.model_id,
@@ -1295,6 +1358,13 @@
     );
   $: bundleOrVideoEstimate = (model: CatalogVideoModel): BundleEstimate | undefined => {
     const bundle = photoBundles.some((item) => item.model_id === model.model_id);
+    // A model that cannot run here has no time, from the host either (GUI test R2 B2-18).
+    const unavailable = bundle
+      ? photoUnavailable[model.model_id]
+      : videoUnavailable[model.model_id];
+    if (unavailable && snapshot.engine !== null) {
+      return undefined;
+    }
     if (hostTimesSupported) return hostBundle(hostTimes.get(model.model_id) ?? null, !bundle);
     const run = runOf(speeds.runs, model.model_id);
     const unitName = device?.name ?? $t('modelLibrary.device.thisDevice');
@@ -1307,12 +1377,6 @@
           basisText: runBasisText(run, unitName, undefined, $t),
         }
       );
-    }
-    const unavailable = bundle
-      ? photoUnavailable[model.model_id]
-      : videoUnavailable[model.model_id];
-    if (unavailable && snapshot.engine !== null) {
-      return undefined;
     }
     return hardwareBundleEstimate(
       bundle ? 'photo_bundle' : 'video',
@@ -1508,7 +1572,7 @@
         ? $t('modelLibrary.alternative.faithfulWith', { model: displayName(fallback) })
         : $t('modelLibrary.alternative.faithful');
     }
-    if (kind === 'edit') return $t('recipes.plan.fix');
+    // An edit model has no other size to name here: Fix is a plan-line button, not in the library.
     return '';
   })();
   $: selectedSizeMissingBytes = (modelId: string, totalBytes: number): number => {
@@ -1891,7 +1955,8 @@
   }
 
   function removeHeadingName(model: RemovableModel): string {
-    if ('kind' in model && model.kind === 'speed_addon') return editAddonName(model);
+    if ('kind' in model && (model.kind === 'speed_addon' || model.kind === 'task_addon'))
+      return addonName(model);
     if ('native_scale' in model) return displayName(model);
     return model.name;
   }
@@ -1935,9 +2000,22 @@
       await remove(model);
       confirmingRemoveId = '';
       removeTriggerEl = null;
+      await tick();
+      focusDetailsAfterRemove();
     } finally {
       removing = false;
     }
+  }
+
+  // The Remove buttons are gone once the model is: keep focus in the details, on Download where
+  // the model offers it again, instead of letting it drop to the page (GUI round 2, D2-17).
+  function focusDetailsAfterRemove(): void {
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const target =
+      detailEl?.querySelector<HTMLElement>('.pinned button:not(:disabled)') ??
+      detailEl?.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled)');
+    target?.focus({ focusVisible: true } as FocusOptions);
   }
 
   function handleEscape(): void {
@@ -2244,7 +2322,10 @@
                 </span>{/if}{#if unavailable}<span class="pill bad">{unavailable.tag}</span>{/if}
             </div>
           </div>
-          {@render timeCellView(bundleOrVideoEstimate(model)?.cell)}
+          <!-- No time beside "Not on the CPU": it will not run here (GUI R2 C2-11). -->
+          {@render timeCellView(
+            notOnThisDevice(unavailable) ? undefined : bundleOrVideoEstimate(model)?.cell,
+          )}
           <div class="right">
             <b>{fmtBytes(model.total_size_bytes)}</b>{#if dl}<span
                 class:downloading={dl.status === 'downloading'}
@@ -2312,7 +2393,11 @@
                   </span>{/if}
               </div>
             </div>
-            {@render timeCellView(bundleOrVideoEstimate(activeMember)?.cell)}
+            {@render timeCellView(
+              notOnThisDevice(unavailMap[activeMember.model_id])
+                ? undefined
+                : bundleOrVideoEstimate(activeMember)?.cell,
+            )}
             <div class="right">
               <b>{fmtBytes(activeMember.total_size_bytes)}</b>{#if activeDl}<span
                   class:downloading={activeDl.status === 'downloading'}
@@ -2446,7 +2531,11 @@
             {#if role}<div class="role">{role}</div>{/if}
             {#if soonLicense(model)}
               <div class="pills">
-                <span class="pill">{soonLicense(model)}</span>
+                <span class="pill">
+                  {$t('modelLibrary.comingSoon.plannedLicencePill', {
+                    license: soonLicense(model),
+                  })}
+                </span>
               </div>
             {/if}
           </div>
@@ -2562,6 +2651,16 @@
           </label>
         {/each}
       {:else if group === 'video'}
+        {#if liveVideoModels.length}
+          <div class="list-head">
+            {$t('modelLibrary.listHead.liveVideo')}<span>
+              {$t('modelLibrary.listHead.liveVideoBlurb')}
+            </span>
+          </div>
+          {#each liveVideoModels as model (model.model_id)}
+            {@render videoRow(model)}
+          {/each}
+        {/if}
         {#if flashVsrModels.length}
           <div class="list-head">
             {$t('modelLibrary.listHead.flashvsr')}<span>
@@ -2632,7 +2731,7 @@
           >
             <div>
               <div class="name">{model.name}</div>
-              <div class="role">{modelDescription(model, $t)}</div>
+              <div class="role">{modelSummary(model, $t)}</div>
               <div class="pills">
                 <span class="pill">{model.license_name}</span>
               </div>
@@ -2694,7 +2793,7 @@
                 <div class="role">
                   {editFamilySummary(family.id, $t)}
                 </div>
-                {#if isChosen || family.addons.length > 0 || rep.terms_acceptance_required || rep.support_tier === 'labs'}
+                {#if isChosen || family.addons.length > 0 || expandAddonShown?.family === family.id || rep.terms_acceptance_required || rep.support_tier === 'labs'}
                   <div class="pills">
                     {#if isChosen}<span class="pill chosen">
                         {$t('modelLibrary.pill.chosen')}
@@ -2704,6 +2803,11 @@
                       </span>{/if}
                     {#if family.addons.length > 0}<span class="pill">
                         {$t('modelLibrary.edit.lightningPill')}
+                      </span>{/if}
+                    {#if expandAddonShown && expandAddonShown.family === family.id}<span
+                        class="pill labs"
+                      >
+                        {$t('expand.addon.name')} · {$t('common.labs')}
                       </span>{/if}
                     {#if rep.terms_acceptance_required}<span class="pill warn">
                         {rep.family === 'flux-3-image-klein'
@@ -2998,6 +3102,16 @@
             {@render videoFamilyRow(family)}
           {/each}
         {/if}
+        {#if group === 'job' && jobLiveFamilies.length}
+          <div class="list-head">
+            {$t('modelLibrary.listHead.liveVideo')}<span>
+              {$t('modelLibrary.listHead.liveVideoBlurb')}
+            </span>
+          </div>
+          {#each jobLiveFamilies as family (family.id)}
+            {@render videoFamilyRow(family)}
+          {/each}
+        {/if}
         {#if group === 'job' && jobVideoFamilies.length}
           <div class="list-head">
             <div class="label-with-tip">
@@ -3145,7 +3259,9 @@
             >
               <button class="row-select" type="button" on:click={() => selectRow(model)}>
                 <div class="name">
-                  {model.kind === 'speed_addon' ? editAddonName(model) : model.name}
+                  {model.kind === 'speed_addon' || model.kind === 'task_addon'
+                    ? addonName(model)
+                    : model.name}
                 </div>
                 <div class="role">
                   {model.kind === 'step_model'
@@ -3194,14 +3310,14 @@
       {/if}
     </section>
 
-    <aside class="detail" aria-label={$t('modelLibrary.detailsAria')}>
+    <aside class="detail" aria-label={$t('modelLibrary.detailsAria')} bind:this={detailEl}>
       {#snippet exampleOf(subject: ExampleSubject)}
         {@const choice = exampleChoice(subject, examplePool)}
         {#if choice}
           <ModelExample
             example={choice.example}
             caption={exampleCaption(choice, models, undefined, $t)}
-            modelLabel={choice.maker ?? subject.label}
+            modelLabel={choice.maker ?? subject.variant}
             partner={choice.borrowed
               ? undefined
               : examplePartner(subject, examplePool, undefined, $t)}
@@ -3449,7 +3565,7 @@
           </div>
           {#if soonLic}
             <div>
-              <dt>{$t('modelLibrary.kv.license')}</dt>
+              <dt>{$t('modelLibrary.kv.plannedLicense')}</dt>
               <dd>{soonLic}</dd>
             </div>
           {/if}
@@ -3958,9 +4074,10 @@
           ? dereflectSizeFit(selectedEdit, snapshot.capabilities, reflectionDevice)
           : editFit(selectedEdit)}
         {@const isCustomEdit = selectedEdit.model_id === '__custom__'}
-        {@const isAddon = selectedEdit.kind === 'speed_addon'}
+        {@const isExpandAddon = selectedEdit.kind === 'task_addon'}
+        {@const isAddon = selectedEdit.kind === 'speed_addon' || isExpandAddon}
         {@const memory = editPreviews?.find((entry) => entry.model_id === selectedEdit.model_id)}
-        {@const timed = !isCustomEdit && fit !== 'too_heavy'}
+        {@const timed = !isCustomEdit && !isExpandAddon && fit !== 'too_heavy'}
         {@const editEst = !timed
           ? undefined
           : isReflection
@@ -3969,7 +4086,7 @@
         {@const editTitle = isCustomEdit
           ? editFamilyLabel(selectedEdit.family)
           : isAddon
-            ? editAddonName(selectedEdit)
+            ? addonName(selectedEdit)
             : sizeLines.length
               ? isReflection
                 ? DEREFLECT_FAMILY.label
@@ -3996,7 +4113,7 @@
         <div class="title-block">
           <div class="title-line">
             <h3 title={editTitle}>{editTitle}</h3>
-            {#if isReflection || selectedEdit.support_tier === 'labs'}
+            {#if isReflection || isExpandAddon || selectedEdit.support_tier === 'labs'}
               <span class="pill labs">{$t('common.labs')}</span>
             {/if}
           </div>
@@ -4018,6 +4135,9 @@
         <p class="model-description">
           {#if isReflection}
             {$t('modelLibrary.edit.reflectionDescription')}
+          {:else if isExpandAddon}
+            {modelDescription(selectedEdit, $t)}
+            {$t('expand.addon.note')}
           {:else if isAddon}
             {$t('modelLibrary.edit.addonDescription', {
               family: editFamilyLabel(selectedEdit.family),
@@ -4027,6 +4147,10 @@
             {$t('modelLibrary.edit.customDescription', {
               summary: editFamilySummary(selectedEdit.family, $t),
             })}
+          {:else if sizeLines.length < 2}
+            {$t('modelLibrary.edit.singleSizeDescription', {
+              summary: editFamilySummary(selectedEdit.family, $t),
+            })}{#if selectedEdit.description}{' '}{modelDescription(selectedEdit, $t)}{/if}
           {:else}
             {$t('modelLibrary.edit.sizeDescription', {
               summary: editFamilySummary(selectedEdit.family, $t),
@@ -4221,6 +4345,69 @@
           {/if}
         {/if}
 
+        {#if !isReflection && !isAddon && !isCustomEdit && expandAddonShown && expandAddonShown.family === selectedEdit.family}
+          {@const expandDl = downloadMap.get(expandAddonShown.model_id)}
+          {@const expandErr = downloadErrors[expandAddonShown.model_id]}
+          <div class="addon-toggle-card expand-addon-card">
+            <div class="addon-toggle-copy">
+              <span class="addon-toggle-head">
+                <b>{$t('expand.addon.name')}</b>
+                <span class="pill labs">{$t('common.labs')}</span>
+                <span class="addon-toggle-size">{fmtBytes(expandAddonShown.total_size_bytes)}</span>
+              </span>
+              <span class="addon-toggle-desc">{modelDescription(expandAddonShown, $t)}</span>
+            </div>
+            {#if expandErr}<InlineMessage
+                raw={expandErr}
+                context={modelLine(expandAddonShown)}
+              />{/if}
+            <div class="addon-toggle-actions">
+              {#if expandAddonShown.installed}
+                <span class="ok">{$t('modelLibrary.installedBadgeShort')}</span>
+                <button
+                  type="button"
+                  class="link-button"
+                  disabled={busy || removing || inQueue(expandAddonShown)}
+                  title={inQueue(expandAddonShown) ? inQueueTitle : undefined}
+                  on:click={(event) => void askRemove(expandAddonShown, event)}
+                >
+                  {$t('modelLibrary.action.removeAddon')}
+                </button>
+              {:else if expandDl}
+                <span class="downloading">
+                  {expandDl.phase === 'preparing'
+                    ? downloadRowStatus(expandDl)
+                    : expandDl.status === 'queued'
+                      ? $t('modelLibrary.download.waitingEllipsis')
+                      : $t('modelLibrary.download.downloadingPercent', {
+                          percent: fmtInt(Math.round(expandDl.progress)),
+                        })}
+                </span>
+                {#if expandDl.phase !== 'preparing'}
+                  <button
+                    type="button"
+                    class="link-button"
+                    on:click={() => void cancelDownload(expandAddonShown.model_id)}
+                  >
+                    {$t('statusBar.action.cancel')}
+                  </button>
+                {/if}
+              {:else}
+                <button
+                  type="button"
+                  class="button compact"
+                  disabled={busy}
+                  on:click={() => void download(expandAddonShown)}
+                >
+                  {$t('modelLibrary.action.downloadSize', {
+                    size: fmtBytes(expandAddonShown.total_size_bytes),
+                  })}
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/if}
+
         <dl class="kv">
           {#if isCustomEdit}
             <div>
@@ -4304,7 +4491,8 @@
             This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License.
             Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR
             ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-            OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.
+            OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL. Unsloth AI
+            modified this FLUX Model: the transformer weights were quantized to GGUF.
           </p>
         {/if}
         <div class="actions pin-main">
@@ -4362,7 +4550,6 @@
                   type="button"
                   disabled={busy ||
                     Boolean(dl) ||
-                    (Boolean(editPreviews) && !isAddon && !isReflection && !memory?.plan) ||
                     (selectedEdit.terms_acceptance_required && !termsAccepted)}
                   title={editTooHeavy ? tooHeavyDownloadTitle : undefined}
                   on:click={() => void download(selectedEdit, termsAccepted)}
@@ -4526,7 +4713,7 @@
           {#if !selectedStep}
             <div>
               <dt>{$t('modelLibrary.kv.architecture')}</dt>
-              <dd>{selected.architecture} · Spandrel</dd>
+              <dd>{selected.architecture} · {modelRuntimeLabel(selected)}</dd>
             </div>
           {/if}
           <div>
@@ -4763,6 +4950,14 @@
       {:else if group !== 'own'}
         <p class="model-description">
           {$t('modelLibrary.selectPrompt')}
+        </p>
+      {:else}
+        <!-- Your own file with no file chosen: what that means, not an empty bordered column (D-09). -->
+        <div>
+          <h3>{$t('modelLibrary.own.label')}</h3>
+        </div>
+        <p class="model-description">
+          {$t('modelLibrary.own.description')}
         </p>
       {/if}
     </aside>

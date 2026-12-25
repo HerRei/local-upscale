@@ -78,6 +78,31 @@ describe('Recipes menu', () => {
     expect(openRecipesLibrary).toHaveBeenCalledTimes(1);
   });
 
+  it('gives a cut Edit instruction in full as the tooltip of its row (C9)', () => {
+    const { catalog } = demoSnapshot();
+    const prompt =
+      'Replace the grey sky with a warm sunset, keep the water and the boat exactly as they are';
+    render(RecipesMenu, {
+      props: {
+        recipes: [makeRecipe('e1', 'Sunset', { task: 'edit', edit_prompt: prompt })],
+        catalog,
+        activeRecipeIds: new Set<string>(),
+        selectedMediaKind: 'image',
+        canSave: true,
+        recipeName: '',
+        recipeEditorOpen: false,
+        openRecipeEditor: vi.fn(async () => {}),
+        openRecipesLibrary: vi.fn(),
+        applyRecipe: vi.fn(),
+        addRecipe: vi.fn(async () => {}),
+        onClose: vi.fn(),
+      },
+    });
+    const row = screen.getByRole('button', { name: /^Sunset/ });
+    expect(row.textContent).toContain('…');
+    expect(row.getAttribute('title')).toBe(`Edit · ${prompt}`);
+  });
+
   it('shows Update with the recipe name, and disables Save with the limit wording at 100', async () => {
     const user = userEvent.setup();
     const { catalog } = demoSnapshot();

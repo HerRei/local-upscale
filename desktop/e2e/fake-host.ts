@@ -1408,13 +1408,25 @@ function hostScript(scenario: Scenario): void {
     leaderboard_url: 'https://leaderboard.localsr.com/',
   });
 
+  // Live ×2 (Labs): the host lists its catalog entry only while its switch is on (catalog_for_window).
+  let liveVideoModel: Json | undefined;
   async function build(): Promise<Json> {
     const demo = (await import(
       /* @vite-ignore */ new URL('/src/lib/demo.ts', location.href).href
     )) as {
       demoSnapshot: () => Json;
+      demoLiveVideoModel: () => Json | undefined;
     };
     const s = demo.demoSnapshot();
+    liveVideoModel = demo.demoLiveVideoModel();
+    // The demo snapshot shares its catalog between builds: add the entry once.
+    if (
+      scenario.settings?.live_video &&
+      liveVideoModel &&
+      !s.catalog.video_models.some((model: Json) => model.model_id === liveVideoModel?.model_id)
+    ) {
+      s.catalog.video_models.push(structuredClone(liveVideoModel));
+    }
     const cpu = { ...s.capabilities.devices[0], name: 'CPU' };
     const gpu = (id: string, type: string, name: string, extra: Json = {}) => ({
       ...cpu,
@@ -3013,6 +3025,34 @@ function hostScript(scenario: Scenario): void {
         return null;
       case 'set_preference':
         snapshot.settings[args.name] = args.value;
+        // The host lists Recover's feature only while its Labs switch is on (engine_for_window).
+        if (
+          args.name === 'photo_recover' &&
+          snapshot.engine?.features?.includes('image_seedvr2_recover_labs')
+        ) {
+          const others = snapshot.engine.features.filter(
+            (feature: string) => feature !== 'image_seedvr2_recover',
+          );
+          snapshot.engine.features = args.value ? [...others, 'image_seedvr2_recover'] : others;
+        }
+        // Live ×2: the engine kind and the catalog entry follow its Labs switch (engine_for_window).
+        if (
+          args.name === 'live_video' &&
+          snapshot.engine?.features?.includes('video_live_ane_labs') &&
+          liveVideoModel
+        ) {
+          const engines = (snapshot.engine.video_engines ?? []).filter(
+            (kind: string) => kind !== 'live_ane',
+          );
+          snapshot.engine.video_engines = args.value ? [...engines, 'live_ane'] : engines;
+          const others = snapshot.catalog.video_models.filter(
+            (model: Json) => model.engine_kind !== 'live_ane' || model.installed,
+          );
+          snapshot.catalog.video_models =
+            args.value && !others.some((model: Json) => model.engine_kind === 'live_ane')
+              ? [...others, structuredClone(liveVideoModel)]
+              : others;
+        }
         try {
           const raw = sessionStorage.getItem('localsr.fakeHost.preferences');
           const parsed = raw
@@ -3305,7 +3345,7 @@ function hostScript(scenario: Scenario): void {
         if (index >= 0) {
           snapshot.recipes[index] = recipe;
         } else {
-          if (snapshot.recipes.length >= 100) throw 'recipe limit reached';
+          if (snapshot.recipes.length >= 100) throw 'Recipe limit reached.';
           snapshot.recipes.push(recipe);
         }
         emit('state-changed', null);
@@ -3430,7 +3470,7 @@ function hostScript(scenario: Scenario): void {
             enhanced_path: '',
             original_url: fixtureOf(''),
             enhanced_url: args.resultId ? fixtureOf(args.resultId) : '',
-            playback_note: '',
+            playback_note: scenario.playbackNote ?? '',
           };
         if (scenario.videoSource && !args.resultId)
           return {
@@ -3508,7 +3548,7 @@ function hostScript(scenario: Scenario): void {
         let effectiveInput = args.input ?? {};
         if (args.alternative) {
           if (args.replace || slot !== 'b') {
-            throw 'The suggested plan is previewed in slot b, on its own.';
+            throw 'The suggested plan is previewed in slot B, on its own.';
           }
           const altPlan = autopilotPlan();
           const selectedAlternative = altPlan?.alternatives?.find(
@@ -3819,6 +3859,7 @@ function hostScript(scenario: Scenario): void {
               error: '',
               created_at: 1794160000 + sectionJobs,
               section_clip: true,
+              section: true,
             },
             ...snapshot.jobs,
           ];
@@ -4051,7 +4092,7 @@ function hostScript(scenario: Scenario): void {
           ids.push(media.id);
         }
         emit('state-changed', null);
-        return ids;
+        return { ids, skipped: [], skipped_message: '', skipped_detail: '' };
       }
       case 'add_folder': {
         const folder = String(args.folder ?? scenario.folderQuestion?.folder ?? '/fixture/frames');
@@ -4698,7 +4739,7 @@ function hostScript(scenario: Scenario): void {
         if (!scenario.concurrentDownloads) return null;
         const modelId = String(args.modelId ?? '');
         const idx = activeDownloads.findIndex((item) => item.modelId === modelId);
-        if (idx < 0) throw 'that model is not being downloaded';
+        if (idx < 0) throw 'That model is not being downloaded.';
         const [entry] = activeDownloads.splice(idx, 1);
         promoteDownloads();
         syncDownloads();

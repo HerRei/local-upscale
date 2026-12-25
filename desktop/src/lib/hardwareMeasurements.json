@@ -1,5 +1,5 @@
 {
-  "about": "Measured runs the hardware-tier drift checks hold LocalSR's admission gates and cold-start estimates against. Each entry names the closest of the 84 simulated machine profiles (scripts/hardware_tiers.py) and the repository line that records the measurement. tests/test_hardware_tiers.py checks the memory entries, desktop/src/lib/hardwareTiersDrift.test.ts the time entries. Add a row when a new measurement lands; change a row only with its source.",
+  "about": "Measured runs the hardware-tier drift checks hold LocalSR's admission gates and cold-start estimates against. Each entry names the closest of the 87 simulated machine profiles (scripts/hardware_tiers.py) and the repository line that records the measurement. tests/test_hardware_tiers.py checks the memory entries, desktop/src/lib/hardwareTiersDrift.test.ts the time entries. Add a row when a new measurement lands; change a row only with its source.",
   "tolerance": {
     "time_factor": 2.0,
     "time_rule": "the estimate for the entry's reference job lies within [seconds_min / time_factor, seconds_max * time_factor]",

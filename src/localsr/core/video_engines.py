@@ -36,7 +36,7 @@ class TemporalEngineUnavailable(RuntimeError):
 
 
 def seedvr2_runtime_issue() -> str | None:
-    """The pinned DirectML Torch cannot register modern Diffusers custom ops."""
+    """The Intel Mac engine's PyTorch 2.2 cannot register modern Diffusers custom ops."""
     try:
         torch_version = tuple(int(part) for part in version("torch").split(".")[:2])
         diffusers_version = tuple(int(part) for part in version("diffusers").split(".")[:2])
@@ -50,6 +50,27 @@ def seedvr2_runtime_issue() -> str | None:
             "Use a compatible CUDA, ROCm or Metal engine for SeedVR2. "
             "Frame-by-frame video remains available."
         )
+    return None
+
+
+LIVE_NOT_APPLE_SILICON = "Live ×2 runs on the Neural Engine of Apple silicon Macs only."
+LIVE_NO_CORE_ML = (
+    "Live ×2 needs Core ML, which this build of LocalSR cannot load. Choose another video model."
+)
+
+
+def live_runtime_issue() -> str | None:
+    """Live ×2 (Labs) runs on the Neural Engine of Apple silicon Macs, through Core ML."""
+    if sys.platform != "darwin" or platform.machine().lower() != "arm64":
+        return LIVE_NOT_APPLE_SILICON
+    # coreml_runtime.coreml_available without importing that module (and PyTorch with it) at
+    # the engine's handshake: coremltools' native module is there.
+    spec = find_spec("coremltools")
+    locations = spec.submodule_search_locations if spec is not None else None
+    if not any(any(Path(place).glob("libcoremlpython*.so")) for place in (locations or ())):
+        return LIVE_NO_CORE_ML
+    if os.environ.get("LOCALSR_DISABLE_COREML", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return LIVE_NO_CORE_ML
     return None
 
 
@@ -332,6 +353,12 @@ def resolve_video_engine(kind: str):
                 "Frame-by-frame video upscaling remains available."
             ) from error
         return KandinskyVSREngine
+    if kind == "live_ane":
+        from localsr.core.live_video import LiveEngine, runtime_issue
+
+        if issue := runtime_issue():
+            raise TemporalEngineUnavailable(issue)
+        return LiveEngine
     raise TemporalEngineUnavailable(
         f"Unknown video engine '{kind}'. Frame-by-frame video upscaling remains available."
     )

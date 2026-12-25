@@ -1,4 +1,7 @@
+import { timeAmount } from './format';
 import { translate, type Translator } from './i18n';
+import { jobFailureSentence } from './plainError';
+import { plainFailureReason } from './rowRun';
 import type { JobRecord, MediaItem, QueueSummary } from './types';
 
 const INFLIGHT = ['queued', 'starting', 'running', 'cancelling'];
@@ -128,12 +131,14 @@ function formatSummaryDuration(seconds: number, tr: Translator): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
   if (seconds < 1) return tr('modelLibrary.duration.underOneSecondShort');
   const total = Math.round(seconds);
-  if (total < 60) return `${total} s`;
+  if (total < 60) return timeAmount(String(total), 's', tr);
   const totalMinutes = Math.round(total / 60);
-  if (totalMinutes < 60) return `${totalMinutes} min`;
+  if (totalMinutes < 60) return timeAmount(String(totalMinutes), 'min', tr);
   const hours = Math.floor(totalMinutes / 60);
   const mins = totalMinutes % 60;
-  return mins > 0 ? `${hours} h ${mins} min` : `${hours} h`;
+  return mins > 0
+    ? `${timeAmount(String(hours), 'h', tr)} ${timeAmount(String(mins), 'min', tr)}`
+    : timeAmount(String(hours), 'h', tr);
 }
 
 /**
@@ -154,6 +159,33 @@ export function queueSummary(
   const time = formatSummaryDuration(summary.seconds, tr);
   if (time) parts.push(time);
   return parts.join(' · ');
+}
+
+/**
+ * The second status line under the end summary (A2-14): the failed photo of the run that ended,
+ * with the reason its row's Failed badge gives, or the first of several and how many others.
+ * `since` is when that run began (`queueRunSince` while it ran); '' when none of it failed.
+ */
+export function queueFailureNote(
+  jobs: readonly JobRecord[],
+  since: number | null,
+  tr: Translator = translate,
+): string {
+  if (since === null) return '';
+  const failed = jobs
+    .filter((job) => job.status === 'failed' && !job.section && job.created_at >= since)
+    .sort((a, b) => a.created_at - b.created_at);
+  const first = failed[0];
+  if (!first) return '';
+  const name = first.media_name;
+  if (failed.length > 1) {
+    return tr('queueRun.failedNote.several', { name, count: failed.length - 1 });
+  }
+  const reason =
+    jobFailureSentence(first.error_code, { name }, tr) || plainFailureReason(first.error);
+  return reason
+    ? tr('queueRun.failedNote.oneWithReason', { name, reason })
+    : tr('queueRun.failedNote.one', { name });
 }
 
 /**

@@ -156,6 +156,8 @@
   /** The video is written in 10-bit: De-flicker and Colour work on 8-bit pictures and are off. */
   export let highDepth = false;
   export let highDepthReason = '';
+  /** Keep HDR on an HDR source (the App's flag): the saved choice alone means nothing on SDR. */
+  export let preservingHdr = false;
   /** A model chosen in a row's list for this job (a pick, nothing saved). */
   export let pickFixModel: EnhancePanelActions['pickFixModel'] = () => {};
   /** The model Quick or Best uses for a fix here, with the saved pins. */
@@ -413,7 +415,6 @@
     });
     endBlurAmountDraft();
   }
-  $: preservingHdr = settings.video_hdr_mode === 'preserve';
   $: areasShown = areas.offered && mediaKind === 'image';
   $: areaPainted = (step: string): boolean => areasShown && (areas.painted[step] ?? 0) > 0;
   $: areaInverted = (step: string): boolean => areasShown && Boolean(areas.inverted?.[step]);
@@ -760,6 +761,11 @@
       ? [
           stage?.remembered ? $t('enhance.fix.yourPick') : '',
           model.support_tier === 'labs' ? $t('common.labs') : '',
+          !(stage?.installed ?? model.installed) &&
+          !downloadMap.has(model.model_id) &&
+          model.size_bytes > 0
+            ? $t('enhance.fix.downloadSize', { size: formatBytes(model.size_bytes) })
+            : '',
           model.commercial_use_allowed === false ? $t('modelLibrary.rights.nonCommercial') : '',
           ['heavy', 'too_heavy'].includes(fitFor(model, activeDevice))
             ? fitLabel(fitFor(model, activeDevice), $t)

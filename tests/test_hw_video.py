@@ -506,7 +506,12 @@ def test_hardware_decode_failure_reopens_cpu_and_preserves_frames(tmp_path, monk
         "make_decode_hwaccel",
         lambda name: av.codec.hwaccel.HWAccel("cuda", device="99999"),
     )
-    actual = list(video_io.decode_timed_frames(str(source)))
+    from localsr.core.media_route import collected_routes
+
+    with collected_routes() as routes:
+        actual = list(video_io.decode_timed_frames(str(source)))
+    # The job's route line says the hardware decoder was given up (lane 475).
+    assert routes["decode"].startswith("ffv1, software (hardware ffv1 failed: ")
     assert [frame.timestamp for frame in actual] == [frame.timestamp for frame in expected]
     assert len(actual) == len(expected)
     for got, want in zip(actual, expected, strict=True):
@@ -529,14 +534,18 @@ def test_hw_av1_encoder_initialization_failure_uses_svt(tmp_path, monkeypatch):
     monkeypatch.setattr(video_io, "make_encode_hwaccel", bad_device)
     path = tmp_path / "fallback.mp4"
     frames = [np.full((64, 64, 3), 50 + index * 10, np.uint8) for index in range(5)]
-    video_io.encode_video(
-        iter(frames),
-        str(path),
-        video_codec="av1",
-        width=64,
-        height=64,
-        fps=30,
-    )
+    from localsr.core.media_route import collected_routes
+
+    with collected_routes() as routes:
+        video_io.encode_video(
+            iter(frames),
+            str(path),
+            video_codec="av1",
+            width=64,
+            height=64,
+            fps=30,
+        )
+    assert routes["encode"] == "libsvtav1, software (hardware AV1 failed: device disappeared)"
     assert len(list(video_io.decode_timed_frames(str(path)))) == len(frames)
 
 

@@ -17,6 +17,9 @@ const SYSTEM_RESERVE: u64 = 8_000_000_000;
 /// The Windows floor leaves room for page-file growth and the OS (see disk_space.py).
 const WINDOWS_SYSTEM_RESERVE: u64 = 3_000_000_000;
 const OTHER_RESERVE: u64 = 1_000_000_000;
+/// A data volume (a USB stick, an SD card, a second drive) keeps a quarter of what a job
+/// writes there, at least this and at most `OTHER_RESERVE` (see disk_space.py, A2-12).
+const OTHER_MIN_RESERVE: u64 = 16_000_000;
 /// Headers, an ICC profile and EXIF around the pixels.
 const SLACK: u64 = 1 << 20;
 /// The output memmap holds three uint8 or uint16 samples per pixel.
@@ -34,6 +37,7 @@ pub struct Volume {
     pub system: bool,
 }
 
+#[cfg(test)]
 pub fn reserve(volume: &Volume) -> u64 {
     reserve_with_override(
         volume,
@@ -42,7 +46,28 @@ pub fn reserve(volume: &Volume) -> u64 {
     )
 }
 
+/// What must stay free beside `need` bytes: on a data volume a quarter of them, between
+/// 16 MB and 1 GB; the system volume keeps its full reserve (A2-12).
+pub fn reserve_for_need(volume: &Volume, need: u64) -> u64 {
+    reserve_with_override_for(
+        volume,
+        &std::env::var("LOCALSR_DISK_RESERVE_BYTES").unwrap_or_default(),
+        cfg!(windows),
+        Some(need),
+    )
+}
+
+#[cfg(test)]
 fn reserve_with_override(volume: &Volume, value: &str, windows: bool) -> u64 {
+    reserve_with_override_for(volume, value, windows, None)
+}
+
+fn reserve_with_override_for(
+    volume: &Volume,
+    value: &str,
+    windows: bool,
+    need: Option<u64>,
+) -> u64 {
     let mut parsed = Some(0_u64);
     let attributes = value.chars().map(decimal_digit).collect::<Option<Vec<_>>>();
     if let Some(digits) = attributes.filter(|digits| !digits.is_empty()) {
@@ -52,7 +77,9 @@ fn reserve_with_override(volume: &Volume, value: &str, windows: bool) -> u64 {
         return parsed.unwrap_or(u64::MAX);
     }
     if !volume.system {
-        OTHER_RESERVE
+        need.map_or(OTHER_RESERVE, |need| {
+            OTHER_RESERVE.min(OTHER_MIN_RESERVE.max(need / 4))
+        })
     } else if windows {
         WINDOWS_SYSTEM_RESERVE
     } else {
@@ -197,7 +224,8 @@ fn shown(folder: &Path) -> &Path {
 
 /// The sentence for a job that needs `need` bytes in `folder`, or None when it fits.
 pub fn refusal(folder: &Path, need: u64, volume: &Volume) -> Option<String> {
-    if need != u64::MAX && volume.free.saturating_sub(reserve(volume)) >= need {
+    let reserve = reserve_for_need(volume, need);
+    if need != u64::MAX && volume.free.saturating_sub(reserve) >= need {
         return None;
     }
     Some(format!(
@@ -205,7 +233,7 @@ pub fn refusal(folder: &Path, need: u64, volume: &Volume) -> Option<String> {
         shown(folder).display(),
         format_size(need),
         format_size(volume.free),
-        format_size(reserve(volume)),
+        format_size(reserve),
     ))
 }
 
@@ -421,9 +449,21 @@ pub fn edit_output_dimensions(
     (round32(width), round32(height))
 }
 
-/// Output dimensions of an `edit_job_request` for `media`.
+/// The expanded canvas of an Expand `edit_job_request` for a `width` x `height` photo; None
+/// for an ordinary edit.
+fn expand_canvas(data: &Value, width: u32, height: u32) -> Option<(u32, u32)> {
+    serde_json::from_value::<crate::editing::ExpandInput>(data["expand"].clone())
+        .ok()
+        .map(|expand| expand.canvas(width, height))
+}
+
+/// Output dimensions of an `edit_job_request` for `media`. Expand returns the photo at its
+/// own size with the new area around it, not a picture reduced to `max_dimension`.
 pub fn edit_request_output_dimensions(edit_request: &Value, media: &MediaItem) -> (u32, u32) {
     let data = &edit_request["data"];
+    if let Some(canvas) = expand_canvas(data, media.width, media.height) {
+        return canvas;
+    }
     let masked = data["mask_path"].is_string();
     let max_dimension = u32::try_from(data["max_dimension"].as_u64().unwrap_or(0)).unwrap_or(0);
     edit_output_dimensions(media.width, media.height, max_dimension, masked)
@@ -535,6 +575,17 @@ pub fn request_need(
             } else {
                 need
             };
+            // Expand writes the whole expanded canvas.
+            let need = match expand_canvas(data, media.width, media.height) {
+                Some((canvas_width, canvas_height)) => need.max(encoded_bound(
+                    "png",
+                    u64::from(canvas_width),
+                    u64::from(canvas_height),
+                    false,
+                    8,
+                )),
+                None => need,
+            };
             Some((folder.to_path_buf(), need))
         }
         _ => None,
@@ -604,6 +655,24 @@ mod tests {
                 "reserve"
             };
             assert_eq!(reserve(&volume), number(&case[expected]), "{case}");
+        }
+        for case in cases["scaled_reserves"].as_array().unwrap() {
+            let volume = Volume {
+                free: 0,
+                total: number(&case["total"]),
+                system: case["system"].as_bool().unwrap(),
+            };
+            let need = Some(number(&case["need"]));
+            assert_eq!(
+                reserve_with_override_for(&volume, "", false, need),
+                number(&case["reserve"]),
+                "{case}"
+            );
+            assert_eq!(
+                reserve_with_override_for(&volume, "", true, need),
+                number(&case["windows_reserve"]),
+                "{case}"
+            );
         }
         for case in cases["videos"].as_array().unwrap() {
             let bytes = video_bytes(
@@ -761,6 +830,29 @@ mod tests {
     }
 
     #[test]
+    fn a_small_data_volume_takes_a_job_that_fits_it() {
+        // A2-12: a 32 MiB stick with 34 MB free took no job at all behind a 1 GB reserve.
+        let stick = Volume {
+            free: 34_000_000,
+            total: 33_554_432,
+            system: false,
+        };
+        assert!(refusal(Path::new("/stick"), 2_000_000, &stick).is_none());
+        let refused = refusal(Path::new("/stick"), 152_000_000, &stick).unwrap();
+        assert!(refused.contains("38 MB must stay free"), "{refused}");
+        // The system volume keeps its full reserve.
+        assert!(refusal(
+            Path::new("/home"),
+            2_000_000,
+            &Volume {
+                system: true,
+                ..stick
+            }
+        )
+        .is_some());
+    }
+
+    #[test]
     fn the_refusal_is_one_sentence_naming_the_folder_the_need_and_what_is_free() {
         let volume = Volume {
             free: if cfg!(windows) {
@@ -805,5 +897,61 @@ mod tests {
         // Missing dimensions stay unchanged.
         assert_eq!(edit_output_dimensions(0, 0, 512, false), (0, 0));
         assert_eq!(edit_output_dimensions(6000, 4000, 0, false), (6000, 4000));
+    }
+
+    fn expand_request(expand: Value) -> Value {
+        json!({"type": "edit_job_request", "data": {
+            "output_path": "/out/a_expanded.png", "max_dimension": 1024, "expand": expand}})
+    }
+
+    #[test]
+    fn an_expand_edit_is_sized_at_its_expanded_canvas() {
+        // A 4000 x 3000 photo expanded to 8000 x 6000: the chained upscale gets that size, not
+        // the ~1 MP picture an ordinary edit is reduced to.
+        let sides = json!({"left": 2000, "top": 1500, "right": 2000, "bottom": 1500});
+        let request = expand_request(sides);
+        let photo = media(4000, 3000);
+        assert_eq!(
+            edit_request_output_dimensions(&request, &photo),
+            (8000, 6000)
+        );
+        let plain = json!({"type": "edit_job_request", "data": {
+            "output_path": "/out/a_edited.png", "max_dimension": 1024}});
+        assert_eq!(edit_request_output_dimensions(&plain, &photo), (1024, 768));
+        let one_side = expand_request(json!({"left": 0, "top": 0, "right": 1000, "bottom": 0}));
+        assert_eq!(
+            edit_request_output_dimensions(&one_side, &photo),
+            (5000, 3000)
+        );
+    }
+
+    #[test]
+    fn an_expand_edit_needs_room_for_its_expanded_canvas() {
+        let sides = json!({"left": 2000, "top": 1500, "right": 2000, "bottom": 1500});
+        let (folder, bytes) =
+            request_need(&expand_request(sides), Some(&media(4000, 3000)), 4).unwrap();
+        assert_eq!(folder, Path::new("/out"));
+        assert_eq!(bytes, encoded_bound("png", 8000, 6000, false, 8));
+        assert!(bytes > 2 * encoded_bound("png", 1024, 1024, false, 8));
+        let plain = json!({"type": "edit_job_request", "data": {
+            "output_path": "/out/a_edited.png", "max_dimension": 1024}});
+        assert_eq!(
+            request_need(&plain, Some(&media(4000, 3000)), 4).unwrap().1,
+            2 * encoded_bound("png", 1024, 1024, false, 8)
+        );
+        // The chained upscale is checked at the canvas too: 8000 x 6000 at x2.
+        let child = json!({"type": "job_request", "data": {
+            "output_path": "/out/a_expanded_upscaled.png", "output_format": "png",
+            "output_scale": 2}});
+        let mut edited = media(4000, 3000);
+        let (width, height) = edit_request_output_dimensions(
+            &expand_request(json!({"left": 2000, "top": 1500, "right": 2000, "bottom": 1500})),
+            &edited,
+        );
+        (edited.width, edited.height) = (width, height);
+        assert_eq!(
+            request_need(&child, Some(&edited), 2).unwrap().1,
+            image_need(8000, 6000, 2, 2, "png", false, 8).total()
+        );
     }
 }

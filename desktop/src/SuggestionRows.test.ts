@@ -537,7 +537,7 @@ describe('Suggestions in YOUR PHOTO', () => {
       await user.click(screen.getByRole('button', { name: 'Cancel' }));
       expect(start.cancelDownload).toHaveBeenCalledExactlyOnceWith('localsr_diagnosis_v1');
       await view.rerender({ downloads: status({ progress: 41.6 }) });
-      expect(screen.getByText('Downloading the check… 42 %')).toBeTruthy();
+      expect(screen.getByText('Downloading the check model… 42%')).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
       await view.rerender({ downloads: status({ progress: 100, phase: 'verifying' }) });
       expect(screen.getByText('Verifying…')).toBeTruthy();
@@ -560,7 +560,7 @@ describe('Suggestions in YOUR PHOTO', () => {
           },
         },
       });
-      const line = screen.getByText('Could not download the check.');
+      const line = screen.getByText('Could not download the check model.');
       expect(line.getAttribute('title')).toBe(
         'The model server did not deliver this model. Try again later.',
       );
@@ -577,7 +577,7 @@ describe('Suggestions in YOUR PHOTO', () => {
       await user.click(screen.getByRole('button', { name: /Check this photo · .* download/ }));
       expect(screen.getByText('Waiting to download…')).toBeTruthy();
       await view.rerender({ downloads: status({ progress: 40 }) });
-      expect(screen.getByText('Downloading the check… 40 %')).toBeTruthy();
+      expect(screen.getByText('Downloading the check model… 40%')).toBeTruthy();
       // The model landed: the host's plan now says not checked.
       await view.rerender({
         downloads: new Map(),

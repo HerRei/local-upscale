@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   isTextFieldTarget,
   nextWorkspacePane,
@@ -129,4 +129,24 @@ it('cycles workspace panes in Media -> Viewer -> Enhance -> Actions order and wr
   expect(nextWorkspacePane('actions', -1)).toBe('enhance');
   expect(nextWorkspacePane('enhance', -1)).toBe('viewer');
   expect(nextWorkspacePane('viewer', -1)).toBe('media');
+});
+
+describe('isStraySelectAll (GUI campaign A-17)', () => {
+  it('blocks Cmd/Ctrl+A on buttons and the page, not in text fields or copyable text', async () => {
+    const { isStraySelectAll } = await import('./keyboard');
+    const press = (target: Element, init: KeyboardEventInit) => {
+      const event = new KeyboardEvent('keydown', { key: 'a', bubbles: true, ...init });
+      Object.defineProperty(event, 'target', { value: target });
+      return isStraySelectAll(event);
+    };
+    const button = document.createElement('button');
+    const input = document.createElement('input');
+    const pre = document.createElement('pre');
+    expect(press(button, { ctrlKey: true })).toBe(true);
+    expect(press(document.body, { metaKey: true })).toBe(true);
+    expect(press(input, { ctrlKey: true })).toBe(false);
+    expect(press(pre, { metaKey: true })).toBe(false);
+    expect(press(button, {})).toBe(false);
+    expect(press(button, { ctrlKey: true, shiftKey: true })).toBe(false);
+  });
 });

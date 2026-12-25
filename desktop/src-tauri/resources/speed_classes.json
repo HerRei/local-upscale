@@ -19,6 +19,9 @@
   "safe_memory_seconds": 6.5,
   "kandinsky_tile_seconds": 28.7,
   "vosr_tile_seconds": 3.65,
+  "recover_seconds_per_mp": { "cuda": 10.5, "rocm": 22.0, "mps": 50.0 },
+  "recover_cuda_reference_ratio": 0.38,
+  "recover_load_seconds": 25.0,
   "ordinary_probe_seconds": 8.0,
   "kandinsky_probe_seconds": 50.0
 }

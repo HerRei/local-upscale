@@ -7,7 +7,10 @@ import OutputSheet from './OutputSheet.svelte';
 import { demoSnapshot } from './lib/demo';
 import { outputSummary, outputTitle } from './lib/enhancePanel';
 import { radioGroupKeydown } from './lib/keyboard';
-import type { CapabilityInfo, UiSettings } from './lib/types';
+import { photoDepthRow } from './lib/outputFormats';
+import { recipeSettingsPatch } from './lib/recipes';
+import { buildStartInput } from './lib/startInput';
+import type { CapabilityInfo, Recipe, UiSettings } from './lib/types';
 
 vi.mock('./lib/api', () => ({}));
 
@@ -221,6 +224,30 @@ describe('DNG in the Format list', () => {
     expect(dngOption().getAttribute('title')).toBe(
       'This engine cannot save DNG files. Update LocalSR or choose another format.',
     );
+  });
+
+  it('says under Format that a photo that is not RAW is saved as 16-bit TIFF (A2-16)', () => {
+    const photo = (path: string) => ({
+      ...demoSnapshot().media[0],
+      kind: 'image' as const,
+      width: 800,
+      height: 600,
+      path,
+    });
+    const note = () => document.querySelector('.output-settings > p.model-description');
+    renderSheet({ task: 'upscale', output_format: 'dng' }, dngEngine, {
+      rawQueued: true,
+      selectedMedia: photo('/photos/png_rgb8.png'),
+    });
+    expect(note()?.textContent).toBe(
+      'DNG is for camera RAW photos; other files save as 16-bit TIFF.',
+    );
+    cleanup();
+    renderSheet({ task: 'upscale', output_format: 'dng' }, dngEngine, {
+      rawQueued: true,
+      selectedMedia: photo('/photos/shot.ARW'),
+    });
+    expect(note()).toBeNull();
   });
 
   it('has no quality slider', () => {
@@ -456,6 +483,11 @@ describe('Image sequence and ProRes 422 HQ output', () => {
     expect(document.getElementById('crf')).toBeNull();
   });
 
+  it('lossless FFV1 has no quality slider (GUI campaign B07)', () => {
+    renderSheet(video({ video_container: 'mkv', video_codec: 'ffv1' }), base);
+    expect(document.getElementById('crf')).toBeNull();
+  });
+
   it('the quality slider stays for the codecs that use it', () => {
     renderSheet(video(), base);
     expect(document.getElementById('crf')).not.toBeNull();
@@ -471,19 +503,19 @@ describe('Image sequence and ProRes 422 HQ output', () => {
 
   it('disables Image sequence in Container while De-flicker, added frames, slow motion or Colour is on', () => {
     const cases: [Partial<UiSettings>, string][] = [
-      [{ deflicker: true }, 'Turn off De-flicker first: it works on 8-bit pictures.'],
-      [{ video_interpolation: 'x2' }, 'Turn off added frames first: they work on 8-bit pictures.'],
+      [{ deflicker: true }, 'Turn off De-flicker first: it only works in 8-bit.'],
+      [{ video_interpolation: 'x2' }, 'Turn off added frames first: they only work in 8-bit.'],
       [
         { video_interpolation: 'x2', video_slow_motion: true },
-        'Turn off added frames first: they work on 8-bit pictures.',
+        'Turn off added frames first: they only work in 8-bit.',
       ],
       [
         { fix_stages: [{ fix: 'colour', model_id: 'ddcolor_modelscope' }] },
-        'Turn off Colour first: it works on 8-bit pictures.',
+        'Turn off Colour first: it only works in 8-bit.',
       ],
       [
         { deflicker: true, video_interpolation: 'fps60' },
-        'Turn off De-flicker and added frames first: they work on 8-bit pictures.',
+        'Turn off De-flicker and added frames first: they only work in 8-bit.',
       ],
     ];
     for (const [patch, expected] of cases) {
@@ -564,8 +596,8 @@ describe('SDR to HDR in Colour output', () => {
       hdrPreservationAvailable: true,
     });
     expect(optionTexts(colour()!)).toEqual([
-      'Preserve HLG · 10-bit HEVC · Labs',
-      'Convert to SDR · 8-bit H.264',
+      'Preserve HLG · 10-bit · Labs',
+      'Convert to SDR · 8-bit',
     ]);
   });
 
@@ -741,7 +773,7 @@ describe('Bit depth row', () => {
     ).toBeTruthy();
     expect(row()!.compareDocumentPosition(crf) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(document.getElementById('help-bit-depth')?.textContent).toBe(
-      '10-bit keeps smoother gradients and needs more time and memory. It needs AV1, VP9, FFV1 or HEVC, and turns off De-flicker, added frames and Colour.',
+      '10-bit keeps smoother gradients and needs more time and memory. It needs AV1, VP9, FFV1, HEVC or ProRes 422 HQ, and turns off De-flicker, Temporal denoise, added frames and Colour.',
     );
   });
 
@@ -776,7 +808,7 @@ describe('Bit depth row', () => {
     });
     expect(segment('10-bit').disabled).toBe(true);
     expect(segment('10-bit').getAttribute('title')).toBe(
-      'Apple ProRes 422 is written in 8-bit here. Choose ProRes 422 HQ.',
+      'Apple ProRes 422 is written from 8-bit frames here. For 10-bit, choose ProRes 422 HQ.',
     );
   });
 
@@ -804,7 +836,7 @@ describe('Bit depth row', () => {
     });
     expect(segment('10-bit').disabled).toBe(true);
     expect(segment('10-bit').getAttribute('title')).toBe(
-      'Turn off De-flicker and added frames first: they work on 8-bit pictures.',
+      'Turn off De-flicker and added frames first: they only work in 8-bit.',
     );
   });
 
@@ -945,6 +977,36 @@ describe('HDR colour output and audio cleanup', () => {
     const auto = Array.from(select.options).find((entry) => entry.value === 'auto')!;
     expect(auto.textContent).toBe('Automatic · AV1');
   });
+
+  it.each([
+    // Lane 464 P5c-1: Automatic takes a system codec only when Windows can also decode it.
+    {
+      decode: ['h264', 'hevc', 'aac'],
+      encode: ['h264', 'aac'],
+      label: 'Automatic · H.264, hardware encoder',
+    },
+    {
+      decode: ['h264', 'aac'],
+      encode: ['h264', 'hevc', 'aac'],
+      label: 'Automatic · H.264, hardware encoder',
+    },
+    { decode: ['hevc', 'aac'], encode: ['aac'], label: 'Automatic · AV1' },
+  ])(
+    'labels Automatic on Windows by what it can encode and decode ($label)',
+    ({ decode, encode, label }) => {
+      const windows: CapabilityInfo = {
+        ...mac,
+        media: {
+          ...mac.media!,
+          system_codecs: { label: 'Windows', decode, encode, containers: ['mp4'] },
+        },
+      };
+      renderSheet({ task: 'video', video_container: 'mp4', video_codec: 'auto' }, windows);
+      const select = screen.getByLabelText('Video format') as HTMLSelectElement;
+      const auto = Array.from(select.options).find((entry) => entry.value === 'auto')!;
+      expect(auto.textContent).toBe(label);
+    },
+  );
 });
 
 describe('AV1 film-grain synthesis option in OutputSheet', () => {
@@ -1089,9 +1151,9 @@ describe('photo Bit depth row (W-07)', () => {
     );
 
     await fireEvent.click(segment('8-bit'));
-    expect(update).toHaveBeenLastCalledWith({ photo_bit_depth: '8' });
+    expect(update).toHaveBeenLastCalledWith({ photo_bit_depth: '8', output_bit_depth: 8 });
     await fireEvent.click(segment('16-bit'));
-    expect(update).toHaveBeenLastCalledWith({ photo_bit_depth: '16' });
+    expect(update).toHaveBeenLastCalledWith({ photo_bit_depth: '16', output_bit_depth: 16 });
 
     cleanup();
     const back = renderSheet({
@@ -1103,7 +1165,7 @@ describe('photo Bit depth row (W-07)', () => {
     expect(segment('16-bit').tabIndex).toBe(0);
     expect(segment('Automatic').tabIndex).toBe(-1);
     await fireEvent.click(segment('Automatic'));
-    expect(back).toHaveBeenLastCalledWith({ photo_bit_depth: 'auto' });
+    expect(back).toHaveBeenLastCalledWith({ photo_bit_depth: 'auto', output_bit_depth: 8 });
 
     for (const output_format of ['jpg', 'webp', 'heic', 'dng', 'fits'] as const) {
       cleanup();
@@ -1131,7 +1193,72 @@ describe('photo Bit depth row (W-07)', () => {
     segment('Automatic').focus();
     await fireEvent.keyDown(segment('Automatic'), { key: 'ArrowRight' });
     expect(document.activeElement).toBe(segment('8-bit'));
-    expect(keyUpdate).toHaveBeenLastCalledWith({ photo_bit_depth: '8' });
+    expect(keyUpdate).toHaveBeenLastCalledWith({ photo_bit_depth: '8', output_bit_depth: 8 });
+  });
+
+  // Mirrors job_plan.rs resolve_photo_bit_depth, the host side of every photo job.
+  function hostResolve(format: string, photo: string | undefined, legacy: number, bits: number) {
+    if (format === 'dng' || format === 'fits') return 16;
+    if (format !== 'png' && format !== 'tif') return 8;
+    if (photo === '16') return 16;
+    if (photo === '8') return 8;
+    return legacy === 16 || bits > 8 ? 16 : 8;
+  }
+
+  it('Automatic after a 16-bit preset saves what the row says (bug hunt F2)', async () => {
+    const snap = demoSnapshot();
+    const start: UiSettings = {
+      ...snap.settings,
+      task: 'upscale',
+      output_format: 'png',
+      output_bit_depth: 8,
+      photo_bit_depth: 'auto',
+    };
+    const preset = {
+      id: 'p16',
+      name: '16-bit PNG',
+      task: 'upscale',
+      model_id: start.selected_model_id,
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'auto',
+      safe_memory: false,
+      video_model_id: 'frame_by_frame',
+      output_format: 'png',
+      output_bit_depth: 16,
+      photo_bit_depth: '16',
+      stages: [],
+    } as unknown as Recipe;
+    const applied: UiSettings = { ...start, ...recipeSettingsPatch(preset, snap, start) };
+    expect(applied.output_bit_depth).toBe(16);
+
+    const update = renderSheet(applied);
+    await fireEvent.click(segment('Automatic'));
+    const automatic: UiSettings = { ...applied, ...vi.mocked(update).mock.lastCall![0] };
+    const shown = photoDepthRow(automatic, { bits: 8, kind: 'image' });
+    const input = buildStartInput(automatic, {
+      mediaIds: ['m'],
+      task: 'upscale',
+      batchMode: false,
+    });
+    expect(shown.value).toBe('auto');
+    expect(
+      hostResolve(input.output_format, input.photo_bit_depth, input.output_bit_depth ?? 8, 8),
+    ).toBe(shown.resolved);
+  });
+
+  it('a format without 16 bits drops a 16-bit output_bit_depth the host would refuse', async () => {
+    const update = renderSheet({
+      task: 'upscale',
+      output_format: 'png',
+      output_bit_depth: 16,
+      photo_bit_depth: '16',
+    });
+    await fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'jpg' } });
+    expect(update).toHaveBeenLastCalledWith({ output_format: 'jpg', output_bit_depth: 8 });
+    await fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'tif' } });
+    expect(update).toHaveBeenLastCalledWith({ output_format: 'tif' });
   });
 
   it('FITS is listed for a FITS photo and disabled without one', () => {

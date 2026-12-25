@@ -37,6 +37,9 @@ export interface CatalogModel {
   speed_tier: number;
   recommended_halo: number;
   shared_tile_statistics?: boolean;
+  /** The Core ML units the engine runs it on, in order (`CPU_AND_NE` first: the Neural Engine);
+   *  empty when it runs on PyTorch. Exported from coreml_runtime.catalog_coreml_units. */
+  core_ml_units?: string[];
   source_url: string;
   license_name: string;
   license_url: string;
@@ -97,6 +100,12 @@ export interface ModelFile {
 
 /** How an edit samples (the engine's words): `lightning` is Quick, `full` is Best. */
 export type EditSpeed = 'full' | 'lightning';
+/**
+ * Run settings › Speed: what Auto picks for models that run in tiles. Balanced (also when
+ * absent) is the behaviour without a mode; Faster allows FP16 where the FP16 gate measured a
+ * finite speedup above 45 dB, Finest keeps FP32 and leaves the Neural Engine out.
+ */
+export type SpeedMode = 'faster' | 'balanced' | 'finest';
 
 export interface EditComponentLicense {
   part: string;
@@ -112,7 +121,7 @@ export interface EditModel {
    * Set on a speed add-on and on a pipeline step's model (Reflections' sizes); neither is a
    * model to edit with.
    */
-  kind?: 'speed_addon' | 'step_model';
+  kind?: 'speed_addon' | 'step_model' | 'task_addon';
   /** The speed an add-on gives. */
   speed?: EditSpeed;
   /** A step model's task: the `model_task` of the step it serves (`dereflect`). */
@@ -148,9 +157,15 @@ export interface EditModel {
    * The bundle runs on the CPU backend on every computer (Mage-Flow-Edit-Turbo: its GPU output
    * was blank on Metal and noise under Vulkan). The engine keeps all of it in system memory
    * and ignores the GPU placement; `peak_unified_bytes` is then what it needs free beside a
-   * dedicated GPU too. Absent otherwise.
+   * dedicated GPU too. Absent otherwise. On a computer with no GPU that can edit, the host
+   * also marks the `cpu_fallback` bundles `cpu_only` (`editing.rs::on_this_computer`).
    */
   cpu_only?: boolean;
+  /**
+   * The bundle runs on the CPU where no GPU can edit (FLUX.2 klein 4B): the editor of such a
+   * computer, slower than on a GPU. Absent otherwise.
+   */
+  cpu_fallback?: boolean;
   /**
    * What a 512 px edit (a Reflections tile, on a step model) needs free on a Mac without the
    * reserve for other apps, as the engine admits it; the catalog carries it. 0 on a step model
@@ -248,6 +263,8 @@ export interface StartEditInput {
   speed?: EditSpeed;
   /** Reference image ids for this edit, in order. */
   reference_ids?: string[];
+  /** Expand (Labs): pixels to add on each side of the photo. Absent for an ordinary edit. */
+  expand?: { left: number; top: number; right: number; bottom: number };
 }
 
 export interface CatalogVideoModel {
@@ -482,6 +499,8 @@ export interface QueueSummary {
 }
 
 export interface JobRecord {
+  /** Whether the job ran a section of a video (a preview), as the host read it from the request. */
+  section?: boolean;
   chained_from?: string;
   estimate?: Estimate | null;
   /** The primary model of the recorded request, and its catalog name. */
@@ -536,6 +555,8 @@ export interface DeviceInfo {
   recommended_tile_sizes: number[];
   /** Apple GPU entries: supported models can also run through Core ML on the Neural Engine. */
   neural_engine?: boolean;
+  /** DirectML adapters: a name that stays when Windows changes the `directml:N` order. */
+  identity?: string;
 }
 
 /** Weight-free planner preview returned by the worker for one candidate model. */
@@ -598,13 +619,33 @@ export interface CapabilityInfo {
   system_swap_used: number;
   devices: DeviceInfo[];
   media?: MediaCapabilities | null;
-  gpu_suggestion?: { name: string; download: 'DirectML' | 'CUDA' | 'ROCm' | 'intel-driver' } | null;
+  gpu_suggestion?: {
+    name: string;
+    download: 'DirectML' | 'CUDA' | 'ROCm' | 'intel-driver';
+    /** Set when `download` is the edition running: what keeps the GPU away (R1-01). `arch`:
+     * ROCm has no code for the card's architecture, in any edition (PA-02). */
+    unusable?: 'kfd' | 'driver' | 'arch';
+    /** The card's architecture (e.g. `gfx1010`) when `unusable` is `arch`. */
+    arch?: string;
+  } | null;
   /** An Intel NPU the machine has but cannot use yet (its compiler is missing). */
   npu_hint?: { name: string; missing: 'compiler'; distro?: string } | null;
   /** Model architectures the detected NPU supports, in display order (C24). */
   npu_architectures?: string[];
   /** Automatic default device choice and why it landed there (C24). */
   device_choice?: DeviceChoice;
+  /**
+   * Windows ROCm edition: an AMD GPU ROCm cannot serve, because the engine has no kernels for
+   * its target (`arch`) or HIP did not start (`init`), and the route that runs instead.
+   */
+  rocm_fallback?: RocmFallback | null;
+}
+
+export interface RocmFallback {
+  name: string;
+  reason: 'arch' | 'init';
+  arch?: string | null;
+  uses: 'directml' | 'rocm' | 'cpu';
 }
 
 export interface EngineInfo {
@@ -782,6 +823,14 @@ export interface UiSettings {
   preview_patch_shown?: boolean;
   /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
   suggestions?: boolean;
+  /** Labs: Recover (SeedVR2-3B Q4) for single photos; off until the user turns it on. */
+  photo_recover?: boolean;
+  /** Labs: Kandinsky ImageSR 2.0 Flash, fast one-step generative upscaling; off by default. */
+  photo_flash?: boolean;
+  /** Labs: Live ×2, fast 2× video on the Neural Engine; off until the user turns it on. */
+  live_video?: boolean;
+  /** Settings › Labs › Expand: make a photo larger and fill the new area. Off by default. */
+  expand?: boolean;
   hardware_video_encode?: boolean;
   hardware_video_decode?: boolean;
   suggest_look?: 'strict' | 'natural' | 'more_detail';
@@ -833,11 +882,17 @@ export interface UiSettings {
   automatic_device?: boolean;
   /** Host-owned marker for the saved hardware default migration. */
   automatic_device_migrated?: boolean;
+  /** Host-owned: the identity of the hand-picked DirectML adapter, so the pick follows it. */
+  device_identity?: string;
+  /** Host-owned: the name of a picked graphics card that is gone (LocalSR switched to Automatic). */
+  device_pick_lost?: string;
   tile_size: number;
   halo: number;
   precision: string;
   safe_memory: boolean;
   neural_engine?: boolean;
+  /** Run settings › Speed; missing means Balanced (engine feature `speed_modes`). */
+  speed_mode?: SpeedMode;
   deflicker: boolean;
   deflicker_window: number;
   video_hdr_mode?: 'tone_map' | 'preserve';
@@ -1588,6 +1643,9 @@ export interface CompareVideoSources {
   width: number;
   height: number;
   duration: number;
+  /** A playback window: where it starts on the shared timeline, and that timeline's length. */
+  window_start?: number;
+  full_duration?: number;
   slots: CompareVideoSlot[];
 }
 
@@ -1758,6 +1816,8 @@ export interface StartBatchInput {
   precision: string;
   safe_memory: boolean;
   neural_engine?: boolean;
+  /** Faster or Finest; omitted for Balanced, so a Balanced start input stays the same. */
+  speed_mode?: Exclude<SpeedMode, 'balanced'>;
   deflicker: boolean;
   deflicker_window: number;
   video_hdr_mode?: 'tone_map' | 'preserve';
@@ -1951,6 +2011,8 @@ export interface Estimate {
   class_name?: string;
   shared_count?: number;
   improve?: { models: number; of: number; seconds: number; blocked?: ImproveEstimateBlock };
+  /** How many jobs the time covers: what Start would queue, without the files it skips. */
+  jobs?: number;
 }
 
 export type ModelTimeAnswer = { model_id: string; estimate: Estimate | null };

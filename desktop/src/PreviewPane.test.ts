@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { resetHoldMHint } from './lib/holdMHint';
 import { boundedPreviewSize, canvasTileRect } from './lib/progressive-preview';
@@ -444,6 +445,8 @@ it('keeps the current source frame below completed tiles and rejects stale sourc
   );
   source(1, 'late-frame-two');
   expect(container.querySelector('.source-image')?.getAttribute('src')).toContain('frame-three');
+  // GUI test R2 B2-12: the live frame is labelled, in the step label's place.
+  expect(container.querySelector('.step-label')?.textContent).toBe('Live preview');
 });
 
 it('shows overlapping SeedVR2 regions over the source without inventing a HAT grid', async () => {
@@ -2639,7 +2642,7 @@ describe('Patch', () => {
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Back to Noise' }));
     expect(patchBack).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('status').textContent).toContain('Noise needs your file');
+    expect(screen.getByRole('status').textContent).toContain('Noise needs your model file');
     await fireEvent.click(screen.getByRole('button', { name: 'Open Enhance' }));
     expect(patchOpenEnhance).toHaveBeenCalledTimes(1);
     // On the three-pane layout there is neither.
@@ -2752,7 +2755,7 @@ describe('Patch', () => {
       patchPlan: [plan[0], { ...plan[1], needsPanel: true }, plan[2]],
     });
     expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('Noise needs your file');
+    expect(screen.getByRole('status').textContent).toContain('Noise needs your model file');
   });
 
   it('8. says the preview failed and tries again', async () => {
@@ -4649,6 +4652,69 @@ describe('section clip with prior unfinished video result', () => {
     );
   });
 
+  it('fits a finished video above its switch and playback note, not under them (GUI test R2 B2-08)', async () => {
+    const api = await import('./lib/api');
+    vi.spyOn(api, 'isTauri').mockReturnValue(true);
+    vi.spyOn(api, 'listenVideoComparisonProgress').mockResolvedValue(() => {});
+    vi.spyOn(api, 'cancelVideoComparison').mockResolvedValue();
+    vi.spyOn(api, 'prepareVideoComparison').mockResolvedValue({
+      original_url: 'asset://localhost/orig.mp4',
+      enhanced_url: 'asset://localhost/enh.mp4',
+      playback_note: 'Compatible playback copy',
+    });
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    // The well ends at y 600; the video bar is 40 px tall, the note starts at y 490.
+    const box = (top: number, bottom: number) =>
+      ({
+        width: 800,
+        height: bottom - top,
+        top,
+        left: 0,
+        right: 800,
+        bottom,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('video-hud')) return box(560, 600);
+      if (this.classList.contains('playback-note')) return box(490, 516);
+      if (this.classList.contains('comparison-view-pill')) return box(520, 546);
+      return box(0, 600);
+    });
+    const clip: MediaItem = {
+      id: 'v-fit',
+      path: '/fixture/clip43.mp4',
+      name: 'clip43.mp4',
+      kind: 'video',
+      width: 640,
+      height: 480,
+      fps: 24,
+      frame_count: 48,
+      duration_seconds: 2,
+      preview_data_url: 'data:image/jpeg;base64,first',
+      probe_status: 'ready',
+      error: '',
+      selected: true,
+    };
+    const view = render(PreviewPane, {
+      selectedMedia: clip,
+      resultPreview: '',
+      completedVideoOutput: '/fixture/done43.mp4',
+      videoFps: 24,
+    });
+    await waitFor(() => expect(view.container.querySelectorAll('video')).toHaveLength(2));
+    const well = view.container.querySelector('.canvas-well') as HTMLElement;
+    await waitFor(() => expect(view.container.querySelector('.playback-note')).toBeTruthy());
+    await waitFor(() => expect(well.style.getPropertyValue('--video-hud-room')).toBe('50px'));
+    // 600 - 490 = 110 px under the note's top; the bar's 50 px are already outside the
+    // picture, so the picture gives up the other 60 px and a 6 px gap.
+    await waitFor(() => expect(well.style.getPropertyValue('--video-overlay-room')).toBe('66px'));
+  });
+
   it('video comparison shows hold-M hint once, peeks Enhanced from Original, and keeps Space as play/pause', async () => {
     const api = await import('./lib/api');
     vi.spyOn(api, 'isTauri').mockReturnValue(true);
@@ -5107,7 +5173,7 @@ describe('W-20: image sequence playback copy', () => {
     });
     const img = container.querySelector<HTMLImageElement>('img.source-image');
     expect(img?.getAttribute('src')).toBe('data:image/jpeg;base64,firstframe');
-    expect(screen.getByText('Making a playback copy… 40 %')).toBeTruthy();
+    expect(screen.getByText('Making a playback copy… 40%')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
     expect(document.getElementById('help-preview')?.textContent).toContain(
       'LocalSR plays a small copy of the frames. The result is made from the frames themselves.',
@@ -5286,6 +5352,19 @@ describe('W-22 #10: VideoTransport end label', () => {
       nextRate: vi.fn(),
     });
     expect(screen.getByText('0:12')).toBeTruthy();
+  });
+
+  it('the time scrubber speaks a time, not seconds as a bare number (GUI campaign B17)', async () => {
+    const { default: VideoTransport } = await import('./VideoTransport.svelte');
+    render(VideoTransport, {
+      currentTime: 65,
+      duration: 125,
+      toggle: vi.fn(),
+      seek: vi.fn(),
+      nextRate: vi.fn(),
+    });
+    const scrubber = screen.getByRole('slider', { name: 'Video position' });
+    expect(scrubber.getAttribute('aria-valuetext')).toBe('1:05 of 2:05');
   });
 });
 
@@ -5571,5 +5650,151 @@ describe('finished video playback windows in the pane', () => {
     expect(next.currentTime).toBe(0);
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
     expect(prepare).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Expand mode gives the photo room', () => {
+  const photo: MediaItem = {
+    id: 'ex',
+    path: '/ex.jpg',
+    name: 'ex.jpg',
+    kind: 'image',
+    width: 600,
+    height: 600,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: 'data:image/jpeg;base64,orig',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+  async function mountExpand(props: Record<string, unknown> = {}) {
+    const { clearExpand, expandSides } = await import('./lib/expandStore');
+    expandSides.set({});
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 600,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 600,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const view = render(PreviewPane, {
+      selectedMedia: photo,
+      resultPreview: '',
+      completedVideoOutput: '',
+      ...props,
+    });
+    const img = view.container.querySelector('.source-image') as HTMLImageElement;
+    Object.defineProperty(img, 'naturalWidth', { value: 600, configurable: true });
+    Object.defineProperty(img, 'naturalHeight', { value: 600, configurable: true });
+    await fireEvent.load(img);
+    return { view, expandSides, clearExpand };
+  }
+  const stageWidth = (container: HTMLElement) =>
+    parseFloat(
+      (container.querySelector('.expand-stage') as HTMLElement | null)?.style.width ?? '0',
+    );
+
+  // The fitted photo is 544 px in the mocked 600 px well; with a quarter on each side it is 1/1.5 of it.
+  it('zooms out by a quarter of the photo on each side while Expand mode is on', async () => {
+    const { view } = await mountExpand();
+    expect(view.container.querySelector('.expand-stage')).toBeNull();
+    await view.rerender({ expandActive: true });
+    await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 1.5, 0));
+    expect(screen.getAllByRole('slider')).toHaveLength(4);
+  });
+  it('changes the view when the pointer is released, not while an edge is dragged', async () => {
+    const { view, expandSides } = await mountExpand({ expandActive: true });
+    await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 1.5, 0));
+    expandSides.set({ ex: { left: 200, top: 0, right: 0, bottom: 0 } });
+    await tick();
+    expect(stageWidth(view.container)).toBeCloseTo(544 / 1.5, 0);
+    const left = screen.getByRole('slider', { name: 'Left edge' });
+    await fireEvent.keyDown(left, { key: 'ArrowLeft' });
+    await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 2, 0));
+  });
+  it('shows no frame in Change mode, even with a size remembered for the photo', async () => {
+    const { view, expandSides } = await mountExpand({ expandActive: true });
+    expandSides.set({ ex: { left: 20, top: 0, right: 0, bottom: 0 } });
+    await waitFor(() => expect(stageWidth(view.container)).toBeCloseTo(544 / 1.5, 0));
+    await view.rerender({ expandActive: false });
+    await waitFor(() => expect(view.container.querySelector('.expand-stage')).toBeNull());
+    expect(screen.queryAllByRole('slider')).toHaveLength(0);
+  });
+  it('has no bar and no Done on the viewer, and leaves the view pill alone', async () => {
+    const { view } = await mountExpand({ expandActive: true });
+    await waitFor(() => expect(stageWidth(view.container)).toBeGreaterThan(0));
+    expect(screen.queryByRole('toolbar', { name: 'Expand' })).toBeNull();
+    expect(screen.queryByText('Done')).toBeNull();
+    expect(view.container.querySelector('[title="Finish expanding to switch views"]')).toBeNull();
+  });
+  it('shows the start hint at the top, then the cap hint at half a side', async () => {
+    const { view, expandSides } = await mountExpand({ expandActive: true });
+    const start = await screen.findByText('Drag an edge outward, or choose a shape.');
+    expect(start.classList.contains('expand-hint')).toBe(true);
+    expandSides.set({ ex: { left: 300, top: 0, right: 0, bottom: 0 } });
+    expect(
+      await screen.findByText(
+        "Limit reached: Expand adds at most half the photo's size on each side.",
+      ),
+    ).toBeTruthy();
+    expandSides.set({ ex: { left: 20, top: 0, right: 0, bottom: 0 } });
+    await tick();
+    expect(screen.queryByText(/Limit reached/)).toBeNull();
+    expect(screen.queryByText('Drag an edge outward, or choose a shape.')).toBeNull();
+    void view;
+  });
+  it('says the new area is enlarged bicubic once a size is set and Photo S is missing', async () => {
+    const line = 'New area enlarged with bicubic; install Photo S for a sharper fill.';
+    const { expandSides } = await mountExpand({
+      expandActive: true,
+      catalogModels: [{ model_id: 'localsr_quick_x4_v1', installed: false }],
+    });
+    await screen.findByText('Drag an edge outward, or choose a shape.');
+    expect(screen.queryByText(line)).toBeNull();
+    expandSides.set({ ex: { left: 20, top: 0, right: 0, bottom: 0 } });
+    expect(await screen.findByText(line)).toBeTruthy();
+  });
+  it('keeps the planned area without handles while the photo is processed', async () => {
+    const { view, expandSides } = await mountExpand({ expandActive: true, expandLocked: true });
+    expect(view.container.querySelector('.expand-stage')).toBeNull();
+    expandSides.set({ ex: { left: 20, top: 0, right: 0, bottom: 0 } });
+    await waitFor(() => expect(view.container.querySelector('.expand-stage')).not.toBeNull());
+    expect(screen.queryAllByRole('slider')).toHaveLength(0);
+    expect(screen.queryByText(/Drag an edge outward/)).toBeNull();
+  });
+  it('shows the Original on entering Expand with a result, hides the frame on Split and brings it back on Original (GUI R2 C2-07)', async () => {
+    const { view } = await mountExpand({
+      expandActive: true,
+      resultPreview: 'data:image/png;base64,result',
+      showingLabel: 'FLUX.2 klein 4B',
+    });
+    await tick();
+    await waitFor(() => expect(view.container.querySelector('.expand-stage')).not.toBeNull());
+    expect(
+      (screen.getByRole('radio', { name: 'Original' }) as HTMLInputElement).getAttribute(
+        'aria-checked',
+      ),
+    ).toBe('true');
+    await fireEvent.click(screen.getByRole('radio', { name: 'Split' }));
+    await waitFor(() => expect(view.container.querySelector('.expand-stage')).toBeNull());
+    await fireEvent.click(screen.getByRole('radio', { name: 'Original' }));
+    await waitFor(() => expect(view.container.querySelector('.expand-stage')).not.toBeNull());
+    expect(screen.getAllByRole('slider')).toHaveLength(4);
+  });
+  it('hides it for a result in its own framing, the usual shape of an expand result', async () => {
+    const { view } = await mountExpand({
+      expandActive: true,
+      resultPreview: 'data:image/png;base64,result',
+      showingLabel: 'FLUX.2 klein 4B',
+      singleFrame: { width: 800, height: 600 },
+    });
+    await tick();
+    expect(view.container.querySelector('.expand-stage')).toBeNull();
   });
 });

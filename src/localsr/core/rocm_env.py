@@ -1,6 +1,6 @@
-"""ROCm environment configuration for AOTriton flash attention and MIOpen safeguards.
+"""ROCm environment configuration for AOTriton flash attention, MIOpen and rocBLAS.
 
-Three worker environment defaults are managed on AMD ROCm (Linux / HIP builds only;
+Four worker environment defaults are managed on AMD ROCm (Linux / HIP builds only;
 never on CUDA, MPS, DirectML, XPU or CPU, and an explicit user setting always wins):
 
 - ``TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1``: enables AOTriton flash/memory-efficient
@@ -13,6 +13,9 @@ never on CUDA, MPS, DirectML, XPU or CPU, and an explicit user setting always wi
   measurements), NAFNet-SIDD, NAFNet-GoPro and LocalSR Faces segfault (rc 139, 4/4 each)
   with GEMM unset, while FlashVSR (~6x faster), SeedVR2 (~8.5x faster) and BiRefNet
   (0.38 s, finite, 0 crashes) are stable with GEMM unset.
+- ``ROCBLAS_TENSILE_LIBPATH``: set to the engine's own gfx906 Tensile library when every
+  visible GPU is gfx906. The torch wheel's rocBLAS has no gfx906 GEMM kernels and aborts the
+  engine at the first matrix product without it (lane 502, RC2 engine on ddp's Radeon VII).
 
 Standard library only so worker startup can run this before ``torch`` is imported.
 """
@@ -33,6 +36,32 @@ MIOPEN_FIND_MODE_ENV = "MIOPEN_FIND_MODE"
 DEFAULT_ROCM_MIOPEN_FIND_MODE = "FAST"
 ROCM_AOTRITON_ENV = "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"
 GFX906_ARCH = "gfx906"
+ROCBLAS_TENSILE_ENV = "ROCBLAS_TENSILE_LIBPATH"
+# Where the Linux ROCm engine carries the gfx906 Tensile library (inside the bundle root).
+GFX906_TENSILE_SUBDIR = "rocblas-gfx906/library"
+# GPU architectures the Linux ROCm engine runs on: the torch 2.13.0+rocm7.2 wheel's arch list
+# that also has a rocBLAS Tensile library (the wheel's own, or for gfx906 the shipped one).
+# Read on ddp from the RC2 engine (Notes/080-work/queue/502-rocm-gates). The host's
+# gpu_notice.rs keeps the same list (ROCM_ENGINE_ARCHES); tests/test_rocm_arch_gate.py checks
+# that they match. Anything else (RDNA1 gfx1010/1012, Polaris gfx803, Vega 10 gfx900, APUs,
+# gfx1031/1032 without HSA_OVERRIDE_GFX_VERSION) runs on the CPU.
+ROCM_ENGINE_ARCHES: frozenset[str] = frozenset(
+    {
+        "gfx906",
+        "gfx908",
+        "gfx90a",
+        "gfx942",
+        "gfx950",
+        "gfx1030",
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1150",
+        "gfx1151",
+        "gfx1200",
+        "gfx1201",
+    }
+)
 _DEFAULT_KFD_ROOT = Path("/sys/class/kfd")
 _DEFAULT_PLATFORM: str | None = None
 
@@ -662,6 +691,148 @@ def configure_rocm_miopen_env(
     return False
 
 
+def _torch_lib_dirs(torch_lib_dir: Path | None, torch_module: Any) -> list[Path]:
+    """Candidate ``torch/lib`` directories, without importing ``torch``."""
+    if torch_lib_dir is not None:
+        return [torch_lib_dir]
+    mod = torch_module if torch_module is not None else sys.modules.get("torch")
+    mod_file = getattr(mod, "__file__", None) if mod is not None else None
+    if mod_file:
+        return [Path(mod_file).parent / "lib"]
+    spec = find_spec("torch")
+    locations = spec.submodule_search_locations if spec is not None else None
+    return [Path(location) / "lib" for location in locations or ()]
+
+
+def torch_rocblas_library_dir(
+    *, torch_lib_dir: Path | None = None, torch_module: Any = None
+) -> Path | None:
+    """The ROCm torch wheel's own Tensile library (``torch/lib/rocblas/library``), or None."""
+    for lib_dir in _torch_lib_dirs(torch_lib_dir, torch_module):
+        candidate = lib_dir / "rocblas" / "library"
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def tensile_library_has_arch(directory: Path | str | None, arch: str | None) -> bool:
+    """Whether a rocBLAS Tensile library directory holds GEMM kernels for ``arch``."""
+    norm = normalize_rocm_arch(arch)
+    if directory is None or norm is None:
+        return False
+    root = Path(directory)
+    return (root / f"TensileLibrary_lazy_{norm}.dat").is_file() or (
+        root / f"TensileLibrary_{norm}.dat"
+    ).is_file()
+
+
+def bundled_gfx906_tensile_dir(bundle_root: Path | str | None = None) -> Path | None:
+    """The gfx906 Tensile library the Linux ROCm engine ships, or None (other builds).
+
+    The ROCm torch wheel has no rocBLAS GEMM kernels for gfx906 (Radeon VII, MI50/60), so
+    the engine carries Fedora 44's (rocblas 7.1.1-7.fc44, MIT AND BSD-3-Clause, gfx906
+    files only; packaging/linux/rocblas-gfx906.json) under ``rocblas-gfx906/library``.
+    """
+    if bundle_root is None:
+        meipass = getattr(sys, "_MEIPASS", None)
+        if not getattr(sys, "frozen", False) or not meipass:
+            return None
+        bundle_root = meipass
+    candidate = Path(bundle_root) / GFX906_TENSILE_SUBDIR
+    return candidate if tensile_library_has_arch(candidate, GFX906_ARCH) else None
+
+
+def active_rocblas_library_dir(
+    env: Mapping[str, str] | None = None,
+    *,
+    torch_lib_dir: Path | None = None,
+    torch_module: Any = None,
+) -> Path | None:
+    """Where rocBLAS reads its Tensile library in this process: ``ROCBLAS_TENSILE_LIBPATH``
+    when set (it then reads only there), else the torch wheel's own, or None when unknown."""
+    target_env = os.environ if env is None else env
+    explicit = target_env.get(ROCBLAS_TENSILE_ENV)
+    if explicit:
+        return Path(explicit)
+    return torch_rocblas_library_dir(torch_lib_dir=torch_lib_dir, torch_module=torch_module)
+
+
+def select_rocblas_tensile_libpath(
+    arches: Iterable[str | None] | None,
+    user_value: str | None,
+    bundled_dir: Path | None,
+) -> str | None:
+    """Pure decision: the ``ROCBLAS_TENSILE_LIBPATH`` to set before rocBLAS loads, or None.
+
+    Only when the user has not set it, the engine ships the gfx906 library, and every visible
+    GPU is gfx906. rocBLAS 7.2 then reads only that directory, which has no kernels for any
+    other architecture, so a host that also shows another card keeps the wheel's library
+    (and its gfx906 card is left out of the GPU list by ``rocm_device_unsupported_reason``).
+    """
+    if user_value is not None or bundled_dir is None:
+        return None
+    visible = [normalize_rocm_arch(arch) for arch in arches or ()]
+    if not visible or any(arch != GFX906_ARCH for arch in visible):
+        return None
+    return str(bundled_dir)
+
+
+def rocm_device_unsupported_reason(
+    arch: str | None,
+    torch_arches: Iterable[str] | None,
+    rocblas_dir: Path | None,
+) -> str | None:
+    """Why the ROCm engine cannot run on a card of ``arch``, or None when it can (or unknown).
+
+    - ``"torch"``: the torch build has no code for the card (RDNA1 gfx1010/1012, Polaris
+      gfx803, Vega 10 gfx900, gfx1031/1032 without ``HSA_OVERRIDE_GFX_VERSION``, most APUs).
+      Every kernel launch would fail with "invalid device function".
+    - ``"rocblas"``: rocBLAS has no Tensile GEMM library for it, so the first matrix product
+      aborts the whole engine (SIGABRT, no Python error to catch): gfx906 when the shipped
+      gfx906 library is not active.
+    An unreadable architecture or arch list, or no known library directory, means unknown.
+    """
+    norm = normalize_rocm_arch(arch)
+    if norm is None:
+        return None
+    if torch_arches is not None:
+        built = {normalize_rocm_arch(entry) for entry in torch_arches}
+        built.discard(None)
+        if built and norm not in built:
+            return "torch"
+    if rocblas_dir is not None and rocblas_dir.is_dir():
+        if not tensile_library_has_arch(rocblas_dir, norm):
+            return "rocblas"
+    return None
+
+
+def rocm_engine_supports_arch(arch: str | None) -> bool:
+    """Whether the Linux ROCm engine LocalSR ships runs on ``arch`` (for advice without it)."""
+    return normalize_rocm_arch(arch) in ROCM_ENGINE_ARCHES
+
+
+def gfx906_blas_missing(
+    device: str | Any | None,
+    *,
+    env: Mapping[str, str] | None = None,
+    torch_module: Any = None,
+    torch_lib_dir: Path | None = None,
+) -> bool:
+    """Whether ``device`` is a gfx906 GPU whose rocBLAS GEMM would abort the engine.
+
+    True when the target is gfx906 and the Tensile library rocBLAS reads in this process
+    has no gfx906 kernels (or is unknown): the gfx906 library is not shipped, or the host
+    shows another card so it was not switched on.
+    """
+    target_env = os.environ if env is None else env
+    if not target_device_is_gfx906(device, env=target_env, torch_module=torch_module):
+        return False
+    library = active_rocblas_library_dir(
+        target_env, torch_lib_dir=torch_lib_dir, torch_module=torch_module
+    )
+    return not tensile_library_has_arch(library, GFX906_ARCH)
+
+
 def configure_rocm_env(
     *,
     env: MutableMapping[str, str] | None = None,
@@ -673,10 +844,13 @@ def configure_rocm_env(
     torch_lib_dir: Path | None = None,
     model: str | None = None,
     set_miopen_gemm: bool = True,
+    bundled_tensile_dir: Path | None = None,
 ) -> dict[str, str]:
     """Configure ROCm worker env vars before ``torch`` / MIOpen / AOTriton initialise.
 
     Sets (when unset by the user, on ROCm builds with visible AMD GPUs):
+    - ``ROCBLAS_TENSILE_LIBPATH`` to the shipped gfx906 Tensile library when every visible
+      GPU is gfx906 (``select_rocblas_tensile_libpath``);
     - ``MIOPEN_FIND_MODE=FAST`` on ROCm;
     - ``MIOPEN_DEBUG_CONV_GEMM=0`` when ``set_miopen_gemm`` is true, all visible GPUs are
       ``gfx906``, and ``model`` is not in ``GFX906_GEMM_SAFE_MODELS``;
@@ -689,6 +863,27 @@ def configure_rocm_env(
     """
     target_env = os.environ if env is None else env
     updates: dict[str, str] = {}
+    if ROCBLAS_TENSILE_ENV not in target_env:
+        bundled = (
+            bundled_tensile_dir
+            if bundled_tensile_dir is not None
+            else (bundled_gfx906_tensile_dir())
+        )
+        if bundled is not None:
+            libpath = select_rocblas_tensile_libpath(
+                _visible_rocm_arches(
+                    env=target_env,
+                    kfd_root=kfd_root,
+                    platform=platform,
+                    torch_module=torch_module,
+                    rocm_installed=rocm_installed,
+                ),
+                None,
+                bundled,
+            )
+            if libpath is not None:
+                target_env[ROCBLAS_TENSILE_ENV] = libpath
+                updates[ROCBLAS_TENSILE_ENV] = libpath
     if set_miopen_gemm and configure_rocm_miopen_env(
         env=target_env,
         kfd_root=kfd_root,

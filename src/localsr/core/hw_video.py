@@ -578,9 +578,12 @@ class HardwareDecodedInput:
         import numpy as np
         from av.video.reformatter import VideoReformatter
 
+        from localsr.core.media_route import note_route
+
         original = stream.codec_context
         name = "av1" if original.name == "libdav1d" else original.name
-        if selected_hw_decode_backend(original.name) == "qsv" and name in {"av1", "vp9"}:
+        backend = selected_hw_decode_backend(original.name)
+        if backend == "qsv" and name in {"av1", "vp9"}:
             name += "_qsv"
         count = 0
         last_pts = None
@@ -646,6 +649,7 @@ class HardwareDecodedInput:
                         logger.debug(
                             "Hardware %s decoder passed its source pixel/timing probe", name
                         )
+                        note_route("decode", f"{name}, hardware ({backend or 'device'})")
                     frame = reformatter.reformat(frame, format=target_format)
                     count += 1
                     last_pts = frame.pts
@@ -656,6 +660,12 @@ class HardwareDecodedInput:
                 return
         except (av.FFmpegError, ValueError, RuntimeError, NotImplementedError) as error:
             logger.debug("Hardware decode failed for %s: %s", name, error)
+            note_route(
+                "decode",
+                f"{original.name}, software (hardware {name}"
+                f"{' on ' + backend if backend else ''} failed"
+                f"{' after ' + str(count) + ' frames' if count else ''}: {error})",
+            )
         finally:
             if ctx is not None and ctx.is_open:
                 ctx.flush_buffers()
@@ -670,7 +680,7 @@ class HardwareDecodedInput:
             remaining = count
             timing_error = (
                 "Hardware video decoding could not preserve the video's timing. "
-                "Turn off hardware video decoding under Settings > Labs and run again."
+                "Turn off hardware video decoding under Settings › Labs and run again."
             )
             for frame in software.decode(source):
                 if remaining:

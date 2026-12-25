@@ -77,7 +77,15 @@ export DEVELOPER_DIR
 RUSTUP_PREFIX="$(brew --prefix rustup 2>/dev/null || echo /opt/homebrew/opt/rustup)"
 export PATH="$HOME/.cargo/bin:$RUSTUP_PREFIX/bin:$X86_VENV/bin:$PATH"
 
-VERSION=$(python3 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+# The venv first: without it the python3 on PATH may be macOS's own, which has no tomllib.
+if [[ "$DRY_RUN" != "1" && ! -x "$X86_PY" ]]; then
+  echo "missing x86_64 venv python: $X86_PY (set LOCALSR_X86_VENV or create .venv-x86)" >&2
+  exit 1
+fi
+VERSION=$(python3 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])') || {
+  echo "could not read the version from pyproject.toml: $(command -v python3) needs Python 3.11+ (tomllib)" >&2
+  exit 1
+}
 SHORT_VERSION=${VERSION%%-*}
 TEAM_ID="Z2TU844D84"
 IDENTITY="Developer ID Application: Hermes Reisner ($TEAM_ID)"
@@ -195,27 +203,11 @@ run_x86_py scripts/check_desktop_architecture.py
 run_x86_py scripts/export_desktop_catalog.py --check
 run_x86_py scripts/export_desktop_steps.py --check
 
-if [[ "$DRY_RUN" == "1" ]]; then
-  echo "+ verify installed torch/torchvision/numpy/onnxruntime/rawpy in $X86_VENV match $LOCK_FILE"
-else
-  arch -x86_64 "$X86_PY" - "$LOCK_FILE" <<'PYTHON'
-import re
-import sys
-from importlib.metadata import version
-from pathlib import Path
-
-lock_text = Path(sys.argv[1]).read_text(encoding="utf-8")
-wanted = {}
-for line in lock_text.splitlines():
-    match = re.match(r"^([A-Za-z0-9_.-]+)==([^\\\s]+)", line)
-    if match and match.group(1).lower() in {"torch", "torchvision", "numpy", "onnxruntime", "rawpy"}:
-        wanted[match.group(1).lower()] = match.group(2)
-for package, expected in sorted(wanted.items()):
-    installed = version(package)
-    if installed != expected:
-        raise SystemExit(f"{package} {installed} is installed, {sys.argv[1]} requires {expected}")
-PYTHON
-fi
+# Every package of the x86_64 venv must be the locked release: same names, same versions,
+# nothing missing and nothing extra. dmgbuild and its two dependencies only build the DMG
+# and are not shipped; localsr is this checkout.
+LOCK_ALLOW=(--allow localsr --allow dmgbuild --allow ds-store --allow mac-alias)
+run_x86_py scripts/check_locked_environment.py --lock "$LOCK_FILE" "${LOCK_ALLOW[@]}"
 
 thin_snapshots
 require_free_gb "${LOCALSR_MIN_FREE_GB:-40}" "Intel Mac x86_64 release build"
@@ -281,6 +273,9 @@ if [[ "$DRY_RUN" == "1" ]]; then
 else
   uv pip freeze --python "$X86_PY" > "$OUT/mac-x86_64-environment.txt"
 fi
+# The recorded environment ships in the source bundle: it must be the lock too.
+run_x86_py scripts/check_locked_environment.py --lock "$LOCK_FILE" \
+  --freeze "$OUT/mac-x86_64-environment.txt" "${LOCK_ALLOW[@]}"
 
 step "build x86_64 worker and app (no edit runtime)"
 run_x86_py scripts/build_tauri_preview.py --target "$RUST_TARGET" --skip-checks --bundles app
@@ -389,6 +384,8 @@ run_cmd "$ENGINE_CHUNKS_BIN" build --engine-dir "$APP/Contents/Resources/engine"
   --engine-files "$ENGINE_OUT/$ENGINE_FILES" --out-dir "$ENGINE_OUT" --stem "$ENGINE_STEM"
 run_cmd "$ENGINE_CHUNKS_BIN" verify --index "$ENGINE_OUT/$ENGINE_CHUNKS" \
   --engine-files "$ENGINE_OUT/$ENGINE_FILES" --packs-dir "$ENGINE_OUT"
+# A re-run that makes fewer packs must not list the last run's extra ones.
+run_cmd rm -f "$OUT/$APP_CHUNKS" "$OUT/$APP_CHUNKS.sig" "$OUT/$ENGINE_STEM.app-chunks.pack-"* "$OUT/$ENGINE_STEM.app-chunks.report.json"
 run_cmd "$ENGINE_CHUNKS_BIN" build-app --app "$APP" --archive "$UPDATE" \
   --engine-files "$ENGINE_OUT/$ENGINE_FILES" --out-dir "$OUT" --stem "$ENGINE_STEM" \
   --version "$VERSION" --channel "beta" --target "$PLATFORM_KEY" \

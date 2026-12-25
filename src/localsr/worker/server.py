@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import gc
 import importlib
 import importlib.util
@@ -23,6 +24,8 @@ os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.52")
 
 from localsr import __version__
 from localsr.core.disk_space import failure_fields, require_video_room
+from localsr.core.edit_memory import CPU_FALLBACK_FEATURE
+from localsr.core.edition import missing_features
 from localsr.core.eta import RemainingTime
 from localsr.core.image_formats import FITS_FEATURE, is_video_input
 from localsr.core.model_catalog import (
@@ -32,6 +35,7 @@ from localsr.core.model_catalog import (
     DEFAULT_AUDIO_MODEL_ID,
     DEFAULT_INTERPOLATION_MODEL_ID,
     INTERPOLATION_CATALOG_BY_ID,
+    LIVE_ENGINE_KIND,
     PHOTO_CATALOG_BY_ID,
     VIDEO_CATALOG_BY_ID,
     VIDEO_MODEL_CATALOG,
@@ -54,6 +58,8 @@ from localsr.core.rocm_env import (
     model_allows_gfx906_gemm,
     target_device_is_gfx906,
 )
+from localsr.core.speed_modes import BALANCED, speed_mode_of
+from localsr.core.speed_modes import FEATURE as SPEED_MODES_FEATURE
 from localsr.core.target_size import FEATURE as TARGET_SIZE_FEATURE
 from localsr.core.triton_runtime import configure_triton_cache
 from localsr.protocol.messages import (
@@ -327,6 +333,7 @@ def _video_engines() -> list[str]:
     from localsr.core.video_engines import (
         flashvsr_runtime_issue,
         kandinsky_vsr_runtime_issue,
+        live_runtime_issue,
         seedvr2_runtime_issue,
     )
 
@@ -337,6 +344,8 @@ def _video_engines() -> list[str]:
         engines.append("flashvsr")
     if kandinsky_vsr_runtime_issue() is None:
         engines.append("kandinsky_vsr")
+    if live_runtime_issue() is None:
+        engines.append(LIVE_ENGINE_KIND)
     return engines
 
 
@@ -388,6 +397,12 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         "edit_mask",
         # `reference_paths` on an edit_job_request: extra reference images passed as -r after the photo.
         "edit_references",
+        # `expand` and `expand_lora_path` on an edit_job_request (Labs): make a photo larger and
+        # fill the new area. Listed always; the host offers it only when the user turned it on.
+        "edit_expand",
+        # An edit_job_request on device "cpu" runs a catalog `cpu_fallback` bundle (FLUX.2 klein
+        # 4B) on the CPU backend: the editor of a computer with no GPU that can edit.
+        CPU_FALLBACK_FEATURE,
         "precision_auto",
         "automatic_device",
         # stage_picture_max_dimension on a photo job and the stage_result message.
@@ -398,6 +413,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         STEP_AREAS_FEATURE,
         # `target_size` (exact pixels or a print size) and `output_ppi` on a photo job.
         TARGET_SIZE_FEATURE,
+        # `speed_mode` (Faster or Finest) on a photo or video job (core/speed_modes.py).
+        SPEED_MODES_FEATURE,
     ]
     if sys.platform != "darwin":
         features.append("hardware_video_encode_labs")
@@ -482,10 +499,12 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     if inverse_telecine_available():
         features.append("video_inverse_telecine")
     from localsr.core.kandinsky_sr import FEATURE as KANDINSKY_FEATURE
+    from localsr.core.kandinsky_sr import FLASH_FEATURE as KANDINSKY_FLASH_FEATURE
     from localsr.core.kandinsky_sr import runtime_issue as kandinsky_issue
 
     if kandinsky_issue() is None:
-        features.append(KANDINSKY_FEATURE)
+        # Flash (Labs) runs on the same runtime; the host hides it while its Labs switch is off.
+        features.extend([KANDINSKY_FEATURE, KANDINSKY_FLASH_FEATURE])
     import localsr.core.vosr_sr as vosr_sr
 
     if vosr_sr.runtime_issue() is None:
@@ -493,12 +512,19 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     engines = _video_engines() if video_engines is None else video_engines
     if "seedvr2" in engines:
         features.append("video_seedvr2")
+        # Recover: SeedVR2 on a single photo (core/seedvr2_photo.FEATURE). The host shows it
+        # only while its switch in Settings > Labs is on. Named here, not imported: the
+        # handshake loads no numpy.
+        features.append("image_seedvr2_recover")
     if "flashvsr" in engines:
         features.append("video_flashvsr")
     if "kandinsky_vsr" in engines:
         features.append("video_kandinsky_vsr")
     if _reads_tflite():
         features.extend(["face_detection", "face_aware"])
+    missing = missing_features()
+    if missing:
+        features = [feature for feature in features if feature not in missing]
     return features
 
 
@@ -660,8 +686,8 @@ def _release_adapter(adapter, *, clear_metadata: bool = False) -> None:
         release()
 
 
-# CUDA and HIP errors that poison the process's GPU context: every later GPU call in the
-# same engine fails too, so the engine must restart like after a lost device.
+# CUDA and HIP errors that poison the process's GPU context, or that every later GPU call in
+# the same engine meets too, so the engine must restart like after a lost device.
 _STICKY_GPU_ERROR_FRAGMENTS = (
     "illegal memory access",
     "illegal address",
@@ -680,6 +706,10 @@ _STICKY_GPU_ERROR_FRAGMENTS = (
     "cuda_error_launch_failed",
     "hiperrorillegaladdress",
     "hiperrorlaunchfailure",
+    # A GPU the engine has no kernels for (an AMD architecture its ROCm build leaves out):
+    # every later kernel launch fails the same way.
+    "invalid device function",
+    "invaliddevicefunction",
 )
 
 
@@ -704,6 +734,18 @@ def _device_lost(error: BaseException) -> bool:
         seen.add(id(current))
         current = current.__cause__ or current.__context__
     return False
+
+
+def _note_device_lost(error: BaseException, device: object) -> bool:
+    """Whether the job's failure needs a new engine (``_device_lost``). On the Windows ROCm
+    edition a HIP failure also marks the job's GPU as crashed, so Automatic moves the work to
+    DirectML on the same GPU (core/windows_rocm.py)."""
+    if isinstance(device, str) and device.startswith("cuda:"):
+        from localsr.core.windows_rocm import hip_failure, record_hip_crash
+
+        if hip_failure(error, _sticky_gpu_error):
+            record_hip_crash(device, error)
+    return _device_lost(error)
 
 
 def _video_scratch_directory(data: dict[str, Any]) -> str | None:
@@ -1003,13 +1045,16 @@ class WorkerServer:
                 if stop.is_set():
                     self._emit_prepare_progress(data, "skipped", 0.0, "Stopped")
                     return
+                from localsr.image_models.kandinsky_sr.flash import FlashConfig
                 from localsr.image_models.kandinsky_sr.mlx_cache import prepare as mlx_prepare
                 from localsr.image_models.kandinsky_sr.transformer import TransformerConfig
 
                 transformer_path, _ = kandinsky_sr.bundle_files(photo_model, verified_dir)
                 mlx_prepare(
                     transformer_path,
-                    config=TransformerConfig(),
+                    config=FlashConfig()
+                    if kandinsky_sr.is_flash(photo_model)
+                    else TransformerConfig(),
                     status=_on_status,
                     cancel_event=stop,
                 )
@@ -1061,7 +1106,8 @@ class WorkerServer:
                 if callable(load_program):
                     model.set_cancel_event(stop)
                     try:
-                        load_program()
+                        with self._prepare_compile_step():
+                            load_program()
                     finally:
                         model.set_cancel_event(None)
                 self._emit_prepare_progress(data, "ready", 100.0, "")
@@ -1130,7 +1176,8 @@ class WorkerServer:
                 # The prepare's stop ends the compile's wait, as a job's Stop ends its own.
                 model.set_cancel_event(stop)
                 try:
-                    load_program()
+                    with self._prepare_compile_step():
+                        load_program()
                 finally:
                     model.set_cancel_event(None)
             elif not stop.is_set() and (isinstance(loaded_pair, tuple) and len(loaded_pair) == 2):
@@ -1890,8 +1937,16 @@ class WorkerServer:
         total_ram, free_ram = _system_memory()
         if isinstance(data.get("total_ram_bytes"), int) and data["total_ram_bytes"] > 0:
             total_ram = data["total_ram_bytes"]
+        seedvr2_free_ram = free_ram
         if isinstance(data.get("free_ram_bytes"), int) and data["free_ram_bytes"] > 0:
-            free_ram = data["free_ram_bytes"]
+            free_ram = seedvr2_free_ram = data["free_ram_bytes"]
+        elif device_id.startswith("mps"):
+            from localsr.core.hardware import macos_obtainable_memory
+
+            # SeedVR2's engine gate reads what macOS can free (hardware.macos_obtainable).
+            obtainable = macos_obtainable_memory()
+            if obtainable is not None:
+                seedvr2_free_ram = obtainable
         total_gpu = int(data.get("total_gpu_bytes") or 0)
         free_gpu = int(data.get("free_gpu_bytes") or 0)
         if total_gpu <= 0 and device_id.startswith("cuda"):
@@ -1911,7 +1966,7 @@ class WorkerServer:
                 total_gpu_bytes=total_gpu,
                 free_gpu_bytes=free_gpu,
                 total_ram_bytes=total_ram,
-                free_ram_bytes=free_ram,
+                free_ram_bytes=seedvr2_free_ram if model.engine_kind == "seedvr2" else free_ram,
                 low_memory=low_memory,
                 target_resolution=target_resolution,
                 installed_files=installed_files,
@@ -2102,6 +2157,7 @@ class WorkerServer:
                 cancel_event=self.cancel_event,
                 emit=send_message,
                 cache=self.patch_cache,
+                verify_temporal_bundle=self._verify_preview_bundle,
             ).run(patch_id, data)
         except InterruptedError:
             send_message(PatchCancelled(patch_id=patch_id))
@@ -2982,7 +3038,7 @@ class WorkerServer:
                         send_message(BenchmarkCancelled(job_id=job_id))
                     except Exception as error:  # noqa: BLE001
                         traceback.print_exc(file=sys.stderr)
-                        self.restart_after_job = _device_lost(error)
+                        self.restart_after_job = _note_device_lost(error, data.get("device"))
                         send_message(
                             BenchmarkFailed(
                                 job_id=job_id,
@@ -3015,6 +3071,16 @@ class WorkerServer:
         self.compare_regions.close()
         self.diagnosis.close()
 
+    def _prepare_compile_step(self):
+        """The prepare's Core ML step, which a photo for its model does not wait for."""
+        step = getattr(self.preparer, "compile_step", None)
+        return step() if callable(step) else contextlib.nullcontext()
+
+    def _photo_skips_compile(self, key: tuple | None) -> None:
+        skip = getattr(self.preparer, "photo_skips_compile", None)
+        if callable(skip):
+            skip(key)
+
     def _finish_prepare_for_job(self, data: dict) -> bool:
         key = self._prepared_for(data)
         wait_for = getattr(self.preparer, "wait_for", None)
@@ -3040,6 +3106,7 @@ class WorkerServer:
             on_wait,
             lambda message: send_message(EngineStatus(job_id=job_id, message=message)),
         ):
+            self._photo_skips_compile(key)
             self.preparer.finish(key)
         return announced
 
@@ -3082,6 +3149,7 @@ class WorkerServer:
             on_wait,
             lambda message: send_message(EngineStatus(job_id=first_id, message=message)),
         ):
+            self._photo_skips_compile(key)
             self.preparer.finish(key)
 
     def _run_video_request(self, data: dict) -> None:
@@ -3110,12 +3178,17 @@ class WorkerServer:
                 else bool(requested_checkpoint_policy)
             )
             self._check_approved_checkpoint(data)
-            self._run_video_job(job_id, data)
+            engine = self.engine
+            engine.speed_mode = speed_mode_of(data)
+            try:
+                self._run_video_job(job_id, data)
+            finally:
+                engine.speed_mode = BALANCED
         except InterruptedError:
             send_message(JobCancelled(job_id=job_id))
         except Exception as e:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _device_lost(e)
+            self.restart_after_job = _note_device_lost(e, data.get("device"))
             if self._engine is not None:
                 _release_engine_under_pressure(self._engine)
             send_message(
@@ -3211,7 +3284,7 @@ class WorkerServer:
             WorkerServer._run_speed_probe(self, job_id, data)
         except Exception as error:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _device_lost(error)
+            self.restart_after_job = _note_device_lost(error, data.get("device"))
             send_message(
                 SpeedProbeDone(
                     job_id=job_id,
@@ -3737,7 +3810,7 @@ class WorkerServer:
         # into a job_failed message instead of killing the worker.
         except Exception as e:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _device_lost(e)
+            self.restart_after_job = _note_device_lost(e, data.get("device"))
             send_message(
                 JobFailed(
                     job_id=job_id,
@@ -3848,7 +3921,7 @@ class WorkerServer:
             )
         except Exception as error:  # noqa: BLE001 - the process boundary, as for one job
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _device_lost(error)
+            self.restart_after_job = _note_device_lost(error, jobs[0].get("device"))
             for job in remaining:
                 job_id = str(job["job_id"])
                 if job_id in started and job_id not in terminal:
@@ -3926,18 +3999,24 @@ class WorkerServer:
         from localsr.worker.image_job import ImageJobRunner
 
         self._warn_standin_stages(data.get("stages"))
-        ImageJobRunner(
-            engine=self.engine,
-            model_adapter=self.model_adapter,
-            cancel_event=self.cancel_event,
-            emit=send_message,
-            emit_preview=self._emit_live_preview,
-            preview_factory=_latest_preview_encoder(),
-            keep_partial=lambda: self._keep_partial_for_job(job_id),
-            save_pipeline=self._batch_save_pipeline,
-            overlap_save=self._batch_has_more,
-            result_previews=self.result_previews,
-        ).run(job_id, data)
+        engine = self.engine
+        engine.speed_mode = speed_mode_of(data)
+        try:
+            ImageJobRunner(
+                engine=engine,
+                model_adapter=self.model_adapter,
+                cancel_event=self.cancel_event,
+                emit=send_message,
+                emit_preview=self._emit_live_preview,
+                preview_factory=_latest_preview_encoder(),
+                keep_partial=lambda: self._keep_partial_for_job(job_id),
+                save_pipeline=self._batch_save_pipeline,
+                overlap_save=self._batch_has_more,
+                result_previews=self.result_previews,
+            ).run(job_id, data)
+        finally:
+            # A later prepare, patch, benchmark or probe runs Balanced, as before speeds.
+            engine.speed_mode = BALANCED
 
     @staticmethod
     def _emit_live_preview(packet: PreviewPacket) -> None:
@@ -4602,7 +4681,7 @@ class WorkerServer:
             partial_saved = bool(written_path) and Path(str(written_path)).is_file()
             raise SleepRecoveryError(
                 sleep_failure_message(
-                    partial_saved=partial_saved,
+                    saved_path=str(written_path) if partial_saved else None,
                     platform_name=sleep_detector.platform_name,
                 ),
                 partial_output_path=str(written_path) if partial_saved else None,
@@ -4615,7 +4694,9 @@ class WorkerServer:
 
         memory.sample()
         elapsed = _time.monotonic() - started_at
-        partial = bool(written_path) and str(written_path) != str(output_path)
+        from localsr.core.video_io import is_partial_output
+
+        partial = is_partial_output(written_path, output_path)
         kept_seconds = 0.0
         kept_frames = 0
         final_path = str(written_path) if partial else output_path
@@ -4638,7 +4719,7 @@ class WorkerServer:
                 frames_processed=state["done"],
                 elapsed_seconds=float(elapsed),
                 inference_seconds=float(elapsed),
-                notes=" ".join(export_notes),
+                notes=" ".join(dict.fromkeys(export_notes)),
             )
         )
 
@@ -4753,6 +4834,16 @@ class WorkerServer:
                 "LocalSR refused to load it; remove the bundle and download it again."
             )
         return expected
+
+    def _verify_preview_bundle(self, model_id: str, engine_kind: str, bundle_dir: str) -> Path:
+        """The preview square loads the bundle a video job loads: the same path and SHA-256
+        checks first, with the same stamp cache, so a second look does not read it again."""
+        return self._verify_temporal_bundle(
+            {"model_id": model_id, "model_path": bundle_dir},
+            expected_engine_kind=engine_kind,
+            status=lambda _message: None,
+            log_check=False,
+        )
 
     def _verify_interpolation_bundle(
         self,
@@ -5003,8 +5094,16 @@ class WorkerServer:
         if interpolating and model_kind != "spandrel_image":
             raise ValueError(
                 "Frame interpolation works with the frame-by-frame engine in this version. "
-                "Choose Frame-by-frame or turn interpolation off."
+                "Choose Per frame or turn interpolation off."
             )
+        if model_kind == LIVE_ENGINE_KIND:
+            # Live ×2 (Labs) streams decode, the Neural Engine and the encoder side by side.
+            from localsr.worker.live_job import run_live_video_job
+
+            if converts_to_hdr:
+                raise ValueError("SDR to HDR works with the frame-by-frame engine in this version.")
+            run_live_video_job(self, job_id, data)
+            return
         if model_kind == "seedvr2":
             raw_device = str(data.get("device", ""))
             backend = raw_device.split(":", 1)[0]
@@ -5018,12 +5117,12 @@ class WorkerServer:
             if backend == "cpu":
                 raise ValueError(
                     "SeedVR2 cannot run on the CPU. Choose an Apple, NVIDIA CUDA or AMD ROCm GPU; "
-                    "Frame by frame works on this computer."
+                    "Per frame works on this computer."
                 )
             if backend not in {"mps", "cuda", "auto"}:
                 raise ValueError(
                     "SeedVR2 runs on Apple, NVIDIA CUDA and AMD ROCm graphics only. "
-                    "Frame by frame works on this computer."
+                    "Per frame works on this computer."
                 )
             catalog_video = VIDEO_CATALOG_BY_ID.get(video_model_id)
             if backend == "mps" and (
@@ -5032,7 +5131,7 @@ class WorkerServer:
             ):
                 raise ValueError(
                     "SeedVR2 FP8 needs an NVIDIA CUDA or AMD ROCm GPU and cannot run on an Apple GPU. "
-                    "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Frame by frame instead."
+                    "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Per frame instead."
                 )
         if model_kind == "flashvsr":
             raw_device = str(data.get("device", ""))
@@ -5474,52 +5573,61 @@ class WorkerServer:
         send_message(LogMessage(level="info", message="Starting video inference..."))
         self.engine.automatic_device = bool(data.get("automatic_device", False))
         self.engine.cpu_on_mismatch = True
-        try:
-            result = _run_video_job_fn()(
-                config=config,
-                engine=self.engine,
-                cancel_event=self.cancel_event,
-                frame_started_cb=frame_started,
-                source_frame_cb=source_frame if source_encoder.enabled else None,
-                enhanced_frame_cb=enhanced_frame,
-                progress_cb=progress_cb,
-                tile_callback=tile_preview if bool(data.get("preview_enabled", True)) else None,
-                tile_progress_cb=tile_progress,
-                warning_callback=lambda message: send_message(
-                    LogMessage(level="warning", message=message)
-                ),
-                stage_cb=lambda stage, completed=0, total=0: send_message(
-                    VideoStageProgress(job_id=job_id, stage=stage, completed=completed, total=total)
-                ),
-                audio_progress_cb=lambda done, total, elapsed, remaining: send_message(
-                    VideoStageProgress(
-                        job_id=job_id,
-                        stage="audio_denoise",
-                        completed=int(done),
-                        total=int(total),
-                        frame_index=0,
-                        total_frames=0,
-                        elapsed_seconds=float(elapsed),
-                        frames_processed=0,
-                        estimated_remaining_seconds=float(remaining or 0.0),
-                    )
-                ),
-                synthesizer=synthesizer,
-                keep_partial=lambda: self._keep_partial_for_job(job_id),
-            )
-            actual_devices = (
-                self.engine.automatic_actual_devices if data.get("automatic_device") else []
-            )
-        except InterruptedError:
-            preview_encoder.close()
-            source_encoder.close()
-            send_message(JobCancelled(job_id=job_id))
-            return
-        finally:
-            self.engine.automatic_device = False
-            self.engine.cpu_on_mismatch = False
-            preview_encoder.close()
-            source_encoder.close()
+        from localsr.core.media_route import collected_routes, route_line
+
+        with collected_routes() as routes:
+            try:
+                result = _run_video_job_fn()(
+                    config=config,
+                    engine=self.engine,
+                    cancel_event=self.cancel_event,
+                    frame_started_cb=frame_started,
+                    source_frame_cb=source_frame if source_encoder.enabled else None,
+                    enhanced_frame_cb=enhanced_frame,
+                    progress_cb=progress_cb,
+                    tile_callback=tile_preview if bool(data.get("preview_enabled", True)) else None,
+                    tile_progress_cb=tile_progress,
+                    warning_callback=lambda message: send_message(
+                        LogMessage(level="warning", message=message)
+                    ),
+                    stage_cb=lambda stage, completed=0, total=0: send_message(
+                        VideoStageProgress(
+                            job_id=job_id, stage=stage, completed=completed, total=total
+                        )
+                    ),
+                    audio_progress_cb=lambda done, total, elapsed, remaining: send_message(
+                        VideoStageProgress(
+                            job_id=job_id,
+                            stage="audio_denoise",
+                            completed=int(done),
+                            total=int(total),
+                            frame_index=0,
+                            total_frames=0,
+                            elapsed_seconds=float(elapsed),
+                            frames_processed=0,
+                            estimated_remaining_seconds=float(remaining or 0.0),
+                        )
+                    ),
+                    synthesizer=synthesizer,
+                    keep_partial=lambda: self._keep_partial_for_job(job_id),
+                )
+                actual_devices = (
+                    self.engine.automatic_actual_devices if data.get("automatic_device") else []
+                )
+            except InterruptedError:
+                preview_encoder.close()
+                source_encoder.close()
+                send_message(JobCancelled(job_id=job_id))
+                return
+            finally:
+                self.engine.automatic_device = False
+                self.engine.cpu_on_mismatch = False
+                preview_encoder.close()
+                source_encoder.close()
+                # One line per job names the decoder and encoder that ran, also for a job that
+                # failed or was cancelled (lane 464: the logs did not say which path ran).
+                if line := route_line(routes):
+                    send_message(LogMessage(level="info", message=line))
 
         # run_video_job returns only after the output was published, so a cancel
         # that arrived during its cleanup does not undo the saved file.
@@ -5569,6 +5677,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.media_bridge",
     "localsr.core.media_codecs",
     "localsr.core.media_features",
+    "localsr.core.media_route",
     "localsr.core.memory_errors",
     "localsr.core.model_adapter",
     "localsr.core.onnx_runtime",
@@ -5584,8 +5693,10 @@ DEFERRED_IMPORTS = (
     "localsr.core.video_io",
     "localsr.core.video_memory",
     "localsr.core.vosr_sr",
+    "localsr.core.windows_rocm",
     "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
+    "localsr.image_models.kandinsky_sr.flash",
     "localsr.image_models.kandinsky_sr.transformer",
     "localsr.video_models.flashvsr.mlx_cache",
     "localsr.video_models.kandinsky_vsr.engine",
@@ -5595,6 +5706,7 @@ DEFERRED_IMPORTS = (
     "localsr.worker.diagnosis",
     "localsr.worker.image_batch",
     "localsr.worker.image_job",
+    "localsr.worker.live_job",
     "localsr.worker.model_speeds",
     "localsr.worker.patch_preview",
     "localsr.worker.sequence_proxy",
@@ -5630,6 +5742,7 @@ def _model_imports() -> tuple[str, ...]:
         )
     return (
         "diffusers.models.autoencoders.autoencoder_kl",
+        "diffusers.models.autoencoders.autoencoder_tiny",
         "gguf",
         "localsr.core.diagnosis",
         "localsr.core.diagnosis_measures",

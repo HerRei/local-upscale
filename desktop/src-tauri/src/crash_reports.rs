@@ -38,6 +38,10 @@ fn lock_store() -> StoreGuard<'static> {
 pub struct CrashReport {
     pub app_version: String,
     pub build_target: String,
+    /// The package this build is, as in `ci/tauri-targets.json` ("linux-x86_64-rocm"); a build
+    /// without an edition (from source) ends in "-source". Reports from before 0.8.0 have none.
+    #[serde(default)]
+    pub edition: String,
     pub os: String,
     pub os_version: String,
     pub architecture: String,
@@ -68,29 +72,157 @@ pub struct StoredReport {
     pub report: CrashReport,
 }
 
+/// "10.0.26300.7462": the major, minor, build and update revision numbers Windows keeps under
+/// `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`; "unknown" without a build number.
+/// Windows 7 and 8 have no major/minor values there, so those parts are left out.
+#[cfg(any(target_os = "windows", test))]
+fn format_windows_version(
+    major: Option<u32>,
+    minor: Option<u32>,
+    build: Option<&str>,
+    revision: Option<u32>,
+) -> String {
+    let Some(build) = build
+        .map(str::trim)
+        .filter(|b| !b.is_empty() && b.chars().all(|c| c.is_ascii_digit()))
+    else {
+        return "unknown".into();
+    };
+    let mut version = match (major, minor) {
+        (Some(major), Some(minor)) => format!("{major}.{minor}.{build}"),
+        _ => build.to_owned(),
+    };
+    if let Some(revision) = revision {
+        version.push_str(&format!(".{revision}"));
+    }
+    version
+}
+
+#[cfg(target_os = "windows")]
+fn windows_version() -> String {
+    use std::ffi::{c_void, OsStr, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    };
+
+    const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    fn wide(text: &str) -> Vec<u16> {
+        OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+    fn dword(name: &str) -> Option<u32> {
+        let (key, name) = (wide(KEY), wide(name));
+        let mut value: u32 = 0;
+        let mut bytes = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut value as *mut u32).cast::<c_void>(),
+                &mut bytes,
+            )
+        };
+        (status == ERROR_SUCCESS).then_some(value)
+    }
+    fn text(name: &str) -> Option<String> {
+        let (key, name) = (wide(KEY), wide(name));
+        let mut buf = [0u16; 64];
+        let mut bytes = std::mem::size_of_val(&buf) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast::<c_void>(),
+                &mut bytes,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(
+            OsString::from_wide(&buf[..end])
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+    format_windows_version(
+        dword("CurrentMajorVersionNumber"),
+        dword("CurrentMinorVersionNumber"),
+        text("CurrentBuildNumber").as_deref(),
+        dword("UBR"),
+    )
+}
+
+/// The first line of a program's output, when it is one: "15.3.1" from `sw_vers`,
+/// "6.12.5-200.fc41.x86_64" from `uname -r`.
+#[cfg(any(not(target_os = "windows"), test))]
+fn version_line(output: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(output);
+    let line = text.lines().next()?.trim();
+    (!line.is_empty() && !line.contains(char::is_whitespace)).then(|| line.to_owned())
+}
+
 fn os_version() -> String {
     OS_VERSION
         .get_or_init(|| {
             #[cfg(target_os = "windows")]
             {
-                "unknown".into()
+                windows_version()
             }
             #[cfg(not(target_os = "windows"))]
             {
-                std::process::Command::new("uname")
-                    .arg("-r")
+                // macOS's own version ("15.3.1"), not its Darwin kernel's ("24.3.0").
+                let (program, argument) = if cfg!(target_os = "macos") {
+                    ("/usr/bin/sw_vers", "-productVersion")
+                } else {
+                    ("uname", "-r")
+                };
+                crate::host_open::host_command(program)
+                    .arg(argument)
                     .output()
                     .ok()
                     .filter(|o| o.status.success())
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-                    .filter(|s| !s.is_empty())
+                    .and_then(|o| version_line(&o.stdout))
                     .unwrap_or_else(|| "unknown".into())
             }
         })
         .clone()
 }
 
-fn device_kind(device_id: &str, neural_engine: bool) -> &'static str {
+/// `ci/tauri-targets.json`'s id for a build: system, architecture and the engine backend the
+/// build was made for (`LOCALSR_UPDATE_BACKEND`).
+fn edition_id(os: &str, arch: &str, backend: Option<&str>) -> String {
+    let arch = if arch == "aarch64" { "arm64" } else { arch };
+    let backend = backend
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "source".into());
+    format!("{os}-{arch}-{backend}")
+}
+
+/// What the job's device is. ROCm cards have `cuda:` ids too, so the engine's device type
+/// decides; before the engine has listed its devices, the edition does.
+fn device_kind(
+    device_id: &str,
+    device_type: Option<&str>,
+    edition_backend: Option<&str>,
+    neural_engine: bool,
+) -> &'static str {
+    let device_type = device_type.or(match edition_backend {
+        Some("rocm") if device_id.starts_with("cuda") => Some("rocm"),
+        _ => None,
+    });
     if device_id == "cpu" {
         "CPU"
     } else if device_id == "mps" {
@@ -99,8 +231,12 @@ fn device_kind(device_id: &str, neural_engine: bool) -> &'static str {
         } else {
             "GPU (Metal)"
         }
+    } else if device_type == Some("rocm") {
+        "GPU (ROCm)"
     } else if device_id.starts_with("cuda") {
         "GPU (CUDA)"
+    } else if device_id.starts_with("xpu") || device_type == Some("xpu") {
+        "GPU (Intel XPU)"
     } else if device_id.starts_with("dml") || device_id.starts_with("directml") {
         "GPU (DirectML)"
     } else if device_id.starts_with("openvino") {
@@ -119,6 +255,11 @@ impl CrashReport {
         Self {
             app_version: env!("CARGO_PKG_VERSION").into(),
             build_target: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
+            edition: edition_id(
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                option_env!("LOCALSR_UPDATE_BACKEND"),
+            ),
             os: std::env::consts::OS.into(),
             os_version: os_version(),
             architecture: std::env::consts::ARCH.into(),
@@ -163,7 +304,22 @@ impl CrashReport {
                 if !model.is_empty() {
                     self.model = Some(model.to_owned());
                 }
-                self.device = Some(device_kind(&settings.device_id, settings.neural_engine).into());
+                let device_type = state.capabilities.try_lock().ok().and_then(|capabilities| {
+                    capabilities
+                        .devices
+                        .iter()
+                        .find(|device| device.id == settings.device_id)
+                        .map(|device| device.device_type.clone())
+                });
+                self.device = Some(
+                    device_kind(
+                        &settings.device_id,
+                        device_type.as_deref(),
+                        option_env!("LOCALSR_UPDATE_BACKEND"),
+                        settings.neural_engine,
+                    )
+                    .into(),
+                );
             }
         }
         self
@@ -635,6 +791,137 @@ pub fn install_hook() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_versions_read_like_winver() {
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), Some("26300"), Some(7462)),
+            "10.0.26300.7462"
+        );
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), Some(" 19045 "), None),
+            "10.0.19045"
+        );
+        // Windows 8.1 keeps no major/minor numbers there.
+        assert_eq!(
+            format_windows_version(None, None, Some("9600"), Some(0)),
+            "9600.0"
+        );
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), None, Some(1)),
+            "unknown"
+        );
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), Some(""), None),
+            "unknown"
+        );
+        assert_eq!(
+            format_windows_version(Some(10), Some(0), Some("26x00"), None),
+            "unknown"
+        );
+    }
+    /// A report says which edition it came from, and names a ROCm or XPU card as such, not
+    /// as CUDA (both use `cuda:`/`xpu:` ids in the engine).
+    #[test]
+    fn reports_name_the_edition_and_the_gpu_runtime_of_the_job() {
+        let report = serde_json::to_value(CrashReport::new("engine", "x")).unwrap();
+        let edition = report["edition"].as_str().expect("an edition field");
+        assert!(
+            edition.starts_with(&format!("{}-", std::env::consts::OS)),
+            "{edition}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(AppPaths::under(dir.path())).unwrap();
+        state.runtime.lock().unwrap().active_job_id = "job".into();
+        for (device_id, device_type, expected) in [
+            ("cuda:0", "rocm", "GPU (ROCm)"),
+            ("cuda:0", "cuda", "GPU (CUDA)"),
+            ("xpu:0", "xpu", "GPU (Intel XPU)"),
+            ("directml:1", "directml", "GPU (DirectML)"),
+            ("cpu", "cpu", "CPU"),
+        ] {
+            state.settings.lock().unwrap().device_id = device_id.into();
+            state.capabilities.lock().unwrap().devices =
+                vec![serde_json::from_value(serde_json::json!({
+                    "id": device_id,
+                    "type": device_type,
+                    "name": "card",
+                    "total_memory": 1,
+                    "free_memory": 1,
+                    "supports_fp16": true,
+                    "recommended_tile_sizes": [256],
+                }))
+                .unwrap()];
+            let report = CrashReport::new("engine", "x").with_job(&state);
+            assert_eq!(report.device.as_deref(), Some(expected), "{device_id}");
+        }
+        // Before the engine has listed its devices, the ROCm edition still says ROCm.
+        state.capabilities.lock().unwrap().devices.clear();
+        state.settings.lock().unwrap().device_id = "cuda:0".into();
+        let report = CrashReport::new("engine", "x").with_job(&state);
+        let expected = if option_env!("LOCALSR_UPDATE_BACKEND") == Some("rocm") {
+            "GPU (ROCm)"
+        } else {
+            "GPU (CUDA)"
+        };
+        assert_eq!(report.device.as_deref(), Some(expected));
+    }
+    #[test]
+    fn editions_read_like_the_release_targets_and_versions_are_one_word() {
+        assert_eq!(
+            edition_id("linux", "x86_64", Some("rocm")),
+            "linux-x86_64-rocm"
+        );
+        assert_eq!(
+            edition_id("macos", "aarch64", Some("mps")),
+            "macos-arm64-mps"
+        );
+        assert_eq!(
+            edition_id("windows", "x86_64", Some(" DirectML ")),
+            "windows-x86_64-directml"
+        );
+        assert_eq!(edition_id("macos", "x86_64", None), "macos-x86_64-source");
+        assert_eq!(
+            edition_id("linux", "x86_64", Some("")),
+            "linux-x86_64-source"
+        );
+        assert_eq!(version_line(b"15.3.1\n"), Some("15.3.1".into()));
+        assert_eq!(
+            version_line(b"6.12.5-200.fc41.x86_64\n"),
+            Some("6.12.5-200.fc41.x86_64".into())
+        );
+        assert_eq!(version_line(b"\n"), None);
+        assert_eq!(version_line(b"usage: sw_vers\n"), None);
+        // An old report without the field still reads.
+        let old: CrashReport = serde_json::from_value(serde_json::json!({
+            "app_version": "0.7.4", "build_target": "x86_64-linux", "os": "linux",
+            "os_version": "6.1", "architecture": "x86_64", "source": "engine",
+            "message": "m", "limitation": "l"
+        }))
+        .unwrap();
+        assert_eq!(old.edition, "");
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reports_its_product_version_not_the_kernels() {
+        let version = os_version();
+        assert!(
+            version.starts_with(|c: char| c.is_ascii_digit()),
+            "{version}"
+        );
+        let kernel = crate::host_open::host_command("uname")
+            .arg("-r")
+            .output()
+            .unwrap();
+        assert_ne!(version, String::from_utf8_lossy(&kernel.stdout).trim());
+    }
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_reports_its_version() {
+        let version = os_version();
+        assert_ne!(version, "unknown");
+        assert!(version.starts_with("10.0."), "{version}");
+    }
     #[test]
     fn redacts_paths_contacts_and_tokens() {
         // A made-up token, assembled here so secret scanners do not flag the fixture.

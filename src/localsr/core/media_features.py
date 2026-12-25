@@ -19,10 +19,11 @@ SEQUENCE_INPUT_FEATURE = "video_sequence_input"
 
 # Where the answers of the media runtime's checks are kept between engine starts.
 PROBE_CACHE_ENV = "LOCALSR_PROBE_CACHE"
-# FFmpeg's inverse telecine (fieldmatch + decimate) and its interlace detector (idet). All
-# three are LGPL-2.1-or-later in FFmpeg 8.1.2 and listed in packaging/ffmpeg/codec-policy.json;
-# a media runtime built without them offers neither Film nor the scan check.
-INVERSE_TELECINE_FILTERS = ("fieldmatch", "decimate", "idet")
+# FFmpeg's inverse telecine (fieldmatch + decimate), its interlace detector (idet) and copy,
+# which the scan check puts before idet so idet sees frames of one row stride (G9). All four
+# are LGPL-2.1-or-later in FFmpeg 8.1.2 and listed in packaging/ffmpeg/codec-policy.json; a
+# media runtime built without them offers neither Film nor the scan check.
+INVERSE_TELECINE_FILTERS = ("fieldmatch", "decimate", "idet", "copy")
 
 
 def probe_cache_path() -> Path:
@@ -72,7 +73,7 @@ def _ask_media_runtime() -> bool:
 
 
 def inverse_telecine_available() -> bool:
-    """Whether the media runtime has FFmpeg's fieldmatch, decimate and idet.
+    """Whether the media runtime has FFmpeg's fieldmatch, decimate, idet and copy.
 
     The answer is kept for the engine's build of PyAV (_media_runtime_key), so an engine start
     finds it without loading PyAV (0.2 s); another build is asked again, and one that cannot

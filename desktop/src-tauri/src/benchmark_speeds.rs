@@ -485,14 +485,6 @@ struct KandinskyPlan {
     estimate: Estimate,
 }
 
-fn profile_supports_neural_engine(model: &CatalogModel) -> bool {
-    !model.shared_tile_statistics
-        && matches!(
-            model.architecture.as_str(),
-            "SPAN" | "ESRGAN" | "RealESRGAN" | "PULSE" | "FBCNN"
-        )
-}
-
 /// One scored part on one device under the frozen v4 timing rules (benchmark_v4_spec.py,
 /// docs/benchmark.md): warm-up ends by WARMUP_MAX_SECONDS (8 s), then each of the two scenes
 /// runs for MEASURE_TARGET_SECONDS (5 s).
@@ -535,7 +527,7 @@ pub fn benchmark_plan(
             if model.bench_profile.is_empty() {
                 continue;
             }
-            let ne = profile_supports_neural_engine(model);
+            let ne = crate::estimate::supports_neural_engine(model);
             profiles
                 .entry(model.bench_profile.as_str())
                 .and_modify(|flag| *flag |= ne)
@@ -1069,15 +1061,21 @@ mod tests {
             .iter()
             .any(|r| r["model_id"] == "kandinsky_imagesr_2_bf16"));
 
-        // NE only includes supports_neural_engine models (even if not installed).
+        // NE only includes supports_neural_engine models (even if not installed): Best runs
+        // there through Core ML, the 1x RealPLKSR denoiser (shared tile statistics) and HAT
+        // do not.
         let ne_rows =
             serde_json::to_value(speed_rows(app.state(), Some("neural-engine".into())).unwrap())
                 .unwrap();
         let ne_arr = ne_rows.as_array().unwrap();
         assert!(ne_arr.iter().any(|r| r["model_id"] == "span_photo_x4"));
-        assert!(!ne_arr
+        assert!(ne_arr
             .iter()
             .any(|r| r["model_id"] == "realplksr_nomoswebphoto_x4"));
+        assert!(!ne_arr
+            .iter()
+            .any(|r| r["model_id"] == "denoise_realplksr_1x"));
+        assert!(!ne_arr.iter().any(|r| r["model_id"] == "hat_s_x4"));
     }
 
     #[test]
@@ -1092,7 +1090,8 @@ mod tests {
         app.manage(state.clone());
 
         let digest = "3".repeat(64);
-        // Two models share one SPAN profile (NE-eligible), one RealPLKSR profile (not NE-eligible).
+        // Two models share one SPAN profile; one RealPLKSR profile. Both run on the Neural
+        // Engine through Core ML (the catalog's core_ml_units).
         *lock(&state.catalog).unwrap() = catalog_with_profiles(&[
             ("span_photo_x4", "span_48x6_x4", &digest),
             ("span_photo_x2", "span_48x6_x4", &digest),
@@ -1119,7 +1118,7 @@ mod tests {
         assert_eq!(plan_no_ne["model_speeds"]["estimate"]["seconds"], 14.0);
         assert!(plan_no_ne["kandinsky"].is_null());
 
-        // With NE: 2 profiles + 1 NE-eligible profile (SPAN) = 3 routes, 21s.
+        // With NE: 2 profiles + 2 NE-eligible profiles (SPAN, RealPLKSR) = 4 routes, 28s.
         lock(&state.capabilities).unwrap().devices = vec![crate::types::DeviceInfo {
             id: "mps".into(),
             device_type: "mps".into(),
@@ -1127,8 +1126,8 @@ mod tests {
             ..Default::default()
         }];
         let plan_ne = serde_json::to_value(benchmark_plan(app.state()).unwrap()).unwrap();
-        assert_eq!(plan_ne["model_speeds"]["models"], 3);
-        assert_eq!(plan_ne["model_speeds"]["estimate"]["seconds"], 21.0);
+        assert_eq!(plan_ne["model_speeds"]["models"], 4);
+        assert_eq!(plan_ne["model_speeds"]["estimate"]["seconds"], 28.0);
         assert!(plan_ne["kandinsky"].is_null());
 
         // Cap at 240s when many profiles exist (40 profiles * 7s = 280s -> capped to 240s).
@@ -1139,7 +1138,8 @@ mod tests {
         for i in 0..40 {
             let mut m = template.clone();
             m["model_id"] = json!(format!("m_{i}"));
-            m["architecture"] = json!("RealPLKSR");
+            m["architecture"] = json!("HAT");
+            m["core_ml_units"] = json!([]);
             m["bench_profile"] = json!(format!("prof_{i}"));
             m["bench_profile_digest"] = json!(digest);
             models.push(m);

@@ -158,6 +158,9 @@ def test_resolve_video_engine_flashvsr_with_and_without_mlx(monkeypatch):
     monkeypatch.setattr(video_engines.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(video_engines, "mlx_installed", lambda: True)
     monkeypatch.delitem(sys.modules, "mlx.core", raising=False)
+    # A Mac where MLX once worked keeps a "usable" probe cache on disk; skip it so the
+    # failing child decides.
+    monkeypatch.setattr(video_engines, "mlx_probe_cache_path", lambda: None)
     video_engines._mlx_child_check.cache_clear()
     try:
         monkeypatch.setattr(

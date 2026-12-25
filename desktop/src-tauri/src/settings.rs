@@ -52,6 +52,7 @@ pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<Strin
     let loaded = effective_document_path(paths).and_then(|path| read_document_with_notice(&path));
     if let Some((mut document, faces_notice)) = loaded {
         adopt_automatic_video_format(&mut document.ui);
+        adopt_legacy_photo_bit_depth(&mut document.ui);
         let catalog = crate::catalog::bundled_catalog().unwrap_or_else(|_| CatalogManifest {
             schema_version: 0,
             catalog_revision: String::new(),
@@ -83,6 +84,13 @@ pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<Strin
         settings.privacy_choice_made = true;
         settings.automatic_device = false;
     }
+    if effective_document_path(paths).is_some() {
+        // The settings file exists but cannot be read (or a newer LocalSR wrote it). Its user
+        // made the privacy choices and the setup is skipped, so the count and crash reports
+        // stay off rather than coming back on with the defaults (bug hunt F10).
+        settings.anonymous_update_count = false;
+        settings.crash_reports = false;
+    }
     if !is_future_schema(paths) {
         if let Ok(contents) = fs::read_to_string(&paths.legacy_settings) {
             if let Ok(value) = serde_json::from_str::<Value>(&contents) {
@@ -101,6 +109,20 @@ fn adopt_automatic_video_format(settings: &mut UiSettings) {
             settings.video_codec = "auto".into();
         }
         settings.automatic_video_format = true;
+    }
+}
+
+/// A 0.7 settings file has only `output_bit_depth`, and it loads with `photo_bit_depth`
+/// Automatic. `job_plan::resolve_photo_bit_depth` saves such a PNG or TIFF at 16 bits whatever
+/// the photo, while the Bit depth row reads Automatic and promises 8 for an 8-bit photo
+/// (bug hunt F2). Naming the 16 bits the file already saves at keeps every output the same and
+/// makes the row say so.
+fn adopt_legacy_photo_bit_depth(settings: &mut UiSettings) {
+    if settings.photo_bit_depth == "auto"
+        && settings.output_bit_depth == 16
+        && matches!(settings.output_format.as_str(), "png" | "tif")
+    {
+        settings.photo_bit_depth = "16".into();
     }
 }
 
@@ -288,7 +310,7 @@ fn drop_the_old_faces_step(value: &mut Value) -> Option<String> {
 
     match affected_recipes.as_slice() {
         [one] => Some(format!(
-            "Faces changed in 0.7.0 and was removed from your preset \"{one}\". Turn on Faces in Steps when you want it."
+            "Faces changed in 0.7.0 and was removed from your preset \"{one}\". Turn on Faces under Finish when you want it."
         )),
         many if !many.is_empty() => {
             let names = many
@@ -297,11 +319,11 @@ fn drop_the_old_faces_step(value: &mut Value) -> Option<String> {
                 .collect::<Vec<_>>()
                 .join(", ");
             Some(format!(
-                "Faces changed in 0.7.0 and was removed from your presets {names}. Turn on Faces in Steps when you want it."
+                "Faces changed in 0.7.0 and was removed from your presets {names}. Turn on Faces under Finish when you want it."
             ))
         }
         _ if ui_had_old_faces => Some(
-            "Faces changed in 0.7.0 and was turned off in your saved settings. Turn on Faces in Steps when you want it."
+            "Faces changed in 0.7.0 and was turned off in your saved settings. Turn on Faces under Finish when you want it."
                 .into(),
         ),
         _ => None,
@@ -1310,6 +1332,25 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_settings_file_keeps_the_count_and_crash_reports_off() {
+        for contents in [
+            "{ not json".to_owned(),
+            r#"{"schema_version":99,"ui":{},"recipes":[]}"#.to_owned(),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let paths = AppPaths::under(directory.path());
+            fs::create_dir_all(&paths.next_root).unwrap();
+            fs::write(&paths.settings, &contents).unwrap();
+            let (settings, _) = load(&paths);
+            assert!(settings.privacy_choice_made, "{contents}");
+            assert!(!settings.anonymous_update_count, "{contents}");
+            assert!(!settings.crash_reports, "{contents}");
+            // The file itself is left as it was.
+            assert_eq!(fs::read_to_string(&paths.settings).unwrap(), contents);
+        }
+    }
+
+    #[test]
     fn settings_are_read_from_the_previous_copy_when_a_save_stopped_between_its_renames() {
         let directory = tempfile::tempdir().unwrap();
         let paths = AppPaths::under(directory.path());
@@ -1729,6 +1770,49 @@ mod tests {
         adopt_automatic_video_format(&mut vp9);
         assert_eq!(vp9.video_codec, "vp9");
         assert_eq!(UiSettings::default().video_codec, "auto");
+    }
+
+    #[test]
+    fn a_legacy_16_bit_png_or_tiff_reads_16_bit_not_automatic() {
+        let mut legacy: UiSettings = serde_json::from_value(serde_json::json!({
+            "output_format": "png",
+            "output_bit_depth": 16
+        }))
+        .unwrap();
+        assert_eq!(legacy.photo_bit_depth, "auto");
+        let before = crate::job_plan::resolve_photo_bit_depth("png", Some("auto"), 16, Some(8));
+        adopt_legacy_photo_bit_depth(&mut legacy);
+        assert_eq!(legacy.photo_bit_depth, "16");
+        assert_eq!(
+            crate::job_plan::resolve_photo_bit_depth("png", Some("16"), 16, Some(8)),
+            before
+        );
+
+        for (format, depth, photo) in [
+            ("tif", 8, "auto"),
+            ("jpg", 8, "auto"),
+            ("png", 16, "8"),
+            ("dng", 16, "auto"),
+        ] {
+            let mut settings: UiSettings = serde_json::from_value(serde_json::json!({
+                "output_format": format,
+                "output_bit_depth": depth,
+                "photo_bit_depth": photo
+            }))
+            .unwrap();
+            adopt_legacy_photo_bit_depth(&mut settings);
+            assert_eq!(settings.photo_bit_depth, photo, "{format} {depth} {photo}");
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        fs::create_dir_all(paths.settings.parent().unwrap()).unwrap();
+        fs::write(
+            &paths.settings,
+            r#"{"schema_version":2,"ui":{"output_format":"tif","output_bit_depth":16},"recipes":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&paths).0.photo_bit_depth, "16");
     }
 
     #[test]

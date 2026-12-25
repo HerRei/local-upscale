@@ -334,6 +334,15 @@ STEP_DOWNLOADS: dict[str, CatalogModel] = {
 # Release tag on HerRei/localsr-app-models holding LocalSR Faces and Photo Check v2 (`v1`).
 UNSET_REVISION = "revision-not-set"
 FACES_MODEL_REVISION = "v1"
+# Release tag on HerRei/localsr-app-models that will hold LocalSR Live ×2 (Labs). Not published
+# yet: the coordinator uploads the folder prepared in lane 442 before the release.
+LIVE_MODEL_REVISION = "v2"
+LIVE_MODEL_ID = "localsr_live_x2_v1"
+# The engine kind of the live video mode (core/live_video.py).
+LIVE_ENGINE_KIND = "live_ane"
+LIVE_TRAINING_CREDIT = (
+    "Trained on frames from REDS (Nah et al., CC BY 4.0) and public-domain NTIA and NASA video"
+)
 # Release tag on HerRei/localsr-models holding Anime S and Illustration S (`v2`).
 LOCALSR_MODELS_V2_RELEASE = "v2"
 # Release tag on HerRei/localsr-models for Film S/M and Old Video S/M. While it is UNSET_REVISION
@@ -528,7 +537,7 @@ MODEL_CATALOG = (
         model_id="localsr_quick_x4_v1",
         family="localsr_photo",
         variant="Small",
-        role="Everyday photos",
+        role="Everyday photos, also without a GPU",
         stage="upscale",
         name="LocalSR Photo S",
         filename="4xLocalSRPhoto_PULSE-64x8.safetensors",
@@ -618,7 +627,7 @@ MODEL_CATALOG = (
         memory_factor=0.50,
         time_factor=0.35,
         speed_factor=0.98,
-        relative_time=0.0,
+        relative_time=0.075,
         vram_estimate_mb=500,
         commercial_use_status="allowed",
         preset_eligible=False,
@@ -653,18 +662,20 @@ MODEL_CATALOG = (
         memory_factor=0.50,
         time_factor=0.35,
         speed_factor=0.98,
-        relative_time=0.0,
+        relative_time=0.075,
         vram_estimate_mb=500,
         commercial_use_status="allowed",
         preset_eligible=False,
     ),
     CatalogModel(
         model_id="span_photo_x4",
-        role="Everyday photos, also without a GPU",
+        role="Everyday photos (older; replaced by Photo S)",
         stage="upscale",
         name="SPAN 4x NomosUni — Quick",
         filename="4xNomosUni_span_multijpg.pth",
-        description="Ultra-lightweight SPAN photo upscaler used by the Quick Start preset.",
+        description=(
+            "Ultra-lightweight SPAN photo upscaler. Quick used it before LocalSR Photo S."
+        ),
         size_bytes=4_546_346,
         sha256="3a9037c36de90e7825c030176c8e193dfd7897ef4b5df91b8bdc59ffb6ab65ca",
         download_url=(
@@ -692,7 +703,9 @@ MODEL_CATALOG = (
         stage="upscale",
         name="RealPLKSR 4x NomosWebPhoto — Best",
         filename="4xNomosWebPhoto_RealPLKSR.pth",
-        description="High-fidelity RealPLKSR photo upscaler used by the Best Quality preset.",
+        description=(
+            "High-fidelity RealPLKSR photo upscaler. The Best preset uses it on graphics cards and Macs."
+        ),
         size_bytes=29_683_482,
         sha256="a9db66c9b674c6a5025b6ef3bee71a57c33b8605d8a2de0980470f89002efbbe",
         download_url=(
@@ -985,8 +998,8 @@ MODEL_CATALOG = (
         filename="4xBHI_dat2_real.pth",
         description=(
             "Philip Hofmann's DAT2 transformer trained on his BHI photo set. Sharpest on "
-            "lettering, masonry and clean photos; foliage and fur can come out soft. Roughly "
-            "twenty times slower than Best, so no preset picks it on its own."
+            "lettering, masonry and clean photos; foliage and fur can come out soft. Much "
+            "slower than Best, so no preset picks it on its own."
         ),
         size_bytes=140_196_334,
         sha256="14d85e754935332e289d04ab9c29ca2ebaf33dcc8ead4a637d92fe3fbbaaa0b0",
@@ -1019,8 +1032,7 @@ MODEL_CATALOG = (
         filename="4xRealWebPhoto_v4_dat2.pth",
         description=(
             "Philip Hofmann's DAT2 transformer trained for photos that were resized, compressed "
-            "and noisy before upscaling. Roughly twelve times slower than Best, so no preset picks it "
-            "on its own."
+            "and noisy before upscaling. Much slower than Best, so no preset picks it on its own."
         ),
         size_bytes=140_299_118,
         sha256="9b82f8f60826e59b9d2e56a6e6ad9a842b84d57a9ec5ed7377bf120032b2c4c9",
@@ -1223,9 +1235,9 @@ MODEL_CATALOG = (
         stage="rawdenoise",
         filename="treenet_denoise.onnx",
         description=(
-            "The TreeNet denoiser for RAW denoise: it cleans the sensor data of a camera RAW "
+            "The TreeNet denoiser for the RAW noise step: it cleans the sensor data of a camera RAW "
             "file before the photo is developed, and keeps more shadow and fine detail than "
-            f"denoising the developed picture. Used for Quick and Best. {_RAWFORGE_CREDIT}."
+            f"denoising the developed picture. Quick and Best both use it. {_RAWFORGE_CREDIT}."
         ),
         size_bytes=10_073_980,
         sha256="76a07047a33dba3fa27330cec483b43bb57ecb1c1f10db8d979355ce110e34c9",
@@ -1252,7 +1264,7 @@ MODEL_CATALOG = (
         stage="rawdenoise",
         filename="treenet_denoise_xtrans.onnx",
         description=(
-            "The TreeNet denoiser for Fujifilm X-Trans RAW files, which RAW denoise uses for "
+            "The TreeNet denoiser for Fujifilm X-Trans RAW files, which the RAW noise step uses for "
             f"them in place of the Bayer model. {_RAWFORGE_CREDIT}."
         ),
         size_bytes=9_996_092,
@@ -1285,7 +1297,7 @@ PENDING_DIAGNOSIS_MODEL = CatalogModel(
     stage="diagnosis",
     filename="localsr_diagnosis_v2.onnx",
     description=(
-        "Looks jointly at nine places of a photo at its own pixels to score sensor noise and "
+        "Looks at nine regions of a photo together, at 1:1 pixels, to score sensor noise and "
         "JPEG/WebP/HEIC/AVIF compression damage for Suggestions (trained on CC0 photos). "
         "Runs on the CPU in well under a second."
     ),
@@ -1527,7 +1539,7 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
         role="Printed scans, newspapers, and archival documents",
         stage="upscale",
         description=(
-            "Compact ×4 scan upscaler (PULSE, 64×8) for printed documents, newspapers, and "
+            "Compact ×4 scan upscaler (PULSE, 64 channels, 8 blocks) for printed documents, newspapers, and "
             "archival plates. Planned model; weights are not published yet."
         ),
         size_bytes=0,
@@ -1555,7 +1567,7 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
         role="Detailed printed scans and archival plates",
         stage="upscale",
         description=(
-            "×4 scan upscaler (PULSE, 96×12) for detailed printed documents and archival plates. "
+            "×4 scan upscaler (PULSE, 96 channels, 12 blocks) for detailed printed documents and archival plates. "
             "Planned model; weights are not published yet."
         ),
         size_bytes=0,
@@ -1605,7 +1617,7 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
         detail=ModelDetail.GENERATIVE,
         name="LocalSR Colour v2",
         filename="",
-        role="Colour for black-and-white photos",
+        role="Planned colour model for black-and-white photos",
         stage="restore",
         description=(
             "1× colourisation model for black-and-white photos. Planned model; weights are not "
@@ -1632,11 +1644,12 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
         detail=ModelDetail.GENERATIVE,
         name="LocalSR Face Realistic",
         filename="",
-        role="Stage 2 realistic face restoration in the Faces step",
+        role="Realistic face restoration in the Faces step",
         stage="face_recovery",
         description=(
-            "Stage 2 face restoration model (~30M pure-conv, 512 px aligned face crops) for the "
-            "Faces step. Planned model; weights are not published yet."
+            "Realistic face restoration model (~30M pure-conv, 512 px aligned face crops) for the "
+            "Faces step, a second face model next to LocalSR Faces. Planned model; weights are "
+            "not published yet."
         ),
         size_bytes=0,
         sha256="",
@@ -1873,34 +1886,6 @@ COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
         availability=ModelAvailability.COMING_SOON,
     ),
     CatalogModel(
-        model_id="localsr_recover_klein_x4",
-        detail=ModelDetail.GENERATIVE,
-        name="LocalSR Recover",
-        filename="",
-        role="Generative detail recovery for heavily degraded photos",
-        stage="upscale",
-        description=(
-            "Controllable 1–4 step generative photo recovery and 2×/4× upscaler "
-            "(FLUX.2-klein-4B Dual-LoRA) for heavily degraded photos. Planned model; weights are "
-            "not published yet."
-        ),
-        size_bytes=0,
-        sha256="",
-        download_url="",
-        architecture="FLUX.2-klein-4B Dual-LoRA",
-        native_scale=4,
-        purposes=(ModelPurpose.PHOTO,),
-        quality_tier=QualityTier.ULTRA,
-        speed_tier=SpeedTier.SLOW,
-        recommended_halo=0,
-        source_url="https://github.com/HerRei/localsr-app-models",
-        license_name="PolyForm-Shield-1.0.0",
-        author="Hermes Reisner",
-        commercial_use_status="allowed",
-        preset_eligible=False,
-        availability=ModelAvailability.COMING_SOON,
-    ),
-    CatalogModel(
         model_id="localsr_reflections_x1",
         detail=ModelDetail.GENERATIVE,
         name="LocalSR Reflections",
@@ -2037,6 +2022,15 @@ _SEEDVR2_VAE = ModelFile(
     download_url=f"{_SEEDVR2_BASE}/ema_vae_fp16.safetensors?download=true",
 )
 
+# The 3B Q4 DiT: SeedVR2-3B Q4 for video, and Recover (Labs) for single photos, from one folder.
+_SEEDVR2_3B_Q4_DIT = ModelFile(
+    role="dit",
+    filename="seedvr2_ema_3b-Q4_K_M.gguf",
+    size_bytes=1_995_344_224,
+    sha256="e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e",
+    download_url=f"{_SEEDVR2_GGUF_BASE}/seedvr2_ema_3b-Q4_K_M.gguf?download=true",
+)
+
 # Immutable revision-pinned URLs: JunhaoZhuang/FlashVSR-v1.1 at commit
 # 2aa7e1f3ab50e743537d1eca243fb0bff442b336 (model card: Apache-2.0). Sizes and SHA-256
 # digests are the HuggingFace LFS metadata of that revision. The Tiny pipeline does not
@@ -2064,7 +2058,8 @@ KVSR_MIN_ROCM_VRAM_GB = 16
 KVSR_DESCRIPTION = (
     "Experimental two-step diffusion video upscaling by Kandinsky Lab. Supports 2× and 2.25× "
     "on Apple Metal, NVIDIA CUDA and AMD ROCm, with native 4× on CUDA and ROCm. "
-    "Other sizes use a final resize. SDR output only."
+    "Other sizes use a final resize. Needs a Mac with 16 GB of memory, an NVIDIA card with "
+    "8 GB or an AMD card with 16 GB. SDR output only."
 )
 
 # Immutable revision-pinned URLs: ruchangyao/FlashVSR_plus at commit
@@ -2184,22 +2179,13 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         description=(
             "Experimental 3B Q4 video restoration for powerful hardware. Supports "
             "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the smallest download "
-            "and needs the least memory of the three, and gave the same result as Full "
+            "and needs the least memory of the three 3B sizes, and gave the same result as Full "
             "detail in our tests. Video jobs can still take hours or days, and working "
             "memory depends on output size, clip length and offloading. SDR output only."
         ),
         family="seedvr2_3b",
         engine_kind="seedvr2",
-        files=(
-            ModelFile(
-                role="dit",
-                filename="seedvr2_ema_3b-Q4_K_M.gguf",
-                size_bytes=1_995_344_224,
-                sha256=("e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e"),
-                download_url=(f"{_SEEDVR2_GGUF_BASE}/seedvr2_ema_3b-Q4_K_M.gguf?download=true"),
-            ),
-            _SEEDVR2_VAE,
-        ),
+        files=(_SEEDVR2_3B_Q4_DIT, _SEEDVR2_VAE),
         license_name="Apache-2.0",
         author="ByteDance Seed · cmeka · AInVFX",
         source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
@@ -2224,6 +2210,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         detail=ModelDetail.GENERATIVE,
         variant="Balanced",
         name="SeedVR2-7B Q4 — Labs",
+        summary="Video restoration over several frames",
         description=(
             "Experimental 7B Q4 video restoration for powerful hardware. Supports "
             "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the larger SeedVR2 model, "
@@ -2258,6 +2245,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         detail=ModelDetail.GENERATIVE,
         variant="High detail",
         name="SeedVR2-7B Sharp Q4 — Labs",
+        summary="Video restoration over several frames",
         description=(
             "Experimental 7B Sharp Q4 video restoration for powerful hardware. Supports "
             "NVIDIA CUDA, AMD ROCm and Apple Metal. It is ByteDance's crisper variant of "
@@ -2298,8 +2286,8 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
             "(MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take "
             "hours. Needs 8 GB unified or 12 GB GPU memory. "
             "FlashVSR on 8 GB Apple silicon Macs needs 5 GB of free memory. It upscales 480p "
-            "and 720p inputs up to 2160p but is much slower than on 16 GB: about two to three "
-            "minutes per 2160p frame on an M1 Pro. SDR output only."
+            "and 720p up to 2160p, but much more slowly than with 16 GB: two to three minutes "
+            "per 2160p frame on an M1 Pro limited to 8 GB. SDR output only."
         ),
         summary="Video upscaling in one diffusion step",
         family="flashvsr_v11",
@@ -2446,6 +2434,53 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.SLOW,
         unsupported_backends=("mps",),
+    ),
+    # Live ×2 (Labs): LocalSR's own PULSE 32x4 ×2 student (78,060 parameters) of Photo M,
+    # which runs whole 720p frames on the Neural Engine in a streaming decode -> predict ->
+    # encode loop (core/live_video.py). Apple silicon only; offered only while the user's
+    # Settings › Labs switch is on. Published in HerRei/localsr-app-models under
+    # PolyForm-Shield-1.0.0; its training frames come from REDS (CC BY 4.0), NTIA and NASA
+    # (public domain), credited in docs/model-licenses.md and THIRD_PARTY_NOTICES.md.
+    CatalogVideoModel(
+        model_id=LIVE_MODEL_ID,
+        detail=ModelDetail.FAITHFUL,
+        name="LocalSR Live ×2 — Labs",
+        summary="Fast 2× video upscaling for clips up to 720p",
+        description=(
+            "Upscales videos up to 1280×720 to twice their size on the Neural Engine of Apple "
+            "silicon Macs: about 20 frames a second on an M1 Pro, hardware encoding "
+            "included. A small model (PULSE, 78,000 parameters) trained from LocalSR Photo M; "
+            "it sharpens edges and removes compression blocks without drawing new detail. "
+            f"{LIVE_TRAINING_CREDIT}."
+        ),
+        family="localsr_live",
+        engine_kind=LIVE_ENGINE_KIND,
+        architecture="PULSE",
+        scales=(2,),
+        files=(
+            ModelFile(
+                role="weights",
+                filename="2xLocalSRLive_PULSE-32x4.safetensors",
+                size_bytes=313_192,
+                sha256="bfc55174cc2719d86e15407c6f2e0eef1d4fe3fc6fc172e96972c86083ad9227",
+                download_url=(
+                    "https://github.com/HerRei/localsr-app-models/releases/download/"
+                    f"{LIVE_MODEL_REVISION}/2xLocalSRLive_PULSE-32x4.safetensors"
+                ),
+            ),
+        ),
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-app-models",
+        # One 720p program and a few frames in flight: well under a GB.
+        min_unified_memory_gb=8,
+        min_vram_gb=0,
+        temporal_window=1,
+        temporal_overlap=0,
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        # The Neural Engine only: no NVIDIA, AMD, Intel or CPU route.
+        unsupported_backends=("cuda", "rocm", "directml", "xpu", "openvino", "qnn", "cpu"),
     ),
 )
 VIDEO_CATALOG_BY_ID = {model.model_id: model for model in VIDEO_MODEL_CATALOG}
@@ -2867,6 +2902,55 @@ _KANDINSKY_INT8_LICENSES = (
     _KANDINSKY_LICENSES[1],
 )
 
+# Kandinsky ImageSR 2.0 Flash (Labs): the 2B finetune. Immutable revision-pinned URLs: the Q8_0
+# transformer at kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF@4c1adf1eac12d9a48734c28583c834aa9fb77a6d;
+# size and SHA-256 are that revision's SHA256SUMS and LFS metadata. Its VAE is the 4B's FLUX.1-schnell
+# VAE (the same SHA-256 in kandinskylab/Kandinsky-ImageSR-2.0-Flash@18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6
+# SHA256SUMS). The configuration (flash_layout) is built into the engine (kandinsky_sr/flash.py).
+_KANDINSKY_FLASH_GGUF_BASE = (
+    "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/resolve/"
+    "4c1adf1eac12d9a48734c28583c834aa9fb77a6d"
+)
+_KANDINSKY_FLASH_LICENSES = (
+    ComponentLicense(
+        part="transformer",
+        license_name="MIT",
+        holder="Kandinsky Lab",
+        url=(
+            "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/blob/"
+            "4c1adf1eac12d9a48734c28583c834aa9fb77a6d/LICENSE"
+        ),
+    ),
+    _KANDINSKY_LICENSES[1],
+)
+# TAEF1, the optional tiny autoencoder with FLUX.1's latent API (madebyollin/taef1, MIT), pinned
+# at b1b2d00e9e440cfbf3dedb34266864da86016ceb; size and SHA-256 are that revision's LFS metadata.
+# Infrastructure like the detectors above: no bundle lists it (installed Kandinsky bundles stay
+# installed), and the engine fetches it on the first Kandinsky ImageSR job that asks for it,
+# through download_model's HTTPS, size, hash and atomic-install policy.
+KANDINSKY_TAEF1 = CatalogModel(
+    model_id="taef1",
+    name="TAEF1 (tiny FLUX.1 autoencoder)",
+    filename="taef1.safetensors",
+    description="Small autoencoder Kandinsky ImageSR can decode with instead of the FLUX VAE.",
+    size_bytes=9_848_636,
+    sha256="47a6c2bff850da04b267cab70fe3553fef57255eb9a8e76852baa0a87850e54d",
+    download_url=(
+        "https://huggingface.co/madebyollin/taef1/resolve/"
+        "b1b2d00e9e440cfbf3dedb34266864da86016ceb/diffusion_pytorch_model.safetensors"
+    ),
+    architecture="Tiny AutoEncoder (TAESD)",
+    native_scale=1,
+    purposes=(),
+    recommended_halo=0,
+    source_url="https://huggingface.co/madebyollin/taef1",
+    license_name="MIT",
+    author="Ollin Boer Bohan",
+    memory_factor=0.1,
+    time_factor=0.1,
+    commercial_use_status="allowed",
+    preset_eligible=False,
+)
 _VOSR_BASE = "https://huggingface.co/CSWRY/VOSR/resolve/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3"
 _VOSR_LICENSES = (
     ComponentLicense(
@@ -2937,7 +3021,7 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         quality_tier=QualityTier.ULTRA,
         speed_tier=0,
         scales=(1, 2, 4),
-        parameters=("creativity",),
+        parameters=("creativity", "fast_preview_decoder"),
         quantized=True,
         gpu_only=True,
         # Measured on an M1 Pro (16 GB): the process footprint peaked at 11.4 GB at x2.
@@ -2988,7 +3072,7 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         quality_tier=QualityTier.ULTRA,
         speed_tier=0,
         scales=(1, 2, 4),
-        parameters=("creativity",),
+        parameters=("creativity", "fast_preview_decoder"),
         quantized=False,
         gpu_only=True,
         # Not measured: the Q8 peak plus the 3.4 GiB the BF16 weights take more.
@@ -3052,13 +3136,73 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         unsupported_backends=("mps", "cuda"),
     ),
     CatalogPhotoModel(
+        model_id="kandinsky_imagesr_2_flash_q8",
+        detail=ModelDetail.GENERATIVE,
+        name="Kandinsky ImageSR 2.0 Flash Q8 — Labs",
+        description=(
+            "A smaller version of Kandinsky ImageSR 2.0 (2 billion parameters instead of 4) that "
+            "Kandinsky Lab released to run faster: it redraws a photo in one step, without a "
+            "prompt, at the same size with more detail or enlarged 2× or 4×. It adds fine detail "
+            "of its own, which is made up to fit the photo and not recovered from it, and it can "
+            "change faces and lettering. In LocalSR's own test on a 16 GB AMD graphics card it "
+            "was about 3 to 5 times as fast as the 4B model for results of 4 to 16 megapixels, "
+            "with similar detail, but it invents more skin texture on faces. It works on the "
+            "whole photo at once rather than in tiles, so the memory it needs grows with the "
+            "result: about 6.5 GB of graphics memory for a small photo and about 10 GB for a "
+            "4096-pixel result. Not on the CPU, DirectML, Intel or OpenVINO devices, and not for "
+            "video. Q8 weights, 2.4 GB with the VAE: it needs a Mac with 24 GB of memory or a "
+            "graphics card with 8 GB."
+        ),
+        summary="Fast one-step diffusion for photos, 2B, Q8",
+        family="kandinsky_imagesr_2_flash",
+        engine_kind="kandinsky_sr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf",
+                size_bytes=2_198_999_776,
+                sha256="44cc74a132d8f06a570b2ec6954d8542772bf0b54e9314bf576a871991af80b9",
+                download_url=(
+                    f"{_KANDINSKY_FLASH_GGUF_BASE}/Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf"
+                    "?download=true"
+                ),
+            ),
+            _KANDINSKY_VAE,
+        ),
+        license_name="MIT AND Apache-2.0",
+        author="Kandinsky Lab",
+        source_url="https://github.com/kandinskylab/kandinsky-image-sr",
+        # Cautious floors: a 24 GB Mac (no Mac run completed yet, lane 353), and an 8 GB card,
+        # which fits the smallest result's BF16 need of about 6.8 GiB; cards without native BF16
+        # compute in FP16 and are charged the same (core/kandinsky_sr._flash_resident_need,
+        # checked against LocalSR's Radeon VII and T4 runs, lane 491). The need grows with the
+        # result, so the engine checks each job's size against free memory.
+        min_unified_memory_gb=24,
+        min_vram_gb=8,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(1, 2, 4),
+        parameters=("creativity", "fast_preview_decoder"),
+        quantized=True,
+        gpu_only=True,
+        # At a 4096 px result: the release card's BF16 peak of 8.38 GiB on an H100
+        # (https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash), and on a Mac that
+        # plus LocalSR's margin and the CPU side of the result (about 10.9 GiB, rounded up).
+        peak_memory_bytes=int(11.5 * _GIB),
+        peak_vram_bytes=int(8.38 * _GIB),
+        licenses=_KANDINSKY_FLASH_LICENSES,
+    ),
+    CatalogPhotoModel(
         model_id="vosr_2",
         detail=ModelDetail.GENERATIVE,
         name="VOSR 2.0 — Labs",
         description=(
             "Generative upscaling that keeps faces and text closer to the original than the "
             "other generative models. It can soften smooth skies and invent lettering on maps "
-            "and dense diagrams. It keeps sensor noise."
+            "and dense diagrams. It keeps sensor noise. It needs a Mac with 16 GB of memory or "
+            "a graphics card with 4 GB; small cards also need 8 GB of free RAM."
         ),
         summary="Generative upscaling for photos",
         family="vosr_2",
@@ -3104,6 +3248,63 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         peak_memory_bytes=8 * _GIB,
         peak_vram_bytes=int(4.9 * _GIB),
         licenses=_VOSR_LICENSES,
+    ),
+    # Recover (Labs): SeedVR2-3B Q4 on one photo (core/seedvr2_photo.py). The files and the
+    # folder are the video model's (seedvr2_3b_q4), so either download installs both.
+    # Floors from the gate's measurements (seedvr2_photo.need_bytes): the smallest pass needs
+    # 3.6 GiB free on CUDA and 4.0 GiB on ROCm with the reserve, so a 6 GB card; Macs keep
+    # the video Labs floor of 16 GB. The peaks are one 2 MP pass.
+    CatalogPhotoModel(
+        model_id="seedvr2_recover_3b_q4",
+        detail=ModelDetail.GENERATIVE,
+        name="Recover (SeedVR2-3B Q4) — Labs",
+        description=(
+            "Restores damaged photos in one diffusion step: scratches, fading, blur and noise "
+            "of old prints and scans, at the same size or enlarged 2× or 4×. In our blind "
+            "comparison on 40 damaged scans, the full-precision SeedVR2-3B was preferred over "
+            "LocalSR Photo M 33 times; the Q4 version used here was not part of that "
+            "comparison. "
+            "It draws fine detail of its own, so faces and small lettering can change. It "
+            "runs the SeedVR2-3B Q4 video model on the photo and uses the same download, so "
+            "with SeedVR2-3B Q4 installed there is nothing more to download; removing one "
+            "removes both. Large results run in overlapping parts. Not on the CPU, DirectML, "
+            "Intel or OpenVINO devices. It needs a Mac with 16 GB of memory or a graphics card "
+            "with 6 GB. Measured for a 2 MP result once the model is loaded: about 20 seconds "
+            "on a Tesla T4 and 43 seconds on a Radeon VII. On an M1 Pro with 16 GB, a whole "
+            "1 MP result took about a minute and a 4 MP result about 3 minutes."
+        ),
+        summary="Restores damaged photos in one step",
+        family="seedvr2_3b",
+        engine_kind="seedvr2_photo",
+        files=(_SEEDVR2_3B_Q4_DIT, _SEEDVR2_VAE),
+        license_name="Apache-2.0",
+        author="ByteDance Seed · cmeka · AInVFX",
+        source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+        min_unified_memory_gb=16,
+        min_vram_gb=6,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(1, 2, 4),
+        quantized=True,
+        gpu_only=True,
+        peak_memory_bytes=int((5.0 + 2.3 * 2.0) * _GIB),
+        peak_vram_bytes=int((3.3 + 1.1 * 2.0) * _GIB),
+        licenses=(
+            ComponentLicense(
+                part="dit",
+                license_name="Apache-2.0",
+                holder="ByteDance Seed (Q4_K_M quantisation by cmeka)",
+                url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+            ),
+            ComponentLicense(
+                part="vae",
+                license_name="Apache-2.0",
+                holder="ByteDance Seed",
+                url="https://huggingface.co/numz/SeedVR2_comfyUI",
+            ),
+        ),
     ),
 )
 PHOTO_CATALOG_BY_ID = {model.model_id: model for model in PHOTO_MODEL_CATALOG}

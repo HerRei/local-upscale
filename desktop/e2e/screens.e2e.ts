@@ -247,7 +247,7 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.locator('.fix-value[data-paints="text"]').click();
     const bar = page.getByRole('toolbar', { name: 'Text' });
-    await expect(bar.getByRole('status')).toContainText('Could not find the text.');
+    await expect(bar.getByRole('status')).toContainText('Could not search for text.');
     await page.mouse.move(0, 0, { steps: 8 });
     await expect(page.locator('.zoom-hud')).not.toHaveClass(/shown/);
     await shoot(page, 'paint-text-failed');
@@ -396,6 +396,10 @@ test.describe('screens @visual', () => {
     await openApp(page, sectionClip);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
+    // The foot's Time row comes with the first estimate and takes 32 px from the inspector. Tick
+    // the row only once it is there: `check()` scrolls the row into view, and against the taller
+    // inspector it stopped at the old scroll end, 26 px short of the picture's position.
+    await expect(page.locator('.foot-cost .foot-cost-value')).toBeVisible();
     await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
     await showPane(page, 'preview');
     await expect(page.locator('.video-loading')).toHaveCount(0);
@@ -957,7 +961,10 @@ test.describe('screens @visual', () => {
     const blocked = preview.results.find((entry) => entry.model_id === 'qwen_edit_2511_q4_k_m')!;
     const memoryNote = library.getByText(blocked.message, { exact: true });
     await expect(memoryNote).toBeVisible();
-    await expect(library.getByRole('button', { name: /^Download 19/ })).toBeDisabled();
+    // Too heavy here, but it can still be downloaded, for example to move it to another computer.
+    const download = library.getByRole('button', { name: /^Download 19/ });
+    await expect(download).toBeEnabled();
+    await expect(download).toHaveAttribute('title', /You can still download it/);
     await memoryNote.scrollIntoViewIfNeeded();
     await page.mouse.move(0, 0);
     await shoot(page, 'library-edit-sizes');
@@ -1040,6 +1047,17 @@ test.describe('screens @visual', () => {
     await expect(page.locator('#edit-steps')).toBeDisabled();
     await expect(page.locator('#edit-size option:checked')).toHaveText('Automatic · 512 px');
     await page.locator('#edit-steps').scrollIntoViewIfNeeded();
+    // At 1440 the panel's lower edge would cut through the Name row's file name: scroll the panel
+    // to its end, so the Advanced controls and the whole output box show. Where the row lies wholly
+    // below the edge (1024), the picture stays as it is.
+    await page
+      .locator('.inspector-scroll .directory-field:has(.directory-path.name)')
+      .evaluate((row) => {
+        const panel = row.closest('.inspector-scroll')!;
+        const edge = panel.getBoundingClientRect().bottom;
+        const box = row.getBoundingClientRect();
+        if (box.top < edge && box.bottom > edge) panel.scrollTop = panel.scrollHeight;
+      });
     await shoot(page, 'edit-quality-advanced');
   });
 
@@ -1081,7 +1099,7 @@ test.describe('screens @visual', () => {
     await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library.getByText('Generative · Labs')).toBeVisible();
-    const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ });
     await expect(familyRow).toContainText('Chosen');
     await expect(familyRow).toHaveAttribute('aria-pressed', 'true');
     const quants = library.getByRole('list', { name: 'Sizes of this model' }).getByRole('button');

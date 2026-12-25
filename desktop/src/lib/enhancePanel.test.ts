@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
 import { mediaFacts, outputSummary, outputTitle } from './enhancePanel';
+import { translate, type Translator } from './i18n';
 import type { MediaItem } from './types';
 
 function makeMedia(overrides: Partial<MediaItem> = {}): MediaItem {
@@ -115,13 +116,9 @@ describe('outputSummary and slow motion', () => {
       'MP4 · AV1 · CRF 18 · no sound · Desktop',
     );
     expect(outputSummary(settings, {})).toBe('MP4 · AV1 · CRF 18 · Desktop');
-    expect(outputTitle(settings, {})).toContain('Audio is cleaned and saved as AAC.');
-    expect(outputTitle(settings, { audioDisabled: true })).not.toContain(
-      'Audio is cleaned and saved as AAC.',
-    );
-    expect(outputTitle(settings, { slowMotion: true })).not.toContain(
-      'Audio is cleaned and saved as AAC.',
-    );
+    expect(outputTitle(settings, {})).toContain('Audio is cleaned.');
+    expect(outputTitle(settings, { audioDisabled: true })).not.toContain('Audio is cleaned.');
+    expect(outputTitle(settings, { slowMotion: true })).not.toContain('Audio is cleaned.');
   });
 
   it('says nothing about sound for a file without any', () => {
@@ -166,6 +163,20 @@ describe('outputSummary', () => {
     expect(outputSummary(settings, { includeFolder: false })).toBe('PNG');
   });
 
+  it('writes the bit depth in the UI language in the header and the Output line (D2-08)', () => {
+    const de: Translator = (key, params) => translate(key, params, 'de');
+    const zh: Translator = (key, params) => translate(key, params, 'zh-CN');
+    expect(mediaFacts(makeMedia({ name: 'lake.png', bits: 16 }), de)).toBe('PNG · 16-Bit');
+    expect(mediaFacts(makeMedia({ name: 'lake.png', bits: 16 }), zh)).toBe('PNG · 16 位');
+    const { settings } = demoSnapshot();
+    settings.task = 'upscale';
+    settings.output_directory = '/Users/hermes/Desktop';
+    settings.output_format = 'png';
+    settings.photo_bit_depth = 'auto';
+    expect(outputSummary(settings, { photoBits: 16 }, de)).toBe('PNG · 16-Bit · Desktop');
+    expect(outputSummary(settings, { photoBits: 16 }, zh)).toBe('PNG · 16 位 · Desktop');
+  });
+
   it('the Output row says 16-bit when the open photo keeps it', () => {
     const { settings } = demoSnapshot();
     settings.task = 'upscale';
@@ -178,8 +189,9 @@ describe('outputSummary', () => {
       'PNG · 16-bit · Desktop',
     );
     expect(outputSummary(settings, { photoBits: 8 })).toBe('TIFF · Desktop');
+    // 8-bit chosen for a 16-bit photo is named, beside the header's source depth (D2-09).
     expect(outputSummary({ ...settings, photo_bit_depth: '8' }, { photoBits: 16 })).toBe(
-      'TIFF · Desktop',
+      'TIFF · 8-bit · Desktop',
     );
     expect(
       outputSummary({ ...settings, output_format: 'png', photo_bit_depth: '16' }, { photoBits: 8 }),

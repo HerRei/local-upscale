@@ -323,6 +323,7 @@ it('resolves a combined Compare video descriptor by generation', async () => {
     requestId: 'request',
     forceCompatible: true,
     deferConversion: true,
+    playhead: 0,
   });
 });
 

@@ -373,7 +373,7 @@ describe('recipeList', () => {
     expect(detail.downloadBytes).toBe(290235095);
     expect(detail.output).toBe('PNG');
     expect(detail.quality).toBe('Quick');
-    expect(detail.run).toBe('Tile 256 · Halo 32 · FP16 · Safe memory');
+    expect(detail.run).toBe('Tile 256 · Overlap 32 · FP16 · Safe memory');
   });
 });
 

@@ -1,7 +1,8 @@
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::process::Command;
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use directories::BaseDirs;
@@ -39,7 +40,26 @@ pub fn status() -> AppResult<IntegrationStatus> {
     })
 }
 
+/// Why a portable copy adds no file-manager actions and no menu entry: they would run the
+/// program at this path, and a different drive mounted at the same letter or folder later
+/// would run in its place.
+const PORTABLE_REFUSAL: &str = "A portable copy does not add file-manager actions or a menu \
+entry: they would point at this folder, and another drive mounted there later would run in \
+its place. Install LocalSR to add them.";
+
+fn refuse_in_portable_copy(portable: bool) -> AppResult<()> {
+    if portable {
+        return Err(AppError::Config(PORTABLE_REFUSAL.into()));
+    }
+    Ok(())
+}
+
+fn is_portable_copy() -> bool {
+    crate::portable_copy::current().is_some()
+}
+
 pub fn install() -> AppResult<IntegrationStatus> {
+    refuse_in_portable_copy(is_portable_copy())?;
     let executable = integration_executable()?;
     install_platform(&executable)?;
     status()
@@ -177,7 +197,7 @@ pub fn offer_linux_menu(dismissed: bool) -> bool {
     {
         should_offer_linux_menu(
             true,
-            running_in_appimage(),
+            running_in_appimage() && !is_portable_copy(),
             linux_menu_installed(),
             dismissed,
         )
@@ -190,6 +210,7 @@ pub fn offer_linux_menu(dismissed: bool) -> bool {
 }
 
 pub fn install_linux_menu() -> AppResult<()> {
+    refuse_in_portable_copy(is_portable_copy())?;
     #[cfg(target_os = "linux")]
     {
         let executable = integration_executable()?;
@@ -336,7 +357,8 @@ fn install_platform(executable: &Path) -> AppResult<()> {
     fs::create_dir_all(&integration_root)?;
     let picker = integration_root.join("recipe_picker.ps1");
     write_atomic(&picker, windows_recipe_picker(executable).as_bytes())?;
-    for entry in windows_registry_entries(executable, &picker) {
+    let system_dir = crate::system_dir::system_directory();
+    for entry in windows_registry_entries(executable, &picker, &system_dir) {
         registry_add(&entry.key, entry.name.as_deref(), &entry.value)?;
     }
     write_atomic(&integration_root.join("installed"), b"LocalSR\n")?;
@@ -401,7 +423,7 @@ fn install_platform(executable: &Path) -> AppResult<()> {
 
 #[cfg(target_os = "linux")]
 fn refresh_desktop_database(data: &Path) {
-    let _ = Command::new("update-desktop-database")
+    let _ = crate::host_open::host_command("update-desktop-database")
         .arg(data.join("applications"))
         .status();
 }
@@ -647,7 +669,17 @@ struct RegistryEntry {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn windows_registry_entries(executable: &Path, picker: &Path) -> Vec<RegistryEntry> {
+fn windows_registry_entries(
+    executable: &Path,
+    picker: &Path,
+    system_dir: &Path,
+) -> Vec<RegistryEntry> {
+    // Explorer runs the verb from the clicked file's folder: a bare `powershell.exe`
+    // could be looked up there, so the verb names it by its System32 path.
+    let powershell = format!(
+        r"{}\WindowsPowerShell\v1.0\powershell.exe",
+        system_dir.to_string_lossy()
+    );
     let executable = crate::portable_copy::plain_path_on(true, executable.to_path_buf());
     let picker = crate::portable_copy::plain_path_on(true, picker.to_path_buf());
     let executable = executable.to_string_lossy();
@@ -723,7 +755,7 @@ fn windows_registry_entries(executable: &Path, picker: &Path) -> Vec<RegistryEnt
             value: format!("\"{executable}\",0"),
         });
         let command = if id == "Picker" {
-            format!("powershell.exe {arguments}")
+            format!("\"{powershell}\" {arguments}")
         } else {
             format!("\"{executable}\" {arguments}")
         };
@@ -798,6 +830,26 @@ Start-Process -FilePath '{}' -ArgumentList $nativeArguments
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_portable_copy_registers_no_file_manager_actions_or_menu_entry() {
+        let refusal = refuse_in_portable_copy(true).unwrap_err().to_string();
+        assert!(refusal.contains("A portable copy does not add file-manager actions"));
+        assert!(refuse_in_portable_copy(false).is_ok());
+        // Not a portable copy in tests (`portable_copy::current`): the guard lets it through.
+        assert!(!is_portable_copy());
+        let install =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/integrations.rs"))
+                .unwrap();
+        for entry in ["pub fn install() ->", "pub fn install_linux_menu() ->"] {
+            let body = install.split(entry).nth(1).unwrap();
+            let first_line = body.lines().nth(1).unwrap().trim();
+            assert_eq!(
+                first_line, "refuse_in_portable_copy(is_portable_copy())?;",
+                "{entry} must refuse a portable copy first"
+            );
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_workflow_respects_cancel_and_preset_arguments() {
@@ -860,7 +912,8 @@ mod tests {
 
         let windows_executable = Path::new(r"C:\Program Files\LocalSR Next\localsr-next.exe");
         let windows_picker = Path::new(r"C:\LocalSR Next\recipe_picker.ps1");
-        let registry = windows_registry_entries(windows_executable, windows_picker);
+        let system_dir = Path::new(r"C:\Windows\System32");
+        let registry = windows_registry_entries(windows_executable, windows_picker, system_dir);
         assert!(registry.iter().any(|entry| {
             entry.key.contains(r"Classes\Directory\shell\LocalSRNext")
                 && entry.name.as_deref() == Some("MUIVerb")
@@ -872,6 +925,24 @@ mod tests {
             .iter()
             .any(|key| key.contains(r"Classes\Directory\shell\LocalSRNext")));
         assert!(windows_recipe_picker(windows_executable).contains("$quotedFiles"));
+        // The picker verb names PowerShell by its System32 path, never as a bare name
+        // Explorer could find in the clicked file's folder.
+        let picker_commands: Vec<&str> = registry
+            .iter()
+            .filter(|entry| entry.key.ends_with(r"LocalSRNext.Picker\command"))
+            .map(|entry| entry.value.as_str())
+            .collect();
+        assert_eq!(picker_commands.len(), 1, "{picker_commands:?}");
+        assert!(
+            picker_commands[0].starts_with(
+                r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile"#
+            ),
+            "{}",
+            picker_commands[0]
+        );
+        assert!(!registry
+            .iter()
+            .any(|entry| entry.value.starts_with("powershell")));
     }
 
     #[test]
@@ -1004,7 +1075,11 @@ mod tests {
         let verbatim_exe = Path::new(r"\\?\C:\Program Files\LocalSR\localsr-next.exe");
         let verbatim_picker =
             Path::new(r"\\?\C:\Users\Alice\AppData\Local\LocalSR\recipe_picker.ps1");
-        let registry = windows_registry_entries(verbatim_exe, verbatim_picker);
+        let registry = windows_registry_entries(
+            verbatim_exe,
+            verbatim_picker,
+            Path::new(r"C:\Windows\System32"),
+        );
         for entry in &registry {
             assert!(
                 !entry.value.contains(r"\\?\"),

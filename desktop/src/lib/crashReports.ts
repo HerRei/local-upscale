@@ -14,6 +14,25 @@ export interface CrashReportsApi {
   openBugReport: (url: string) => Promise<void>;
 }
 
+// The engine's own sentence for a memory kill (worker.rs EngineCrash::Memory). The window
+// said "Out of memory" when it happened, and LocalSR itself kept running.
+const ENGINE_MEMORY_REASON = 'ran out of memory';
+
+/** The stored reports the "LocalSR quit unexpectedly" notice is about (GUI test R2 B2-07). */
+export function noticeCrashes(reports: readonly StoredCrashReport[]): StoredCrashReport[] {
+  return reports.filter(
+    (crash) =>
+      !(
+        crash.report.source === 'engine' &&
+        String(crash.report.message ?? '').startsWith(ENGINE_MEMORY_REASON)
+      ),
+  );
+}
+
+function sameKind(a: StoredCrashReport, b: StoredCrashReport): boolean {
+  return a.report.source === b.report.source && a.report.message === b.report.message;
+}
+
 interface CrashReportsOptions {
   api?: CrashReportsApi;
   reportError: (title: string, error: unknown) => void;
@@ -90,7 +109,7 @@ export function createCrashReports({
   }
 
   function reviewCrash(): void {
-    const crash = get(crashReports)[0];
+    const crash = noticeCrashes(get(crashReports))[0];
     if (!crash) return;
     requestGeneration += 1;
     closeModal();
@@ -105,10 +124,14 @@ export function createCrashReports({
   }
 
   async function discardCrash(): Promise<void> {
-    const crash = get(crashReports)[0];
+    const crash = noticeCrashes(get(crashReports))[0];
     if (!crash) return;
     try {
-      await api.deleteCrashReport(crash.id);
+      // One choice for the kind: the same crash written on several runs would otherwise
+      // bring the notice back on each of the next starts.
+      for (const same of get(crashReports).filter((other) => sameKind(other, crash))) {
+        await api.deleteCrashReport(same.id);
+      }
       await refreshCrashReports();
       crashNotice.set(false);
     } catch (error) {

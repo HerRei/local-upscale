@@ -112,9 +112,9 @@ describe('Remove objects rows', () => {
   it('the value title says what a click does, and counts the queue', () => {
     const facts = { marks: 0, marked: 0, photos: 1, open: true };
     expect(areasTitle(facts)).toBe('Paint over what should go');
-    expect(areasTitle({ ...facts, marks: 3 })).toBe('3 areas on this photo. Click to change them.');
+    expect(areasTitle({ ...facts, marks: 3 })).toBe('3 areas on this photo. Click to change.');
     expect(areasTitle({ ...facts, marks: 3, marked: 2, photos: 4 })).toBe(
-      '3 areas on this photo. Click to change them. 2 of 4 photos have areas.',
+      '3 areas on this photo. Click to change. 2 of 4 photos have areas.',
     );
     expect(areasTitle({ ...facts, marked: 1, photos: 4 })).toBe(
       'Paint over what should go. 1 of 4 photos has areas.',
@@ -373,7 +373,7 @@ describe('fixRows', () => {
         [model],
         emptyDownloads,
       ),
-    ).toBe('Needs your file');
+    ).toBe('Needs your model file');
 
     expect(
       fixRowValue(
@@ -508,7 +508,7 @@ describe('fixRows', () => {
             none,
             true,
           ),
-        ).toBe('Needs your file');
+        ).toBe('Needs your model file');
         expect(
           fixRowValue(
             row,
@@ -647,10 +647,10 @@ describe('fixRows, Dust & scratches', () => {
     const facts = { marks: 0, marked: 0, photos: 1, open: true };
     expect(marksTitle(facts)).toBe('Paint over the marks on this photo');
     expect(marksTitle({ ...facts, marks: 3, marked: 1 })).toBe(
-      '3 marks on this photo. Click to change them.',
+      '3 marks on this photo. Click to change.',
     );
     expect(marksTitle({ ...facts, marks: 3, marked: 5, photos: 30 })).toBe(
-      '3 marks on this photo. Click to change them. 5 of 30 photos have marks.',
+      '3 marks on this photo. Click to change. 5 of 30 photos have marks.',
     );
     expect(marksTitle({ ...facts, marked: 1, photos: 3 })).toBe(
       'Paint over the marks on this photo. 1 of 3 photos has marks.',
@@ -873,6 +873,26 @@ describe('fixRows, low light', () => {
     });
   });
 
+  it('names free memory when the memory is installed but not free', () => {
+    const busy = (id: string, type: string, gib: number, freeGib: number): DeviceInfo => ({
+      ...unit(id, type, gib),
+      free_memory: freeGib * 1024 ** 3,
+    });
+    expect(lowLightFit(model, busy('mps', 'mps', 32, 3))).toBe('too_heavy');
+    expect(lowLightNeed(model, busy('mps', 'mps', 32, 3))).toEqual({
+      where: 'this Mac',
+      need: 'about 4.5 GB of free memory',
+    });
+    expect(lowLightNeed(model, busy('cuda:0', 'cuda', 12, 3))).toEqual({
+      where: 'this device',
+      need: 'about 5 GB of free graphics memory',
+    });
+    expect(lowLightNeed(model, busy('cpu', 'cpu', 16, 2))).toEqual({
+      where: 'this device',
+      need: 'about 4 GB of free memory',
+    });
+  });
+
   it('agrees with core/lowlight.py on thresholds, lighter analysis, blocked copy, and Fix row gating', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
@@ -931,7 +951,7 @@ describe('fixRows, low light', () => {
     expect(fixRowFits('jpeg', catalog, unit('cuda:0', 'cuda', 3))).toBe(true);
     expect(fixRowFits('noise', catalog, unit('cuda:0', 'cuda', 2))).toBe(true);
     expect(fixRowBlockedReason('jpeg', unit('cuda:0', 'cuda', 1))).toBe(
-      'Fix JPEG needs more GPU memory. Continue without Fix JPEG.',
+      'JPEG artifacts need more GPU memory. Continue without JPEG artifacts.',
     );
   });
 });

@@ -184,7 +184,7 @@ test.describe('generative size limit', () => {
     if (await notNow.isVisible()) await notNow.click();
 
     const expectedTitle =
-      'One painted object covers 24 % of the photo. Generative fills up to 15 %; above that it tends to invent something new. Paint less, or use MI-GAN.';
+      'One painted object covers 24% of the photo. Generative fills up to 15%; above that it tends to invent something new. Paint less, or use MI-GAN.';
     const footWarning = page.locator('.panel-foot .inline-warning').filter({
       hasText: 'Remove objects: the painted area is too large for Generative.',
     });
@@ -205,7 +205,7 @@ test.describe('generative size limit', () => {
     await expect(generativeOption).toHaveText('Generative · area too large');
     await expect(generativeOption).toHaveAttribute('title', expectedTitle);
     await expect(bar.locator('#help-remove-objects')).toContainText(
-      'Generative is for small objects: up to 15 % of the photo each.',
+      'Generative is for small objects: up to 15% of the photo each.',
     );
 
     // Clicking Use MI-GAN switches the method and enables Start.

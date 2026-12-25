@@ -7,7 +7,7 @@ import { portableStick } from './fixtures';
 // the update notice and a paragraph in the update window, all from the host's `portable`.
 
 const LINE =
-  'A portable copy is updated by hand: download the new zip and move LocalSR-Data into it.';
+  'A portable copy is updated by hand: unpack the new zip, quit LocalSR, and move LocalSR-Data into the new folder.';
 const PARAGRAPH =
   'This is a portable copy, so LocalSR does not replace it by itself. To update: download the new zip, unpack it, quit LocalSR, and move the folder LocalSR-Data from this folder into the new one. Your settings, recipes, queue, models and engines are in LocalSR-Data. LocalSR backs up your profile on the first launch of the new version.';
 

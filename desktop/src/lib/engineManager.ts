@@ -175,7 +175,12 @@ export function createEngineManager({
     }
   }
 
+  // One install at a time from this window: a second press of Download before the first
+  // progress event would only meet the host's busy guard and show its error (GUI campaign D-11).
+  let installing = false;
   async function downloadEngine(backend: string): Promise<void> {
+    if (installing) return;
+    installing = true;
     errorStore.set(EMPTY_ENGINE_ERROR);
     try {
       await api.installEngine(backend);
@@ -188,6 +193,8 @@ export function createEngineManager({
         errorStore.set(makeEngineError(error, backend, 'download'));
       }
       await refresh().catch(() => undefined);
+    } finally {
+      installing = false;
     }
   }
 

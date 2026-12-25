@@ -22,6 +22,17 @@ smoke = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(smoke)
 
 
+def write_licences(install_dir: Path) -> None:
+    """The licence files the Windows installer puts beside LocalSR.exe."""
+    for name in smoke.WINDOWS_LICENCE_FILES:
+        text = (
+            "AGPL-3.0-only\nMicrosoft Visual C++ runtime files\n"
+            if name == "LICENSE-WINDOWS.txt"
+            else name
+        )
+        (install_dir / name).write_text(text, encoding="utf-8")
+
+
 def write_pe(path: Path, machine: int) -> None:
     payload = bytearray(256)
     payload[:2] = b"MZ"
@@ -88,7 +99,7 @@ def test_retries_a_busy_macos_test_mount(monkeypatch) -> None:
 def test_windows_temp_directories_ignore_post_uninstall_cleanup_errors(monkeypatch) -> None:
     removed: dict[str, object] = {}
 
-    monkeypatch.setattr(smoke.os, "name", "nt")
+    monkeypatch.setattr(smoke, "windows_host", lambda: True)
     # This test is about the cleanup; the DACL grant for elevated runs has its own test, and
     # on an elevated Windows runner it would call the real icacls on the fake folder.
     monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: False)
@@ -138,6 +149,7 @@ def test_windows_smoke_uses_installed_host_without_starting_webview(
             install_dir = Path(command.split(" /D=", 1)[1])
             install_dir.mkdir(parents=True)
             write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_licences(install_dir)
             write_pe(install_dir / "uninstall.exe", 0x014C)
             worker = install_dir / "engine" / "localsr-worker.exe"
             write_pe(worker, 0x8664)
@@ -194,6 +206,7 @@ def test_windows_smoke_elevated_checks_refusal_and_runs_all_users_in_program_fil
             install_dir = Path(command.split(" /D=", 1)[1])
             install_dir.mkdir(parents=True)
             write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_licences(install_dir)
             write_pe(install_dir / "uninstall.exe", 0x014C)
             write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
             return subprocess.CompletedProcess(command, 0)
@@ -222,6 +235,7 @@ def test_windows_smoke_elevated_checks_refusal_and_runs_all_users_in_program_fil
             install_dir = Path(command.split(" /D=", 1)[1])
             install_dir.mkdir(parents=True)
             write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_licences(install_dir)
             write_pe(install_dir / "uninstall.exe", 0x014C)
             write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
         else:
@@ -279,6 +293,7 @@ def test_windows_smoke_elevated_rejects_non_refusal_exit_code(tmp_path: Path, mo
         install_dir = Path(command.split(" /D=", 1)[1])
         install_dir.mkdir(parents=True)
         write_pe(install_dir / "LocalSR.exe", 0x8664)
+        write_licences(install_dir)
         write_pe(install_dir / "uninstall.exe", 0x014C)
         write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
         return subprocess.CompletedProcess(command, 0)
@@ -722,7 +737,7 @@ def test_windows_temporary_directory_grants_current_user_dacl_when_elevated(monk
     icacls_calls: list[list[str]] = []
 
     with monkeypatch.context() as m:
-        m.setattr(smoke.os, "name", "nt")
+        m.setattr(smoke, "windows_host", lambda: True)
         m.setattr(sys, "platform", "win32")
         m.setattr(smoke, "_windows_is_elevated", lambda: True)
         m.setattr(smoke, "_windows_current_user_sid", lambda: "S-1-5-21-1000", raising=False)
@@ -763,6 +778,7 @@ def test_windows_smoke_settings_uninstall_checks_hklm_key_and_pending_renames(
             install_dir = Path(command.split(" /D=", 1)[1])
             install_dir.mkdir(parents=True)
             write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_licences(install_dir)
             write_pe(install_dir / "uninstall.exe", 0x014C)
             write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
             return subprocess.CompletedProcess(command, 0)
@@ -788,6 +804,7 @@ def test_windows_smoke_settings_uninstall_checks_hklm_key_and_pending_renames(
             install_dir = Path(command.split(" /D=", 1)[1])
             install_dir.mkdir(parents=True)
             write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_licences(install_dir)
             write_pe(install_dir / "uninstall.exe", 0x014C)
             write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
         else:

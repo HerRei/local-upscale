@@ -232,10 +232,6 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new() -> AppResult<Self> {
-        Self::from_paths(AppPaths::discover()?)
-    }
-
     pub(crate) fn from_paths(paths: AppPaths) -> AppResult<Self> {
         let mut notices = Vec::new();
         let version = crate::distribution::profile_version();
@@ -519,6 +515,8 @@ impl AppState {
             }
         }
         let settings = lock(&self.settings)?.clone();
+        // Live ×2 (Labs) is offered only while its switch is on, or once it is installed.
+        let catalog = crate::catalog::catalog_for_window(catalog, &settings);
         let recipes = lock(&self.recipes)?.clone();
         let capabilities = lock(&self.capabilities)?.clone();
         let engine = lock(&self.engine)?.clone();
@@ -541,7 +539,13 @@ impl AppState {
         let (edit_models, edit_addons, edit_step_models) =
             crate::editing::setup_entries_in(&model_root)?;
         let edit = crate::editing::EditSetup {
-            models: edit_models,
+            models: crate::editing::on_this_computer(
+                edit_models,
+                &capabilities,
+                engine
+                    .as_ref()
+                    .map_or(&[][..], |engine| &engine.features[..]),
+            ),
             addons: edit_addons,
             step_models: edit_step_models,
             edit_kinds: crate::editing::bundled_edit_kinds()?.to_vec(),
@@ -613,7 +617,8 @@ impl AppState {
             {
                 engine.features.push(HOST_REMOVE_FIND_FEATURE.into());
             }
-            engine
+            // Recover (Labs) is listed only while the user's switch in Settings › Labs is on.
+            crate::catalog::engine_for_window(engine, &settings)
         });
         Ok(AppSnapshot {
             app_version: APP_VERSION.into(),

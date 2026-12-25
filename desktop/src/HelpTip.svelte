@@ -28,6 +28,9 @@
   export let label: string;
   export let text: string;
   export let tone: 'help' | 'warning' = 'help';
+  /** CSS selector of the control this tip explains, looked up in the tip's own row, for rows
+   * whose control is not a plain input or labelled element (a menu button). */
+  export let control = '';
 
   $: paragraphs = text.split('\n\n').filter(Boolean);
 
@@ -72,6 +75,11 @@
     const add = (node: Element | null | undefined) => {
       if (node instanceof HTMLElement && node !== el && !found.includes(node)) found.push(node);
     };
+    if (control) {
+      const row = el.closest('.plan-row, .panel-row, .field-row, .setting-row, .expert-row');
+      add(row?.querySelector(control));
+      if (found.length > 0) return found;
+    }
     const prev = el.previousElementSibling;
     if (prev instanceof HTMLLabelElement) {
       if (prev.htmlFor) add(document.getElementById(prev.htmlFor));
@@ -87,6 +95,12 @@
           add(node);
         }
       }
+    }
+    // A plan row (the Model and Size rows of the Enhance pane) can hold several label and
+    // control pairs: the tip describes the control after its own label.
+    const planStage = el.closest('.plan-row .stage, .plan-row .panel-key');
+    if (found.length === 0 && planStage) {
+      add(planStage.nextElementSibling?.querySelector('button:not(.help-tip)'));
     }
     if (found.length === 0) {
       const row = el.closest('.panel-row, .field-row, .setting-row, .expert-row');

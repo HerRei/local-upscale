@@ -518,6 +518,8 @@ class _OnnxImage(torch.nn.Module):
         self.sessions = OrderedDict()
         self.cancel_event: threading.Event | None = None
         self.status_callback = None
+        # Receives a sentence for the finished result (the engine's notes).
+        self.note_callback = None
         self.execution_verified = False
         self.automatic_device = False
         # A job (not a benchmark) runs a model whose result differs on the chosen GPU on the
@@ -815,13 +817,16 @@ class _OnnxImage(torch.nn.Module):
             f"Testing {self._label()} in a separate process before its first use (once per "
             "graphics driver)."
         )
+        # A test that runs out of time moves an Automatic job to the CPU (_rejected).
+        at_limit = "LocalSR continues on the CPU" if self.automatic_device else "the job stops"
         try:
             outcome = gpu_guard.run(
                 self.route.device,
                 self.cancel_event,
                 lambda elapsed, left: self._status(
                     f"Testing {self._label()} in a separate process before its first use (once per "
-                    f"graphics driver). {elapsed} s so far; the job stops in {left} s if the test is not finished."
+                    f"graphics driver). {elapsed} s so far; {at_limit} in {left} s if the test is not "
+                    "finished."
                 ),
             )
         finally:
@@ -1294,6 +1299,10 @@ class _OnnxImage(torch.nn.Module):
         if not self.cpu_fallback_announced:
             self.cpu_fallback_announced = True
             self._status(self.cpu_fallback_reason)
+            # A hand-picked GPU leaves no `actual_devices` on the result, so the result
+            # carries the sentence as a note.
+            if not self.automatic_device and self.note_callback is not None:
+                self.note_callback(self.cpu_fallback_reason)
         if reference is None:
             reference = self._reference(image)
         self._check_cancelled()
@@ -1794,6 +1803,9 @@ class OnnxImageDescriptor:
         if callback is not self.model.status_callback:
             self.model.cpu_fallback_announced = False
         self.model.status_callback = callback
+
+    def set_note_callback(self, callback):
+        self.model.note_callback = callback
 
     def set_automatic_device(self, enabled: bool) -> None:
         if enabled != self.model.automatic_device:

@@ -1203,7 +1203,7 @@ pub fn send(state: &AppState, message: &Value) -> AppResult<()> {
         let sender = guard.as_ref().ok_or_else(|| {
             AppError::coded(
                 "errors.host.engineNotReady",
-                "the inference engine is not ready",
+                "The inference engine is not ready.",
             )
         })?;
         sender
@@ -1463,6 +1463,18 @@ fn engine_busy(runtime: &RuntimeStatus) -> bool {
     !runtime.active_job_id.is_empty() || !runtime.active_batch_job_ids.is_empty()
 }
 
+/// A job that fails before the engine gets it (its output folder is read-only, gone, or
+/// full) fails on its own, and the status line says so with the reason, as for a job the
+/// engine could not finish. It kept the last job's "Complete" before (A2-04).
+fn fail_before_start(state: &AppState, id: &str, reason: &str) -> AppResult<Dispatch> {
+    lock(&state.database)?.finish_job(id, "failed", "", reason)?;
+    let mut runtime = lock(&state.runtime)?;
+    runtime.status_title = "Could not finish".into();
+    runtime.status_detail = reason.into();
+    runtime.estimated_remaining_seconds = 0.0;
+    Ok(Dispatch::Failed)
+}
+
 fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     if state.worker.shutting_down.load(Ordering::SeqCst)
         || crate::quit_in_progress(state)
@@ -1490,10 +1502,7 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         }
         Ok(identities)
     };
-    let fail = |id: &str, reason: &str| -> AppResult<Dispatch> {
-        lock(&state.database)?.finish_job(id, "failed", "", reason)?;
-        Ok(Dispatch::Failed)
-    };
+    let fail = |id: &str, reason: &str| fail_before_start(state, id, reason);
     if let Err(reason) = check(&pending) {
         return fail(&pending.id, &reason);
     }
@@ -1591,15 +1600,13 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         // The first job's output folder cannot be used (an ejected drive, a folder
         // that is read-only): that job fails on its own and must not hold up the queue.
         record_run_jobs(state, std::slice::from_ref(&first))?;
-        lock(&state.database)?.finish_job(&first, "failed", "", &error.to_string())?;
-        return Ok(Dispatch::Failed);
+        return fail_before_start(state, &first, &error.to_string());
     }
     if let Err(error) = record_scratch_folders(state) {
         // Without the record a crash would leave the folder behind for good.
         lock(&state.worker.cancellation)?.finish()?;
         record_run_jobs(state, std::slice::from_ref(&first))?;
-        lock(&state.database)?.finish_job(&first, "failed", "", &error.to_string())?;
-        return Ok(Dispatch::Failed);
+        return fail_before_start(state, &first, &error.to_string());
     }
     // Preparing can end a batch early, before a photo whose folder cannot be used.
     let ids: Vec<String> = match message["data"]["jobs"].as_array() {
@@ -1860,10 +1867,13 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
         return false;
     }
     // A Video AI engine writes a lossless master first and converts it at the end, so a
-    // stopped job has nothing to keep on the system encoders.
+    // stopped job has nothing to keep on the system encoders. Live ×2 streams straight to
+    // the system encoder, as the frame-by-frame engine does.
+    let live = data["model_kind"].as_str() == Some(crate::catalog::LIVE_ENGINE_KIND);
     if data["model_kind"]
         .as_str()
         .is_some_and(|kind| kind != "spandrel_image")
+        && !live
     {
         return false;
     }
@@ -1877,7 +1887,12 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
         return false;
     }
     if let Some(item) = media.as_ref() {
-        let scale = u32::try_from(data["output_scale"].as_u64().unwrap_or(1)).unwrap_or(1);
+        // Live ×2 always doubles, so its output is always even.
+        let scale = if live {
+            2
+        } else {
+            u32::try_from(data["output_scale"].as_u64().unwrap_or(1)).unwrap_or(1)
+        };
         let out_w = item.width.saturating_mul(scale);
         let out_h = item.height.saturating_mul(scale);
         if out_w % 2 != 0 || out_h % 2 != 0 {
@@ -2371,7 +2386,7 @@ fn handle_worker_envelope(
                 let _ = builder.show();
             }
         }
-        "job_failed" => {
+        "job_failed" if failed_notice_allowed(state) => {
             let strings = state.native_strings_snapshot();
             let title = strings.get(
                 "native.notification.failedTitle",
@@ -2597,6 +2612,38 @@ pub(crate) fn take_previous_gpu_crash(state: &AppState) {
     }
 }
 
+/// Lowercase fragments of the errors a GPU runtime prints when it fails, one family per line:
+/// HIP and ROCm; rocBLAS aborting on a GPU it has no kernels for (Radeon VII, then SIGABRT);
+/// CUDA and its libraries; DirectML's removed or hung device (TDR, `DXGI_ERROR_DEVICE_*`,
+/// HRESULT 887A0005-7); Intel's Level Zero and unified runtime (XPU).
+const GPU_ERROR_FRAGMENTS: &[&str] = &[
+    "hiperror",
+    "hip error",
+    "hip runtime error",
+    "rocm error",
+    "hsa_status_error",
+    "rocblas error",
+    "rocblas_status_",
+    "tensilelibrary",
+    "cannot find tensile",
+    "cuda error",
+    "cudaerror",
+    "cuda_error_",
+    "cublas_status_",
+    "cudnn_status_",
+    "illegal memory access",
+    "device-side assert",
+    "invalid device function",
+    "dxgi_error_device_removed",
+    "dxgi_error_device_hung",
+    "dxgi_error_device_reset",
+    "887a0005",
+    "887a0006",
+    "887a0007",
+    "ur_result_error",
+    "ze_result_error",
+];
+
 fn classify_engine_exit(
     status: &std::io::Result<std::process::ExitStatus>,
     stderr: &str,
@@ -2615,11 +2662,9 @@ fn classify_engine_exit(
     }
     let gpu_error = stderr.lines().any(|line| {
         let lower = line.to_ascii_lowercase();
-        lower.contains("hiperror")
-            || lower.contains("hip error")
-            || lower.contains("hip runtime error")
-            || lower.contains("rocm error")
-            || lower.contains("hsa_status_error")
+        GPU_ERROR_FRAGMENTS
+            .iter()
+            .any(|fragment| lower.contains(fragment))
     });
     let access_violation = cfg!(windows) && exit.code() == Some(0xC000_0005_u32 as i32);
     if signal == Some(11) || access_violation || (!exit.success() && gpu_error) {
@@ -4381,6 +4426,9 @@ pub(crate) fn apply_job_envelope(
                 {
                     completion["actual_devices"] = data["actual_devices"].clone();
                 }
+                if let Some(method) = data["remove_method"].as_str().filter(|m| !m.is_empty()) {
+                    completion["remove_method"] = json!(method);
+                }
                 if completion
                     .as_object()
                     .is_some_and(|fields| !fields.is_empty())
@@ -5156,8 +5204,8 @@ fn start_failure_for(
             "unavailable",
             "No engine yet",
             format!(
-                "This portable copy carries no engine: the {} engine is larger than one \
-                 download may be. Download it, or import its files under Settings › \
+                "This portable copy carries no engine: the {} engine is too large for a \
+                 single download. Download it, or import its files under Settings › \
                  Performance › Engine.",
                 backend_name(backend)
             ),
@@ -5245,6 +5293,7 @@ pub(crate) fn start_after_file_list(state: &Arc<AppState>, app: Option<&AppHandl
 fn backend_name(backend: &str) -> &'static str {
     match backend {
         "cuda" => "NVIDIA CUDA",
+        "cuda12" => "NVIDIA CUDA 12",
         "rocm" => "AMD ROCm",
         "xpu" => "Intel XPU",
         "directml" => "DirectML",
@@ -5740,6 +5789,12 @@ fn collect_skipped_steps(
     skipped
 }
 
+/// Failure notifications follow the same switch as finish notifications ("Notify when a file
+/// finishes"): with it off, a failed job shows only in the window.
+pub(crate) fn failed_notice_allowed(state: &AppState) -> bool {
+    lock(&state.settings).is_ok_and(|settings| settings.notify_on_finish)
+}
+
 pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
     if !lock(&state.settings).is_ok_and(|settings| settings.notify_on_finish) {
         return None;
@@ -5831,15 +5886,8 @@ pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> 
             )
             .to_owned(),
     };
-    Some(if string(data, "notes").is_empty() || notes_are_info {
-        base
-    } else {
-        strings.format(
-            "native.notification.skippedSuffix",
-            "{{base}} A fix was skipped; open LocalSR for details.",
-            &[("base", base.as_str())],
-        )
-    })
+    // Notes without a skipped step are information (a target size's resize, the route taken).
+    Some(base)
 }
 
 /// The start of the status the engine sends as a photo's or an edit's result begins to be
@@ -5997,11 +6045,18 @@ fn adopt_automatic_hardware(state: &AppState, capabilities: &CapabilityInfo) -> 
         settings.device_id.clone(),
         settings.automatic_device,
         settings.automatic_device_migrated,
+        settings.device_identity.clone(),
+        settings.device_pick_lost.clone(),
     );
+    // A DirectML pick follows its adapter to the index Windows gives it now, or falls
+    // back to Automatic with a note, before Automatic resolves its device.
+    crate::device_identity::reconcile_device_identity(&mut settings, capabilities);
     resolve_automatic_hardware(&mut settings, capabilities, supported, choose_device);
     let changed = previous.0 != settings.device_id
         || previous.1 != settings.automatic_device
-        || previous.2 != settings.automatic_device_migrated;
+        || previous.2 != settings.automatic_device_migrated
+        || previous.3 != settings.device_identity
+        || previous.4 != settings.device_pick_lost;
     drop(settings);
     if changed {
         if let Err(error) = state.write_settings() {
@@ -6010,6 +6065,8 @@ fn adopt_automatic_hardware(state: &AppState, capabilities: &CapabilityInfo) -> 
                 settings.device_id,
                 settings.automatic_device,
                 settings.automatic_device_migrated,
+                settings.device_identity,
+                settings.device_pick_lost,
             ) = previous;
             eprintln!("Could not save the selected device: {error}");
         }

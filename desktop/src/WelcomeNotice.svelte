@@ -66,7 +66,9 @@
           {!checkAtLaunch
             ? $t('welcome.updatesOff', { menu: updatesMenu })
             : anonymousUpdateCount
-              ? $t('welcome.updatesAndCountOn', { menu: updatesMenu })
+              ? $t('welcome.updatesAndCountOn', {
+                  section: $t('settings.section.privacyAndUpdates'),
+                })
               : $t('welcome.updatesOnCountOff')}
         </span>
       {/if}

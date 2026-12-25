@@ -1,6 +1,10 @@
 # Model licenses and provenance
 
-LocalSR is an MIT application harness. It does not bundle or relicense model weights. The catalog
+The LocalSR desktop app is under the GNU AGPL v3 only, with the section 7 terms in
+[LICENSE-EXCEPTIONS](../LICENSE-EXCEPTIONS), among them the permission to ship the NVIDIA, Intel,
+Microsoft and AMD GPU runtimes under their own terms (`mobile/` and `integrations/` are MIT).
+Models are not part of LocalSR and keep their authors' licences: the desktop app does not bundle or
+relicense model weights. The catalog
 offers pinned upstream downloads only where the repository records a defensible checkpoint path;
 otherwise it accepts an exact user-supplied file after size and SHA-256 verification.
 
@@ -512,6 +516,37 @@ LocalSR runs them on ONNX Runtime's CPU provider. The downloads are saved as
   0 to 8); never a fix or a preset choice. Its training data is not described in the release and
   was not checked.
 
+
+### Kandinsky ImageSR 2.0 Flash (`kandinsky_imagesr_2_flash_q8`) · Labs
+
+- Flash transformer (MIT, Kandinsky Lab): [Q8_0 GGUF release](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/tree/4c1adf1eac12d9a48734c28583c834aa9fb77a6d),
+  `Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf`, 2,198,999,776 bytes, SHA-256
+  `44cc74a132d8f06a570b2ec6954d8542772bf0b54e9314bf576a871991af80b9`.
+  The pinned SHA256SUMS records the digest; the revision's
+  [LICENSE](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/blob/4c1adf1eac12d9a48734c28583c834aa9fb77a6d/LICENSE)
+  is MIT, copyright 2026 kandinskylab and gen-ai-team. The VAE is the same Apache-2.0
+  FLUX.1-schnell VAE listed above.
+- Code adapted from kandinsky-image-sr 1.2.0 (MIT, copyright 2026 kandinskylab and gen-ai-team),
+  `python/kandinsky_image_sr-1.2.0-py3-none-any.whl` in the
+  [Flash release](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash/tree/18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6),
+  29,172 bytes, SHA-256 `f72576fed4d05af863aa91ae14290848c02b753da9ec3f200910512863455cea`.
+  File size is from the Hugging Face API and the SHA-256 is computed from the pinned wheel.
+  The MLX cache is derived locally from the verified GGUF.
+- The optional TAEF1 preview decoder (MIT, Ollin Boer Bohan) works with both ImageSR models.
+  [Pinned release](https://huggingface.co/madebyollin/taef1/tree/b1b2d00e9e440cfbf3dedb34266864da86016ceb),
+  `diffusion_pytorch_model.safetensors`, saved as `taef1.safetensors`,
+  9,848,636 bytes, SHA-256
+  `47a6c2bff850da04b267cab70fe3553fef57255eb9a8e76852baa0a87850e54d`.
+  The pinned [model card](https://huggingface.co/madebyollin/taef1/blob/b1b2d00e9e440cfbf3dedb34266864da86016ceb/README.md)
+  declares `license: mit`; the repository has no LICENSE file of its own, and the TAESD
+  project it comes from carries the MIT text,
+  [Copyright (c) 2023 Ollin Boer Bohan](https://github.com/madebyollin/taesd/blob/main/LICENSE).
+- Labs photo model in Upscale (×1 at the same size, ×2 and ×4, with Creativity 0 to 8), listed
+  only while its switch in Settings › Labs is on (off by default); never a fix or a preset
+  choice. Its memory need grows with the result (the release card's BF16 peaks: 8.38 GiB at
+  4096², 13.81 GiB at 6144², 21.41 GiB at 8192² on an H100). Its training data is not
+  described in the release and was not checked.
+
 ### VOSR 2.0 (`vosr_2`) · Labs
 
 The three weight files come from [CSWRY/VOSR on Hugging Face](https://huggingface.co/CSWRY/VOSR/tree/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3)
@@ -574,7 +609,12 @@ by the ComfyUI-VOSR2 contributors (Apache-2.0). LocalSR builds all three compone
 - Load: tensors only (`torch.load(weights_only=True)`) after size and SHA-256 verification.
 
 The two HAT face checkpoints stay outside this policy and require a verified manual import.
-No restoration weights are bundled with the application.
+No restoration weights are bundled with the application. The installers do carry three small
+fixed text-conditioning tensors that the video models need instead of a text encoder:
+`src/localsr/video_models/flashvsr/posi_prompt.safetensors` (from FlashVSR, Apache-2.0) and
+`src/localsr/video_models/seedvr2/pos_emb.safetensors` / `neg_emb.safetensors` (from ByteDance's
+SeedVR2 release, Apache-2.0). Each is a byte-for-byte tensor conversion of the upstream file; the
+`NOTICE.md` beside it records the source and SHA-256.
 
 ### Architecture code for your own checkpoints
 
@@ -609,12 +649,53 @@ author sets those.
 
 ## Video restoration (Labs)
 
+### LocalSR Live ×2 (`localsr_live_x2_v1`) · Labs
+
+Doubles videos up to 1280×720 in real time on the Neural Engine of Apple silicon Macs (the Live
+×2 video mode, `core/live_video.py`), offered only while its switch in Settings › Labs is on.
+
+- File: `2xLocalSRLive_PULSE-32x4.safetensors` (PULSE, width 32, 4 blocks, ×2, 78,060
+  parameters), `313,192` bytes, SHA-256
+  `bfc55174cc2719d86e15407c6f2e0eef1d4fe3fc6fc172e96972c86083ad9227`, published in
+  [`HerRei/localsr-app-models` `v2`](https://github.com/HerRei/localsr-app-models/releases/tag/v2).
+- Weights and licence: [PolyForm Shield License 1.0.0](https://github.com/HerRei/localsr-app-models/blob/main/LICENSE)
+  with the media output clarifications and required notice in
+  [`NOTICE.md`](https://github.com/HerRei/localsr-app-models/blob/main/NOTICE.md) (commercial rights
+  in user photos and videos processed through LocalSR are unrestricted; competing apps, plugins,
+  hosted APIs, and model distillation are not permitted). The PULSE architecture code is LocalSR's
+  own (`src/localsr/image_models/pulse`).
+- Training: an L1 distillation of LocalSR Photo M (`localsr_best_x4_v1`, own model, CC BY 4.0) run
+  on whole frames and resized to ×2, the app's own ×4 + resample route; no GAN or perceptual loss.
+  14,176 crop pairs from 1,772 frames:
+  - REDS (`train_sharp`, 1,180 frames; half of all training frames went through an x264 CRF 20–34
+    round trip): Seungjun Nah, Sungyong Baik, Seokil Hong, Gyeongsik Moon, Sanghyun Son, Radu
+    Timofte and Kyoung Mu Lee, "NTIRE 2019 Challenge on Video Deblurring and Super-Resolution:
+    Dataset and Study", CVPR Workshops 2019. Licensed under
+    [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the REDS4 clips (000, 011, 015,
+    020) were left out.
+  - NTIA/ITS HDTV test sequences (6 clips × 30 frames): works of the US government, public domain.
+  - NASA 4K video (9 clips, 20–50 frames each): works of NASA, public domain in the US; NASA's
+    media guidelines ask not to imply endorsement, which LocalSR does not.
+- Evaluation: `Notes/080-work/moonshots-1222/realtime-ane-video/REPORT.md` (held-out NASA clips
+  against true 1440p frames: rs25 39.83 dB / LPIPS 0.054 against 39.12 / 0.072 for Photo S ×4 +
+  Lanczos; Core ML against PyTorch 63–67 dB; 24 of 24 ops on the Neural Engine of an M1 Pro).
+
 ### FlashVSR v1.1 Tiny
 
 - The bundled Triton block-sparse attention kernel is adapted from OpenImagingLab's
   Apache-2.0 `operators/flashvsr_attn` source at revision
   `b515ffc6dba57fdc9ad84c66cadd87d05f27590a`. The adaptation uses the existing FlashVSR
   v1.1 weights. [Upstream source](https://github.com/OpenImagingLab/FlashVSR_Plus/tree/b515ffc6dba57fdc9ad84c66cadd87d05f27590a/operators/flashvsr_attn)
+- Weights (`flashvsr_v11`, not bundled): downloaded from
+  [JunhaoZhuang/FlashVSR-v1.1](https://huggingface.co/JunhaoZhuang/FlashVSR-v1.1/tree/2aa7e1f3ab50e743537d1eca243fb0bff442b336)
+  at revision `2aa7e1f3ab50e743537d1eca243fb0bff442b336` (model card: `license: apache-2.0`,
+  ungated), checked by size and SHA-256:
+  - `diffusion_pytorch_model_streaming_dmd.safetensors`: `5,676,070,392` bytes, SHA-256
+    `bd28180edcf3446c028e32fc6b731a80bf7e4da2ab4caac3186b9499964d37be`.
+  - `LQ_proj_in.ckpt`: `575,694,948` bytes, SHA-256
+    `d6d011cdaaba6a52645086caa08fa04124e746f6ca568140a24007591142bfd2`.
+  - `TCDecoder.ckpt`: `189,018,333` bytes, SHA-256
+    `e224bdcf2f52745cbf4d393ff5374c2ba09e90285d5d19062d2bf63b915b6161`.
 
 ### FlashVSR+ Turbo and Base (`flashvsr_plus_turbo`, `flashvsr_plus_base`)
 
@@ -644,7 +725,7 @@ author sets those.
 - Policy: optional checksum-pinned Labs downloads for NVIDIA CUDA and AMD ROCm (12 GB VRAM);
   not supported on Apple Silicon (no MLX port).
 
-### SeedVR2-3B FP16, FP8 and Q4 (`seedvr2_3b`, `seedvr2_3b_fp8`, `seedvr2_3b_q4`)
+### SeedVR2-3B FP16, FP8 and Q4 (`seedvr2_3b`, `seedvr2_3b_fp8`, `seedvr2_3b_q4`, and Recover `seedvr2_recover_3b_q4`)
 
 - Model: SeedVR2 by ByteDance Seed ([ByteDance-Seed/SeedVR2-3B](https://huggingface.co/ByteDance-Seed/SeedVR2-3B)),
   Apache-2.0. The FP16 and FP8 checkpoints and the VAE are
@@ -656,6 +737,8 @@ author sets those.
   `d815ba1097e3bb6afb121f961545782ae0bbdaa8`, whose card states "The code and model weights are
   released under the Apache 2.0 License". Size: `1,995,344,224` bytes; SHA-256:
   `e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e`.
+- Recover (`seedvr2_recover_3b_q4`, Labs) runs the same Q4 file and VAE for one-step photo
+  restoration; it adds no weights and no other terms.
 - The three sizes share one VAE (`ema_vae_fp16.safetensors`) in one folder, so it is downloaded once.
   Every file is checked by size and SHA-256 before it is used; the weights are not part of the installers.
 
@@ -793,7 +876,17 @@ describes the bundles and what they need.
 - **FLUX.2 klein 4B** — [Black Forest Labs](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B),
   Apache-2.0, with GGUF diffusion quantizations by leejet, the Qwen3-4B text encoder (Qwen,
   Apache-2.0, GGUF by Unsloth) and the FLUX.2 autoencoder as published by Comfy-Org (Apache-2.0).
-- **Mage-Flow-Edit-Turbo** - [Microsoft Mage](https://github.com/microsoft/Mage)
+- **FLUX.2 klein 4B · Expand** (`flux2_klein_4b_expand`, Labs) — the outpaint LoRA published by
+  [fal](https://huggingface.co/fal/flux-2-klein-4B-outpaint-lora) (the card credits
+  [ilkerzgi](https://huggingface.co/ilkerzgi), trained with fal.ai), Apache-2.0 (the model card's
+  `license: apache-2.0`; the repository has no separate LICENSE file), a task add-on of FLUX.2
+  klein 4B that fills the new area when a photo is expanded. Pinned at revision
+  `b11770ac6a3cf9325dcf81742c12b1c4e257880f`:
+  `LyNiaZ53Tudg0J6sT8Xbx_pytorch_lora_weights_comfy_converted.safetensors`, `76,038,936` bytes,
+  SHA-256 `b8a5142b40f2e24aa1f5cfd0710323188836f49ea70b15b5f85b1e364316bc5b`. Downloaded on demand,
+  not included in installers. Attribution is required, commercial use is allowed. *Credit line:
+  FLUX.2 klein 4B outpaint LoRA by fal (Apache-2.0).*
+- **Mage-Flow-Edit-Turbo** (`mage_flow_edit_turbo_q6_k`, Labs) - [Microsoft Mage](https://github.com/microsoft/Mage)
   ([LICENSE](https://github.com/microsoft/Mage/blob/main/LICENSE), MIT). The
   original `microsoft/Mage-Flow` and `microsoft/Mage-Flow-Edit-Turbo` Hugging Face repositories are
   no longer publicly accessible (an [archived copy of the `microsoft/Mage-Flow-Edit-Turbo` model card](https://web.archive.org/web/20260728070321/https://huggingface.co/microsoft/Mage-Flow-Edit-Turbo)
@@ -803,10 +896,24 @@ describes the bundles and what they need.
   ([johnsor/Mage-Flow-Edit-Turbo-GGUF](https://huggingface.co/johnsor/Mage-Flow-Edit-Turbo-GGUF),
   MIT), paired with Qwen3-VL-4B-Instruct text and vision encoders
   ([Qwen/Qwen3-VL-4B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF),
-  Apache-2.0).
+  Apache-2.0). The MIT licence sets no use limits, but Microsoft's
+  [README](https://github.com/microsoft/Mage/blob/main/README.md) says: "These models are released
+  for research purposes only and are not intended for product or service deployment", and asks
+  downstream users to add safeguards such as content moderation before broader use. Microsoft's
+  own pipeline screens every edit with a content filter; LocalSR runs the model through
+  stable-diffusion.cpp without that filter. So, by the owner's decision of 24 December 2026, the
+  bundle is a Labs model (`support_tier: "labs"`): LocalSR never auto-selects it as a default,
+  also not on a PC without a dedicated GPU, and it runs only when chosen in the Model Library. Its
+  description there states the three facts: Microsoft calls the Mage models "released for research
+  purposes only and are not intended for product or service deployment", LocalSR runs this model
+  without Microsoft's own content filter, and LocalSR is not endorsed by Microsoft. Attribution is
+  required (`attribution_required: true`), commercial use is allowed: the Model Library lists it as
+  "Allowed · attribution kept" with the MIT licence link, and the MIT notice, "MIT License ·
+  Copyright (c) 2026 Microsoft", stays with the model. *Credit line: Mage-Flow-Edit-Turbo by
+  Microsoft (MIT).*
 - **FLUX.3 Image Klein** (`flux3_image_klein_q4_k_m`, `flux3_image_klein_q8_0`) —
   [Black Forest Labs](https://huggingface.co/black-forest-labs/flux-3-image-klein),
-  [FLUX Kommunity License v1.0](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md).
+  [FLUX Kommunity License v1.0](https://huggingface.co/unsloth/flux-3-image-klein-GGUF/blob/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md).
   Pinned to Unsloth's ungated GGUF quantizations
   ([unsloth/flux-3-image-klein-GGUF](https://huggingface.co/unsloth/flux-3-image-klein-GGUF),
   commit `12ef13ce920d53f45fe805093910c899668b9e76`: `flux-3-image-klein-Q4_K_M.gguf`,
@@ -824,12 +931,22 @@ describes the bundles and what they need.
   `868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3`). Because FLUX Kommunity License
   v1.0 restricts weight redistribution to non-commercial purposes and caps commercial output use
   at Qualifying Users under US$5,000,000 annual gross revenue (including affiliates) alongside the
-  Acceptable Use Policy, LocalSR never mirrors these weights on `HerRei/localsr-models`, never
+  Section 4 restrictions (no military, surveillance or biometric use, and no use of the model or
+  its outputs to improve a competing model), LocalSR never mirrors these weights on `HerRei/localsr-models`, never
   auto-selects them as a default (`recommendAnyEditModel` keeps `FLUX.2 klein 4B` and `Qwen Image
   Edit 2511` under Apache-2.0 as defaults), and gates both download and inference behind explicit
   `terms_acceptance_required: true` confirmation (`commercial_use_allowed: false`). Required
-  Section 3(b) notice:
+  Section 3(b) notice, with the Section 3(c) modification statement from Unsloth's `NOTICE.md`
+  (both shown in the Model Library next to the download):
   > This FLUX Model is licensed by Black Forest Labs Inc. under the FLUX Kommunity License. Copyright Black Forest Labs Inc. IN NO EVENT SHALL BLACK FOREST LABS INC. BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH USE OF THIS MODEL.
+  >
+  > Unsloth AI modified this FLUX Model: the transformer weights were quantized to GGUF.
+
+  The person who downloads the model takes the licence from Black Forest Labs directly. Its
+  Section 2.e asks commercial users to filter or review outputs for unlawful or infringing content
+  and to label outputs as AI-generated where the law requires it; the download checkbox names
+  these duties. The licence link in the catalog points to the `LICENSE.md` at the pinned Unsloth
+  commit, so it shows the exact text that comes with the downloaded files.
 - **Qwen Image 2.1** is not offered in the built-in download catalog (supported only via **Your own
   file**): its Qwen Research License permits research and evaluation only.
 - **Kandinsky 5.0 I2I Lite** (`kandinsky_5_i2i_lite_int8`, Labs) — a 6B DiT prompt editor run in a
@@ -910,8 +1027,8 @@ also uses the Qwen Image VAE of the edit bundles (Comfy-Org, Apache-2.0).
 
 The files are hosted in the `windowseat/` folder of
 [HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models) at the revision named by
-`LOCALSR_MODELS_REVISION` in `scripts/refresh_edit_catalog.py`, with both Apache-2.0 license
-texts and a NOTICE that names the two works, their authors and revisions, and states that the
+`LOCALSR_MODELS_REVISION` in `scripts/refresh_edit_catalog.py`, with the Apache-2.0 license
+text and a NOTICE that names the two works, their authors and revisions, and states that the
 files were merged and quantised by LocalSR. Attribution is required, commercial use is allowed.
 According to the paper, WindowSeat was trained on the authors' own rendered scenes together
 with photos from COCO and academic reflection-removal datasets, which carry their own terms;
@@ -921,6 +1038,9 @@ Editing weights are optional downloads, verified like every other model and neve
 installers.
 
 ## Planned 0.8.0 models (coming soon; no weights yet)
+
+The licence named for a planned model is the planned licence: the final terms are the ones
+published with the weights.
 
 The catalog lists the planned 0.8.0 models with `availability: "coming_soon"` so the model
 library can show what is in development before any weights pass their blind tests. None of
@@ -934,6 +1054,11 @@ download or run them in normal jobs until real weights are trained, cleared, and
 - **LocalSR Scans S & M (`localsr_scans_s_x4_v1`, `localsr_scans_m_x4_v1`) and Descreen (`localsr_descreen_x1`)** —
   ×4 scan upscalers (PULSE 64×8 and 96×12) and a 1× print-scan halftone descreener
   (`NAFNet-Descreen-DCT`), planned under PolyForm Shield 1.0.0 in `HerRei/localsr-app-models`. No weights yet.
+- **LocalSR Manga, CGI & Art, Deblur and Reflections (`localsr_manga_x4`, `localsr_cgi_art_x4`, `localsr_deblur_x1`, `localsr_reflections_x1`)** —
+  black-and-white manga and comic upscaler (RealPLKSR, 2× and 4×), a 4× upscaler for 3D renders,
+  cel art and UI screenshots (RealPLKSR), a 1× defocus and camera-shake deblur model
+  (Restormer-FiLM) and a 1× glass-reflection remover, planned under PolyForm Shield 1.0.0 in
+  `HerRei/localsr-app-models`. No weights yet.
 - **LocalSR Colour v2 (`localsr_colour_v2`)** — 1× black-and-white photo colourisation (`DDColor`),
   planned under PolyForm Shield 1.0.0 in `HerRei/localsr-app-models` with the same output/notice
   terms as `localsr_faces_x1` and `localsr_diagnosis_v2`. No weights yet.

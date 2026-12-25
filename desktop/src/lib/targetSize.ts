@@ -247,6 +247,34 @@ export function formatMaxEdge(format: string): number {
   }
 }
 
+/** The format a `formatLimitFact` names: WebP and JPEG store less than `MAX_EDGE`; null for the rest. */
+function limitedFormatName(format: string): 'WebP' | 'JPEG' | null {
+  const lower = format.toLowerCase();
+  if (lower === 'webp') return 'WebP';
+  if (lower === 'jpg' || lower === 'jpeg') return 'JPEG';
+  return null;
+}
+
+/**
+ * Why a `width` × `height` px photo cannot become `outW` × `outH` px in `format`: the format's own
+ * limit for WebP and JPEG, otherwise (PNG, TIFF) the largest size LocalSR writes. Never names a
+ * format the output is not.
+ */
+function tooLargeFor(
+  format: string,
+  photo: readonly [number, number],
+  out: readonly [number, number],
+  tr: Translator,
+): string | null {
+  if (limitedFormatName(format)) return null;
+  return tr('targetSize.error.tooLarge', {
+    width: photo[0],
+    height: photo[1],
+    outW: out[0],
+    outH: out[1],
+  });
+}
+
 /** `A WebP image holds at most 16383 pixels on a side.` */
 export function formatLimitFact(format: string, tr: Translator = translate): string {
   const name = format.toLowerCase() === 'webp' ? 'WebP' : 'JPEG';
@@ -319,6 +347,16 @@ export function resultFormatWarning(
   }
   const edge = resultEdge(settings, photo[0], photo[1]);
   if (edge <= limit) return '';
+  if (!limitedFormatName(format)) {
+    // PNG and TIFF: no format fact to name (A-08); the size LocalSR cannot write.
+    const box = target ? targetBox(target, tr) : null;
+    const planned = box && typeof box !== 'string' ? planTarget(box, photo[0], photo[1], tr) : null;
+    const out: [number, number] =
+      planned && typeof planned !== 'string'
+        ? [planned.width, planned.height]
+        : [photo[0] * settings.output_scale, photo[1] * settings.output_scale];
+    return tooLargeFor(format, photo, out, tr) ?? '';
+  }
   const what = target
     ? target.kind === 'print'
       ? tr('targetSize.error.thePrintSize')
@@ -385,7 +423,11 @@ export function scaleFormatProblem(
   const outW = photo[0] * factor;
   const outH = photo[1] * factor;
   const limit = formatMaxEdge(format);
-  if (Math.max(outW, outH) <= limit) return null;
+  // The target size's pixel limit holds for a native scale too (R1-08).
+  if (Math.max(outW, outH) <= limit)
+    return outW * outH > MAX_OUTPUT_PIXELS
+      ? tr('targetSize.error.tooLarge', { width: photo[0], height: photo[1], outW, outH })
+      : null;
   const lower = format.toLowerCase();
   if (lower === 'webp' || lower === 'jpg' || lower === 'jpeg') {
     const formatName = lower === 'webp' ? 'WebP' : 'JPEG';

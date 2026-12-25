@@ -255,9 +255,9 @@ function createHarness(overrides: Partial<LaunchIntentsContext> = {}) {
         }
         ids.push(id);
       }
-      return ids;
+      return { ids };
     }),
-    addRequestMedia: vi.fn(async (paths: string[]) => host.addMedia(paths, false)),
+    addRequestMedia: vi.fn(async (paths: string[]) => (await host.addMedia(paths, false)).ids),
     approveUntrustedLaunchRequest: vi.fn(async () => ['approved-1']),
     dismissUntrustedLaunchRequest: vi.fn(async () => {}),
     selectMedia: vi.fn(async (id: string) => {
@@ -626,7 +626,7 @@ describe('createLaunchIntentsController', () => {
     expect(h.start).toHaveBeenCalledWith(['one', 'two']);
 
     // Empty candidates -> Nothing to start.
-    h.host.addMedia.mockResolvedValueOnce([]);
+    h.host.addMedia.mockResolvedValueOnce({ ids: [] });
     await h.controller.applyLaunchIntent({
       files: ['/tmp/missing.png'],
       preset: null,

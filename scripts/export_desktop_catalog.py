@@ -15,6 +15,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from localsr.core.coreml_units import catalog_coreml_units  # noqa: E402
 from localsr.core.model_catalog import (  # noqa: E402
     AUDIO_MODEL_CATALOG,
     CATALOG_REVISION,
@@ -116,6 +117,8 @@ def _encode_catalog_model(
         # Low light, Faces, Photo Check (Suggestions), and RAW denoise are Labs step models.
         entry["support_tier"] = "labs"
     entry["rights_status"] = model.rights_status
+    # What Core ML runs it on (Neural Engine first, or the GPU), by the engine's own rule.
+    entry["core_ml_units"] = list(catalog_coreml_units(model))
     entry["display_name"] = model.display_name
     entry["role"] = model.role
     entry["stage"] = model.stage_kind

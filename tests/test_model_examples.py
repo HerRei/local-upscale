@@ -73,8 +73,13 @@ def test_sources_are_pinned_with_author_licence_and_digest() -> None:
             "old-video-upscale",
         ),
         ("models", {"stage": "restore", "fixes": ["noise"], "native_scale": 1}, "noise"),
-        # The step bundles of the editing catalog (WindowSeat) and the editing models.
+        # The step bundles of the editing catalog (WindowSeat), task add-ons, and the editing models.
         ("edit", {"kind": "step_model", "task": "dereflect", "family": "w"}, "reflections"),
+        (
+            "edit",
+            {"kind": "task_addon", "task": "expand", "family": "flux2-klein-4b"},
+            "edit-expand",
+        ),
         ("edit", {"kind": "edit_model", "family": "qwen-image-edit-2511"}, "edit"),
         ("video_models", {"family": "new", "engine_kind": "new"}, "video-upscale"),
     ],

@@ -4,6 +4,7 @@ import logging
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 from functools import lru_cache
@@ -12,7 +13,10 @@ from typing import Any
 
 import torch
 
+from . import rocm_env
 from .coreml_runtime import coreml_available
+from .cuda_policy import fp16_is_fast
+from .edition import is_intel_mac_edition
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +195,68 @@ def _macos_reclaimable(counters: _VmStatistics64, page_size: int) -> int:
     return int(pages) * page_size
 
 
+# What a large job (Recover, SeedVR2) may count on taking from a Mac's unified memory.
+# The reclaimable pages above leave out the memory macOS frees on demand by compressing other
+# apps' memory and swapping compressed pages ("Compressed" and "Swap Used" in Activity
+# Monitor): on the 16 GB M1 Pro with a browser and mail open they read 4.6-5.4 GiB, which
+# refused Recover's smallest pass, and Metal's recommendedMaxWorkingSetSize (11.8 GiB) does
+# not see other apps at all. Lane 441's 0.5 MP passes needed ~0.75 GiB beyond the reclaimable
+# pages and swap grew 0.57-0.83 GiB; lane 447's 4 MP run grew it 1.8 GiB on a busier Mac.
+# So the extra counts up to half of the apps' anonymous memory (compression stores ~2.2 pages
+# per page here) and no more than the room left below MACOS_SWAP_CEILING (mac-mem-guard's
+# danger line on that Mac), with swap still fitting on the startup disk above
+# MACOS_DISK_RESERVE, and nothing while the kernel's memory pressure is above normal. This is
+# a start condition: Recover also stops between passes past the ceiling (seedvr2_photo).
+MACOS_SWAP_CEILING = 6 * 1024**3
+MACOS_DISK_RESERVE = 10 * 1024**3
+_MACOS_PRESSURE_NORMAL = 1  # kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical
+
+
+def macos_obtainable(
+    *, reclaimable: int, app_bytes: int, swap_used: int, pressure_level: int, disk_free: int
+) -> int:
+    """Reclaimable pages plus what compression and swap can free below the swap ceiling."""
+    if pressure_level != _MACOS_PRESSURE_NORMAL:
+        return reclaimable
+    room = min(MACOS_SWAP_CEILING - swap_used, disk_free - MACOS_DISK_RESERVE)
+    return reclaimable + max(0, min(app_bytes // 2, room))
+
+
+def macos_swap_used() -> int | None:
+    """Swap in use now (bytes); None off macOS or if unreadable."""
+    if sys.platform != "darwin":
+        return None
+    swap = _SwapUsage()
+    return int(swap.used) if _macos_sysctl("vm.swapusage", swap) else None
+
+
+def macos_obtainable_memory() -> int | None:
+    """``macos_obtainable`` from the kernel's counters now; None off macOS or if unreadable."""
+    if sys.platform != "darwin":
+        return None
+    read = _macos_vm_counters()
+    if read is None:
+        return None
+    counters, page_size = read
+    reclaimable = _macos_reclaimable(counters, page_size)
+    swap_used = macos_swap_used()
+    level = ctypes.c_int()
+    if swap_used is None or not _macos_sysctl("kern.memorystatus_vm_pressure_level", level):
+        return reclaimable
+    try:
+        disk_free = shutil.disk_usage("/").free
+    except OSError:
+        return reclaimable
+    app_pages = max(0, int(counters.internal_page_count) - int(counters.purgeable_count))
+    return macos_obtainable(
+        reclaimable=reclaimable,
+        app_bytes=app_pages * page_size,
+        swap_used=swap_used,
+        pressure_level=int(level.value),
+        disk_free=int(disk_free),
+    )
+
+
 def _system_memory() -> tuple[int, int]:
     if sys.platform == "win32":
 
@@ -263,19 +329,6 @@ def _recommended_tiles(free_memory: int) -> list[int]:
     if gib < 12:
         return [64, 128, 192, 256]
     return [64, 128, 192, 256, 320, 384, 512]
-
-
-def is_intel_mac_edition(
-    *,
-    sys_platform: str | None = None,
-    machine: str | None = None,
-) -> bool:
-    """Whether this runtime is the Intel Mac (macOS x86_64) CPU-only Labs edition."""
-    if os.environ.get("LOCALSR_EDITION", "").strip().lower() == "macos-intel":
-        return True
-    plat = sys.platform if sys_platform is None else sys_platform
-    arch = (platform.machine() if machine is None else machine).lower()
-    return plat == "darwin" and arch in {"x86_64", "amd64"}
 
 
 def mps_usable() -> bool:
@@ -646,9 +699,14 @@ def cpu_brand() -> str | None:
     return clean_cpu_name(raw) or None if raw else None
 
 
+# ROCm cards the last capability report left out, with why (rocm_device_unsupported_reason).
+_ROCM_SKIPPED: list[dict[str, str]] = []
+
+
 def get_capability_report() -> dict:
     total_ram, available_ram = _system_memory()
     devices = []
+    _ROCM_SKIPPED.clear()
 
     if mps_usable():
         recommended, free = _mps_memory(total_ram, available_ram)
@@ -669,17 +727,61 @@ def get_capability_report() -> dict:
             mps_device["chip"] = chip
         devices.append(mps_device)
 
-    if torch.cuda.is_available():
+    # The Windows ROCm edition has kernels for a few AMD targets only; other AMD GPUs and a
+    # HIP runtime that does not start are left to DirectML (core/windows_rocm.py).
+    windows_rocm = sys.platform == "win32" and bool(getattr(torch.version, "hip", None))
+    rocm_skipped: list[dict] = []
+    hip_started = torch.cuda.is_available()
+    if hip_started:
         is_rocm = bool(getattr(torch.version, "hip", None))
         backend_type = "rocm" if is_rocm else "cuda"
         backend_name = "ROCm" if is_rocm else "CUDA"
-        arch_list = None if is_rocm else _cuda_arch_list()
+        arch_list = _cuda_arch_list()
+        rocblas_dir = (
+            rocm_env.active_rocblas_library_dir() if is_rocm and not windows_rocm else None
+        )
+        cuda_arch_list = None if is_rocm else arch_list
         for index in range(torch.cuda.device_count()):
+            if windows_rocm:
+                from .rocm_env import normalize_rocm_arch
+                from .windows_rocm import arch_supported
+
+                properties = torch.cuda.get_device_properties(index)
+                raw_arch = str(getattr(properties, "gcnArchName", "") or "")
+                if not arch_supported(raw_arch):
+                    # Checked before any memory query: HIP has no kernels for this card.
+                    logger.info(
+                        "Skipping %s (%s): no ROCm kernels in this engine",
+                        properties.name,
+                        raw_arch,
+                    )
+                    rocm_skipped.append(
+                        {"name": str(properties.name), "arch": normalize_rocm_arch(raw_arch)}
+                    )
+                    continue
+            elif is_rocm:
+                # Asked before any memory query: a card the build has no code for may fail
+                # there already, and one rocBLAS has no GEMM library for aborts the engine
+                # at the first matrix product (PA-01, PA-02).
+                properties = torch.cuda.get_device_properties(index)
+                arch = rocm_env.normalize_rocm_arch(getattr(properties, "gcnArchName", ""))
+                reason = rocm_env.rocm_device_unsupported_reason(arch, arch_list, rocblas_dir)
+                if reason is not None:
+                    logger.info(
+                        "Skipping %s (%s): no %s code for it in this engine",
+                        properties.name,
+                        arch,
+                        "rocBLAS GEMM" if reason == "rocblas" else "GPU",
+                    )
+                    _ROCM_SKIPPED.append({"arch": arch or "", "reason": reason})
+                    continue
             with torch.cuda.device(index):
                 free, total = torch.cuda.mem_get_info(index)
                 properties = torch.cuda.get_device_properties(index)
             major, minor = properties.major, properties.minor
-            if arch_list is not None and not _cuda_arch_supported((major, minor), arch_list):
+            if cuda_arch_list is not None and not _cuda_arch_supported(
+                (major, minor), cuda_arch_list
+            ):
                 # This build has no code for the card (the CUDA 13 engine starts at 7.5),
                 # so a job on it would fail. Skipping it keeps `cuda:0` and the first-run
                 # and automatic choices on a card that works; the ids keep torch's indices.
@@ -688,7 +790,7 @@ def get_capability_report() -> dict:
                     properties.name,
                     major,
                     minor,
-                    arch_list,
+                    cuda_arch_list,
                 )
                 continue
             integrated = bool(getattr(properties, "is_integrated", False))
@@ -703,7 +805,10 @@ def get_capability_report() -> dict:
                     "name": f"{raw_name} ({backend_name})",
                     "total_memory": int(total),
                     "free_memory": int(free),
-                    "supports_fp16": (major, minor) >= (5, 3),
+                    # ROCm reports gfx arches as 9.x/10.x/11.x/12.x, all with fast FP16.
+                    "supports_fp16": (major, minor) >= (5, 3)
+                    if is_rocm
+                    else fp16_is_fast((major, minor)),
                     "recommended_tile_sizes": _recommended_tiles(int(free)),
                     "is_integrated": integrated,
                 }
@@ -764,6 +869,10 @@ def get_capability_report() -> dict:
         "npu_architectures": _npu_architectures() if has_npu else None,
         "device_choice": _device_choice(devices),
     }
+    if windows_rocm:
+        from .windows_rocm import fallback_notice
+
+        report["rocm_fallback"] = fallback_notice(devices, rocm_skipped, hip_started)
     report.update(_system_pressure_snapshot(total_ram, available_ram))
     return report
 
@@ -874,6 +983,47 @@ def _linux_distro() -> str | None:
     return distro_id or None
 
 
+# ROCm reaches an AMD GPU through this device; a user outside the render group cannot open it.
+_KFD = Path("/dev/kfd")
+
+
+def _edition_gpu_download() -> str | None:
+    """The GPU download this engine is itself: "ROCm" or "CUDA", or None for a CPU one."""
+    version = getattr(torch, "version", None)
+    if getattr(version, "hip", None):
+        return "ROCm"
+    if getattr(version, "cuda", None):
+        return "CUDA"
+    return None
+
+
+def _not_this_edition(suggestion: dict) -> dict:
+    """R1-01: the download a GPU needs may be the one running. It then names what keeps the
+    GPU away (``unusable``) instead of offering itself: no access to /dev/kfd, or the driver."""
+    if suggestion["download"] != _edition_gpu_download():
+        return suggestion
+    reachable = _KFD.exists() and os.access(_KFD, os.R_OK | os.W_OK)
+    kfd = suggestion["download"] == "ROCm" and not reachable
+    return {**suggestion, "unusable": "kfd" if kfd else "driver"}
+
+
+_KFD_SYSFS_ROOT = Path("/sys/class/kfd")
+
+
+def _unsupported_rocm_arch() -> str | None:
+    """The architecture of an AMD GPU no LocalSR ROCm engine runs on, or None.
+
+    This ROCm engine names the cards it left out (``_ROCM_SKIPPED``). Any other edition reads
+    the KFD topology (no torch needed) and answers only when every AMD GPU there is outside
+    ``rocm_env.ROCM_ENGINE_ARCHES``; an unreadable topology means unknown."""
+    if _edition_gpu_download() == "ROCm":
+        return next((card["arch"] for card in _ROCM_SKIPPED if card["arch"]), None)
+    arches = rocm_env.kfd_visible_rocm_arches(kfd_root=_KFD_SYSFS_ROOT)
+    if not arches or any(rocm_env.rocm_engine_supports_arch(arch) for arch in arches):
+        return None
+    return arches[0]
+
+
 def _gpu_suggestion(devices: list[dict]) -> dict | None:
     """A GPU this edition cannot use, and the download (or driver) that would use it."""
     if any(
@@ -890,7 +1040,7 @@ def _gpu_suggestion(devices: list[dict]) -> dict | None:
                 if vendor_id not in {0x10DE, 0x1002, 0x8086}:
                     continue
                 download = "CUDA" if vendor_id == 0x10DE else "DirectML"
-                return {"name": adapter["name"], "download": download}
+                return _not_this_edition({"name": adapter["name"], "download": download})
         elif sys.platform == "linux":
             found: dict[str, Path] = {}
             for vendor_file in sorted(_DRM_ROOT.glob("card[0-9]*/device/vendor")):
@@ -901,7 +1051,12 @@ def _gpu_suggestion(devices: list[dict]) -> dict | None:
                     found.setdefault(download, vendor_file.parent)
             for download in ("CUDA", "ROCm"):
                 if download in found:
-                    return {"name": _linux_gpu_name(found[download]), "download": download}
+                    suggestion = {"name": _linux_gpu_name(found[download]), "download": download}
+                    arch = _unsupported_rocm_arch() if download == "ROCm" else None
+                    if arch is not None:
+                        # PA-02: ROCm has no code for the card, so no ROCm download helps.
+                        return {**suggestion, "unusable": "arch", "arch": arch}
+                    return _not_this_edition(suggestion)
             # Intel's compute driver helps only an edition that ships OpenVINO, and only
             # when it is missing.
             if "intel-driver" in found:
@@ -985,9 +1140,10 @@ def _read_verdicts() -> dict:
         return {}
 
 
-def _device_slower_than_cpu(device: dict, verdicts: dict) -> bool:
+def _device_timings(device: dict, verdicts: dict) -> list[tuple[float, float]]:
+    """The (GPU, CPU) tile times recorded for this device by accepted speed checks."""
     if device["type"] not in {"directml", "openvino", "npu"}:
-        return False
+        return []
     dev_id = device["id"]
     dev_label = display_name(device["name"])
     dev_raw = device["name"]
@@ -1006,6 +1162,11 @@ def _device_slower_than_cpu(device: dict, verdicts: dict) -> bool:
         cpu_ms = entry.get("cpu_ms")
         if isinstance(gpu_ms, (int, float)) and isinstance(cpu_ms, (int, float)) and cpu_ms > 0:
             timings.append((float(gpu_ms), float(cpu_ms)))
+    return timings
+
+
+def _device_slower_than_cpu(device: dict, verdicts: dict) -> bool:
+    timings = _device_timings(device, verdicts)
     return bool(timings) and all(gpu_ms > cpu_ms for gpu_ms, cpu_ms in timings)
 
 
@@ -1086,9 +1247,14 @@ def device_driver_fingerprint(device: dict) -> str | None:
         return platform.mac_ver()[0] or None
     if kind == "rocm":
         # The in-kernel amdgpu has no module version: the kernel release names its driver.
-        driver = _read_linux_module_version("amdgpu") or (
-            f"kernel:{platform.release()}" if sys.platform.startswith("linux") else None
-        )
+        if sys.platform == "win32":
+            from .windows_rocm import amd_driver_version
+
+            driver = amd_driver_version()
+        else:
+            driver = _read_linux_module_version("amdgpu") or (
+                f"kernel:{platform.release()}" if sys.platform.startswith("linux") else None
+            )
         hip = getattr(torch.version, "hip", None)
         parts = [p for p in (driver, f"hip:{hip}" if hip else None) if p]
         return "|".join(parts) or None
@@ -1173,11 +1339,30 @@ def select_automatic_device(
         device for device in healthy if not _device_slower_than_cpu(device, resolved_verdicts)
     ]
 
+    # A GPU measured slower than the CPU leaves a timed CPU. A GPU nobody timed must not
+    # replace it (an unmeasured iGPU after a slower dGPU): measure first or use the CPU.
+    # Another route to the same chip (OpenVINO slower, DirectML not yet timed) stays eligible.
+    slower_names = {
+        clean_device_name(device["name"])
+        for device in non_cpu
+        if _device_slower_than_cpu(device, resolved_verdicts)
+    }
+    if slower_names:
+        usable = [
+            device
+            for device in usable
+            if _device_timings(device, resolved_verdicts)
+            or clean_device_name(device["name"]) in slower_names
+        ]
+
     if usable:
         best = max(usable, key=_device_rank)
         result: dict[str, Any] = {"device_id": best["id"], "code": "picked"}
     elif healthy:
-        slower = max(healthy, key=_device_rank)
+        slow_healthy = [
+            device for device in healthy if _device_slower_than_cpu(device, resolved_verdicts)
+        ]
+        slower = max(slow_healthy or healthy, key=_device_rank)
         result = {
             "device_id": "cpu",
             "code": "cpu_faster",
@@ -1314,9 +1499,10 @@ def _detect_directml(devices: list[dict], total_ram: int, available_ram: int) ->
         from .onnx_runtime import directml_available
 
         if directml_available():
-            from .windows_adapters import directml_adapters
+            from .windows_adapters import adapter_identities, directml_adapters
 
-            for adapter in directml_adapters():
+            adapters = directml_adapters()
+            for adapter, identity in zip(adapters, adapter_identities(adapters), strict=True):
                 dedicated = adapter["dedicated_memory"]
                 # D3D12 says whether the adapter shares memory with the CPU; the old
                 # guess (little dedicated memory) is the fallback when it cannot tell.
@@ -1343,6 +1529,7 @@ def _detect_directml(devices: list[dict], total_ram: int, available_ram: int) ->
                         "supports_fp16": False,
                         "recommended_tile_sizes": _recommended_tiles(budget),
                         "is_integrated": integrated,
+                        **({"identity": identity} if identity else {}),
                     }
                 )
             return

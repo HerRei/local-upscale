@@ -12,7 +12,7 @@ const MAX_FAULTS: usize = 24;
 
 #[cfg(target_os = "linux")]
 pub(crate) fn amdgpu_kernel_faults() -> Vec<String> {
-    let mut journal = Command::new("journalctl");
+    let mut journal = crate::host_open::host_command("journalctl");
     journal.args([
         "-k",
         "-b",

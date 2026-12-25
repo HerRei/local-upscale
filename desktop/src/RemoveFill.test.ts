@@ -64,7 +64,7 @@ describe('RemoveFill', () => {
     expect(generative.disabled).toBe(true);
     expect(generative.textContent).toBe('Generative · area too large');
     expect(generative.title).toBe(
-      'One painted object covers 24 % of the photo. Generative fills up to 15 %; above that it tends to invent something new. Paint less, or use MI-GAN.',
+      'One painted object covers 24% of the photo. Generative fills up to 15%; above that it tends to invent something new. Paint less, or use MI-GAN.',
     );
   });
 });

@@ -240,8 +240,8 @@ for (const theme of ['dark', 'light'] as const) {
     expect(optionTexts).toEqual([
       '系统默认',
       'English',
-      '简体中文（机器翻译）',
       'Deutsch (maschinell übersetzt)',
+      '简体中文（机器翻译）',
     ]);
     await expect(settingsDialog.locator('#settings-language-machine-note')).toHaveText(
       '界面文本由机器翻译生成，部分措辞可能不准确。',

@@ -1,6 +1,6 @@
 import { translate, type Translator } from './i18n';
 import { fitFor, type Fit } from './plan';
-import type { CapabilityInfo, DeviceInfo, UiSettings } from './types';
+import type { CapabilityInfo, CatalogModel, DeviceInfo, UiSettings } from './types';
 
 /**
  * The Hardware entry for Apple's Neural Engine. The worker still runs on the
@@ -9,11 +9,53 @@ import type { CapabilityInfo, DeviceInfo, UiSettings } from './types';
 export const NEURAL_ENGINE_ID = 'neural-engine';
 
 // Catalog architectures that Core ML runs, mirroring COMPUTE_UNITS in
-// src/localsr/core/coreml_runtime.py (tests/test_coreml_runtime.py and engineParity.test.ts
+// src/localsr/core/coreml_units.py (tests/test_coreml_runtime.py and engineParity.test.ts
 // check it). The engine reads the architecture from the checkpoint, where `ESRGAN` and
-// `RealESRGAN` are one (`_GATE_ARCH_ALIASES`); the catalog uses both names.
-const NEURAL_ENGINE_ARCHITECTURES = new Set(['SPAN', 'ESRGAN', 'RealESRGAN', 'FBCNN', 'PULSE']);
-const CORE_ML_GPU_ARCHITECTURES = new Set(['RealPLKSR']);
+// `RealESRGAN` are one (`GATE_ARCH_ALIASES`, same file); the catalog uses both names.
+const NEURAL_ENGINE_ARCHITECTURES = new Set([
+  'SPAN',
+  'ESRGAN',
+  'RealESRGAN',
+  'FBCNN',
+  'PULSE',
+  'RealPLKSR',
+]);
+const CORE_ML_GPU_ARCHITECTURES = new Set([] as string[]);
+
+/**
+ * A catalog model, or only its architecture (a caller without the catalog entry). The catalog
+ * entry is what decides: its `core_ml_units` are the engine's own rule
+ * (coreml_runtime.catalog_coreml_units, which load_model in src/localsr/core/inference.py uses):
+ * per-checkpoint exceptions such as the face model, and no Core ML for a checkpoint that shares
+ * the photo's group-norm statistics across tiles (the 1x RealPLKSR denoiser), whatever its
+ * architecture. The architecture sets above are the fallback for entries without that field.
+ */
+export type RouteModel =
+  | string
+  | {
+      architecture?: CatalogModel['architecture'];
+      shared_tile_statistics?: boolean;
+      core_ml_units?: string[];
+    };
+
+function architectureOf(model?: RouteModel): string | undefined {
+  return typeof model === 'string' ? model : model?.architecture;
+}
+
+/** Whether Core ML runs this model, on the Neural Engine first or on the Apple GPU only. */
+function coreMlUnit(model: RouteModel): 'Neural Engine' | 'Apple GPU' | undefined {
+  if (typeof model !== 'string' && model.shared_tile_statistics) return undefined;
+  if (typeof model !== 'string' && model.core_ml_units) {
+    const [first] = model.core_ml_units;
+    if (first === 'CPU_AND_NE') return 'Neural Engine';
+    return first === undefined ? undefined : 'Apple GPU';
+  }
+  const architecture = architectureOf(model) ?? '';
+  if (NEURAL_ENGINE_ARCHITECTURES.has(architecture)) return 'Neural Engine';
+  if (CORE_ML_GPU_ARCHITECTURES.has(architecture)) return 'Apple GPU';
+  return undefined;
+}
+
 // Default catalog architectures an NPU runs when the engine does not report `npu_architectures`,
 // mirroring NPU_ARCHITECTURES in src/localsr/core/onnx_runtime.py (tests/test_onnx_runtime.py
 // and engineParity.test.ts check it).
@@ -39,10 +81,11 @@ function isNpu(capabilities: CapabilityInfo, deviceId: string): boolean {
 /** The accelerator a model can use on this computer, for the model library. */
 export function acceleratorFor(
   capabilities: CapabilityInfo,
-  architecture?: string,
+  model?: RouteModel,
 ): 'Neural Engine' | 'NPU' | undefined {
-  if (!architecture) return undefined;
-  if (neuralEngineAvailable(capabilities) && NEURAL_ENGINE_ARCHITECTURES.has(architecture))
+  const architecture = architectureOf(model);
+  if (!model || !architecture) return undefined;
+  if (neuralEngineAvailable(capabilities) && coreMlUnit(model) === 'Neural Engine')
     return 'Neural Engine';
   if (
     capabilities.devices.some((device) => device.type === 'npu') &&
@@ -53,8 +96,12 @@ export function acceleratorFor(
 }
 
 /** Whether a model runs on the Neural Engine; a custom model (no architecture) may. */
-export function neuralEngineRuns(architecture?: string): boolean {
-  return architecture === undefined || NEURAL_ENGINE_ARCHITECTURES.has(architecture);
+export function neuralEngineRuns(model?: RouteModel): boolean {
+  return (
+    model === undefined ||
+    architectureOf(model) === undefined ||
+    coreMlUnit(model) === 'Neural Engine'
+  );
 }
 
 export function neuralEngineAvailable(capabilities: CapabilityInfo): boolean {
@@ -63,13 +110,13 @@ export function neuralEngineAvailable(capabilities: CapabilityInfo): boolean {
 
 /** Hardware entries for image and frame-by-frame video jobs. The Neural Engine is listed
  *  only for a model it runs; for the others the Apple GPU is the Apple entry. */
-export function hardwareChoices(capabilities: CapabilityInfo, architecture?: string): DeviceInfo[] {
+export function hardwareChoices(capabilities: CapabilityInfo, model?: RouteModel): DeviceInfo[] {
   // An NPU is listed only for a model it runs; the engine runs the others on the CPU.
-  const devices = npuRuns(capabilities, architecture)
+  const devices = npuRuns(capabilities, architectureOf(model))
     ? capabilities.devices
     : capabilities.devices.filter((device) => device.type !== 'npu');
   const mps = devices.find((device) => device.id === 'mps');
-  if (!mps?.neural_engine || !neuralEngineRuns(architecture)) return devices;
+  if (!mps?.neural_engine || !neuralEngineRuns(model)) return devices;
   return devices.flatMap((device) =>
     device === mps ? [{ ...mps, id: NEURAL_ENGINE_ID, name: 'Neural Engine' }, mps] : [device],
   );
@@ -98,25 +145,29 @@ export function withListedDevice<T extends Pick<UiSettings, 'device_id' | 'autom
 }
 
 export function selectedHardware(
-  settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
+  settings: Pick<UiSettings, 'device_id' | 'neural_engine'> &
+    Partial<Pick<UiSettings, 'speed_mode'>>,
   capabilities: CapabilityInfo,
-  architecture?: string,
+  model?: RouteModel,
 ): string {
-  if (isNpu(capabilities, settings.device_id) && !npuRuns(capabilities, architecture)) return 'cpu';
+  if (isNpu(capabilities, settings.device_id) && !npuRuns(capabilities, architectureOf(model)))
+    return 'cpu';
+  // Finest keeps FP32 and never takes the Core ML route (core/speed_modes.py uses_neural_engine).
   return settings.device_id === 'mps' &&
     settings.neural_engine !== false &&
+    settings.speed_mode !== 'finest' &&
     neuralEngineAvailable(capabilities) &&
-    neuralEngineRuns(architecture)
+    neuralEngineRuns(model)
     ? NEURAL_ENGINE_ID
     : settings.device_id;
 }
 
-export function hardwarePatch(value: string, architecture?: string): Partial<UiSettings> {
+export function hardwarePatch(value: string, model?: RouteModel): Partial<UiSettings> {
   if (value === NEURAL_ENGINE_ID) return { device_id: 'mps', neural_engine: true };
   // For a model the Neural Engine cannot run, the Apple GPU is the only Apple entry:
   // choosing it keeps the preference for the models that can.
   if (value === 'mps') {
-    return neuralEngineRuns(architecture)
+    return neuralEngineRuns(model)
       ? { device_id: 'mps', neural_engine: false }
       : { device_id: 'mps' };
   }
@@ -127,12 +178,12 @@ export function hardwarePatch(value: string, architecture?: string): Partial<UiS
 export function hardwarePreferencePatch(
   value: string,
   automaticDevice: string | undefined,
-  architecture?: string,
+  model?: RouteModel,
 ): Partial<UiSettings> {
   if (value === 'auto' && automaticDevice)
     return { device_id: automaticDevice, automatic_device: true };
   return {
-    ...hardwarePatch(value, architecture),
+    ...hardwarePatch(value, model),
     ...(automaticDevice ? { automatic_device: false } : {}),
   };
 }
@@ -141,17 +192,19 @@ export function hardwarePreferencePatch(
 export function engineLabel(
   settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
   capabilities: CapabilityInfo,
-  architecture: string | undefined,
+  model: RouteModel | undefined,
   fallback: string,
 ): string {
+  const architecture = architectureOf(model);
   if (isNpu(capabilities, settings.device_id) && !npuRuns(capabilities, architecture))
     return 'CPU · this model does not run on the NPU';
   if (architecture === 'DDColor' && /^(directml|openvino|qnn)(:|$)/.test(settings.device_id))
     return 'CPU · DDColor runs on the CPU';
   if (selectedHardware(settings, capabilities) !== NEURAL_ENGINE_ID) return fallback;
-  if (!architecture) return 'Neural Engine where supported';
-  if (NEURAL_ENGINE_ARCHITECTURES.has(architecture)) return 'Neural Engine';
-  if (CORE_ML_GPU_ARCHITECTURES.has(architecture)) return 'Apple GPU (Core ML)';
+  if (!model || !architecture) return 'Neural Engine where supported';
+  const unit = coreMlUnit(model);
+  if (unit === 'Neural Engine') return 'Neural Engine';
+  if (unit === 'Apple GPU') return 'Apple GPU (Core ML)';
   return 'Apple GPU (Metal) · this model is unsupported on the Neural Engine';
 }
 
@@ -163,11 +216,11 @@ export function engineLabel(
 export function runsOnAccelerator(
   settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
   capabilities: CapabilityInfo,
-  architecture?: string,
+  model?: RouteModel,
 ): 'Neural Engine' | 'NPU' | undefined {
-  const accelerator = acceleratorFor(capabilities, architecture);
+  const accelerator = acceleratorFor(capabilities, model);
   if (accelerator === 'Neural Engine')
-    return selectedHardware(settings, capabilities, architecture) === NEURAL_ENGINE_ID
+    return selectedHardware(settings, capabilities, model) === NEURAL_ENGINE_ID
       ? accelerator
       : undefined;
   if (accelerator === 'NPU')
@@ -199,7 +252,12 @@ function fitLabel(fit: Fit, tr: Translator): string {
 
 /** How a model fits the selected hardware, worded for the details pane and the list rows. */
 export function fitLine(
-  model: { architecture?: string; vram_estimate_mb: number },
+  model: {
+    architecture?: string;
+    shared_tile_statistics?: boolean;
+    core_ml_units?: string[];
+    vram_estimate_mb: number;
+  },
   settings: Pick<UiSettings, 'device_id' | 'neural_engine'>,
   capabilities: CapabilityInfo,
   device: DeviceInfo | undefined,
@@ -215,7 +273,7 @@ export function fitLine(
     : device;
   const fit = fitFor(model, used);
   if (fit === 'unknown' || !used) return undefined;
-  const accelerator = runsOnAccelerator(settings, capabilities, model.architecture);
+  const accelerator = runsOnAccelerator(settings, capabilities, model);
   const unit = accelerator ?? used.name;
   return { fit, text: `${fitLabel(fit, tr)} · ${unit}`, unit, total_memory: used.total_memory };
 }

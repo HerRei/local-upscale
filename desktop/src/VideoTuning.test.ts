@@ -44,7 +44,7 @@ describe('VideoTuning', () => {
     // Help tip explains Automatic and the four sliders.
     await user.click(screen.getByRole('button', { name: 'About Tuning' }));
     expect(screen.getByRole('tooltip').textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'Automatic measures the clip and sets the four amounts scene by scene. By hand fixes them for the whole clip.',
+      'Automatic measures the clip and sets the four amounts scene by scene. By hand keeps them fixed for the whole clip.',
     );
 
     // Clicking By hand writes vsr_auto: false.

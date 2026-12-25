@@ -131,7 +131,8 @@ def test_shared_helper_detects_native_bf16_on_cuda_and_rocm(monkeypatch):
         emulated_bf16_devices=set(),
     )
     assert cuda_supports_native_bf16("cuda:0") is False
-    assert choose_cuda_bf16_dtype("cuda:0", fp16_safe=True) == torch.float16
+    # Its FP16 rate is 1/64 of FP32 (cuda_policy.fp16_is_fast): FP32 even for FP16-safe models.
+    assert choose_cuda_bf16_dtype("cuda:0", fp16_safe=True) == torch.float32
     assert choose_cuda_bf16_dtype("cuda:0", fp16_safe=False) == torch.float32
     assert (
         choose_cuda_bf16_dtype("cuda:0", fp16_safe=False, allow_emulated_bf16=True) == torch.float32
@@ -398,14 +399,14 @@ def test_kandinsky_vsr_dtype_matrix_routes_non_native_cuda_and_gfx906_to_fp16(mo
     )
     assert kvsr_engine.compute_dtype(torch.device("cuda:0"), "bf16") == torch.float16
 
-    # sm_61 Pascal -> float16
+    # sm_61 Pascal (GTX 1080, FP16 at 1/64 of FP32) -> float32
     _patch_fake_gpu(
         monkeypatch,
         hip=None,
         devices={0: SimpleNamespace(major=6, minor=1, name="GTX 1080")},
         emulated_bf16_devices=set(),
     )
-    assert kvsr_engine.compute_dtype(torch.device("cuda:0"), "bf16") == torch.float16
+    assert kvsr_engine.compute_dtype(torch.device("cuda:0"), "bf16") == torch.float32
 
     # ROCm gfx1200 -> bfloat16; ROCm gfx906 (Radeon VII) -> float16
     _patch_fake_gpu(
@@ -444,7 +445,7 @@ def test_vosr_configure_device_routes_sm75_and_gfx906_to_fp16(monkeypatch):
     dtype, math = vosr_sr.configure_device(torch.device("cuda:0"))
     assert dtype == torch.float16 and math is False
 
-    # sm_61 Pascal -> float16
+    # sm_61 Pascal (GTX 1080, FP16 at 1/64 of FP32) -> float32
     _patch_fake_gpu(
         monkeypatch,
         hip=None,
@@ -452,7 +453,7 @@ def test_vosr_configure_device_routes_sm75_and_gfx906_to_fp16(monkeypatch):
         emulated_bf16_devices=set(),
     )
     dtype, _ = vosr_sr.configure_device(torch.device("cuda:0"))
-    assert dtype == torch.float16
+    assert dtype == torch.float32
 
     # ROCm gfx1200 -> bfloat16; ROCm gfx906 -> float16 + math
     _patch_fake_gpu(
@@ -490,11 +491,18 @@ def test_flashvsr_dtype_matrix_routes_sm75_and_gfx906_to_fp16(monkeypatch):
     )
     assert flashvsr_engine.resolve_torch_dtype("cuda:0", "bf16") == torch.float16
 
-    # sm_61 Pascal (GTX 1080) -> float16
+    # sm_61 Pascal (GTX 1080, FP16 at 1/64 of FP32) -> float32; sm_60 (Tesla P100) -> float16
     _patch_fake_gpu(
         monkeypatch,
         hip=None,
         devices={0: SimpleNamespace(major=6, minor=1, name="GTX 1080")},
+        emulated_bf16_devices=set(),
+    )
+    assert flashvsr_engine.resolve_torch_dtype("cuda:0", "bf16") == torch.float32
+    _patch_fake_gpu(
+        monkeypatch,
+        hip=None,
+        devices={0: SimpleNamespace(major=6, minor=0, name="Tesla P100-PCIE-16GB")},
         emulated_bf16_devices=set(),
     )
     assert flashvsr_engine.resolve_torch_dtype("cuda:0", "bf16") == torch.float16

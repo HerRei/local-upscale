@@ -135,8 +135,11 @@ const ENDED_STATES: [&str; 4] = ["completed", "failed", "cancelled", "interrupte
 /// How many set-aside copies of damaged queue files are kept; older ones are removed.
 const KEPT_DAMAGED_FILES: usize = 3;
 
-/// Whether a job's `partial_json` records a kept part. Whole results can also store the
-/// video's written length and the actual hardware used after automatic fallback.
+/// What a whole result can store in `partial_json`: the video's written length, the actual
+/// hardware used after automatic fallback and the fill an automatic Remove objects step used.
+const WHOLE_RESULT_KEYS: [&str; 3] = ["output_duration_seconds", "actual_devices", "remove_method"];
+
+/// Whether a job's `partial_json` records a kept part, not only `WHOLE_RESULT_KEYS`.
 fn kept_part(raw: &str) -> bool {
     if raw.is_empty() {
         return false;
@@ -144,7 +147,7 @@ fn kept_part(raw: &str) -> bool {
     match serde_json::from_str::<serde_json::Value>(raw) {
         Ok(serde_json::Value::Object(fields)) => fields
             .keys()
-            .any(|key| !matches!(key.as_str(), "output_duration_seconds" | "actual_devices")),
+            .any(|key| !WHOLE_RESULT_KEYS.contains(&key.as_str())),
         _ => true,
     }
 }
@@ -1250,6 +1253,9 @@ impl Database {
                     request["data"]["output_scale"].as_u64() == Some(1)
                         && crate::catalog::photo_bundle_scales(&model_id).is_some()
                 });
+            let section = request
+                .as_ref()
+                .is_some_and(crate::results::is_section_request);
             let status: String = row.get(4)?;
             let planned_output_path = matches!(
                 status.as_str(),
@@ -1301,6 +1307,7 @@ impl Database {
                     model_name: None,
                     enhance,
                     error_code,
+                    section,
                 },
             ))
         })?;

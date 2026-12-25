@@ -179,18 +179,19 @@ def test_rocm_transfer_queue_defaults_on_gfx906_and_gfx1200(monkeypatch):
 
     vii = _rocm("gfx906")
     rx9060 = _rocm("gfx1200")
-    rdna3 = _rocm("gfx1100")
+    # RDNA2 is outside the RDNA3/4 family the queue extends to (lane 502).
+    rdna2 = _rocm("gfx1030")
 
     assert select_cuda_tile_queue(rocm_info=vii) is True
     assert select_cuda_tile_queue(rocm_info=rx9060) is True
-    assert select_cuda_tile_queue(rocm_info=rdna3) is False
+    assert select_cuda_tile_queue(rocm_info=rdna2) is False
 
     # Explicit env switch overrides in both directions.
     monkeypatch.setenv(GPU_QUEUE_CUDA_SWITCH, "0")
     assert select_cuda_tile_queue(rocm_info=vii) is False
     assert select_cuda_tile_queue(rocm_info=rx9060) is False
     monkeypatch.setenv(GPU_QUEUE_CUDA_SWITCH, "1")
-    assert select_cuda_tile_queue(rocm_info=rdna3) is True
+    assert select_cuda_tile_queue(rocm_info=rdna2) is True
     monkeypatch.delenv(GPU_QUEUE_CUDA_SWITCH)
 
     # Master disable switches turn off the gfx906 default.
@@ -353,7 +354,12 @@ def test_rocm_tuning_table_is_populated_and_documented():
     keys = {(r.model, r.setting, r.arches) for r in ROCM_TUNING_TABLE}
     assert ("PULSE", "tile_size", ("gfx906",)) in keys
     assert ("SPAN", "tile_size", ("gfx906",)) in keys
-    assert ("tiled_gpu_queue", "queue_tiles", ("gfx906", "gfx1200")) in keys
+    # Measured on gfx906 and gfx1200; bit-identical, so extended to RDNA3/4 (lane 502).
+    assert (
+        "tiled_gpu_queue",
+        "queue_tiles",
+        ("gfx906", "gfx1100", "gfx1101", "gfx1102", "gfx1150", "gfx1151", "gfx1200", "gfx1201"),
+    ) in keys
     # FlashVSR FP16 TCDecoder is on for the RX 9060 XT (gfx1200) only.
     assert ("flashvsr_v11", "tcd_dtype", ("gfx1200",)) in keys
 

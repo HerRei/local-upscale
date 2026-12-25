@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -466,11 +467,21 @@ class _Adapter:
 
 
 def _job(tmp_path, monkeypatch, picture8: np.ndarray, mask8: np.ndarray, stage: dict, **extra):
+    from localsr.core.live_preview import LatestPreviewEncoder
     from localsr.worker import server as worker_server
     from localsr.worker.server import WorkerServer
 
     sent: list = []
     monkeypatch.setattr(worker_server, "send_message", sent.append)
+    # The encoder runs on its own thread and the job closes it (dropping what is queued) as it
+    # ends, so on a loaded machine the last frame could be lost: wait for it before the close.
+    real_close = LatestPreviewEncoder.close
+
+    def close_after_the_frames(self):
+        self.flush(timeout=30.0)
+        real_close(self)
+
+    monkeypatch.setattr(LatestPreviewEncoder, "close", close_after_the_frames)
     source, mask = tmp_path / "in.png", tmp_path / "mask.png"
     Image.fromarray(picture8).save(source)
     Image.fromarray(mask8).save(mask)
@@ -551,6 +562,29 @@ def test_a_job_shows_each_object_as_a_square_and_the_picture_is_unchanged(tmp_pa
     # The object lies inside the box the fill covers.
     assert started["output_x"] <= 57 and started["output_x"] + started["output_width"] >= 98
     assert started["output_y"] <= 37 and started["output_y"] + started["output_height"] >= 73
+    frames = [
+        m["data"]
+        for m in messages
+        if m["type"] == "live_preview_frame" and m["data"].get("regions")
+    ]
+    assert len(frames) == 1 and frames[0]["jpeg_base64"]
+
+
+def test_the_last_object_frame_survives_a_slow_preview_encoder(tmp_path, monkeypatch):
+    # The encoder keeps one pending frame; the step's finished picture used to replace the
+    # object's frame when the encoder thread had not yet taken it (CI under load: 0 frames).
+    from localsr.core.live_preview import LatestPreviewEncoder
+
+    real_run = LatestPreviewEncoder._run
+
+    def late_run(self):
+        time.sleep(0.4)
+        real_run(self)
+
+    monkeypatch.setattr(LatestPreviewEncoder, "_run", late_run)
+    picture, mask = _scene()
+    stage = {"params": {"remove_method": "classic"}}
+    _out, messages = _job(tmp_path, monkeypatch, picture, mask, stage, preview_enabled=True)
     frames = [
         m["data"]
         for m in messages
@@ -691,6 +725,36 @@ def test_auto_does_not_open_generative_for_thin_paint(tmp_path, monkeypatch):
     assert not [m for m in messages if m["type"] == "job_failed"], messages
 
 
+def test_auto_reports_the_method_that_ran_and_an_explicit_one_reports_none(tmp_path, monkeypatch):
+    # Auto with a learned fill on hand fills a thin object with Classic: the completed job
+    # says so, so the result is not labelled with the model the request named (080-list).
+    monkeypatch.setattr(remove_generative, "working_side", lambda _: 512)
+    monkeypatch.setattr(
+        remove_generative, "open_fill", lambda *a, **k: pytest.fail("opened generative")
+    )
+    monkeypatch.setattr(remove_objects, "classic_fill", lambda *_: _constant_fill(0.3))
+    picture = np.zeros((120, 160, 3), np.uint8)
+    mask = np.zeros((120, 160), np.uint8)
+    mask[20:100, 50:52] = 255
+    _, messages = _job(
+        tmp_path,
+        monkeypatch,
+        picture,
+        mask,
+        {"model_id": "bundle", "model_path": str(tmp_path / "bundle")},
+    )
+    (completed,) = [m for m in messages if m["type"] == "job_completed"]
+    assert completed["data"]["remove_method"] == "classic"
+
+    explicit = tmp_path / "explicit"
+    explicit.mkdir()
+    _, messages = _job(
+        explicit, monkeypatch, picture, mask, {"params": {"remove_method": "classic"}}
+    )
+    (completed,) = [m for m in messages if m["type"] == "job_completed"]
+    assert "remove_method" not in completed["data"]
+
+
 # ----- the squares the viewer shows ----------------------------------------------------------
 
 
@@ -725,3 +789,53 @@ def test_each_object_is_a_square_painted_once_its_fill_is_pasted():
     for phase, (left, top, right, bottom), pixels, _done, _total in seen:
         if phase == "completed":
             np.testing.assert_array_equal(pixels, shown.picture[top:bottom, left:right])
+
+
+@pytest.mark.parametrize("method", ["auto", "classic"])
+def test_a_mask_over_the_whole_photo_is_refused_in_words_for_the_status_line(method):
+    # GUI R2 C2-05: a stroke over a 1x1 photo failed at run time with "remove stage (migan)
+    # failed: Classic fill needs some unmasked pixels in the window."
+    from localsr.core.memory_errors import Refusal
+    from localsr.core.pipeline import PipelineStage, PipelineStageError
+
+    with pytest.raises(Refusal) as refused:
+        remove_objects.remove_objects(
+            _picture(),
+            np.ones((600, 800), dtype=bool),
+            method=method,
+            fills={"classic": remove_objects.classic_fill()},
+        )
+    assert str(refused.value) == remove_objects.WHOLE_PHOTO_PAINTED
+    stage = PipelineStage(kind="remove", step_id="remove", model_id="migan")
+    try:
+        raise PipelineStageError(stage, str(refused.value)) from refused.value
+    except PipelineStageError as error:
+        assert str(error) == remove_objects.WHOLE_PHOTO_PAINTED
+
+
+def test_a_window_with_nothing_unpainted_is_refused_in_the_same_words():
+    from localsr.core.memory_errors import Refusal
+
+    with pytest.raises(Refusal, match="Leave part of the photo unpainted"):
+        remove_objects.classic_fill()(_picture()[:40, :40], np.ones((40, 40), dtype=bool), 0)
+
+
+def test_the_job_refuses_a_whole_photo_mask_before_any_fill_opens(tmp_path, monkeypatch):
+    monkeypatch.setattr(remove_generative, "working_side", lambda _: 512)
+    monkeypatch.setattr(
+        remove_generative, "open_fill", lambda *a, **k: pytest.fail("opened generative")
+    )
+    picture = np.zeros((1, 1, 3), np.uint8)
+    mask = np.full((1, 1), 255, np.uint8)
+    from localsr.core.pipeline import PipelineStageError
+
+    with pytest.raises(PipelineStageError) as failed:
+        _job(
+            tmp_path,
+            monkeypatch,
+            picture,
+            mask,
+            {"model_id": "bundle", "model_path": str(tmp_path / "bundle")},
+        )
+    # The status line gets the sentence alone, without "remove stage (bundle) failed:".
+    assert str(failed.value) == remove_objects.WHOLE_PHOTO_PAINTED

@@ -14,7 +14,10 @@ heading, the README, this page and `docs/releases/v<version>.md`.
 disagree. For beta versions it also validates `ci/public-beta-release.json` and
 the readiness register; `python scripts/check_beta_readiness.py
 --require-beta-ready` reports the gates that are still open. Tags with a hyphen
-are published as prereleases.
+(`-beta`) are published as normal releases, not prereleases, and the new release must
+be marked **Latest**: the AppImage zsync update information and the app's fallback
+update feed both read `releases/latest`, which skips prereleases. No script passes
+`--prerelease`.
 
 ## Release train
 
@@ -39,6 +42,9 @@ Before building a candidate on the Mac:
    The release venv is its own clean venv (`uv venv .venv` in the release worktree), never
    the shared development venv: that one has PyPI's `opencv-python-headless`, which bundles
    FFmpeg. See [Release venv](#release-venv) for the macOS minimum.
+   `release_macos_beta.sh` checks the venv against `uv.lock` for these extras before it
+   builds anything (`scripts/check_locked_environment.py`): every locked package at its
+   version, nothing missing and nothing extra. The media runtime counts at its wheels' versions.
 3. `release_macos_beta.sh` writes `mac-environment.txt` (the venv's `uv pip freeze`)
    next to the build. Diff it against the previous release's copy and put the diff
    in the release PR.
@@ -128,12 +134,26 @@ Public installers, source bundles and updater files use
 2. Download the draft release's files and verify them with
    `shasum -a 256 -c SHA256SUMS`. Verify the full prepared release and signatures
    as described below before publishing.
-3. Publish the release. Install the previous version on each platform and confirm
+3. Publish the release as **Latest** (not a prerelease) and check that
+   `gh release list -R HerRei/local-upscale` shows it as Latest. Install the previous version on each platform and confirm
    that the update downloads, installs and relaunches on the new version.
    Then check the portable zips by hand ([Portable zips](#portable-zips)).
 4. Copy `build/release-<version>/beta.json` to the website's `updates/beta.json`,
    update `release.json` and run `localsr/tools/sync_release.py` and
    `validate_site.py`, then publish. GitHub Pages caches the feed for ten minutes.
+5. Attach the same feeds to the GitHub release. When localsr.com cannot be reached, the
+   app reads its updates and the engine catalog from
+   `https://github.com/HerRei/local-upscale/releases/latest/download/<channel>.json`,
+   which is a 404 unless the release carries both files:
+   `python scripts/attach_release_feeds.py --tag v<version> --beta
+   build/release-<version>/beta.json --stable <website>/updates/stable.json`.
+   It checks that the beta feed is this release's and signed and that the stable feed
+   holds no prerelease, then uploads them as `beta.json` and `stable.json`
+   (`--dry-run` prints the upload). `releases/latest` skips prereleases and drafts, so
+   publish the release as the latest one (`gh release edit v<version> --latest`), not as
+   a prerelease. Then `python scripts/attach_release_feeds.py --check --beta
+   build/release-<version>/beta.json --stable <website>/updates/stable.json` must report
+   both URLs OK: it downloads them from the fallback host and compares them byte for byte.
 
 The release requires a Developer ID signing identity and notarization credentials.
 The updater signing key is managed by `scripts/beta_update_signing.py`; see
@@ -219,6 +239,31 @@ it with `sudo apt-get remove` and fails if a file it installed is left. The .deb
 its checksum are attached with the AppImages; it is never split, it has no updater
 file or engine package, and the feed has no entry for it.
 
+### WebKitGTK in the AppImages
+
+Ubuntu 22.04's WebKitGTK (2.50.4) gets no more security updates, so the AppImages
+bundle the upstream release pinned in `packaging/linux/webkitgtk.json` (version,
+SHA-256 from `webkitgtk.org/releases`, CMake options, patches). The `webkitgtk` job
+builds it on Ubuntu 22.04 with gcc-12 (`scripts/build_webkitgtk.sh build`, about two
+hours cold on a hosted runner; cached by the pin and the patches, so later runs on the
+same branch take seconds) and every AppImage job installs it over 22.04's packages,
+which it removes first (`build_webkitgtk.sh install`), so no dpkg package can claim the
+files. `check-appdir` proves by GNU build-id that the AppImage carries that build, the
+smoke report's `webview_version` must equal the pin and its `webview_library` must lie
+inside the AppImage, and the source bundle gets the tarball, patches, build script and
+licence texts under `extra-sources/webkitgtk/`. The `.deb` keeps depending on the
+system's WebKitGTK: the CPU job puts 22.04's packages back (`build_webkitgtk.sh
+restore`) before it builds the `.deb`, whose host must import no `webkit_`/`jsc_`
+function 22.04's library lacks (`check-symbols`), and its smoke report must show the
+system version. The CPU job also starts the AppImage under Xvfb
+(`probe_appimage_webkit.py`): the web process and the libraries must come from the
+AppImage, and a dropped `javascript:` URI must not run.
+
+To take a new WebKitGTK release (webkitgtk.org publishes a security advisory every month
+or two): set `version`, `url` and `sha256` from the release's `.sums` file, check that
+the patches still apply, and run `linux-appimages.yml` on the branch; a pin change
+rebuilds it once. Bump `recipe` when a change to the build script itself must rebuild.
+
 ### Windows
 
 By hand on a Windows machine before publishing a Windows release:
@@ -268,7 +313,11 @@ By hand, on release day, with the published files:
 | Windows 10/11, x86-64 | CPU, CUDA, DirectML | Torch 2.15 with TorchVision 0.29.2. CUDA 13.2 ships through verified engine payloads. DirectML uses ONNX Runtime with CPU Torch. |
 | Linux, x86-64 | CPU, CUDA, AMD ROCm | CPU and CUDA use Torch 2.15 with TorchVision 0.29.2. ROCm 7.2 uses Torch 2.13 and TorchVision 0.28. CPU also ships as a .deb for Ubuntu 22.04+ and Debian 12+. |
 
-Intel XPU and Windows ARM64 QNN are listed under `withheld_targets`; see
+Three Tier B (Labs) targets ship as well (see below): Linux Intel XPU (`linux-x86_64-xpu`, Torch
+2.15+xpu), Linux CUDA 12 (Legacy) for NVIDIA Pascal and Volta (`linux-x86_64-cuda12-legacy`, Torch
+2.14.1+cu126, its NVSHMEM built by the `nvshmem-cu12` job) and Intel Mac (`macos-x86_64-cpu`,
+CPU, Torch 2.2.2, built by `release_macos_intel.sh`).
+Windows ARM64 QNN is the only target under `withheld_targets`; see
 [media formats and licensing](licensing-media.md).
 
 ### Release tiers (A and B)
@@ -277,8 +326,8 @@ Each target in `ci/tauri-targets.json` has a `"tier"` (`"A"` by default, or `"B"
 
 - **Tier A (required):** Every release and hotfix must build, pass all gates, sign, and include
   every Tier A target. A Tier A failure blocks attaching and publishing the release.
-- **Tier B (Labs, optional):** Best-effort availability targets (such as Linux Intel XPU, Intel
-  Mac, or Windows ARM when enabled). They are marked `"tier": "B"` in `ci/tauri-targets.json`
+- **Tier B (Labs, optional):** Best-effort availability targets (such as Linux Intel XPU, Linux
+  CUDA 12 Legacy, Intel Mac, or Windows ARM when enabled). They are marked `"tier": "B"` in `ci/tauri-targets.json`
   and `"optional": true` in `ci/tauri-release-artifacts.json`.
   - **Isolated CI:** Tier B targets run in separate workflow jobs (`appimage-labs` /
     `attach-labs` in `linux-appimages.yml`, `installer-labs` / `attach-labs` in
@@ -303,6 +352,30 @@ Each target in `ci/tauri-targets.json` has a `"tier"` (`"A"` by default, or `"B"
 the reviewed Windows and Linux dependency locks with hashes; refresh them with
 `scripts/lock_backend_requirements.py` and uv 0.12.8. Builders install offline
 from verified wheelhouses prepared by `backend_wheelhouse.py`.
+
+### Intel Mac label
+
+Until its packaged app has run on an Intel Mac, the Intel Mac download says "not yet run on
+an Intel Mac": `hardware_note` on `macos-x86_64-cpu` in `ci/tauri-targets.json` puts it in
+the release notes table (`release_targets.py download_table`), and the docs that describe the
+download repeat it. The `intel-mac-app` job of `.github/workflows/intel-mac-smoke.yml` is that
+run: on GitHub's Intel Mac runner it builds the x86_64 app and DMG the way
+`release_macos_intel.sh` does (unsigned), mounts the DMG and runs
+`scripts/smoke_intel_mac_app.py` (x86_64 binaries on a CPU that is not translating, the host's
+headless smoke, a photo and two video jobs through the frozen worker, one of them encoded by
+`localsr-media`, and no Core ML, MLX or editing paths). It runs on every push to `release/**`
+and to a `v*` tag, and by hand with `gh workflow run intel-mac-smoke.yml --ref <branch or tag>`
+once the workflow is on `main`.
+
+On release day, before publishing:
+
+1. Open the `intel-mac-app` job's run for the release commit (`gh run list --workflow
+   intel-mac-smoke.yml --commit <sha>`). Keep the label while it is red, missing or ran on
+   another commit.
+2. When it is green, delete `hardware_note` from `ci/tauri-targets.json`, then run
+   `pytest tests/test_intel_mac_label.py`: it fails for every doc that still has the words.
+   Remove them there (in `docs/releases/v<version>.md` too) and say instead that the packaged
+   app ran on GitHub's Intel Mac runner, with the run's URL.
 
 Windows CUDA's installer embeds its engine manifest; the Rust host verifies the
 adjacent 1,900 MiB payload parts before extracting them into a staging directory

@@ -188,7 +188,7 @@ def plan_fill(model: dict, memory: EditMemory) -> EditPlan:
             raise MemoryError(
                 f"Generative fill needs about {required / GIB:.1f} GB of free memory, and "
                 f"{max(0, memory.free_ram - reserve) / GIB:.1f} GB is free now. Close other "
-                "apps and start again, or choose Classic or GAN."
+                "apps and start again, or choose Classic or MI-GAN."
             )
         budget = min(required, int(memory.total_ram * 0.60), memory.free_ram - reserve)
         process_limit = max(required, int(total * 1.1))

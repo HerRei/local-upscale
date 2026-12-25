@@ -105,7 +105,7 @@ const NO_FEATURE: &str = "This engine cannot check photos. Update LocalSR.";
 const CPU_JOB: &str = "A job is running on the CPU. Check this photo when it has finished.";
 const NOT_A_PHOTO: &str = "Only a photo or video that has finished loading can be checked.";
 const MODEL_MISSING: &str = "Download the photo check's model first.";
-const PREVIEW_SLOT: &str = "The suggested plan is previewed in slot b, on its own.";
+const PREVIEW_SLOT: &str = "The suggested plan is previewed in slot B, on its own.";
 
 // ---------------------------------------------------------------------------------------------
 // The planner's table (6.3), written by scripts/export_autopilot.py.
@@ -1744,6 +1744,16 @@ fn decide_full_recipe(
         let Some(found) = find(name).filter(|_| sure_active(name)) else {
             continue;
         };
+        // The JPEG fix gains nothing on video blocking (GD-4: 0.00 dB on H.264).
+        if name == "jpeg" && is_video {
+            explanations.push(explain::fix_item(
+                settings,
+                found,
+                None,
+                vec![explain::finding(found)],
+            ));
+            continue;
+        }
         if name == "blur" && matches!(blur_decision, rules::BlurDecision::Sharpen(_)) {
             continue;
         }

@@ -1,8 +1,19 @@
 <script lang="ts">
+  import { newSize, NO_SIDES, type Shape, type Sides } from './lib/expand';
+  import {
+    expandAvailable,
+    expandMode,
+    expandPrompt,
+    expandShape,
+    expandSides,
+    setExpand,
+  } from './lib/expandStore';
+  import { expandAddonOf } from './lib/expandUi';
   import { onDestroy } from 'svelte';
   import AdvancedSettings from './AdvancedSettings.svelte';
   import CreativityRow from './CreativityRow.svelte';
   import EditComposer from './EditComposer.svelte';
+  import ExpandSection from './ExpandSection.svelte';
   import FileName from './FileName.svelte';
   import FinishList from './FinishList.svelte';
   import FixList from './FixList.svelte';
@@ -81,7 +92,7 @@
     photoDepthRow,
     sdrToHdrOffered,
   } from './lib/outputFormats';
-  import { formatBytes, formatDuration } from './lib/format';
+  import { formatBytes, formatDuration, keepUnits } from './lib/format';
   import { formatList, formatNumber, t, type Translator } from './lib/i18n';
   import {
     choosePresetModel,
@@ -99,10 +110,12 @@
   } from './lib/plan';
   import {
     CREATIVITY_PARAM,
+    FAST_PREVIEW_DECODER_PARAM,
     creativityOf,
     listedPhotoModels,
     photoModelNeeds,
     photoModelPlanNote,
+    recoverTimeNote,
     photoModelUnavailable,
   } from './lib/photoBundles';
   import { planMarks } from './lib/jobSteps';
@@ -139,7 +152,8 @@
   import {
     hidesVideoSteps,
     keepsSteps,
-    severalFramesTip,
+    isLiveVideo,
+    videoModelTip,
     takesTuning,
     videoModelShortName,
     videoModelsForJob,
@@ -227,6 +241,7 @@
     paintEditMask,
     clearEditMask,
     showEditMask,
+    expandChanged = () => {},
     addEditReferences,
     removeEditReferences,
     setSequenceRate,
@@ -297,6 +312,7 @@
     editBlockReason,
     editPlanNote,
     editAlternativeText,
+    expandNeedsModel,
     editPreviews,
     editMemoryPreview,
     preservingHdr,
@@ -325,6 +341,7 @@
     canTryOthers,
     customModelNeedsOptIn,
     intelMacEdition = false,
+    windowsArmEdition = false,
     licenseReviewModel,
     preparing,
     hasNothingToRun,
@@ -332,6 +349,7 @@
     disabledStartReason = '',
     temporalUnavailableReason,
     removeGenerativeNote = '',
+    removeWholeNote = '',
     chosenPhotoModel,
     photoModelReason,
     photoPlans = {},
@@ -657,11 +675,42 @@
           $t,
         )
       : null;
-  $: facts = mediaFacts(selectedMedia);
+  $: facts = mediaFacts(selectedMedia, $t);
   $: hasEditMask = engineFeatures.includes('edit_mask');
   $: hasEditRefs = engineFeatures.includes('edit_references');
   $: editRefModelLimit =
     editModel && editModel.model_id !== '__custom__' ? (editModel.max_references ?? 0) : 0;
+  // Expand (Labs): Edit › Mode, shown with Labs › Expand on and an engine that lists it. Only
+  // Mode = Expand uses the sizes; the new size is one more line of the Edit row.
+  $: expandOn =
+    settings.task === 'edit' && expandAvailable(engineFeatures, Boolean(settings.expand));
+  $: expandModeOn = expandOn && $expandMode;
+  $: expandPhoto = selectedMedia?.kind === 'image' ? selectedMedia : undefined;
+  $: expandSet = expandModeOn && expandPhoto ? $expandSides[expandPhoto.id] : undefined;
+  $: expandAddon = expandAddonOf(snapshot.edit.addons, engineFeatures);
+  $: expandDownload =
+    expandAddon && !expandAddon.installed ? formatBytes(expandAddon.total_size_bytes) : '';
+  function chooseExpandMode(on: boolean): void {
+    expandMode.set(on);
+  }
+  function expandShapeChosen(shape: Shape, next: Sides): void {
+    if (!expandPhoto) return;
+    expandShape.set(shape);
+    setExpand(expandPhoto.id, next);
+    expandChanged();
+  }
+  function expandSidesTyped(next: Sides): void {
+    if (!expandPhoto) return;
+    setExpand(expandPhoto.id, next);
+    expandChanged();
+  }
+  $: expandMeta =
+    expandSet && selectedMedia
+      ? $t('plan.sheet.expandMeta', {
+          width: formatNumber(newSize(selectedMedia, expandSet).width, { useGrouping: false }),
+          height: formatNumber(newSize(selectedMedia, expandSet).height, { useGrouping: false }),
+        })
+      : '';
   $: whatToChangeTip = (() => {
     const parts = [$t('enhance.panel.edit.whatToChangeBase')];
     if (hasEditMask) {
@@ -837,7 +886,11 @@
       form: 'foot',
       count: costCount,
       kind:
-        settings.task === 'edit' ? $t('estimate.time.kindEdits') : $t('estimate.time.kindPhotos'),
+        settings.task === 'edit'
+          ? $t('estimate.time.kindEdits')
+          : settings.task === 'video'
+            ? $t('estimate.time.kindVideos')
+            : $t('estimate.time.kindPhotos'),
       deviceName: activeDevice?.name,
       modelName: (id) => modelDisplayName(snapshot, id, true, $t),
       benchmarkRunning: costBenchmarkRunning,
@@ -889,6 +942,7 @@
     previouslyHolding = costHolding;
   }
   // An Edit is saved with its instruction and model; Enhance needs only a task.
+  // Recipes carry no expansion: what is saved is the Change prompt.
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
   $: thenUpscale = Boolean(settings.then_upscale);
   $: thenScale = settings.then_scale === 3 || settings.then_scale === 4 ? settings.then_scale : 2;
@@ -1366,7 +1420,9 @@
     if (usingTemporalVideo && selectedVideoModel) {
       return [
         chosenByYou,
-        $t('enhance.panel.model.severalFramesAtOnce'),
+        isLiveVideo(selectedVideoModel)
+          ? $t('enhance.panel.model.liveNeuralEngine')
+          : $t('enhance.panel.model.severalFramesAtOnce'),
         $t('common.labs'),
         selectedVideoModel.installed
           ? $t('engine.meta.installed')
@@ -1392,7 +1448,10 @@
             : $t('enhance.fix.downloadSize', {
                 size: formatBytes(chosenPhotoModel.total_size_bytes),
               }),
-        photoModelReason || photoModelPlanNote(photoPlans[chosenPhotoModel.model_id], $t),
+        // Why the model cannot run is the warning under the panel; said here too it was the same
+        // sentence twice, once cut short (GUI campaign C13).
+        photoModelReason ? '' : photoModelPlanNote(photoPlans[chosenPhotoModel.model_id], $t),
+        photoModelReason ? '' : recoverTimeNote(chosenPhotoModel.model_id, activeDevice, $t),
       ]
         .filter(Boolean)
         .join(' · ');
@@ -1430,6 +1489,9 @@
   $: creativityShown =
     Boolean(primaryStage?.photoModel) &&
     Boolean(primaryStage?.photoModel?.parameters?.includes(CREATIVITY_PARAM));
+  $: fastPreviewDecoderShown =
+    Boolean(primaryStage?.photoModel) &&
+    Boolean(primaryStage?.photoModel?.parameters?.includes(FAST_PREVIEW_DECODER_PARAM));
   $: creativityFacts = primaryStage?.photoModel
     ? [
         $t('common.labs'),
@@ -1511,7 +1573,7 @@
         }${slowLength ? ` · ${slowLength}` : ''}`
       : '';
     if (selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0 && out && !restoring) {
-      return `${selectedMedia.width}×${selectedMedia.height} → ${out}`;
+      return `${selectedMedia.width} × ${selectedMedia.height} → ${out}`;
     }
     return out || facts;
   })();
@@ -1664,10 +1726,14 @@
               role="radio"
               aria-checked={settings.task === 'edit'}
               tabindex={settings.task === 'edit' ? 0 : -1}
-              disabled={selectedMedia?.kind === 'video'}
-              title={selectedMedia?.kind === 'video'
-                ? $t('enhance.panel.task.editPhotosOnly')
-                : undefined}
+              disabled={selectedMedia?.kind === 'video' || intelMacEdition || windowsArmEdition}
+              title={intelMacEdition
+                ? $t('common.notInIntelMacEdition')
+                : windowsArmEdition
+                  ? $t('common.notInWindowsArmEdition')
+                  : selectedMedia?.kind === 'video'
+                    ? $t('enhance.panel.task.editPhotosOnly')
+                    : undefined}
               class:active={settings.task === 'edit'}
               on:keydown={radioGroupKeydown}
               on:click={() => setTask('edit')}
@@ -1676,6 +1742,45 @@
             </button>
           </div>
         </div>
+        {#if expandOn}
+          <div class="panel-row scope-row mode-row">
+            <div class="panel-key">
+              <span class="panel-label" id="edit-mode-label">
+                {$t('enhance.panel.edit.mode.label')}
+              </span><HelpTip
+                label={$t('enhance.panel.edit.mode.label')}
+                text={$t('enhance.panel.edit.mode.tip')}
+              />
+            </div>
+            <div
+              class="seg-inline scope-switch"
+              role="radiogroup"
+              aria-labelledby="edit-mode-label"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!expandModeOn}
+                tabindex={expandModeOn ? -1 : 0}
+                class:active={!expandModeOn}
+                on:keydown={radioGroupKeydown}
+                on:click={() => chooseExpandMode(false)}
+              >
+                {$t('enhance.panel.edit.mode.change')}
+              </button><button
+                type="button"
+                role="radio"
+                aria-checked={expandModeOn}
+                tabindex={expandModeOn ? 0 : -1}
+                class:active={expandModeOn}
+                on:keydown={radioGroupKeydown}
+                on:click={() => chooseExpandMode(true)}
+              >
+                {$t('expand.bar.name')}
+              </button>
+            </div>
+          </div>
+        {/if}
         {#if scopeSwitchShown}
           <div class="panel-row scope-row">
             <div class="panel-key">
@@ -1709,7 +1814,7 @@
             </div>
           </div>
         {/if}
-        {#if settings.task}
+        {#if settings.task && !expandModeOn}
           <div
             class="recipe-bar"
             class:single={settings.task === 'edit' || !settings.suggestions || !diagnosisSupported}
@@ -1916,76 +2021,98 @@
 
       {#if settings.task}
         {#if settings.task === 'edit'}
-          <section class="control-section" aria-label={$t('enhance.panel.edit.promptAria')}>
-            <div class="panel-head eyebrow-row">
-              <span class="panel-head-key">
-                <span class="panel-head-title">
-                  {$t('enhance.panel.edit.whatToChange')}
-                </span><HelpTip
-                  label={$t('enhance.panel.edit.whatToChange')}
-                  text={whatToChangeTip}
-                />
-              </span>
-              {#if promptExamples.length > 0}
-                <Popover
-                  bind:open={examplesOpen}
-                  label={$t('enhance.panel.edit.promptExamplesAria')}
-                  width={296}
-                  triggerClass="button compact edit-prompts-btn"
-                  disabled={settingsLocked}
-                  let:close
-                >
-                  <svelte:fragment slot="trigger">
-                    <span>{$t('enhance.panel.edit.examples')}</span><svg
-                      class="pop-chevron"
-                      aria-hidden="true"
-                      xmlns="http://www.w3.org/2000/svg"
-                      width="12"
-                      height="12"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2.25"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    >
-                      <path d="m6 9 6 6 6-6" />
-                    </svg>
-                  </svelte:fragment>
-                  <PromptExamples
-                    examples={promptExamples}
-                    textarea={promptField}
-                    value={editPrompt}
-                    referenceFirst={Boolean(editReferences?.length)}
-                    onClose={() => close(false)}
+          <section
+            class="control-section"
+            aria-label={expandModeOn ? $t('expand.bar.name') : $t('enhance.panel.edit.promptAria')}
+          >
+            {#if expandModeOn}
+              <ExpandSection
+                media={expandPhoto}
+                sides={(expandPhoto && $expandSides[expandPhoto.id]) || NO_SIDES}
+                shape={$expandShape}
+                bind:prompt={$expandPrompt}
+                downloadSize={expandDownload}
+                locked={settingsLocked}
+                closed={paintClosedHere}
+                masked={Boolean(editMasked)}
+                referenceCount={hasEditRefs ? (editReferences?.length ?? 0) : 0}
+                onShape={expandShapeChosen}
+                onSides={expandSidesTyped}
+                clearMask={() => clearEditMask?.()}
+              />
+            {:else}
+              <div class="panel-head eyebrow-row">
+                <span class="panel-head-key">
+                  <span class="panel-head-title">
+                    {$t('enhance.panel.edit.whatToChange')}
+                  </span><HelpTip
+                    label={$t('enhance.panel.edit.whatToChange')}
+                    text={whatToChangeTip}
                   />
-                </Popover>
-              {/if}
-            </div>
-            <EditComposer
-              bind:value={editPrompt}
-              bind:field={promptField}
-              features={engineFeatures}
-              model={editModel}
-              references={editReferences ?? []}
-              limit={editRefModelLimit}
-              photo={selectedMedia?.kind === 'image' ? selectedMedia : undefined}
-              several={Boolean(editSeveral)}
-              batchCount={editBatchCount ?? 0}
-              paintedCount={editPaintedCount ?? 0}
-              masked={Boolean(editMasked)}
-              painting={Boolean(editMaskPainting)}
-              locked={settingsLocked}
-              paintClosed={paintClosedHere}
-              dropCount={editDropCount ?? 0}
-              dropping={Boolean(editDropping)}
-              paintMask={() => paintEditMask?.()}
-              clearMask={() => clearEditMask?.()}
-              showMask={(on) => showEditMask?.(on)}
-              addReferences={() => addEditReferences?.()}
-              removeReferences={(ids) => removeEditReferences?.(ids)}
-            />
-            {#if editSpeed !== null}
+                </span>
+                {#if promptExamples.length > 0}
+                  <Popover
+                    bind:open={examplesOpen}
+                    label={$t('enhance.panel.edit.promptExamplesAria')}
+                    width={296}
+                    triggerClass="button compact edit-prompts-btn"
+                    disabled={settingsLocked}
+                    let:close
+                  >
+                    <svelte:fragment slot="trigger">
+                      <span>{$t('enhance.panel.edit.examples')}</span><svg
+                        class="pop-chevron"
+                        aria-hidden="true"
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.25"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
+                    </svelte:fragment>
+                    <PromptExamples
+                      examples={promptExamples}
+                      textarea={promptField}
+                      value={editPrompt}
+                      referenceFirst={Boolean(editReferences?.length)}
+                      onClose={() => close(false)}
+                    />
+                  </Popover>
+                {/if}
+              </div>
+              <EditComposer
+                bind:value={editPrompt}
+                bind:field={promptField}
+                features={engineFeatures}
+                model={editModel}
+                references={editReferences ?? []}
+                limit={editRefModelLimit}
+                photo={selectedMedia?.kind === 'image' ? selectedMedia : undefined}
+                several={Boolean(editSeveral)}
+                batchCount={editBatchCount ?? 0}
+                paintedCount={editPaintedCount ?? 0}
+                masked={Boolean(editMasked)}
+                painting={Boolean(editMaskPainting)}
+                locked={settingsLocked}
+                paintClosed={paintClosedHere}
+                dropCount={editDropCount ?? 0}
+                dropping={Boolean(editDropping)}
+                paintMask={() => paintEditMask?.()}
+                clearMask={() => clearEditMask?.()}
+                showMask={(on) => showEditMask?.(on)}
+                addReferences={() => addEditReferences?.()}
+                removeReferences={(ids) => removeEditReferences?.(ids)}
+              />
+            {/if}
+            {#if expandModeOn}
+              <!-- Expand has its own speed and steps: no Quick or Fast switch. -->
+            {:else if editSpeed !== null}
               {@const lightningMeta =
                 editSpeed === 'lightning'
                   ? `${$t('enhance.panel.edit.stepsCount', { count: formatNumber(editAddon?.default_steps ?? 4, { useGrouping: false }) })}${addonDownload ? ` · ${$t('enhance.fix.downloadSize', { size: addonDownload })}` : ''}`
@@ -2291,7 +2418,9 @@
                           })
                       : `${
                           chosenPhotoModel
-                            ? $t('enhance.panel.size.tipPhotoGenerative')
+                            ? photoModelRunsAt1x(chosenPhotoModel)
+                              ? $t('enhance.panel.size.tipPhotoGenerative')
+                              : $t('enhance.panel.size.tipPhotoGenerativeNoSame')
                             : sizeMaxScale === 2
                               ? $t('enhance.panel.size.tipPhoto2x')
                               : $t('enhance.panel.size.tipPhotoMulti', {
@@ -2438,7 +2567,7 @@
                       bind:open={customOpen}
                     >
                       <svelte:fragment slot="trigger">
-                        {$t('modelLibrary.context.custom')}
+                        {$t('enhance.panel.size.custom')}
                       </svelte:fragment>
                       {#if settings.target_size}
                         <TargetSize
@@ -2457,7 +2586,10 @@
                 <div class="panel-key">
                   <span class="panel-label">{$t('benchmark.task.defaultModel')}</span><HelpTip
                     label={$t('benchmark.task.defaultModel')}
-                    text={usingTemporalVideo ? severalFramesTip($t) : $t('enhance.panel.model.tip')}
+                    control=".upscale-model-trigger"
+                    text={usingTemporalVideo
+                      ? videoModelTip(selectedVideoModel, $t)
+                      : $t('enhance.panel.model.tip')}
                   />
                 </div>
                 <div class="upscale-model-control">
@@ -2543,7 +2675,7 @@
                             name={pathFileName(settings.custom_model_path)}
                             title={settings.custom_model_path}
                           />{:else}{$t('enhance.panel.needsYou.safetensorsRecommended')}{/if}
-                      </span>{:else}{upscaleModelNote}{/if}
+                      </span>{:else}{keepUnits(upscaleModelNote)}{/if}
                   </p>
                 {/if}
                 {#if patchLink === 'photo' && !usingTemporalVideo && !upscalerPick && primaryStage?.custom === undefined}
@@ -2580,6 +2712,33 @@
                 onSee={() => seeFixOnPhoto('upscale')}
                 {radioGroupKeydown}
               />{/if}
+            {#if fastPreviewDecoderShown && patchLink === 'photo'}
+              <div class="panel-row panel-switch-row">
+                <div class="panel-key">
+                  <label class="panel-label" for="fast-preview-decoder">
+                    {$t('enhance.panel.fastPreviewDecoder.label')}
+                  </label><HelpTip
+                    label={$t('enhance.panel.fastPreviewDecoder.label')}
+                    text={$t('enhance.panel.fastPreviewDecoder.tip')}
+                  />
+                </div>
+                <input
+                  id="fast-preview-decoder"
+                  class="switch"
+                  type="checkbox"
+                  role="switch"
+                  checked={settings.primary_params?.fast_preview_decoder === true}
+                  disabled={settingsLocked || Boolean(photoModelReason)}
+                  on:change={(event) =>
+                    updateSettings({
+                      primary_params: {
+                        ...settings.primary_params,
+                        fast_preview_decoder: event.currentTarget.checked,
+                      },
+                    })}
+                />
+              </div>
+            {/if}
             {#if videoTuningShown}<VideoTuning
                 primaryParams={settings.primary_params}
                 disabled={settingsLocked || Boolean(temporalUnavailableReason)}
@@ -2617,7 +2776,7 @@
                 </select>
               </div>{/if}
             {#if temporalHidesSteps}
-              {#if !(flashVideo && temporalUnavailableReason)}<VideoMemory
+              {#if !(flashVideo && temporalUnavailableReason) && selectedVideoModel?.engine_kind !== 'live_ane'}<VideoMemory
                   model={selectedVideoModel}
                   memoryEngine={videoMemoryEngine}
                   lowMemory={settings.video_low_memory ?? true}
@@ -2633,12 +2792,13 @@
                   on:change={(event) => updateSettings({ video_low_memory: event.detail })}
                 />{/if}
               {#if selectedMedia && settings.video_target_resolution && settings.video_target_resolution < Math.min(selectedMedia.width, selectedMedia.height)}<p
-                  class="notice"
+                  class="video-target-note target-reduces-note"
                 >
                   {$t('enhance.panel.size.targetReducesNotice', {
                     width: formatNumber(selectedMedia.width, { useGrouping: false }),
                     height: formatNumber(selectedMedia.height, { useGrouping: false }),
-                    output: outputDimensions,
+                    // The size alone: the summary's `· SDR` tag does not belong in the sentence.
+                    output: outputDimensions.split(' · ')[0],
                   })}
                 </p>{/if}
             {/if}
@@ -2818,6 +2978,7 @@
                   </select>
                 </div>
                 <FixList
+                  {preservingHdr}
                   onlyIds={MOTION_FIX_IDS}
                   hideHead={true}
                   showAll={true}
@@ -2871,6 +3032,7 @@
                 aria-label={$t('enhance.panel.cleanUpAndDetailAria')}
               >
                 <FixList
+                  {preservingHdr}
                   excludeIds={VIDEO_CLEANUP_EXCLUDE}
                   heading={$t('enhance.panel.cleanUpAndDetail')}
                   showAll={true}
@@ -2947,6 +3109,7 @@
                   bind:moreOpen={moreFinishOpen}
                 />
                 <FixList
+                  {preservingHdr}
                   onlyIds={AUDIO_FIX_IDS}
                   hideHead={true}
                   showAll={true}
@@ -2985,6 +3148,7 @@
             {:else}
               <section class="control-section" aria-label={$t('enhance.panel.cleanUp')}>
                 <FixList
+                  {preservingHdr}
                   heading={$t('enhance.panel.cleanUp')}
                   showAll={true}
                   {settings}
@@ -3138,10 +3302,14 @@
               aria-label={$t('enhance.panel.edit.stagesAria')}
               aria-busy={planState.status === 'loading' && !planState.first ? 'true' : undefined}
             >
-              {#each plan.filter((stage) => stage.kind !== 'edit_addon') as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
+              {#each plan.filter((stage) => stage.kind !== 'edit_addon' && stage.kind !== 'expand_addon') as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
                 {@const name = stage.editModel
                   ? stage.editModel.cpu_only && editPreviews
-                    ? $t('enhance.panel.edit.mageFlowCpu', { model: 'Mage-Flow' })
+                    ? $t('enhance.panel.edit.mageFlowCpu', {
+                        model: stage.editModel.cpu_fallback
+                          ? editFamilyLabel(stage.editModel.family)
+                          : 'Mage-Flow',
+                      })
                     : editFamilyLabel(stage.editModel.family)
                   : stage.custom !== undefined
                     ? (customModels(settings).find(
@@ -3150,7 +3318,10 @@
                     : ''}
                 {@const fitText =
                   editFit === 'too_heavy' && (!editOverMinimum || editSysState?.minimumExceedsTotal)
-                    ? editFitLabel('too_heavy', $t)
+                    ? // The warning card below gives the reason in full: not "Too heavy" twice.
+                      editNote
+                      ? ''
+                      : editFitLabel('too_heavy', $t)
                     : editOverMinimum
                       ? $t('enhance.panel.edit.largerThanGpu')
                       : editFit !== 'unknown' && editFit !== 'runs'
@@ -3168,15 +3339,21 @@
                   ? [
                       ...baseParts,
                       expertChanges.length ? $t('enhance.panel.edit.expertSettings') : '',
+                      stage.kind === 'edit' ? expandMeta : '',
                     ]
                       .filter(Boolean)
                       .join(' · ')
                   : ''}
                 {@const metaTitle = stage.editModel
-                  ? [...baseParts, ...expertChanges].join(' · ')
+                  ? [...baseParts, ...expertChanges, stage.kind === 'edit' ? expandMeta : '']
+                      .filter(Boolean)
+                      .join(' · ')
                   : ''}
                 <div class="plan-row edit-model-row" role="listitem">
-                  <span class="stage">{stage.label}</span>
+                  <!-- The plan's labels are English keys: the edit row names the task in the UI's language. -->
+                  <span class="stage">
+                    {stage.kind === 'edit' ? $t('statusBar.action.edit') : stage.label}
+                  </span>
                   {#if stage.editModel}
                     <div class="upscale-model-control">
                       <Popover
@@ -3482,6 +3659,8 @@
         <InlineMessage tone="warning" class="inline-warning" message={nothingToRunReason} />
       {:else if unpaintedNote}
         <InlineMessage tone="warning" class="inline-warning" message={unpaintedNote} />
+      {/if}{#if removeWholeNote}
+        <InlineMessage tone="warning" class="inline-warning" message={removeWholeNote} />
       {/if}{#if removeGenerativeNote}
         <InlineMessage
           tone="warning"
@@ -3550,6 +3729,17 @@
             </button>
           {/if}
         </InlineMessage>
+      {/if}{#if expandNeedsModel}
+        <InlineMessage tone="warning" class="inline-warning">
+          {expandNeedsModel.text}
+          {#if expandNeedsModel.action}<button
+              class="link-button"
+              type="button"
+              on:click={expandNeedsModel.use}
+            >
+              {expandNeedsModel.action}
+            </button>{/if}
+        </InlineMessage>
       {/if}{#if editMaskSofter}
         <InlineMessage
           tone="warning"
@@ -3564,7 +3754,7 @@
           message={$t('enhance.panel.plan.errorMessage')}
           onTryAgain={retryPlan}
         />
-      {:else if disabledStartReason && !hasNothingToRun && !removeGenerativeNote && !formatWarning && !(usingTemporalVideo && temporalUnavailableReason) && !photoModelReason && !(settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible) && !(!fixPlanSupported && snapshot.engine) && !editNote}
+      {:else if disabledStartReason && !hasNothingToRun && !removeGenerativeNote && !removeWholeNote && !formatWarning && !(usingTemporalVideo && temporalUnavailableReason) && !photoModelReason && !(settings.task === 'video' && selectedMedia?.hdr_format && preservingHdr && !hdrModelCompatible) && !(!fixPlanSupported && snapshot.engine) && !editNote && !expandNeedsModel}
         <InlineMessage tone="warning" class="inline-warning" message={disabledStartReason} />
       {/if}{#if settings.task !== 'edit' && planState.status !== 'error'}
         <Popover
@@ -3664,7 +3854,7 @@
           placement="sheet"
           label={$t('recipes.field.output')}
           triggerClass="foot-line foot-output foot-trigger"
-          triggerTitle={outputLineTitle !== outputLineText ? outputLineTitle : undefined}
+          triggerTitle={outputLineTitle}
           let:close
         >
           <svelte:fragment slot="trigger">
@@ -3989,13 +4179,14 @@
     line-height: 1.35;
   }
   .upscale-model-row {
-    grid-template-columns: 76px minmax(0, 1fr);
+    /* The key column grows with the interface scale, as in the shared rows (styles.css). */
+    grid-template-columns: calc(76px + var(--panel-key-extra, 0px)) minmax(0, 1fr);
     margin-top: var(--space-4);
     padding: 0;
     gap: 0;
   }
   .edit-model-row {
-    grid-template-columns: 68px minmax(0, 1fr);
+    grid-template-columns: calc(68px + var(--panel-key-extra, 0px)) minmax(0, 1fr);
   }
   .upscale-model-control {
     display: flex;
@@ -4079,6 +4270,8 @@
   }
   .upscale-model-row .try-others {
     margin-top: var(--space-1);
+    /* One link, nothing to clamp: hidden overflow cut its focus ring to two bars (D2-21). */
+    overflow: visible;
   }
   .upscale-model-row .try-others .link-button {
     padding-block: 0;

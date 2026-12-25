@@ -1,3 +1,4 @@
+import { contentDisplayName } from './autopilot';
 import { formatBytes } from './format';
 import { strengthLabel } from './fixRows';
 import { formatNumber, translate, type Translator } from './i18n';
@@ -66,7 +67,11 @@ export function explainPlan(
     }
     if (reason('target_size_set')) sentences.push(tr('suggestions.explain.targetSizeKept'));
     if (reason('kept_setting') && item.element === 'content' && item.chosen)
-      sentences.push(tr('suggestions.explain.contentKept', { content: cap(item.chosen) }));
+      sentences.push(
+        tr('suggestions.explain.contentKept', {
+          content: cap(contentDisplayName(item.chosen, false, tr)),
+        }),
+      );
     if (reason('same_size') && item.element === 'upscaler')
       sentences.push(tr('suggestions.explain.sameSizeNoUpscaler'));
     if (item.element === 'upscaler' && name) {
@@ -74,17 +79,24 @@ export function explainPlan(
         sentences.push(tr('suggestions.explain.pinned', { name, quality: cap(plan.quality) }));
       else if (reason('quality_rank') && reason('fits'))
         sentences.push(
-          tr('suggestions.explain.bestModel', {
-            name,
-            content: content ? `${content} ` : '',
-            quality: cap(plan.quality),
-          }),
+          // The content is a word of its own: German and Chinese cannot glue it to "model".
+          content
+            ? tr('suggestions.explain.bestModelFor', {
+                name,
+                content: contentDisplayName(content, false, tr),
+                quality: cap(plan.quality),
+              })
+            : tr('suggestions.explain.bestModel', { name, quality: cap(plan.quality) }),
         );
       else if (reason('content_fit'))
         sentences.push(
           tr('suggestions.explain.madeFor', {
             name,
-            content: String(reason('content_fit')?.content ?? content),
+            content: contentDisplayName(
+              String(reason('content_fit')?.content ?? content),
+              false,
+              tr,
+            ),
           }),
         );
     }
@@ -231,14 +243,18 @@ export function explainPlan(
           break;
         case 'lower_quality':
           text = content
-            ? tr('suggestions.explain.rejected.lowerQualityContent', { content })
+            ? tr('suggestions.explain.rejected.lowerQualityContent', {
+                content: contentDisplayName(content, false, tr),
+              })
             : tr('suggestions.explain.rejected.lowerQuality');
           break;
         case 'not_for_content':
           text = tr('suggestions.explain.rejected.notForContent', {
             content: Array.isArray(args.content)
-              ? args.content.join(', ')
-              : String(args.content ?? tr('suggestions.explain.otherContent')),
+              ? args.content.map((c) => contentDisplayName(String(c), false, tr)).join(', ')
+              : args.content
+                ? contentDisplayName(String(args.content), false, tr)
+                : tr('suggestions.explain.otherContent'),
           });
           break;
         case 'licence':

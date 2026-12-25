@@ -884,7 +884,9 @@ test('Dust & scratches with its model: the cost line asks for 28 MB and no row m
   await other.setViewportSize(page.viewportSize()!);
   const after = await ticked(other, scratchedModel);
   await expect(other.locator('.status-actions button.primary.start')).toContainText('28 MB');
-  await expect(other.getByRole('button', { name: 'Download 28 MB, then upscale' })).toBeVisible();
+  await expect(
+    other.getByRole('button', { name: 'Download 28 MB, then upscale all 2' }),
+  ).toBeVisible();
   expect(after.rows).toHaveLength(before.rows.length);
   after.rows.forEach((y, i) => expect(Math.abs(y - before.rows[i])).toBeLessThanOrEqual(0.5));
   expect(Math.abs(after.result - before.result)).toBeLessThanOrEqual(0.5);
@@ -2033,6 +2035,6 @@ test('astro: content, stretch and the blur amount', async ({ page }) => {
   // Suggest is not offered for Astro content.
   await page.getByRole('button', { name: 'Suggest' }).click();
   await expect(page.locator('.recipe-draft')).toContainText(
-    'Not offered: astro photos are not checked.',
+    'Not offered: astro photos are not checked',
   );
 });

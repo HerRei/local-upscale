@@ -123,7 +123,7 @@ VENDOR_FILENAME_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 # Windows OS system DLLs shipped in System32 on every Windows 10/11 installation
 # (not redistributable; licence review finding L-6 in release-review-1220/opus-L-licences.md).
 # Kept in sync with packaging/tauri_worker.spec. Redistributable VC++ runtime DLLs
-# (vcruntime140*, msvcp140*, vcomp140.dll, concrt140.dll), dbghelp.dll, DirectML.dll,
+# (vcruntime140*, msvcp140*, vcomp140.dll, concrt140.dll), DirectML.dll,
 # and WebView2Loader.dll are intentionally excluded from this set.
 WINDOWS_SYSTEM_DLL_PREFIXES: tuple[str, ...] = (
     "api-ms-win-",
@@ -152,6 +152,7 @@ WINDOWS_SYSTEM_DLLS: frozenset[str] = frozenset(
         "d3d11.dll",
         "d3d12.dll",
         "d3d12core.dll",
+        "dbghelp.dll",
         "dnsapi.dll",
         "dwmapi.dll",
         "dxgi.dll",
@@ -214,8 +215,8 @@ def is_windows_system_dll(path_or_name: str) -> bool:
 # Ubuntu host packages that must never pass under a dpkg-owned host library rule: patent
 # encumbered media, vendor drivers, and GPL-only libraries (the rule ships host libraries as
 # LGPL-2.1-or-later; GNU readline, binutils' libbfd/libctf, gpm, pciutils' libpci, FFTW,
-# Ghostscript, Poppler, libcdio, MySQL's client, Samba's clients, GSL, cryptsetup, parted
-# and gdbm are GPL).
+# Ghostscript, Poppler, libcdio, MySQL's client, Samba's clients, GSL, cryptsetup, parted,
+# gdbm, JBIG-KIT's libjbig and S-Lang are GPL, and libcaca needs S-Lang).
 FORBIDDEN_DPKG_PACKAGES = re.compile(
     r"^(?:libavcodec|libavformat|libavfilter|libavutil|libavdevice|libswscale|libswresample|"
     r"libpostproc|libx264|libx265|libopenh264|libfdk-aac|libfaad|liba52|libmpeg2|libdvdread|"
@@ -223,7 +224,7 @@ FORBIDDEN_DPKG_PACKAGES = re.compile(
     r"nvidia-|libnvidia-|cuda-|libcuda|gstreamer1\.0-libav|gstreamer1\.0-plugins-ugly|"
     r"libreadline|libbinutils|libctf|libgpm|libpci[0-9]|libfftw3|libgs[0-9]|libpoppler|"
     r"libcdio|libiso9660|libudf|libmysqlclient|libsmbclient|libwbclient|libgsl|"
-    r"libcryptsetup|libparted|libgdbm)",
+    r"libcryptsetup|libparted|libgdbm|libjbig|libslang|libcaca)",
     re.IGNORECASE,
 )
 
@@ -291,9 +292,27 @@ def is_native_file(path: Path, rel_posix: str) -> tuple[bool, str | None]:
     fmt = detect_binary_format(path)
     if fmt is not None:
         return True, fmt
-    if is_native_extension(Path(rel_posix).name):
+    name = Path(rel_posix).name
+    if is_native_extension(name):
+        if Path(name.lower()).suffix in ARCHIVE_EXTENSIONS and not _has_archive_magic(path):
+            # A ".lib"/".a" name without the ar header is text, e.g. WebKit's COPYING.LIB.
+            return False, None
         return True, None
     return False, None
+
+
+ARCHIVE_EXTENSIONS = frozenset({".a", ".lib"})
+
+
+def _has_archive_magic(path: Path) -> bool:
+    """True when the file starts like a Unix or MSVC static library (``!<arch>``)."""
+    if path.is_symlink() or not path.is_file():
+        return True  # cannot read it: keep treating it as native
+    try:
+        with path.open("rb") as stream:
+            return stream.read(8) in (b"!<arch>\n", b"!<thin>\n")
+    except OSError:
+        return True
 
 
 def _rva_to_offset(rva: int, sections: list[tuple[int, int, int, int]]) -> int | None:
@@ -475,7 +494,10 @@ def detect_tracked_vendor_from_company(company_name: str) -> str | None:
 
 def normalize_relpath(rel_posix: str) -> str:
     """Normalize bundle-specific engine prefixes to canonical ``engine/...`` paths."""
-    norm = rel_posix.replace("\\", "/").lstrip("./")
+    norm = rel_posix.replace("\\", "/")
+    # Only a leading "./" goes: lstrip would also eat the dot of `.dylibs/` or `.DirIcon`.
+    while norm.startswith("./"):
+        norm = norm[2:]
     for prefix in ("Contents/Resources/engine/", "usr/lib/LocalSR/engine/"):
         if norm.startswith(prefix):
             return "engine/" + norm[len(prefix) :]

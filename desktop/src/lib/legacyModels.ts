@@ -36,7 +36,7 @@ const STRICT_FAITHFUL_KEYS: Record<string, MessageKey> = {
 export const LEGACY_MODELS: Record<string, LegacyEntry> = {
   span_photo_x4: {
     replacedBy: 'LocalSR Photo S',
-    reason: 'Slower (0.09× vs 0.08×) and lower quality; kept for Benchmark v2.1',
+    reason: 'Slower (0.09× vs 0.08×) and lower quality; kept for older setups',
   },
   realesrgan_x4plus: {
     replacedBy: 'LocalSR Photo M or RealPLKSR ×4',

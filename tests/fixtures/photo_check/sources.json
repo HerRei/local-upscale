@@ -44,5 +44,16 @@
     "unsplash_id": "Q6-z_J7aJhQ",
     "licence": "Unsplash licence (localsr.com/compare)",
     "sha256": "485c6804cc550fe2a38c246fd7ca2a762eceb08d2133e8fc3244c9bc9b6b0bc7"
+  },
+  {
+    "file": "fabric_madras_clean.png",
+    "kind": "clean_texture",
+    "guide_task": "ladder fabric-madras/clean (fit split): 4x reduced, crop x 192-384, y 1152-1344",
+    "title": "File:Pink and Yellow Madras Checks Fabric.jpg",
+    "author": "Shweta Venkateswaran",
+    "licence": "CC0",
+    "commons_page": "https://commons.wikimedia.org/wiki/File:Pink_and_Yellow_Madras_Checks_Fabric.jpg",
+    "image_url": "https://upload.wikimedia.org/wikipedia/commons/2/21/Pink_and_Yellow_Madras_Checks_Fabric.jpg",
+    "sha256": "8418324bd146880198f368831a04c509c2d3552d9766877028f62f9e159036fb"
   }
 ]

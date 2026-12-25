@@ -559,6 +559,11 @@ test.describe('overflow and alignment', () => {
         await page.setViewportSize({ width: 1380, height: 900 });
         await lockedPane(page, scenario, name !== 'edit');
         const found = await page.evaluate(() => {
+          // The lock is set by hand: a queue that only runs leaves `settingsLocked` false, so the
+          // panel's next render (any snapshot change, often late on WebKit) sets the fieldset back
+          // to enabled. Lock it again in the same task as the reading, so no render comes between.
+          (document.querySelector('fieldset.processing-settings') as HTMLFieldSetElement).disabled =
+            true;
           const effective = (element: Element) => {
             let opacity = 1;
             for (let node: Element | null = element; node; node = node.parentElement)
@@ -823,7 +828,7 @@ test.describe('contrast and targets', () => {
       row.locator('.time b'),
       row.locator('.time span').first(),
       row.locator('.pill.best'),
-      row.getByTitle('Runs well here · Apple GPU'),
+      row.getByTitle('Runs well here · Neural Engine'),
     ];
     for (const label of checks) expect(await contrastOnPage(label)).toBeGreaterThanOrEqual(4.5);
   });
@@ -1455,4 +1460,99 @@ test.describe('D-7 Media tab header alignment and single-dimension Enhance facts
       '4144 × 2822',
     );
   });
+});
+
+// The Speed row (lane 397) makes the Advanced settings sheet taller. Where the window is too
+// short for the whole sheet it scrolls, as it already did at the smallest window: nothing may
+// stick out sideways, the closed Speed menu shows its whole choice, and the last row of This run
+// can be scrolled fully into view.
+test.describe('Run settings Speed row fits the sheet', () => {
+  const sizes = [
+    { width: 1024, height: 700 },
+    { width: 880, height: 640 },
+  ];
+  const scenarios = { Mac: ready, Windows: { ...windows, worker: 'ready' as const } };
+  for (const lang of ['en', 'de'] as const)
+    for (const [name, scenario] of Object.entries(scenarios))
+      for (const size of sizes)
+        test(`${lang}, ${name}, ${size.width}×${size.height}`, async ({ page }, info) => {
+          test.skip(info.project.use.viewport!.width !== 1024, 'sets its own window sizes');
+          await page.setViewportSize(size);
+          await openApp(page, { ...scenario, settings: { ...scenario.settings, language: lang } });
+          if (lang === 'en') await showPane(page, 'enhance');
+          else {
+            const nav = page
+              .getByRole('navigation', { name: 'Arbeitsbereich' })
+              .getByRole('button', { name: 'Verbessern', exact: true });
+            if (await nav.isVisible()) await nav.click();
+          }
+          await page.locator('.foot-plan').click();
+          const sheet = page.locator('.enhance-pane .sheet');
+          const speed = sheet.locator('#speed-mode');
+          await expect(speed).toBeVisible();
+
+          const fit = await sheet.evaluate((node) => {
+            const sheetBox = node.getBoundingClientRect();
+            const settings = node.querySelector('.run-settings')!;
+            const outside = [...settings.querySelectorAll('select, label, button, .check-row')]
+              .filter((el) => {
+                const b = el.getBoundingClientRect();
+                return (
+                  b.width > 0 && (b.left < sheetBox.left - 0.5 || b.right > sheetBox.right + 0.5)
+                );
+              })
+              .map((el) => el.id || el.textContent?.trim());
+            const select = node.querySelector<HTMLSelectElement>('#speed-mode')!;
+            const style = getComputedStyle(select);
+            const context = document.createElement('canvas').getContext('2d')!;
+            context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+            const widest = Math.max(
+              ...[...select.options].map((option) => context.measureText(option.text.trim()).width),
+            );
+            const room =
+              select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            return {
+              sideways: node.scrollWidth - node.clientWidth,
+              outside,
+              widest,
+              room,
+            };
+          });
+          expect(fit.sideways).toBeLessThanOrEqual(0);
+          expect(fit.outside).toEqual([]);
+          expect(fit.widest).toBeLessThanOrEqual(fit.room);
+
+          // Scrolled to its end, the sheet shows the last row of This run whole.
+          await sheet.evaluate((node) => node.scrollTo({ top: node.scrollHeight }));
+          const last = sheet.locator('.run-settings > :last-child');
+          const lastBox = await box(last);
+          const sheetBox = await box(sheet);
+          expect(lastBox.y).toBeGreaterThanOrEqual(sheetBox.y);
+          expect(lastBox.y + lastBox.height).toBeLessThanOrEqual(sheetBox.y + sheetBox.height);
+        });
+});
+
+test.describe('status bar in the smallest window (D2-14)', () => {
+  // The window's minimum is 880 x 640 (tauri.conf.json minWidth/minHeight). Windows and Linux
+  // draw their menu bar inside it, so the page gets about 613 px of height. Both status lines
+  // must stay inside the bar, and the bar inside the window, at 100 % and at 150 % text.
+  for (const scale of [100, 150] as const) {
+    test(`keeps both status lines inside the window at ${scale} %`, async ({ page }) => {
+      await page.setViewportSize({ width: 880, height: 613 });
+      await openApp(page, { ...ready, settings: { ...ready.settings, interface_scale: scale } });
+      await expect(page.locator('.status-line-2 .status-detail')).not.toBeEmpty();
+      const bar = await box(page.locator('.status-bar'));
+      expect(bar.y + bar.height).toBeLessThanOrEqual(613.5);
+      for (const line of [
+        page.locator('.status-copy strong'),
+        page.locator('.status-line-2 .status-detail'),
+      ]) {
+        const text = await textEdges(line);
+        const top = (await box(line)).y;
+        expect(top).toBeGreaterThanOrEqual(bar.y - 0.5);
+        expect(text.bottom).toBeLessThanOrEqual(bar.y + bar.height + 0.5);
+        expect(text.bottom).toBeLessThanOrEqual(613.5);
+      }
+    });
+  }
 });

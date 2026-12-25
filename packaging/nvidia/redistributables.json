@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "summary": "NVIDIA libraries a LocalSR CUDA package may contain, with the license basis for each. Any native/binary file under nvidia/, any file matching nvidia_name_pattern, or any Windows PE binary whose CompanyName is NVIDIA that is not matched by allowed fails the build. Checked against the PyTorch 2.15 CUDA 13.2 wheel inventories and NVIDIA's current terms: the CUDA Toolkit EULA (https://docs.nvidia.com/cuda/eula/index.html, updated 2026-12-03, every allowed component re-checked 2026-12-18), whose Attachment A lists cuFile and nvJPEG and covers file names with embedded version information, the cuDNN supplement (updated 2026-09-02), and NVSHMEM's Apache-2.0 release. Copies renamed with an 8-hex-digit hash by auditwheel (torchvision.libs) are the same files.",
+  "summary": "NVIDIA libraries a LocalSR CUDA package may contain, with the license basis for each. Any native/binary file under nvidia/, any file matching nvidia_name_pattern, or any Windows PE binary whose CompanyName is NVIDIA that is not matched by allowed fails the build. Checked against the PyTorch 2.15 CUDA 13.2 wheel inventories and NVIDIA's current terms: the CUDA Toolkit EULA (https://docs.nvidia.com/cuda/eula/index.html, updated 2026-12-03, every allowed component re-checked 2026-12-18), whose Attachment A lists cuFile and nvJPEG and covers file names with embedded version information, the cuDNN supplement (updated 2026-09-02), and NVSHMEM's Apache-2.0 release, which a package may carry only as LocalSR's own source build (source_build). Copies renamed with an 8-hex-digit hash by auditwheel (torchvision.libs) are the same files.",
   "notice_required": "Distributable NVIDIA SDK portions may only be accessed by LocalSR, must stay in object form, must not be distributed stand-alone, and LocalSR's distribution terms must be consistent with NVIDIA's license restrictions.",
   "allowed": [
     {
@@ -123,11 +123,15 @@
     },
     {
       "component": "NVSHMEM",
-      "basis": "Apache-2.0: NVSHMEM v3.7.2 is published under Apache-2.0 at https://github.com/NVIDIA/nvshmem (tag v3.7.2-0)",
+      "basis": "Apache-2.0, as LocalSR's own build of NVIDIA's source only: NVIDIA publishes the NVSHMEM v3.7.2 source under Apache-2.0 (https://github.com/NVIDIA/nvshmem/blob/v3.7.2-0/LICENSE). The nvidia-nvshmem-cu13 wheel's binary is under the CUDA Toolkit EULA, whose Attachment A does not list NVSHMEM, so it may not ship. scripts/build_nvshmem.py builds libnvshmem_host.so.3 from the tag pinned in packaging/linux/nvshmem.json, statically linking the CUDA Runtime (libcudart_static.a, libcudadevrt.a, both in Attachment A), and tauri_worker.spec puts it in place of the wheel's copy. source_build makes a matched binary fail unless it carries the build's marker and not NVIDIA's build path. libtorch_nvshmem.so (needed by libtorch_cuda.so) needs it.",
       "patterns": [
         "^libnvshmem",
         "^nvshmem_"
-      ]
+      ],
+      "source_build": {
+        "marker": "NVSHMEM_PREFIX=/opt/localsr-nvshmem-3.7.2",
+        "forbidden_marker": "/dvs/p4/build/sw/"
+      }
     },
     {
       "component": "cuda-bindings NVVM Python modules",

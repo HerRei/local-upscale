@@ -13,6 +13,7 @@ import {
 } from './neuralEngine';
 import type { CapabilityInfo, DeviceInfo } from './types';
 import { automaticHardwareDevice, groupedHardware } from './hardwareRoutes';
+import { demoSnapshot } from './demo';
 
 function device(id: string, extra: Partial<DeviceInfo> = {}): DeviceInfo {
   return {
@@ -53,6 +54,15 @@ describe('Neural Engine hardware entry', () => {
     expect(selectedHardware({ device_id: 'cpu' }, capabilities(true))).toBe('cpu');
   });
 
+  it('is never the route in Finest, which keeps FP32 and skips the Neural Engine', () => {
+    expect(selectedHardware({ device_id: 'mps', speed_mode: 'finest' }, capabilities(true))).toBe(
+      'mps',
+    );
+    expect(selectedHardware({ device_id: 'mps', speed_mode: 'faster' }, capabilities(true))).toBe(
+      NEURAL_ENGINE_ID,
+    );
+  });
+
   it('maps both Apple entries onto the mps device', () => {
     expect(hardwarePatch(NEURAL_ENGINE_ID)).toEqual({ device_id: 'mps', neural_engine: true });
     expect(hardwarePatch('mps')).toEqual({ device_id: 'mps', neural_engine: false });
@@ -76,12 +86,95 @@ describe('Neural Engine hardware entry', () => {
     const on = { device_id: 'mps', neural_engine: true };
     const caps = capabilities(true);
     expect(engineLabel(on, caps, 'SPAN', 'Apple GPU (Metal)')).toBe('Neural Engine');
-    expect(engineLabel(on, caps, 'RealPLKSR', 'Apple GPU (Metal)')).toBe('Apple GPU (Core ML)');
+    expect(engineLabel(on, caps, 'RealPLKSR', 'Apple GPU (Metal)')).toBe('Neural Engine');
     expect(engineLabel(on, caps, 'HAT', 'Apple GPU (Metal)')).toBe(
       'Apple GPU (Metal) · this model is unsupported on the Neural Engine',
     );
     expect(engineLabel({ ...on, neural_engine: false }, caps, 'SPAN', 'Apple GPU (Metal)')).toBe(
       'Apple GPU (Metal)',
+    );
+  });
+});
+
+describe('RealPLKSR on the Neural Engine', () => {
+  // Core ML takes every RealPLKSR checkpoint except the 1x denoiser, which shares the photo's
+  // group-norm statistics across tiles and so runs on PyTorch (load_model in inference.py).
+  const catalog = demoSnapshot().catalog.models;
+  const plksr = catalog.filter((model) => model.architecture === 'RealPLKSR');
+  const denoiser = plksr.find((model) => model.model_id === 'denoise_realplksr_1x')!;
+  const upscalers = plksr.filter((model) => model !== denoiser);
+  const on = { device_id: 'mps', neural_engine: true };
+  const caps = {
+    devices: [
+      device('mps', { neural_engine: true, total_memory: 16 * 1024 ** 3 }),
+      device('cpu', { name: 'CPU', total_memory: 16 * 1024 ** 3 }),
+    ],
+  } as CapabilityInfo;
+  const mps = caps.devices[0];
+
+  it('covers the denoiser and the x4 upscalers of the catalog', () => {
+    expect(denoiser.shared_tile_statistics).toBe(true);
+    expect(upscalers.map((model) => model.model_id).sort()).toEqual([
+      'localsr_cgi_art_x4',
+      'localsr_manga_x4',
+      'realplksr_hfa2k_anime_x4',
+      'realplksr_nomoswebphoto_x4',
+    ]);
+  });
+
+  it('runs the x4 upscalers on the Neural Engine', () => {
+    for (const model of upscalers) {
+      expect(acceleratorFor(caps, model), model.model_id).toBe('Neural Engine');
+      expect(runsOnAccelerator(on, caps, model), model.model_id).toBe('Neural Engine');
+      expect(selectedHardware(on, caps, model), model.model_id).toBe(NEURAL_ENGINE_ID);
+      expect(hardwareChoices(caps, model)[0].id, model.model_id).toBe(NEURAL_ENGINE_ID);
+      expect(engineLabel(on, caps, model, 'Apple GPU (Metal)'), model.model_id).toBe(
+        'Neural Engine',
+      );
+      // Two own checkpoints have no memory estimate yet, which leaves their fit line out.
+      const sized = { ...model, vram_estimate_mb: 1024 };
+      expect(fitLine(sized, on, caps, mps)?.unit, model.model_id).toBe('Neural Engine');
+    }
+  });
+
+  it('keeps the 1x denoiser on the Apple GPU, where it runs', () => {
+    expect(acceleratorFor(caps, denoiser)).toBeUndefined();
+    expect(runsOnAccelerator(on, caps, denoiser)).toBeUndefined();
+    expect(selectedHardware(on, caps, denoiser)).toBe('mps');
+    expect(hardwareChoices(caps, denoiser).map((entry) => entry.id)).toEqual(['mps', 'cpu']);
+    expect(hardwarePatch('mps', denoiser)).toEqual({ device_id: 'mps' });
+    expect(engineLabel(on, caps, denoiser, 'Apple GPU (Metal)')).toBe(
+      'Apple GPU (Metal) · this model is unsupported on the Neural Engine',
+    );
+    expect(denoiser.vram_estimate_mb).toBeGreaterThan(0);
+    expect(fitLine(denoiser, on, caps, mps)?.unit).toBe('Apple GPU (Metal)');
+  });
+});
+
+describe('the catalog names what Core ML runs', () => {
+  // The catalog's core_ml_units come from the engine's rule (coreml_runtime.catalog_coreml_units).
+  const catalog = demoSnapshot().catalog.models;
+  const model = (id: string) => catalog.find((entry) => entry.model_id === id)!;
+  const on = { device_id: 'mps', neural_engine: true };
+  const caps = capabilities(true);
+
+  it('shows the face model on the Neural Engine, where Core ML runs it', () => {
+    const faces = model('localsr_faces_x1');
+    expect(faces.architecture).toBe('NAFNet');
+    expect(acceleratorFor(caps, faces)).toBe('Neural Engine');
+    expect(runsOnAccelerator(on, caps, faces)).toBe('Neural Engine');
+    // Other NAFNet checkpoints stay on PyTorch.
+    expect(acceleratorFor(caps, model('nafnet_sidd_width64'))).toBeUndefined();
+  });
+
+  it('follows the catalog entry over the architecture', () => {
+    const span = model('span_photo_x4');
+    expect(acceleratorFor(caps, { ...span, core_ml_units: [] })).toBeUndefined();
+    expect(acceleratorFor(caps, { ...model('hat_s_x4'), core_ml_units: ['CPU_AND_NE'] })).toBe(
+      'Neural Engine',
+    );
+    expect(engineLabel(on, caps, { ...span, core_ml_units: ['CPU_AND_GPU'] }, 'GPU')).toBe(
+      'Apple GPU (Core ML)',
     );
   });
 });
@@ -291,7 +384,7 @@ describe('library fit line', () => {
     const huge = { architecture: 'SPAN', vram_estimate_mb: 20 * 1024 };
     expect(fitLine(tight, onMps, mac, find(mac, 'mps'))).toEqual({
       fit: 'heavy',
-      text: 'Heavy here · safe-memory mode · Neural Engine',
+      text: 'Heavy here · Safe memory mode helps · Neural Engine',
       unit: 'Neural Engine',
       total_memory: 16 * GIB,
     });

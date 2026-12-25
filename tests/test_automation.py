@@ -1040,3 +1040,112 @@ def test_select_device_auto_skips_igpu_measured_slower_than_cpu(monkeypatch):
     monkeypatch.setattr("localsr.core.hardware._read_verdicts", lambda: verdicts)
     monkeypatch.setattr("localsr.core.hardware.get_capability_report", lambda: {"devices": devices})
     assert select_device("auto") == "cpu"
+
+
+def _overlap_runner(tmp_path, monkeypatch, seen):
+    """An AutomationRunner whose engine returns a 4x result as one finished tile, as
+    InferenceEngine.process_image hands it on (writer.strip_precompressor set)."""
+    from types import SimpleNamespace
+
+    import numpy as np
+    from PIL import Image
+
+    from localsr import automation
+    from localsr.core.output_writer import OutputWriter
+
+    source = tmp_path / "photo.png"
+    rng = np.random.default_rng(451)
+    Image.fromarray(rng.integers(0, 256, (313, 400, 3), dtype=np.uint8)).save(source)
+    monkeypatch.setattr(
+        automation,
+        "_trusted_model",
+        lambda _model_id: (SimpleNamespace(name="x4"), tmp_path / "x4.safetensors"),
+    )
+    runner = automation.AutomationRunner(Reporter())
+    monkeypatch.setattr(
+        runner.adapter,
+        "inspect",
+        lambda _path: SimpleNamespace(scale=4, architecture="ESRGAN", out_channels=3),
+    )
+    result_pixels = rng.integers(0, 256, (3, 313 * 4, 400 * 4), dtype=np.uint8)
+
+    def upscale(**kwargs):
+        pre = kwargs.get("strip_precompressor")
+        seen.append(pre)
+        _, height, width = result_pixels.shape
+        writer = OutputWriter(
+            result_pixels.shape, dtype=np.uint8, temporary_directory=str(tmp_path)
+        )
+        writer.mmap[:] = result_pixels
+        if pre is not None:
+            tile = SimpleNamespace(out_x=0, out_y=0, out_w=width, out_h=height)
+            pre.on_tile_completed(writer.mmap, tile, width, height)
+            writer.strip_precompressor = pre
+        return writer
+
+    monkeypatch.setattr(runner.engine, "process_image", upscale)
+    return runner, source, result_pixels
+
+
+@pytest.mark.parametrize("output_format", ["png", "tif"])
+def test_cli_compresses_the_strips_while_the_tiles_run_as_the_app_does(
+    tmp_path, monkeypatch, output_format
+):
+    import numpy as np
+    from PIL import Image
+
+    from localsr.core import png_writer
+
+    monkeypatch.delenv("LOCALSR_OVERLAP_EXPORT", raising=False)
+    monkeypatch.delenv("LOCALSR_FAST_EXPORT", raising=False)
+    strips_at_save = []
+    real_strip = png_writer._strip
+    monkeypatch.setattr(
+        png_writer, "_strip", lambda *a, **k: strips_at_save.append(1) or real_strip(*a, **k)
+    )
+    seen = []
+    runner, source, pixels = _overlap_runner(tmp_path, monkeypatch, seen)
+    result = runner.process(
+        source,
+        tmp_path / "out",
+        model_id="x4",
+        device="cpu",
+        output_scale=4,
+        output_format=output_format,
+        video_container="mp4",
+        tile_size=256,
+        halo=16,
+        precision="fp32",
+        preserve_metadata=False,
+        jpeg_quality=95,
+        crf=20,
+    )
+    assert len(seen) == 1 and seen[0] is not None
+    assert seen[0].fmt == ("png" if output_format == "png" else "tiff")
+    assert seen[0].size == (1600, 1252) and seen[0].grayscale is False
+    if output_format == "png":
+        # Every strip was deflated by the pre-compressor (on the "tile" above), none at save.
+        assert len(strips_at_save) == seen[0].submitted_strips == -(-1252 // png_writer.STRIP_ROWS)
+    saved = np.asarray(Image.open(result["output_path"]).convert("RGB")).transpose(2, 0, 1)
+    assert np.array_equal(saved, pixels)
+
+
+def test_cli_does_not_precompress_a_result_saved_below_the_models_scale(tmp_path, monkeypatch):
+    seen = []
+    runner, source, _pixels = _overlap_runner(tmp_path, monkeypatch, seen)
+    runner.process(
+        source,
+        tmp_path / "out",
+        model_id="x4",
+        device="cpu",
+        output_scale=2,
+        output_format="png",
+        video_container="mp4",
+        tile_size=256,
+        halo=16,
+        precision="fp32",
+        preserve_metadata=False,
+        jpeg_quality=95,
+        crf=20,
+    )
+    assert seen == [None]

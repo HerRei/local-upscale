@@ -382,3 +382,27 @@ describe('createEngineManager', () => {
     expect(get(manager.engineError)).toEqual({ message: '', backend: '', action: '' });
   });
 });
+
+describe('GUI campaign (lane 452)', () => {
+  it('starts one install when Download is pressed twice before it answers (D-11)', async () => {
+    let finish: () => void = () => undefined;
+    const { manager, api } = createHarness(makeSnapshot(), {
+      installEngine: vi.fn<EngineManagerApi['installEngine']>(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+      ),
+    });
+    const first = manager.downloadEngine('cuda');
+    await manager.downloadEngine('cuda');
+    expect(api.installEngine).toHaveBeenCalledTimes(1);
+    finish();
+    await first;
+    // A later press, after the first install ended, installs again.
+    const again = manager.downloadEngine('cuda');
+    finish();
+    await again;
+    expect(api.installEngine).toHaveBeenCalledTimes(2);
+  });
+});

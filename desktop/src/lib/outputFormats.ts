@@ -189,6 +189,39 @@ export function settingsPhotoBitDepth(
   return settings.output_bit_depth === 16 ? '16' : 'auto';
 }
 
+function storesSixteenBits(format: UiSettings['output_format']): boolean {
+  return format === 'png' || format === 'tif' || format === 'dng' || format === 'fits';
+}
+
+/**
+ * The settings a Bit depth choice writes. The legacy `output_bit_depth` goes with it: the host
+ * reads `output_bit_depth: 16` as 16-bit when `photo_bit_depth` is Automatic, so a 16-bit preset
+ * would otherwise keep 8-bit photos at 16 bits after Automatic is chosen (bug hunt F2). It is set
+ * the way a saved recipe records it (`recipeFromSettings`).
+ */
+export function photoBitDepthPatch(
+  value: PhotoBitDepth,
+  outputFormat: UiSettings['output_format'],
+): Pick<UiSettings, 'photo_bit_depth' | 'output_bit_depth'> {
+  return {
+    photo_bit_depth: value,
+    output_bit_depth: value === '16' && storesSixteenBits(outputFormat) ? 16 : 8,
+  };
+}
+
+/**
+ * The settings a Format choice writes. A format that cannot store 16 bits also drops a 16-bit
+ * `output_bit_depth`, which the host refuses to save with it.
+ */
+export function outputFormatPatch(
+  format: UiSettings['output_format'],
+  outputBitDepth: UiSettings['output_bit_depth'] | undefined,
+): Pick<UiSettings, 'output_format'> & Partial<Pick<UiSettings, 'output_bit_depth'>> {
+  return outputBitDepth === 16 && !storesSixteenBits(format)
+    ? { output_format: format, output_bit_depth: 8 }
+    : { output_format: format };
+}
+
 /**
  * The Bit depth row for PNG and TIFF photos (W-07): offered only when the saved photo format is
  * PNG or TIFF (including with Remove background), and resolves `Automatic` from `media.bits`
@@ -218,8 +251,7 @@ export function photoDepthRow(
     return { shown: false, value, resolved: 8 };
   }
   const bits = media?.kind === 'video' ? undefined : media?.bits;
-  const resolved: 8 | 16 =
-    value === '16' ? 16 : value === '8' ? 8 : bits === 16 || bits === 32 ? 16 : 8;
+  const resolved: 8 | 16 = value === '16' ? 16 : value === '8' ? 8 : (bits ?? 8) > 8 ? 16 : 8;
   return { shown: true, value, resolved };
 }
 
@@ -251,9 +283,21 @@ function movAvailable(capabilities?: CapabilityInfo | null): boolean {
   return Boolean(system?.containers?.includes('mov') && system.encode?.includes('prores'));
 }
 
-/** An FFmpeg the worker found writes ProRes 422 HQ into MOV where the system codecs cannot. */
-function ffmpegWritesProres(capabilities?: CapabilityInfo | null): boolean {
-  return (capabilities?.media?.external_ffmpeg?.detected ?? []).length > 0;
+/**
+ * The FFmpeg the user selected under Settings → Storage (`external_ffmpeg_path`) writes ProRes
+ * 422 HQ, and 10-bit HEVC, into MOV where the system codecs cannot. LocalSR never runs an
+ * FFmpeg it only found (`external_ffmpeg.detected` stays empty), so only that choice counts.
+ */
+function ffmpegWritesProres(userFfmpeg: string): boolean {
+  return userFfmpeg.trim() !== '';
+}
+
+/**
+ * MOV is missing from the Container list only for want of an FFmpeg the user selected: the
+ * system codecs here write no MOV (Windows, Linux). The Container tip then says how to add it.
+ */
+export function movNeedsUserFfmpeg(capabilities?: CapabilityInfo | null, userFfmpeg = ''): boolean {
+  return !movAvailable(capabilities) && !ffmpegWritesProres(userFfmpeg);
 }
 
 /** The engine lists image-sequence export (`server.py`; the host names it for the window, H3). */
@@ -298,18 +342,20 @@ export function trashName(platform: FfmpegPlatform, tr: Translator = translate):
 }
 
 /**
- * The Container list: MP4 and MKV everywhere, MOV where the system codecs or an FFmpeg write
- * it, Image sequence where the engine lists it (a stored choice stays listed either way).
+ * The Container list: MP4 and MKV everywhere, MOV where the system codecs or the FFmpeg the user
+ * selected (`userFfmpeg`) write it, Image sequence where the engine lists it (a stored choice
+ * stays listed either way).
  */
 export function containerChoices(
   capabilities?: CapabilityInfo | null,
   current?: VideoContainer,
   features: readonly string[] = [],
   tr: Translator = translate,
+  userFfmpeg = '',
 ): { value: VideoContainer; label: string }[] {
   const values: VideoContainer[] = [
     ...EVERYWHERE_CONTAINERS,
-    ...(movAvailable(capabilities) || ffmpegWritesProres(capabilities) ? (['mov'] as const) : []),
+    ...(movNeedsUserFfmpeg(capabilities, userFfmpeg) ? [] : (['mov'] as const)),
     ...(features.includes(SEQUENCE_OUTPUT_FEATURE) ? (['sequence'] as const) : []),
   ];
   return withCurrent(values, current).map((value) => ({
@@ -320,19 +366,20 @@ export function containerChoices(
 
 /**
  * The codecs a container holds. MOV: HEVC and ProRes where the system codecs write them, and
- * ProRes 422 HQ where they or an FFmpeg do. Image sequence: PNG and TIFF, 16-bit. MP4 and MKV
- * keep the usual choices.
+ * ProRes 422 HQ where they or the FFmpeg the user selected do. Image sequence: PNG and TIFF,
+ * 16-bit. MP4 and MKV keep the usual choices.
  */
 export function codecsForContainer(
   container: VideoContainer,
   capabilities?: CapabilityInfo | null,
+  userFfmpeg = '',
 ): VideoCodec[] {
   if (container === 'sequence') return SEQUENCE_CODECS;
   if (container !== 'mov') return ['auto', 'av1', 'vp9', 'ffv1', 'h264', 'hevc'];
   const system = movAvailable(capabilities);
   const list: VideoCodec[] = [
     ...(system ? MOV_CODECS : []),
-    ...(system || ffmpegWritesProres(capabilities) ? (['prores_hq'] as const) : []),
+    ...(system || ffmpegWritesProres(userFfmpeg) ? (['prores_hq'] as const) : []),
   ];
   // A stored MOV on a computer that cannot write it still lists what it held.
   return list.length > 0 ? list : MOV_CODECS;
@@ -492,6 +539,26 @@ function isSequenceOutput(settings: Pick<UiSettings, 'video_container' | 'video_
     settings.video_codec === 'png16' ||
     settings.video_codec === 'tiff16'
   );
+}
+
+/**
+ * Why H.264 or HEVC cannot write this output, or null: both need an even width and height, and
+ * the engine refuses an odd size at the start (`require_even_dimensions` in media_codecs.py).
+ * Automatic switches to AV1 for an odd size by itself, so it is never refused here.
+ */
+export function evenSizeBlockReason(
+  codec: VideoCodec | undefined,
+  width: number,
+  height: number,
+  tr: Translator = translate,
+): string | null {
+  if (codec !== 'h264' && codec !== 'hevc') return null;
+  if (width <= 0 || height <= 0 || (width % 2 === 0 && height % 2 === 0)) return null;
+  return tr('app.video.evenSizeNeeded', {
+    codec: codec === 'h264' ? 'H.264' : 'HEVC',
+    width,
+    height,
+  });
 }
 
 /** Short reason why a high-bit-depth output cannot run while 8-bit options are active, or null. */

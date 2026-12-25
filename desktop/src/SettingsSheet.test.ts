@@ -257,6 +257,12 @@ describe('SettingsSheet', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('tells a portable copy that it adds no file-manager actions', () => {
+    renderSheet({ section: 'general', portable: stick });
+    expect(screen.getByText(/A portable copy adds no file-manager actions or menus/)).toBeTruthy();
+    expect(screen.queryByText('Optional right-click actions for your file manager.')).toBeNull();
+  });
+
   it('shows a portable copy its data folder first in Storage, with Reveal also while locked', async () => {
     const restore = withPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
     try {
@@ -354,7 +360,7 @@ describe('SettingsSheet', () => {
       renderSheet();
       const text = document.getElementById('settings-preview-patch-desc')?.textContent ?? '';
       expect(text.replace(/\s+/g, ' ').trim()).toBe(
-        'Shows what the ticked fixes and the size do on a part of the open photo before you start. Automatic updates the square by itself when that takes about 5 seconds or less on this computer. It waits for a click when it takes longer, and for Reflections and Kandinsky ImageSR until they have been timed here.',
+        'Shows what the ticked fixes and the size do on a part of the open photo before you start. Automatic updates the square by itself when that takes about 5 seconds or less on this computer. It waits for a click when it takes longer, always for Reflections, and for Kandinsky ImageSR until it has been timed here.',
       );
       expect(text).toContain('Reflections');
       expect(text).toContain('Kandinsky ImageSR');
@@ -487,7 +493,7 @@ describe('SettingsSheet', () => {
       expect(props.setPreference).toHaveBeenCalledWith('check_updates_at_launch', false);
 
       await user.click(
-        screen.getByRole('switch', { name: 'Send an anonymous count with each update check' }),
+        screen.getByRole('switch', { name: 'Send an anonymous daily count with update checks' }),
       );
       expect(props.setPreference).toHaveBeenCalledWith('anonymous_update_count', true);
 
@@ -673,7 +679,7 @@ describe('SettingsSheet', () => {
       screen.queryByRole('switch', { name: 'Check for updates when LocalSR starts' }),
     ).toBeNull();
     expect(
-      screen.queryByRole('switch', { name: 'Send an anonymous count with each update check' }),
+      screen.queryByRole('switch', { name: 'Send an anonymous daily count with update checks' }),
     ).toBeNull();
     expect(screen.queryByRole('button', { name: 'Check for Updates…' })).toBeNull();
     expect(screen.getByRole('switch', { name: 'Offer to report crashes' })).toBeTruthy();
@@ -700,7 +706,7 @@ describe('SettingsSheet', () => {
     await user.click(screen.getByRole('tab', { name: 'Privacy & updates' }));
     const check = screen.getByRole('switch', { name: 'Check for updates when LocalSR starts' });
     const count = screen.getByRole('switch', {
-      name: 'Send an anonymous count with each update check',
+      name: 'Send an anonymous daily count with update checks',
     });
     expect((check as HTMLInputElement).disabled).toBe(true);
     expect((count as HTMLInputElement).disabled).toBe(true);
@@ -1007,6 +1013,145 @@ describe('SettingsSheet', () => {
       expect(props.setPreference).toHaveBeenCalledWith('suggestions', false);
     });
 
+    it('offers Recover, off by default, where the engine runs it, and saves the switch', async () => {
+      const user = userEvent.setup();
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['image_seedvr2_recover_labs'],
+        model_formats: [],
+        video_engines: ['seedvr2'],
+      };
+      const { props } = renderSheet({ section: 'labs', snapshot });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', {
+        name: 'Recover damaged photos',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(false);
+      expect(screen.getByText(/SeedVR2-3B Q4/)).toBeTruthy();
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('photo_recover', true);
+    });
+
+    it('says on Recover and Expand that a computer without a usable GPU cannot run them, in Linux words (GUI R2 C2-12)', () => {
+      const restore = withPlatform('Linux x86_64');
+      try {
+        const snapshot = demoSnapshot();
+        snapshot.engine = {
+          protocol_version: 1,
+          minimum_protocol_version: 1,
+          engine_id: 'test',
+          engine_version: '0.8.0',
+          features: ['image_seedvr2_recover_labs', 'edit_expand'],
+          model_formats: [],
+          video_engines: ['seedvr2'],
+        };
+        const cpuOnly: CapabilityInfo = {
+          ...macCapabilities,
+          devices: macCapabilities.devices.filter((device) => device.id === 'cpu'),
+        };
+        renderSheet({ section: 'labs', snapshot, capabilities: cpuOnly });
+        const recover = document.getElementById('settings-photo-recover-desc')!.textContent ?? '';
+        const expand = document.getElementById('settings-expand-desc')!.textContent ?? '';
+        const none = 'This computer has no GPU it can run on, so it won’t run here.';
+        expect(recover).toContain(none);
+        expect(expand).toContain(none);
+        expect(recover).not.toContain('Mac');
+        expect(recover).toContain('It needs an NVIDIA or AMD graphics card with 6 GB of memory.');
+      } finally {
+        restore();
+      }
+    });
+
+    it('offers Kandinsky ImageSR Flash, off by default, where the engine runs it, and saves the switch', async () => {
+      const user = userEvent.setup();
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['image_kandinsky_sr', 'image_kandinsky_sr_flash_labs'],
+        model_formats: [],
+        video_engines: [],
+      };
+      const { props } = renderSheet({ section: 'labs', snapshot });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', {
+        name: 'Fast generative upscaling (Flash)',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(false);
+      expect(screen.getByText(/Kandinsky ImageSR 2\.0 Flash in the photo models/)).toBeTruthy();
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('photo_flash', true);
+    });
+
+    it('does not offer Flash on an engine without it, unless it is still on', () => {
+      renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(
+        screen.queryByRole('switch', { name: 'Fast generative upscaling (Flash)' }),
+      ).toBeNull();
+      cleanup();
+      renderSheet({
+        section: 'labs',
+        settings: { ...demoSnapshot().settings, photo_flash: true },
+      });
+      const row = screen.getByRole('switch', {
+        name: 'Fast generative upscaling (Flash)',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
+    });
+
+    it('does not offer Recover on an engine without SeedVR2, unless it is still on', () => {
+      renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(screen.queryByRole('switch', { name: 'Recover damaged photos' })).toBeNull();
+      cleanup();
+      renderSheet({
+        section: 'labs',
+        settings: { ...demoSnapshot().settings, photo_recover: true },
+      });
+      const row = screen.getByRole('switch', {
+        name: 'Recover damaged photos',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
+    });
+
+    it('offers Live ×2, off by default, where the engine runs it, and saves the switch', async () => {
+      const user = userEvent.setup();
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['video_live_ane_labs'],
+        model_formats: [],
+        video_engines: ['spandrel_image'],
+      };
+      const { props } = renderSheet({ section: 'labs', snapshot });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', { name: 'Live ×2 for videos' }) as HTMLInputElement;
+      expect(row.checked).toBe(false);
+      expect(screen.getByText(/Neural Engine/)).toBeTruthy();
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('live_video', true);
+    });
+
+    it('does not offer Live ×2 on an engine without it, unless it is still on', () => {
+      renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(screen.queryByRole('switch', { name: 'Live ×2 for videos' })).toBeNull();
+      cleanup();
+      renderSheet({
+        section: 'labs',
+        settings: { ...demoSnapshot().settings, live_video: true },
+      });
+      const row = screen.getByRole('switch', { name: 'Live ×2 for videos' }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
+    });
+
     it('says what Suggestions do in the copy words', () => {
       renderSheet({ section: 'labs', suggestionsAvailable: true });
       expect(
@@ -1296,7 +1441,7 @@ describe('SettingsSheet', () => {
     });
     expect(
       screen.getByText(
-        'Auto skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
+        'Automatic skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
       ),
     ).toBeTruthy();
 
@@ -1304,6 +1449,27 @@ describe('SettingsSheet', () => {
     expect(onRetrySkippedDevice).toHaveBeenCalledTimes(1);
     expect(onRetrySkippedDevice).toHaveBeenCalledWith('openvino:0', undefined);
     view.unmount();
+  });
+
+  it('says so when the graphics card that was picked is gone and LocalSR is on Automatic', () => {
+    const view = renderSheet({
+      section: 'performance',
+      settings: {
+        ...demoSnapshot().settings,
+        device_id: 'cpu',
+        automatic_device: true,
+        device_pick_lost: 'NVIDIA GeForce GTX 850M',
+      },
+    });
+    expect(
+      screen.getByText(
+        'The graphics card you picked, NVIDIA GeForce GTX 850M, is no longer available, so LocalSR switched back to Automatic.',
+      ),
+    ).toBeTruthy();
+    view.unmount();
+    const clean = renderSheet({ section: 'performance' });
+    expect(screen.queryByTestId('hardware-pick-lost')).toBeNull();
+    clean.unmount();
   });
 
   it('the engine row carries Labs on the ARM build', async () => {
@@ -1399,14 +1565,14 @@ describe('SettingsSheet', () => {
     expect([...select.options].map((option) => option.textContent)).toEqual([
       'System default',
       'English',
-      '简体中文（机器翻译）',
       'Deutsch (maschinell übersetzt)',
+      '简体中文（机器翻译）',
     ]);
     expect([...select.options].map((option) => option.value)).toEqual([
       'system',
       'en',
-      'zh-CN',
       'de',
+      'zh-CN',
     ]);
     expect(select.value).toBe('system');
     await user.selectOptions(select, 'en');
@@ -1434,15 +1600,15 @@ describe('SettingsSheet', () => {
     expect([...select.options].map((option) => option.textContent)).toEqual([
       'System default',
       'English',
-      '简体中文（机器翻译）',
       'Deutsch (maschinell übersetzt)',
+      '简体中文（机器翻译）',
       'Pseudo [Þšëüðö]',
     ]);
     expect([...select.options].map((option) => option.value)).toEqual([
       'system',
       'en',
-      'zh-CN',
       'de',
+      'zh-CN',
       'pseudo',
     ]);
     await user.selectOptions(select, 'zh-CN');
@@ -1468,8 +1634,8 @@ describe('SettingsSheet', () => {
       expect([...select.options].map((option) => option.textContent)).toEqual([
         'System default',
         'English',
-        '简体中文（机器翻译）',
         'Deutsch (maschinell übersetzt)',
+        '简体中文（机器翻译）',
       ]);
       expect(document.getElementById('settings-language-machine-note')).toBeNull();
       expect(select.getAttribute('aria-describedby')).toBe('settings-language-desc');
@@ -1487,8 +1653,8 @@ describe('SettingsSheet', () => {
       expect([...select.options].map((option) => option.textContent)).toEqual([
         'Systemstandard',
         'English',
-        '简体中文（机器翻译）',
         'Deutsch (maschinell übersetzt)',
+        '简体中文（机器翻译）',
       ]);
 
       // Explicit Simplified Chinese: shows Chinese machineNote, option labels stay native.
@@ -1501,8 +1667,8 @@ describe('SettingsSheet', () => {
       expect([...select.options].map((option) => option.textContent)).toEqual([
         '系统默认',
         'English',
-        '简体中文（机器翻译）',
         'Deutsch (maschinell übersetzt)',
+        '简体中文（机器翻译）',
       ]);
       view.unmount();
 

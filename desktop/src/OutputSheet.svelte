@@ -2,7 +2,7 @@
   import HelpTip from './HelpTip.svelte';
   import SaveDestination from './SaveDestination.svelte';
   import { savedPhotoFormat, setsAlpha } from './lib/enhancePanel';
-  import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
+  import { automaticSystemCodec, detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
   import { t, type Translator } from './lib/i18n';
   import { formatOptionLimit, resultEdge } from './lib/targetSize';
   import {
@@ -18,9 +18,13 @@
     sdrOnlyFormat,
     sdrToHdrOffered,
     containerChoices,
+    movNeedsUserFfmpeg,
     containerPatch,
     imageFormatChoices,
     imageQualityName,
+    isRawName,
+    outputFormatPatch,
+    photoBitDepthPatch,
     photoDepthRow,
     type PhotoBitDepth,
   } from './lib/outputFormats';
@@ -46,14 +50,16 @@
   export let onOpenFfmpegSettings: () => void = () => undefined;
 
   $: codec = settings.video_codec ?? 'auto';
-  // Mirrors automatic_video_codec in the worker: the Mac's hardware HEVC
-  // encoder for SDR MP4, LocalSR's AV1 otherwise.
+  // Mirrors automatic_video_codec in the worker: the system's hardware HEVC
+  // encoder for SDR MP4 (on Windows only with a HEVC decoder, else H.264),
+  // LocalSR's AV1 otherwise.
   $: automaticHardware =
-    Boolean(system) &&
     (settings.video_container ?? 'mp4') === 'mp4' &&
     settings.video_hdr_mode !== 'preserve' &&
     (Boolean(selectedMedia?.hdr_format) ||
-      !(settings.step_stages ?? []).some((stage) => stage.step === 'sdr_to_hdr'));
+      !(settings.step_stages ?? []).some((stage) => stage.step === 'sdr_to_hdr'))
+      ? automaticSystemCodec(system)
+      : null;
   $: externalCodec = codec === 'h264' || codec === 'hevc';
   $: system = systemCodecs(capabilities);
   $: foundFfmpeg = detectedFfmpeg(capabilities);
@@ -62,11 +68,17 @@
     (foundFfmpeg.length
       ? $t('output.ffmpeg.found', { path: foundFfmpeg[0] })
       : $t('enhance.panel.fits.none'));
-  $: codecSuffix = system
-    ? $t('output.videoCodec.viaSystem', { system: system.label })
-    : foundFfmpeg.length
+  $: userFfmpeg = settings.external_ffmpeg_path ?? '';
+  $: ffmpegSuffix =
+    userFfmpeg.trim() || foundFfmpeg.length
       ? $t('output.videoCodec.viaFfmpeg')
       : $t('output.videoCodec.needsFfmpeg');
+  $: codecSuffix = system
+    ? $t('output.videoCodec.viaSystem', { system: system.label })
+    : ffmpegSuffix;
+  // ProRes 422 HQ comes from the system codecs only where they write ProRes (macOS); elsewhere
+  // the FFmpeg the user selected writes it.
+  $: proresHqSuffix = system?.encode?.includes('prores') ? codecSuffix : ffmpegSuffix;
 
   $: imageFormats = imageFormatChoices(
     capabilities,
@@ -91,17 +103,28 @@
   $: transparent = setsAlpha(settings);
   $: savedFormat = savedPhotoFormat(settings);
   $: photoDepth = photoDepthRow(settings, selectedMedia);
+  $: dngFallback =
+    savedFormat === 'dng' && selectedMedia?.kind === 'image' && !isRawName(selectedMedia.path);
   $: qualityName = imageQualityName(savedFormat);
   $: photoDepthOptions = [
     { value: 'auto' as PhotoBitDepth, label: $t('settings.general.previewPatch.auto') },
     { value: '8' as PhotoBitDepth, label: $t('output.bitDepth.bits', { bits: 8 }) },
     { value: '16' as PhotoBitDepth, label: $t('output.bitDepth.bits', { bits: 16 }) },
   ];
-  $: containers = containerChoices(capabilities, settings.video_container, features, $t);
-  $: codecs = codecsForContainer(settings.video_container ?? 'mp4', capabilities);
-  // ProRes and the image sequences have no quality setting.
+  $: containers = containerChoices(
+    capabilities,
+    settings.video_container,
+    features,
+    $t,
+    userFfmpeg,
+  );
+  $: codecs = codecsForContainer(settings.video_container ?? 'mp4', capabilities, userFfmpeg);
+  // Lossless FFV1, ProRes and the image sequences have no quality setting.
   $: hasCrf =
-    settings.video_container !== 'sequence' && codec !== 'prores' && codec !== 'prores_hq';
+    settings.video_container !== 'sequence' &&
+    codec !== 'ffv1' &&
+    codec !== 'prores' &&
+    codec !== 'prores_hq';
   $: sourceHdr = Boolean(selectedMedia?.hdr_format);
   $: bitDepth = bitDepthState(
     settings,
@@ -142,6 +165,7 @@
     containers.some((choice) => choice.value === 'sequence')
       ? $t('output.container.tipSequence')
       : '',
+    movNeedsUserFfmpeg(capabilities, userFfmpeg) ? $t('output.container.tipMovFfmpeg') : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -163,7 +187,11 @@
     switch (value) {
       case 'auto':
         return tr(
-          automaticHardware ? 'output.videoCodec.autoHardware' : 'output.videoCodec.autoAv1',
+          automaticHardware === 'hevc'
+            ? 'output.videoCodec.autoHardware'
+            : automaticHardware === 'h264'
+              ? 'output.videoCodec.autoHardwareH264'
+              : 'output.videoCodec.autoAv1',
         );
       case 'ffv1':
         return tr('output.videoCodec.ffv1');
@@ -174,7 +202,7 @@
       case 'prores':
         return tr('output.videoCodec.prores', { suffix: codecSuffix });
       case 'prores_hq':
-        return tr('output.videoCodec.proresHq', { suffix: codecSuffix });
+        return tr('output.videoCodec.proresHq', { suffix: proresHqSuffix });
       case 'png16':
         return tr('output.videoCodec.png16');
       case 'tiff16':
@@ -189,7 +217,9 @@
   }
 
   function chooseContainer(value: UiSettings['video_container']): void {
-    updateSettings(containerPatch(value, codec, codecsForContainer(value ?? 'mp4', capabilities)));
+    updateSettings(
+      containerPatch(value, codec, codecsForContainer(value ?? 'mp4', capabilities, userFfmpeg)),
+    );
   }
 </script>
 
@@ -207,9 +237,12 @@
         {disabled}
         value={savedFormat}
         on:change={(event) =>
-          updateSettings({
-            output_format: event.currentTarget.value as UiSettings['output_format'],
-          })}
+          updateSettings(
+            outputFormatPatch(
+              event.currentTarget.value as UiSettings['output_format'],
+              settings.output_bit_depth,
+            ),
+          )}
       >
         {#each imageFormats as choice}{@const noAlpha =
             transparent && (choice.value === 'jpg' || choice.value === 'heic')}{@const tooSmall =
@@ -226,6 +259,10 @@
           </option>{/each}
       </select>
     </div>
+    {#if dngFallback}
+      <!-- DNG holds camera RAW photos only: the open photo is saved as a 16-bit TIFF (A2-16). -->
+      <p class="model-description">{$t('output.format.tipDng')}</p>
+    {/if}
     {#if photoDepth.shown}
       <div class="field-row">
         <span class="label-with-tip">
@@ -250,7 +287,8 @@
               class:active={photoDepth.value === option.value}
               {disabled}
               on:keydown={radioGroupKeydown}
-              on:click={() => updateSettings({ photo_bit_depth: option.value })}
+              on:click={() =>
+                updateSettings(photoBitDepthPatch(option.value, settings.output_format))}
             >
               {option.label}
             </button>

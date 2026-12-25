@@ -1,0 +1,9 @@
+# The Linux CUDA 12 (Legacy) AppImage, for NVIDIA Pascal and Volta (sm_60, sm_61, sm_70):
+# the CUDA 13.2 build of the main CUDA edition starts at Turing (sm_75). PyTorch 2.14.1 is
+# the newest release with CUDA 12.6 wheels, and their torch.cuda.get_arch_list() is
+# sm_50 sm_60 sm_70 sm_75 sm_80 sm_86 sm_90 (sm_60 code runs on sm_61). torchvision 0.29.1
+# is its matching release.
+torch==2.14.1
+torchvision==0.29.1
+# torch accepts any nvJitLink 12.x from 12.6.85; keep the one of its CUDA 12.6.3 toolkit.
+nvidia-nvjitlink-cu12==12.6.85

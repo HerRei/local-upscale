@@ -86,6 +86,25 @@ fn a_job_that_is_being_cancelled_stays_so_when_a_late_start_or_progress_arrives(
 }
 
 #[test]
+fn a_job_record_says_whether_it_ran_a_section_of_a_video() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("m", "/tmp/m.mp4", "m", "video").unwrap();
+    let section = r#"{"type":"video_job_request","data":{"start_frame":3,"end_frame":9}}"#;
+    let whole = r#"{"type":"video_job_request","data":{"start_frame":null,"end_frame":null}}"#;
+    db.insert_job("section", "m", section).unwrap();
+    db.insert_job("whole", "m", whole).unwrap();
+    db.insert_job("other", "m", "{}").unwrap();
+    // A failed preview leaves no clip; the flag comes from the recorded request alone.
+    db.finish_job("section", "failed", "", "boom").unwrap();
+    let jobs = db.list_jobs().unwrap();
+    let flag = |id: &str| jobs.iter().find(|job| job.id == id).unwrap().section;
+    assert!(flag("section"));
+    assert!(!flag("whole"));
+    assert!(!flag("other"));
+}
+
+#[test]
 fn a_file_that_is_not_a_database_is_moved_aside_and_a_new_queue_made() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("queue.sqlite3");

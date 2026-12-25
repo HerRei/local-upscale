@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { demoSnapshot } from './demo';
 import {
+  evenSizeBlockReason,
   AV1_FILM_GRAIN_FEATURE,
   av1ExportSelected,
   av1FilmGrainOffered,
@@ -16,6 +17,7 @@ import {
   sdrToHdrOffered,
   codecsForContainer,
   containerChoices,
+  movNeedsUserFfmpeg,
   containerLabel,
   SEQUENCE_OUTPUT_FEATURE,
   isSequenceName,
@@ -49,20 +51,36 @@ const mac: CapabilityInfo = {
     external_ffmpeg: { detected: [], candidates: [] },
   },
 };
-const linuxWithFfmpeg: CapabilityInfo = {
+// The engine never reports an FFmpeg it would use by itself (17351adfe): `detected` stays empty,
+// and the FFmpeg the user selected under Settings → Storage arrives as `external_ffmpeg_path`.
+const linux: CapabilityInfo = {
   ...base,
   media: {
     system_codecs: null,
     image_output: [],
-    external_ffmpeg: { detected: ['/usr/bin/ffmpeg'], candidates: [] },
+    external_ffmpeg: { detected: [], candidates: ['/usr/bin/ffmpeg'] },
   },
 };
+const windows: CapabilityInfo = {
+  ...base,
+  media: {
+    system_codecs: {
+      label: 'Windows',
+      decode: ['h264', 'aac'],
+      encode: ['h264', 'hevc', 'aac'],
+      containers: ['mp4'],
+    },
+    image_output: [],
+    external_ffmpeg: { detected: [], candidates: [] },
+  },
+};
+const userFfmpeg = '/usr/bin/ffmpeg';
 
 describe('image formats', () => {
   it('offer DNG only where the engine announces it, after the formats that work everywhere', () => {
     const withDng: CapabilityInfo = {
-      ...linuxWithFfmpeg,
-      media: { ...linuxWithFfmpeg.media!, image_output: ['dng'] },
+      ...linux,
+      media: { ...linux.media!, image_output: ['dng'] },
     };
     expect(imageFormatChoices(withDng).map((choice) => choice.value)).toEqual([
       'png',
@@ -97,7 +115,7 @@ describe('image formats', () => {
       'webp',
       'heic',
     ]);
-    for (const capabilities of [base, linuxWithFfmpeg, undefined]) {
+    for (const capabilities of [base, linux, undefined]) {
       expect(imageFormatChoices(capabilities).map((choice) => choice.value)).toEqual([
         'png',
         'jpg',
@@ -128,8 +146,8 @@ describe('image formats', () => {
 
 describe('DNG output', () => {
   const dngEngine: CapabilityInfo = {
-    ...linuxWithFfmpeg,
-    media: { ...linuxWithFfmpeg.media!, image_output: ['dng'] },
+    ...linux,
+    media: { ...linux.media!, image_output: ['dng'] },
   };
   const dng = (capabilities: CapabilityInfo | undefined, current?: 'dng' | 'png', raw = false) =>
     imageFormatChoices(capabilities, current, raw).find((choice) => choice.value === 'dng');
@@ -172,13 +190,13 @@ describe('DNG output', () => {
   });
 
   it('an engine that cannot save DNG keeps a stored choice, with its reason', () => {
-    const stored = dng(linuxWithFfmpeg, 'dng', true)!;
+    const stored = dng(linux, 'dng', true)!;
     expect(stored.label).toBe('DNG');
     expect(stored.disabled).toBeUndefined();
     expect(stored.title).toBe(
       'This engine cannot save DNG files. Update LocalSR or choose another format.',
     );
-    expect(dng(linuxWithFfmpeg, 'png', true)).toBeUndefined();
+    expect(dng(linux, 'png', true)).toBeUndefined();
   });
 
   it('shows no quality slider for DNG', () => {
@@ -192,12 +210,21 @@ describe('video containers and codecs', () => {
     for (const capabilities of [base, undefined]) {
       expect(containerChoices(capabilities).map((choice) => choice.value)).toEqual(['mp4', 'mkv']);
     }
-    // An FFmpeg writes ProRes 422 HQ into MOV where the system codecs are missing.
-    expect(containerChoices(linuxWithFfmpeg).map((choice) => choice.value)).toEqual([
-      'mp4',
-      'mkv',
-      'mov',
-    ]);
+    // The FFmpeg the user selected writes ProRes 422 HQ into MOV where the system codecs are
+    // missing; one LocalSR only found (a candidate) is never used, so it offers nothing.
+    for (const capabilities of [linux, windows]) {
+      expect(
+        containerChoices(capabilities, undefined, [], undefined, userFfmpeg).map(
+          (choice) => choice.value,
+        ),
+      ).toEqual(['mp4', 'mkv', 'mov']);
+      expect(containerChoices(capabilities).map((choice) => choice.value)).toEqual(['mp4', 'mkv']);
+      expect(
+        containerChoices(capabilities, undefined, [], undefined, '  ').map(
+          (choice) => choice.value,
+        ),
+      ).toEqual(['mp4', 'mkv']);
+    }
     const withoutProres: CapabilityInfo = {
       ...mac,
       media: {
@@ -220,9 +247,20 @@ describe('video containers and codecs', () => {
     expect(codecsForContainer('mp4')).not.toContain('prores');
   });
 
+  it('say how to get MOV where only a selected FFmpeg would write it', () => {
+    expect(movNeedsUserFfmpeg(linux)).toBe(true);
+    expect(movNeedsUserFfmpeg(windows, ' ')).toBe(true);
+    expect(movNeedsUserFfmpeg(linux, userFfmpeg)).toBe(false);
+    expect(movNeedsUserFfmpeg(windows, userFfmpeg)).toBe(false);
+    expect(movNeedsUserFfmpeg(mac)).toBe(false);
+  });
+
   it('ProRes 422 HQ is listed in MOV when the system codecs or an FFmpeg offer it', () => {
     expect(codecsForContainer('mov', mac)).toEqual(['hevc', 'prores', 'prores_hq']);
-    expect(codecsForContainer('mov', linuxWithFfmpeg)).toEqual(['prores_hq']);
+    expect(codecsForContainer('mov', linux, userFfmpeg)).toEqual(['prores_hq']);
+    expect(codecsForContainer('mov', windows, userFfmpeg)).toEqual(['prores_hq']);
+    // Without a selected FFmpeg a stored MOV still lists what it held.
+    expect(codecsForContainer('mov', linux)).toEqual(['hevc', 'prores']);
     expect(codecsForContainer('mov', base)).toEqual(['hevc', 'prores']);
     expect(codecsForContainer('mp4', mac)).not.toContain('prores_hq');
   });
@@ -386,7 +424,8 @@ describe('Bit depth', () => {
         .disabled,
     ).toEqual({
       segment: 10,
-      reason: 'Apple ProRes 422 is written in 8-bit here. Choose ProRes 422 HQ.',
+      reason:
+        'Apple ProRes 422 is written from 8-bit frames here. For 10-bit, choose ProRes 422 HQ.',
     });
   });
 
@@ -416,19 +455,19 @@ describe('Bit depth', () => {
       bitDepthState(settings(patch), context()).disabled;
     expect(reason({ deflicker: true })).toEqual({
       segment: 10,
-      reason: 'Turn off De-flicker first: it works on 8-bit pictures.',
+      reason: 'Turn off De-flicker first: it only works in 8-bit.',
     });
     expect(reason({ video_interpolation: 'x2' })?.reason).toBe(
-      'Turn off added frames first: they work on 8-bit pictures.',
+      'Turn off added frames first: they only work in 8-bit.',
     );
     expect(
       reason({ fix_stages: [{ fix: 'colour', model_id: 'ddcolor_modelscope' }] })?.reason,
-    ).toBe('Turn off Colour first: it works on 8-bit pictures.');
+    ).toBe('Turn off Colour first: it only works in 8-bit.');
     expect(
       reason({ step_stages: [{ step: 'temporal_denoise', params: { strength: 75 } }] })?.reason,
-    ).toBe('Turn off Temporal denoise first: it works on 8-bit pictures.');
+    ).toBe('Turn off Temporal denoise first: it only works in 8-bit.');
     expect(reason({ deflicker: true, video_interpolation: 'fps60' })?.reason).toBe(
-      'Turn off De-flicker and added frames first: they work on 8-bit pictures.',
+      'Turn off De-flicker and added frames first: they only work in 8-bit.',
     );
     expect(
       reason({
@@ -436,7 +475,7 @@ describe('Bit depth', () => {
         video_interpolation: 'x2',
         fix_stages: [{ fix: 'colour', model_id: 'ddcolor_modelscope' }],
       })?.reason,
-    ).toBe('Turn off De-flicker, added frames and Colour first: they work on 8-bit pictures.');
+    ).toBe('Turn off De-flicker, added frames and Colour first: they only work in 8-bit.');
     expect(highDepthBlocks(settings())).toEqual([]);
   });
 
@@ -484,11 +523,11 @@ describe('Bit depth', () => {
     );
     expect(highDepthBlockReason(settings())).toBeNull();
     expect(highDepthBlockReason(settings({ deflicker: true }))).toBe(
-      'Turn off De-flicker first: it works on 8-bit pictures.',
+      'Turn off De-flicker first: it only works in 8-bit.',
     );
     expect(
       highDepthBlockReason(settings({ video_interpolation: 'x2', video_slow_motion: true })),
-    ).toBe('Turn off added frames first: they work on 8-bit pictures.');
+    ).toBe('Turn off added frames first: they only work in 8-bit.');
     expect(
       highDepthLock(
         settings({ video_container: 'sequence', video_codec: 'png16' }),
@@ -713,7 +752,7 @@ describe('AV1 film-grain synthesis option', () => {
   it('recognises when video output resolves to AV1', () => {
     expect(av1ExportSelected(settings({ video_codec: 'av1' }), mac)).toBe(true);
     expect(av1ExportSelected(settings({ video_codec: 'auto' }), mac)).toBe(false);
-    expect(av1ExportSelected(settings({ video_codec: 'auto' }), linuxWithFfmpeg)).toBe(true);
+    expect(av1ExportSelected(settings({ video_codec: 'auto' }), linux)).toBe(true);
     expect(av1ExportSelected(settings({ video_codec: 'auto', video_container: 'mkv' }), mac)).toBe(
       true,
     );
@@ -764,6 +803,12 @@ describe('photo bit depth row (W-07)', () => {
       resolved: 16,
     });
     expect(photoDepthRow(photoSettings({ output_format: 'png' }), { bits: 32 })).toEqual({
+      shown: true,
+      value: 'auto',
+      resolved: 16,
+    });
+    // A 10-bit AVIF is high bit depth too (R1-03).
+    expect(photoDepthRow(photoSettings({ output_format: 'png' }), { bits: 10 })).toEqual({
       shown: true,
       value: 'auto',
       resolved: 16,
@@ -828,5 +873,22 @@ describe('photo bit depth row (W-07)', () => {
     expect(
       photoDepthRow(photoSettings({ task: 'video', output_format: 'png' }), { bits: 16 }).shown,
     ).toBe(false);
+  });
+});
+
+describe('evenSizeBlockReason (GUI campaign B13)', () => {
+  it('refuses an odd H.264 or HEVC output before the engine does', () => {
+    expect(evenSizeBlockReason('h264', 1923, 1437)).toBe(
+      'H.264 needs an even width and height; this output would be 1923 × 1437. Choose another scale, or AV1, VP9 or FFV1.',
+    );
+    expect(evenSizeBlockReason('hevc', 1922, 1437)).toMatch(/^HEVC needs an even width/);
+  });
+
+  it('lets even sizes, other codecs and Automatic through (Automatic picks AV1 for odd sizes)', () => {
+    expect(evenSizeBlockReason('h264', 1922, 1438)).toBeNull();
+    for (const codec of ['auto', 'av1', 'vp9', 'ffv1', 'prores'] as const) {
+      expect(evenSizeBlockReason(codec, 1923, 1437)).toBeNull();
+    }
+    expect(evenSizeBlockReason('h264', 0, 0)).toBeNull();
   });
 });

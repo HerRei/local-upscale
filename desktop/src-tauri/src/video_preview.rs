@@ -707,15 +707,79 @@ pub fn supports_direct_playback(
     codec.is_some_and(|codec| capabilities.contains(&codec))
 }
 
+/// Playback copies cover this many seconds of the timeline (`prepare_compare_playback`).
+pub const PREVIEW_WINDOW_SECONDS: u64 = 10;
+
+/// The start of the window that holds `playhead` (seconds on the shared timeline).
+pub fn preview_window_start(playhead: f64) -> u64 {
+    let playhead = if playhead.is_finite() {
+        playhead.max(0.0)
+    } else {
+        0.0
+    };
+    ((playhead / PREVIEW_WINDOW_SECONDS as f64).floor() as u64)
+        .saturating_mul(PREVIEW_WINDOW_SECONDS)
+}
+
+/// The window a Compare workspace request plays: always one, so no request copies whole clips.
+pub fn compare_preview_window(playhead: Option<f64>) -> Option<u64> {
+    Some(preview_window_start(playhead.unwrap_or(0.0)))
+}
+
+/// How a video without a result (the source alone) plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourcePreview {
+    /// The real file, as it is.
+    AsIs,
+    /// A playback copy of the 10 s window around the playhead (issue #269: never the whole clip).
+    Window,
+}
+
+/// `directly_playable`: this webview's codec probe accepts the file as it is. MP4 and MOV
+/// need that answer too (PA-07): WebView2 without the HEVC Video Extensions, and the Linux
+/// AppImage for H.264/HEVC, open such a file and play its sound over a black picture.
+pub fn source_preview_plan(
+    path: &Path,
+    force_compatible: bool,
+    directly_playable: bool,
+) -> SourcePreview {
+    if !force_compatible && directly_playable && may_play_directly(path) {
+        SourcePreview::AsIs
+    } else {
+        SourcePreview::Window
+    }
+}
+
+/// Whether the codec probe can name this file's format for the webview at all: MP4, MOV and
+/// WebM (`preview_stream_info`); a clean-aperture crop always needs a copy.
+pub fn may_play_directly(path: &Path) -> bool {
+    let webm = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("webm"));
+    (webm || is_native_playback_container(path)) && !has_clean_aperture_crop(path)
+}
+
 pub fn finished_preview_needs_combined(has_result: bool, both_supported: bool) -> bool {
     has_result && !both_supported
 }
 
 /// Whether a failed combined (frame-paired) conversion of a finished pair falls back to the two
-/// files played side by side, as before windowed playback. A stopped conversion does not.
-pub fn combined_preview_falls_back(error: &AppError) -> bool {
+/// files played side by side, as before windowed playback. A stopped conversion does not, and
+/// neither does a pair the webview cannot open as it is: the dual path would copy each such
+/// file whole (issue #269), which is what the 10 s window is there to avoid. Each file comes
+/// with the codec probe's answer for it: an MP4 or MOV the webview cannot decode would play
+/// with no picture (PA-07).
+pub fn combined_preview_falls_back(
+    error: &AppError,
+    force_compatible: bool,
+    files: &[(&Path, bool)],
+) -> bool {
     let text = error.to_string();
     !(text.contains("cancelled") || text == PLAYBACK_CANCELLED_MESSAGE)
+        && !force_compatible
+        && files
+            .iter()
+            .all(|(path, playable)| *playable && !needs_conversion(path))
 }
 
 pub fn needs_conversion(path: &Path) -> bool {
@@ -1560,20 +1624,132 @@ EOF
 
     #[test]
     fn failed_combined_preview_falls_back_to_two_sources_unless_cancelled() {
+        let mp4 = [
+            (Path::new("original.mp4"), true),
+            (Path::new("result.mp4"), true),
+        ];
         // An odd stream or a helper error still leaves the two real files to play side by side.
-        assert!(combined_preview_falls_back(&AppError::Worker(
-            "compare conversion failed: unsupported stream".into()
-        )));
-        assert!(combined_preview_falls_back(&AppError::Validation(
-            "The preview source has no frame rate.".into()
-        )));
+        assert!(combined_preview_falls_back(
+            &AppError::Worker("compare conversion failed: unsupported stream".into()),
+            false,
+            &mp4
+        ));
+        assert!(combined_preview_falls_back(
+            &AppError::Validation("The preview source has no frame rate.".into()),
+            false,
+            &mp4
+        ));
         // A stopped conversion stays stopped.
-        assert!(!combined_preview_falls_back(&AppError::Validation(
-            PLAYBACK_CANCELLED_MESSAGE.into()
-        )));
-        assert!(!combined_preview_falls_back(&AppError::Worker(
-            "video job cancelled".into()
-        )));
+        assert!(!combined_preview_falls_back(
+            &AppError::Validation(PLAYBACK_CANCELLED_MESSAGE.into()),
+            false,
+            &mp4
+        ));
+        assert!(!combined_preview_falls_back(
+            &AppError::Worker("video job cancelled".into()),
+            false,
+            &mp4
+        ));
+    }
+
+    #[test]
+    fn failed_preview_window_never_falls_back_to_a_whole_clip_copy() {
+        // Issue #269: the dual sources convert every file the webview cannot open as a whole
+        // clip (WebM on Windows and Linux, a 30-minute limit). After a failed 10 s window only
+        // files that play as they are may fall back; anything else reports the window's error.
+        let error = AppError::Worker("compare conversion failed: helper seek".into());
+        let mkv = [
+            (Path::new("original.mkv"), true),
+            (Path::new("result.mp4"), true),
+        ];
+        assert!(!combined_preview_falls_back(&error, false, &mkv));
+        let webm = [
+            (Path::new("original.mp4"), true),
+            (Path::new("result.webm"), true),
+        ];
+        assert!(!combined_preview_falls_back(&error, false, &webm));
+        // A compatible copy was asked for: the real files are what failed to play.
+        let mp4 = [
+            (Path::new("original.mp4"), true),
+            (Path::new("result.mp4"), true),
+        ];
+        assert!(!combined_preview_falls_back(&error, true, &mp4));
+        assert!(combined_preview_falls_back(&error, false, &mp4));
+    }
+
+    #[test]
+    fn failed_preview_window_falls_back_only_to_files_the_probe_accepts() {
+        // PA-07: a HEVC source MP4 the webview cannot decode (WebView2 without the HEVC Video
+        // Extensions) would play its sound over a black picture beside the result.
+        let error = AppError::Worker("compare conversion failed: helper seek".into());
+        let hevc_source = [
+            (Path::new("original.mp4"), false),
+            (Path::new("result.mp4"), true),
+        ];
+        assert!(!combined_preview_falls_back(&error, false, &hevc_source));
+        let mov_result = [
+            (Path::new("original.mp4"), true),
+            (Path::new("result.mov"), false),
+        ];
+        assert!(!combined_preview_falls_back(&error, false, &mov_result));
+    }
+
+    #[test]
+    fn source_preview_never_copies_a_whole_clip() {
+        // Issue #269 follow-up (lane 437): before a result exists, a source the webview
+        // cannot open as it is plays from a 10 s window, never from a whole-clip copy.
+        let mkv = Path::new("original.mkv");
+        let mp4 = Path::new("original.mp4");
+        assert_eq!(
+            source_preview_plan(mkv, false, false),
+            SourcePreview::Window
+        );
+        assert_eq!(source_preview_plan(mp4, true, false), SourcePreview::Window);
+        assert_eq!(source_preview_plan(mkv, true, true), SourcePreview::Window);
+        // A file this webview plays (its codec probe said so) needs no copy at all.
+        let webm = Path::new("original.webm");
+        assert_eq!(source_preview_plan(webm, false, true), SourcePreview::AsIs);
+        assert_eq!(source_preview_plan(mp4, false, true), SourcePreview::AsIs);
+        // Only formats the codec probe can name are worth probing.
+        assert!(may_play_directly(webm));
+        assert!(!may_play_directly(mkv));
+        assert!(!may_play_directly(Path::new("original.avi")));
+    }
+
+    #[test]
+    fn source_mp4_or_mov_plays_as_is_only_when_the_probe_accepts_it() {
+        // PA-07: an MP4 or MOV shown alone was played as it is without asking the codec probe.
+        // A HEVC MP4 in WebView2 without the HEVC Video Extensions, or H.264 in the Linux
+        // AppImage (no GStreamer decoder), then played its sound over a black picture.
+        for name in ["original.mp4", "original.mov", "original.m4v"] {
+            let path = Path::new(name);
+            assert_eq!(
+                source_preview_plan(path, false, false),
+                SourcePreview::Window,
+                "{name}"
+            );
+            assert_eq!(
+                source_preview_plan(path, false, true),
+                SourcePreview::AsIs,
+                "{name}"
+            );
+        }
+        // A probe answer cannot make a format the probe does not name play as it is.
+        assert_eq!(
+            source_preview_plan(Path::new("original.mkv"), false, true),
+            SourcePreview::Window
+        );
+    }
+
+    #[test]
+    fn compare_workspace_plays_the_window_around_its_playhead() {
+        // The Compare workspace makes the same 10 s windows as the preview, not whole clips.
+        assert_eq!(compare_preview_window(None), Some(0));
+        assert_eq!(compare_preview_window(Some(9.99)), Some(0));
+        assert_eq!(compare_preview_window(Some(1205.5)), Some(1200));
+        assert_eq!(compare_preview_window(Some(-3.0)), Some(0));
+        assert_eq!(compare_preview_window(Some(f64::NAN)), Some(0));
+        assert_eq!(preview_window_start(29.0), 20);
     }
 
     #[test]

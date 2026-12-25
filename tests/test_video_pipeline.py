@@ -2866,3 +2866,132 @@ def test_video_model_preload_order_with_primary_faces_and_face_aware(
     result = run_video_job(config=config, engine=engine, cancel_event=threading.Event())
     assert result.frames_processed == FRAME_COUNT
     assert loaded_paths == ["fix.pth", "general.pth", "faces_step.pth", "companion.pth"]
+
+
+@pytest.mark.parametrize("container_format", ["webm", "matroska"])
+def test_a_whole_variable_rate_webm_is_not_called_damaged(tmp_path, container_format):
+    """Bug hunt V4: Matroska stores no frame count, so the count is duration x average
+    rate; a healthy screen recording (bursts, then still stretches) has far fewer frames
+    and was reported as "ended early ... may be damaged"."""
+    source = tmp_path / ("vfr.webm" if container_format == "webm" else "vfr.mkv")
+    stamps = []
+    for second in range(3):
+        base = second * 2000
+        stamps += [base + i * 33 for i in range(15)]  # a 0.5 s burst at 30 fps
+        stamps += [base + 500 + i * 500 for i in range(3)]  # then a frame every 0.5 s
+    with av.open(str(source), mode="w", format=container_format) as container:
+        stream = container.add_stream("libvpx-vp9", rate=30)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        stream.codec_context.time_base = Fraction(1, 1000)
+        for index, stamp in enumerate(stamps):
+            rgb = np.full((48, 64, 3), (index * 9) % 250, dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = stamp
+            frame.time_base = Fraction(1, 1000)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    probe = probe_video(str(source))
+    assert probe.frame_count_estimated and probe.frame_count > len(stamps) * 1.5
+
+    adapter = DummyAdapter(1)
+    engine = InferenceEngine(adapter)
+    warnings: list[str] = []
+    result = run_video_job(
+        VideoJobConfig(
+            video_path=str(source),
+            model_path="dummy",
+            output_video_path=str(tmp_path / "out.mkv"),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+            container="mkv",
+            video_codec="av1",
+        ),
+        engine,
+        threading.Event(),
+        warning_callback=warnings.append,
+    )
+    assert result.frames_processed == len(stamps)
+    assert result.output_duration_seconds > 5.4
+    notes = engine.take_notes()
+    assert not [note for note in notes + warnings if "ended early" in note], notes + warnings
+
+
+def test_a_webm_cut_off_mid_file_says_how_many_frames_it_had(tmp_path):
+    """R2-01: a VP9 WebM cut off with `head -c` (9 of 24 frames) finished as Complete with no
+    word. The job must say that the source ended early, frames done against frames expected."""
+    full = tmp_path / "s160_vp9.webm"
+    with av.open(str(full), mode="w", format="webm") as container:
+        stream = container.add_stream("libvpx-vp9", rate=12)
+        stream.width, stream.height, stream.pix_fmt = 160, 90, "yuv420p"
+        stream.bit_rate = 1_000_000
+        rng = np.random.default_rng(7)
+        for index in range(24):
+            rgb = rng.integers(0, 255, (90, 160, 3), dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = index
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    truncated = tmp_path / "truncated.webm"
+    raw = full.read_bytes()
+    truncated.write_bytes(raw[: int(len(raw) * 0.45)])
+
+    adapter = DummyAdapter(1)
+    engine = InferenceEngine(adapter)
+    result = run_video_job(
+        VideoJobConfig(
+            video_path=str(truncated),
+            model_path="dummy",
+            output_video_path=str(tmp_path / "out.webm"),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+            container="webm",
+            video_codec="vp9",
+        ),
+        engine,
+        threading.Event(),
+    )
+    notes = engine.take_notes()
+    assert 0 < result.frames_processed < 24
+    assert any(
+        "ended early" in note and f"{result.frames_processed} of 24 frames" in note
+        for note in notes
+    ), notes
+
+
+def test_a_whole_job_is_not_partial_when_its_output_path_is_spelled_unnormalised(tmp_path):
+    # Bug hunt V11: the encoders return a normalised path and the request's spelling was
+    # compared as a string, so a finished job was reported as a kept part.
+    source = _make_synthetic_video_with_audio(tmp_path / "source.mp4", frames=8, fps=8)
+    adapter = DummyAdapter(2)
+    config = VideoJobConfig(
+        video_path=str(source),
+        model_path="dummy",
+        output_video_path=str(tmp_path) + "//output.mp4",
+        model_info=adapter.model_info,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=4,
+        safe_memory=False,
+    )
+    result = run_video_job(config, InferenceEngine(adapter), threading.Event())
+    assert not result.partial
+    assert result.kept_frames == 0
+    from localsr.core.video_io import is_partial_output
+
+    assert is_partial_output(str(tmp_path / "o_partial_0m02s.mp4"), str(tmp_path / "o.mp4"))
+    assert not is_partial_output(None, str(tmp_path / "o.mp4"))

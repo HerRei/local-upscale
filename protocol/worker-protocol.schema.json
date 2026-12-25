@@ -85,7 +85,10 @@
               "model_id": { "type": "string", "minLength": 1 },
               "bundle_dir": { "type": "string" },
               "runtime_path": { "type": "string", "minLength": 1 },
-              "prompt": { "type": "string", "minLength": 1, "maxLength": 4000 },
+              "prompt": {
+                "type": "string", "maxLength": 4000,
+                "description": "The instruction. May be empty only with expand (the engine then uses its own)."
+              },
               "device": { "type": "string", "minLength": 1 },
               "max_dimension": { "enum": [512, 768, 1024] },
               "steps": { "type": "integer", "minimum": 1, "maximum": 60 },
@@ -127,6 +130,26 @@
               "mask_path": {
                 "type": ["string", "null"], "minLength": 1,
                 "description": "An 8-bit grey mask at the photo's size: edit a window around the painted part and keep unpainted pixels identical to the photo."
+              },
+              "expand": {
+                "type": ["object", "null"],
+                "properties": {
+                  "left": { "type": "integer", "minimum": 0 },
+                  "top": { "type": "integer", "minimum": 0 },
+                  "right": { "type": "integer", "minimum": 0 },
+                  "bottom": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["left", "top", "right", "bottom"],
+                "additionalProperties": false,
+                "description": "Generative Expand (Labs): pixels to add on each side of the photo, in its own pixels; sent only to engines that list the edit_expand feature. At most half of the photo per side; cannot be combined with mask_path or reference_paths."
+              },
+              "expand_lora_path": {
+                "type": "string", "minLength": 1,
+                "description": "The installed Expand add-on file, resolved by the host when it sends the job. Required with expand."
+              },
+              "expand_upscale_model_path": {
+                "type": "string", "minLength": 1,
+                "description": "Expand (Labs): the installed photo model (LocalSR Photo S) that enlarges the new area, resolved by the host when it sends the job. Only with expand; without it the new area is enlarged bicubically."
               },
               "reference_paths": {
                 "type": ["array", "null"],
@@ -645,7 +668,12 @@
         "preview_max_fps": { "type": "number", "exclusiveMinimum": 0, "maximum": 5 },
         "preview_max_dimension": { "type": "integer", "minimum": 64, "maximum": 1600 },
         "neural_engine": { "type": "boolean" },
-        "automatic_device": { "type": "boolean", "default": false }
+        "automatic_device": { "type": "boolean", "default": false },
+        "speed_mode": {
+          "enum": ["faster", "balanced", "finest"],
+          "default": "balanced",
+          "description": "What Auto picks for models that run in tiles: Faster also takes FP16 where the committed FP16 gate measured finite output at 45 dB or more and a 1.15x speedup; Finest keeps FP32 and leaves the Neural Engine out. Balanced (also when left out) is the behaviour without it. Sent only to engines that list the speed_modes feature."
+        }
       }
     },
     "pipelineStage": {
@@ -693,6 +721,10 @@
                     "fits_stretch": { "enum": ["auto", "none"], "default": "auto" },
                     "jpeg_quality": { "type": "integer", "minimum": 1, "maximum": 100 },
                     "preserve_metadata": { "type": "boolean" },
+                    "composite_tag": {
+                      "type": "boolean", "default": false,
+                      "description": "Write the XMP marker 'composite with trained algorithmic media' into the finished file (PNG, JPEG, TIFF, WebP; other formats say in the job's notes that they cannot hold it). Set by the host for the picture of an Expand edit."
+                    },
                     "output_scale": { "type": ["integer", "null"], "minimum": 1, "maximum": 8 },
                     "target_size": {
                       "type": ["object", "null"],
@@ -767,7 +799,7 @@
                     "end_frame": { "type": ["integer", "null"], "minimum": 0 },
                     "deflicker": { "type": "boolean" },
                     "deflicker_window": { "type": "integer", "minimum": 1, "maximum": 9 },
-                    "model_kind": { "enum": ["spandrel_image", "seedvr2", "flashvsr", "kandinsky_vsr"] },
+                    "model_kind": { "enum": ["spandrel_image", "seedvr2", "flashvsr", "kandinsky_vsr", "live_ane"] },
                     "bundle_dir": { "type": ["string", "null"] },
                     "temporal_window": { "type": "integer", "minimum": 0 },
                     "temporal_overlap": { "type": "integer", "minimum": 0 },

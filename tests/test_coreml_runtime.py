@@ -282,6 +282,10 @@ class FakeProgram:
         if FakeProgram.fail_conversion:
             raise RuntimeError("unsupported op")
 
+    def compile_in_child(self, source, input_channels):
+        # The real one converts in a child process; here it is the same fake conversion.
+        return self.ensure_compiled(source, input_channels)
+
 
 class FakeRunner:
     def __init__(self, unit, behaviour, reference):
@@ -366,7 +370,7 @@ def fake_coreml(monkeypatch):
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     preparation._abandoned.clear()
     yield SimpleNamespace(
@@ -484,12 +488,58 @@ def test_gpu_unit_is_used_when_the_neural_engine_does_not_match(fake_coreml):
     assert converted.model.active_unit == CORE_ML_GPU
 
 
+_REAL_TIME = coreml_runtime._CoreMLImage._time
+
+
+def test_the_gate_times_both_paths_without_another_warm_up_run(fake_coreml, monkeypatch):
+    """The one-time check (DEFERRED T25, lane 472) already warms both paths it times: its
+    bounded first Core ML prediction runs the same program on the same tile, and its PyTorch
+    reference runs the same fallback call the speed timing runs. Each timing is then its three
+    timed runs, not a fourth warm-up run before them."""
+    monkeypatch.setattr(coreml_runtime._CoreMLImage, "_time", staticmethod(_REAL_TIME))
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="wu")
+    model = converted.model
+    torch_runs = []
+    real_fallback = model._run_fallback
+    monkeypatch.setattr(
+        model, "_run_fallback", lambda tensor: torch_runs.append(1) or real_fallback(tensor)
+    )
+    gates = []
+    real_gate = model._gate
+
+    def spy_gate(state, padded):
+        runner, core_ml_before, torch_before = (
+            state["runner"],
+            state["runner"].calls,
+            len(torch_runs),
+        )
+        result = real_gate(state, padded)
+        gates.append((runner.calls - core_ml_before, len(torch_runs) - torch_before))
+        return result
+
+    monkeypatch.setattr(model, "_gate", spy_gate)
+    run(converted)
+    # Core ML: the bounded prediction + 3 timed. PyTorch: the reference + 3 timed.
+    assert gates == [(4, 4)]
+    verdict = FakeProgram.stores[("wu", (32, 32))][NEURAL_ENGINE]
+    assert verdict["coreml_ms"] is not None and verdict["torch_ms"] is not None
+
+
+def test_timing_a_path_that_is_not_warm_yet_runs_it_once_first():
+    calls = []
+    assert _REAL_TIME(lambda: calls.append(1)) >= 0
+    assert len(calls) == 4
+    calls.clear()
+    _REAL_TIME(lambda: calls.append(1), warm=True)
+    assert len(calls) == 3
+
+
 def test_slower_core_ml_keeps_pytorch(fake_coreml, monkeypatch):
     timings = iter([100.0, 10.0])  # Core ML, then PyTorch
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: next(timings)),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: next(timings)),
     )
     converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="jk")
     run(converted)
@@ -779,6 +829,53 @@ def test_faces_checkpoint_falls_back_to_pytorch_when_coreml_is_unavailable(monke
     assert converted.model.active_unit is None
 
 
+def test_catalog_core_ml_units_are_the_rule_the_engine_loads_with(monkeypatch):
+    """One rule for the engine, the Benchmark and the window: the catalog's exported
+    `core_ml_units` are what load_model asks for on a Mac with Core ML."""
+    from localsr.core.coreml_runtime import catalog_coreml_units, coreml_units_for_checkpoint
+    from localsr.core.model_catalog import CATALOG_BY_FILENAME
+
+    monkeypatch.setattr(coreml_runtime, "coreml_available", lambda: True)
+    monkeypatch.delenv(coreml_runtime.DISABLE_ENV, raising=False)
+    models = {model.model_id: model for model in CATALOG_BY_FILENAME.values()}
+    for model in models.values():
+        assert catalog_coreml_units(model) == coreml_units_for_checkpoint(
+            model.model_id,
+            model.architecture,
+            shared_tile_statistics=model.shared_tile_statistics,
+        ), model.model_id
+
+    def first(model_id):
+        return (catalog_coreml_units(models[model_id]) or (None,))[0]
+
+    # Catalog names reach the architecture table through the engine's aliases.
+    assert first("realplksr_nomoswebphoto_x4") == NEURAL_ENGINE
+    assert first("realesrgan_x4plus") == NEURAL_ENGINE
+    # A checkpoint that shares the photo's statistics runs on PyTorch.
+    assert first("denoise_realplksr_1x") is None
+    # A per-checkpoint exception wins over its architecture (NAFNet stays on PyTorch).
+    assert first("localsr_faces_x1") == NEURAL_ENGINE
+    assert first("nafnet_sidd_width64") is None
+    assert first("hat_s_x4") is None
+
+
+def test_desktop_catalog_exports_the_core_ml_units():
+    from localsr.core.coreml_runtime import catalog_coreml_units
+    from localsr.core.model_catalog import CATALOG_BY_FILENAME
+
+    exported = json.loads(
+        (
+            Path(__file__).resolve().parents[1] / "desktop/src-tauri/resources/model-catalog.json"
+        ).read_text(encoding="utf-8")
+    )
+    entries = {entry["model_id"]: entry for entry in exported["models"]}
+    for model in CATALOG_BY_FILENAME.values():
+        if model.model_id in entries:
+            assert entries[model.model_id]["core_ml_units"] == list(catalog_coreml_units(model)), (
+                model.model_id
+            )
+
+
 def test_desktop_names_the_same_core_ml_architectures_as_the_worker():
     from localsr.core.model_catalog import CATALOG_BY_FILENAME
 
@@ -787,7 +884,8 @@ def test_desktop_names_the_same_core_ml_architectures_as_the_worker():
     ).read_text(encoding="utf-8")
 
     def listed(name):
-        return set(re.findall(r"'(\w+)'", re.search(rf"{name} = new Set\(\[(.*?)\]\)", source)[1]))
+        found = re.search(rf"{name} = new Set\(\[(.*?)\]", source, re.S)
+        return set(re.findall(r"'(\w+)'", found[1]))
 
     # The catalog names two Spandrel architectures differently, and names one of them twice.
     from localsr.core.inference import _GATE_ARCH_ALIASES
@@ -827,7 +925,7 @@ def test_real_conversion_runs_and_matches_pytorch(tmp_path, monkeypatch):
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(0)
     network = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=8, upscale=2).eval()
@@ -864,7 +962,7 @@ def test_real_pulse_conversion_runs_and_matches_pytorch(tmp_path, monkeypatch):
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(0)
     network = PULSE(dim=16, scale=4, n_blocks=2).eval()
@@ -900,7 +998,7 @@ def test_real_faces_nafnet_conversion_passes_gate_on_neural_engine(tmp_path, mon
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(1)
     network = nafnet_arch.NAFNet(
@@ -955,7 +1053,9 @@ def test_gate_times_fallback_on_fallback_device(fake_coreml, monkeypatch):
         coreml_runtime._CoreMLImage,
         "_time",
         staticmethod(
-            lambda function, synchronize=None, repeats=2: devices.append(synchronize) or 1.0
+            lambda function, synchronize=None, repeats=2, warm=False: (
+                devices.append(synchronize) or 1.0
+            )
         ),
     )
     run(converted)
@@ -1730,7 +1830,7 @@ def test_real_span_small_trace_whole_frame_matches_pytorch(tmp_path, monkeypatch
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(2)
     network = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=8, upscale=2).eval()
@@ -1763,7 +1863,7 @@ def test_real_esrgan_small_trace_matches_pytorch(tmp_path, monkeypatch, shuffle_
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(0)
     in_nc = 3 * (shuffle_factor**2) if shuffle_factor else 3
@@ -1867,7 +1967,7 @@ def test_shuffle_esrgan_photo_partial_edges_match_pytorch(
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 1.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
     )
     torch.manual_seed(1)
     network = RRDBNet(
@@ -1974,7 +2074,7 @@ def test_benchmark_gate_takes_a_slower_neural_engine_on_accuracy_alone(fake_core
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: next(timings)),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: next(timings)),
     )
     converted = CoreMLImageDescriptor(
         fake_coreml.original, units=(NEURAL_ENGINE,), identity="bench"
@@ -2027,6 +2127,9 @@ def test_coreml_probe_times_optimized_pytorch_path_at_real_tile_shape(fake_corem
     assert plksr_desc.architecture.name == "PLKSR"
 
     # Load through InferenceEngine.load_model (the production path) with Core ML active.
+    # This test is about the PyTorch probe, so it keeps RealPLKSR on its GPU unit alone.
+    monkeypatch.setitem(coreml_runtime.COMPUTE_UNITS, "PLKSR", (CORE_ML_GPU,))
+
     class Adapter:
         def load(self, path, device, precision, *, coreml_units=(), **_options):
             assert coreml_units == (CORE_ML_GPU,)
@@ -2069,7 +2172,7 @@ def test_coreml_probe_times_optimized_pytorch_path_at_real_tile_shape(fake_corem
     # Execute both timed functions (Core ML, then PyTorch) and report PyTorch faster.
     timings = iter([335.0, 290.0])
 
-    def run_and_time(function, synchronize=None, repeats=2):
+    def run_and_time(function, synchronize=None, repeats=2, warm=False):
         function()
         return next(timings)
 
@@ -2154,7 +2257,7 @@ def test_coreml_probe_times_auto_fp16_pytorch_path_when_production_would_use_fp1
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: 20.0),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 20.0),
     )
     converted.prepare_tiles(16, 4)
     with torch.no_grad():
@@ -2197,7 +2300,7 @@ def test_coreml_force_and_disable_switches(fake_coreml, monkeypatch):
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: next(timings)),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: next(timings)),
     )
     default_desc = CoreMLImageDescriptor(fake_coreml.original, units=(CORE_ML_GPU,), identity="sw")
     run(default_desc)
@@ -2257,7 +2360,7 @@ def test_rejected_coreml_descriptor_uses_gpu_ahead_queue(fake_coreml, monkeypatc
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=2: next(timings)),
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: next(timings)),
     )
     converted = CoreMLImageDescriptor(fake_coreml.original, units=(CORE_ML_GPU,), identity="qa")
     run(converted)
@@ -2354,6 +2457,102 @@ def test_measured_pulse_whole_frame_auto_requires_amortization(fake_coreml, monk
     assert converted.whole_frame_shape(360, 640, 32, expected_frames=10) is None
     assert converted.whole_frame_shape(720, 1280, 32, expected_frames=100) is None
     monkeypatch.setenv("LOCALSR_COREML_PULSE_WHOLE", "0")
+    assert converted.whole_frame_shape(360, 640, 32, expected_frames=100) is None
+
+
+def test_measured_whole_frame_table_names_each_checkpoint_and_shape():
+    from localsr.core.model_catalog import CATALOG_BY_ID, VIDEO_CATALOG_BY_ID
+
+    photo_s = CATALOG_BY_ID["localsr_quick_x4_v1"].sha256
+    live = VIDEO_CATALOG_BY_ID["localsr_live_x2_v1"].files[0].sha256
+    rules = {(rule.sha256, rule.shape): rule for rule in coreml_runtime.MEASURED_PULSE_WHOLE_FRAMES}
+    assert set(rules) == {(photo_s, (432, 704)), (live, (720, 1280)), (live, (1280, 720))}
+    assert rules[photo_s, (432, 704)].chip == "Apple M1 Pro"
+    assert rules[photo_s, (432, 704)].cold_frames == 100
+    assert coreml_runtime.measured_whole_frame(photo_s, (432, 704)) is rules[photo_s, (432, 704)]
+    assert coreml_runtime.measured_whole_frame(photo_s, (720, 1280)) is None
+    assert coreml_runtime.measured_whole_frame(live, (432, 704)) is None
+    assert coreml_runtime.measured_whole_frame("unknown", (720, 1280)) is None
+
+
+def test_live_student_runs_whole_720p_frames_on_any_apple_chip(fake_coreml, monkeypatch):
+    import psutil
+
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+
+    monkeypatch.delenv("LOCALSR_COREML_PULSE_WHOLE", raising=False)
+    monkeypatch.setattr(coreml_runtime, "_chip_name", lambda: "Apple M2")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=3 * 1024**3, total=8 * 1024**3),
+    )
+    identity = VIDEO_CATALOG_BY_ID["localsr_live_x2_v1"].files[0].sha256
+    converted = CoreMLImageDescriptor(
+        tiny_descriptor("PULSE"), units=(NEURAL_ENGINE, CORE_ML_GPU), identity=identity
+    )
+    converted.model.fallback_device = torch.device("mps")
+    monkeypatch.setattr(converted.model, "_room_to_compile", lambda shape: True)
+    converted.model.prepare(0, 0, frame=(720, 1280))
+    # 921,600 px is above PULSE's tile limit: the measured rule lifts it for this program.
+    assert converted.model.maximum_pixels >= 720 * 1280
+    # A live job starts at once: no cold-compile amortisation.
+    assert converted.whole_frame_shape(720, 1280, 0, expected_frames=1) == (720, 1280)
+    assert converted.whole_frame_shape(1280, 720, 0, expected_frames=1) == (1280, 720)
+    # Unmeasured shapes stay off.
+    assert converted.whole_frame_shape(1080, 1920, 0, expected_frames=1) is None
+    assert converted.whole_frame_shape(360, 640, 0, expected_frames=1) is None
+    # The Neural Engine only: the GPU unit is dropped from the program's routes.
+    state = converted.model._state((720, 1280))
+    assert state["remaining"] == [NEURAL_ENGINE]
+
+
+def test_live_student_whole_frame_needs_the_apple_gpu_reference(fake_coreml, monkeypatch):
+    import psutil
+
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+
+    monkeypatch.delenv("LOCALSR_COREML_PULSE_WHOLE", raising=False)
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=3 * 1024**3, total=8 * 1024**3),
+    )
+    identity = VIDEO_CATALOG_BY_ID["localsr_live_x2_v1"].files[0].sha256
+    converted = CoreMLImageDescriptor(
+        tiny_descriptor("PULSE"), units=(NEURAL_ENGINE,), identity=identity
+    )
+    monkeypatch.setattr(converted.model, "_room_to_compile", lambda shape: True)
+    converted.model.fallback_device = torch.device("cpu")
+    assert converted.whole_frame_shape(720, 1280, 0, expected_frames=1) is None
+    converted.model.fallback_device = torch.device("mps")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=1 * 1024**3, total=8 * 1024**3),
+    )
+    assert converted.whole_frame_shape(720, 1280, 0, expected_frames=1) is None
+
+
+def test_photo_s_whole_frame_rule_keeps_its_measured_chip_and_memory(fake_coreml, monkeypatch):
+    import psutil
+
+    from localsr.core.model_catalog import CATALOG_BY_ID
+
+    monkeypatch.delenv("LOCALSR_COREML_PULSE_WHOLE", raising=False)
+    monkeypatch.setattr(coreml_runtime, "_chip_name", lambda: "Apple M2")
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=6 * 1024**3, total=16 * 1024**3),
+    )
+    converted = CoreMLImageDescriptor(
+        tiny_descriptor("PULSE"),
+        units=(NEURAL_ENGINE,),
+        identity=CATALOG_BY_ID["localsr_quick_x4_v1"].sha256,
+    )
+    converted.model.fallback_device = torch.device("mps")
+    monkeypatch.setattr(converted.model, "_room_to_compile", lambda shape: True)
     assert converted.whole_frame_shape(360, 640, 32, expected_frames=100) is None
 
 
@@ -2516,7 +2715,7 @@ def test_coreml_reprobes_once_after_speed_rejection_expires_by_uses_or_age(tmp_p
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=3: next(timings)),
+        staticmethod(lambda function, synchronize=None, repeats=3, warm=False: next(timings)),
     )
     desc = CoreMLImageDescriptor(original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="ane-busy")
     run(desc)
@@ -3019,7 +3218,7 @@ def test_compact_switch_precedence_and_scoped_verdict_expiry(tmp_path, monkeypat
     monkeypatch.setattr(
         coreml_runtime._CoreMLImage,
         "_time",
-        staticmethod(lambda function, synchronize=None, repeats=3: next(timings)),
+        staticmethod(lambda function, synchronize=None, repeats=3, warm=False: next(timings)),
     )
 
     def make_scoped():
@@ -3174,7 +3373,7 @@ def test_large_whole_frame_gate_times_optimized_production_precision_pytorch_til
     time_repeats: list[int] = []
     timings = iter([50.0, 10.0])  # Core ML slower than optimized PyTorch
 
-    def run_and_time(function, synchronize=None, repeats=3):
+    def run_and_time(function, synchronize=None, repeats=3, warm=False):
         time_repeats.append(repeats)
         function()
         return next(timings)
@@ -3224,3 +3423,623 @@ def test_large_whole_frame_gate_times_optimized_production_precision_pytorch_til
     assert len(forced_keys) == 1
     assert verdicts[forced_keys[0]]["accepted"] is True
     assert verdicts[default_keys[0]]["accepted"] is False
+
+
+# The first compile of a model on a Mac (lane 395) ---------------------------------------
+
+
+@pytest.fixture
+def slow_first_compile(fake_coreml, monkeypatch):
+    """A program that is not compiled yet and whose conversion runs until the test ends it,
+    like the 9-10 s Real-ESRGAN conversion on an M1 Pro. A finished conversion leaves the
+    compiled program on disk for every later job."""
+    compiled: set = set()
+    release = threading.Event()
+    sources: list = []
+    events: list = []
+
+    class Compiled:
+        def __init__(self, key):
+            self.key = key
+
+        def __truediv__(self, _name):
+            return SimpleNamespace(exists=lambda: self.key in compiled)
+
+    def ensure_compiled(self, source, input_channels):
+        sources.append(source)
+        events.append("conversion")
+        assert release.wait(3), "the test did not end the conversion"
+        FakeProgram.conversions += 1
+        compiled.add(self.key)
+
+    monkeypatch.setattr(FakeProgram, "ensure_compiled", ensure_compiled)
+    original_program = coreml_runtime._Program
+
+    def program(*args):
+        value = original_program(*args)
+        value.compiled = Compiled(value.key)
+        return value
+
+    monkeypatch.setattr(coreml_runtime, "_Program", program)
+    yield SimpleNamespace(compiled=compiled, release=release, sources=sources, events=events)
+    release.set()
+    wait_for_idle_slot()
+
+
+def _engine_with(descriptor, path="first.pth"):
+    from localsr.core import inference
+
+    engine = InferenceEngine(model_adapter=None)
+    engine._loaded_models[path] = (descriptor, torch.device("cpu"), torch.float32)
+    engine._active_path = path
+    engine._sync_legacy_fields()
+    engine._torch_route = not isinstance(descriptor, CoreMLImageDescriptor)
+    engine.load_model = lambda *_a, **_k: (torch.device("cpu"), torch.float32)
+    engine._quantises = inference._quantises_like_cpu
+    return engine
+
+
+def _photo(engine, height=40, width=40, events=None):
+    info = SimpleNamespace(
+        architecture="SPAN",
+        scale=2,
+        out_channels=3,
+        size_requirements_mult=1,
+        size_requirements_min=0,
+        half_supported=True,
+    )
+    writer = engine.process_image(
+        {"tensor": image(height, width)},
+        info,
+        "first.pth",
+        "cpu",
+        "fp32",
+        tile_size=16,
+        halo=4,
+        cancel_event=threading.Event(),
+        progress_callback=lambda *_: events.append("tile") if events is not None else None,
+        safe_memory=False,
+    )
+    try:
+        return np.array(writer.mmap, copy=True)
+    finally:
+        writer.cleanup()
+
+
+BACKGROUND_NOTE = (
+    "Running on the standard path: the faster one is being prepared in the background "
+    "for the next photos."
+)
+
+
+def test_a_photo_does_not_wait_for_the_first_compile_and_the_next_photo_uses_core_ml(
+    fake_coreml, slow_first_compile
+):
+    converted = CoreMLImageDescriptor(
+        fake_coreml.original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="first"
+    )
+    notes = []
+    converted.set_note_callback(notes.append)
+    engine = _engine_with(converted)
+    started = time.monotonic()
+    output = _photo(engine, events=slow_first_compile.events)
+    assert time.monotonic() - started < 1.0, "the photo waited for the compile"
+    # The conversion starts once the photo's tiles are done: beside them it would slow them.
+    assert slow_first_compile.events[-1] == "conversion"
+    assert slow_first_compile.events.count("conversion") == 1
+    assert set(slow_first_compile.events[:-1]) == {"tile"}
+    # The photo ran on the standard path: the same pixels as a plain PyTorch job.
+    plain = _photo(_engine_with(fake_coreml.original))
+    np.testing.assert_array_equal(output, plain)
+    assert fake_coreml.loads == [] and converted.model.active_unit is None
+    assert notes == [BACKGROUND_NOTE]
+    assert converted.fixed_input_shape is None
+    # The conversion got its own CPU copy: the photo's model stayed on its device, untouched.
+    (source,) = slow_first_compile.sources
+    assert source is not converted.model.fallback
+    # The compile finishes in the background, and its program is loaded once there so the
+    # system's compile cache holds it before the next photo.
+    slow_first_compile.release.set()
+    wait_for_idle_slot()
+    assert FakeProgram.conversions == 1
+    assert fake_coreml.loads == [NEURAL_ENGINE]
+    # The next photo runs on the Neural Engine (its check runs on its first tile).
+    _photo(engine)
+    assert converted.model.active_unit == NEURAL_ENGINE
+    assert FakeProgram.stores[("first", (32, 32))][NEURAL_ENGINE]["accepted"]
+    assert FakeProgram.conversions == 1 and notes == [BACKGROUND_NOTE]
+
+
+@pytest.mark.parametrize("width, height", [(1152, 864), (864, 1152), (4000, 3000), (1000, 750)])
+def test_every_tile_of_a_real_photo_size_fits_the_one_core_ml_window(width, height):
+    """Photos that are not tile multiples keep the Core ML program: each partial edge tile
+    gets a full-size window of real pixels (tile 256, halo 16: the 288 x 288 program), so no
+    tile is padded past the image or larger than the program, which would send it to PyTorch."""
+    img = torch.zeros(3, height, width)
+    shape = (288, 288)
+    tiles = list(generate_tiles(width, height, 256, 16, 4))
+    assert any(t.core_w < 256 or t.core_h < 256 for t in tiles)
+    for tile in tiles:
+        window, core_top, core_left = _fixed_window(img, tile, shape)
+        assert tuple(window.shape[-2:]) == shape
+        assert 0 <= core_top <= shape[0] - tile.core_h
+        assert 0 <= core_left <= shape[1] - tile.core_w
+
+
+@pytest.mark.parametrize("safe_memory", [True, False])
+def test_a_photo_with_partial_edge_tiles_runs_every_tile_on_core_ml(
+    fake_coreml, monkeypatch, safe_memory
+):
+    """A non-multiple photo of a later job uses only the accepted Core ML runner: no tile,
+    edge tiles included, loads or runs the PyTorch fallback, and the result matches PyTorch."""
+    fallback_calls = []
+    for name in ("_run_fallback", "_run_fast_fallback", "_unpark_fallback"):
+        real = getattr(coreml_runtime._CoreMLImage, name)
+
+        def spy(self, *args, _real=real, _name=name):
+            fallback_calls.append(_name)
+            return _real(self, *args)
+
+        monkeypatch.setattr(coreml_runtime._CoreMLImage, name, spy)
+
+    def photo(engine):
+        info = SimpleNamespace(
+            architecture="SPAN",
+            scale=2,
+            out_channels=3,
+            size_requirements_mult=1,
+            size_requirements_min=0,
+            half_supported=True,
+        )
+        writer = engine.process_image(
+            {"tensor": image(37, 43)},
+            info,
+            "first.pth",
+            "cpu",
+            "fp32",
+            tile_size=16,
+            halo=4,
+            cancel_event=threading.Event(),
+            progress_callback=lambda *_: None,
+            safe_memory=safe_memory,
+        )
+        try:
+            return np.array(writer.mmap, copy=True)
+        finally:
+            writer.cleanup()
+
+    # An earlier job checked the program against PyTorch and stored the verdict.
+    first = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="edge")
+    photo(_engine_with(first))
+    assert FakeProgram.stores[("edge", (32, 32))][NEURAL_ENGINE]["accepted"]
+    fallback_calls.clear()
+
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="edge")
+    output = photo(_engine_with(converted))
+    tiles = list(generate_tiles(43, 37, 16, 4, 2))
+    assert len(tiles) == 9 and any(t.core_w < 16 or t.core_h < 16 for t in tiles)
+    assert fake_coreml.runners[-1].calls == len(tiles)
+    assert fallback_calls == []
+    assert converted.model.active_unit == NEURAL_ENGINE
+    expected = photo(_engine_with(fake_coreml.original))
+    np.testing.assert_allclose(output, expected, atol=1)
+
+
+def test_a_photo_during_the_background_compile_does_not_start_a_second_one(
+    fake_coreml, slow_first_compile
+):
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="b")
+    notes = []
+    converted.set_note_callback(notes.append)
+    engine = _engine_with(converted)
+    _photo(engine)
+    started = time.monotonic()
+    _photo(engine)
+    assert time.monotonic() - started < 1.0
+    assert len(slow_first_compile.sources) == 1
+    assert notes == [BACKGROUND_NOTE, BACKGROUND_NOTE]
+    slow_first_compile.release.set()
+    wait_for_idle_slot()
+    assert FakeProgram.conversions == 1
+
+
+def test_a_failed_background_conversion_is_stored_like_a_job_s_own(
+    fake_coreml, slow_first_compile, monkeypatch
+):
+    def fail(self, source, input_channels):
+        raise RuntimeError("unsupported op")
+
+    monkeypatch.setattr(FakeProgram, "ensure_compiled", fail)
+    converted = CoreMLImageDescriptor(
+        fake_coreml.original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="bad"
+    )
+    engine = _engine_with(converted)
+    _photo(engine)
+    wait_for_idle_slot()
+    verdicts = FakeProgram.stores[("bad", (32, 32))]
+    assert not verdicts[NEURAL_ENGINE]["accepted"] and not verdicts[CORE_ML_GPU]["accepted"]
+    assert "unsupported op" in verdicts[NEURAL_ENGINE]["reason"]
+    # Later photos do not try again and say nothing about a background compile.
+    notes = []
+    converted.set_note_callback(notes.append)
+    _photo(engine)
+    assert notes == [] and fake_coreml.loads == []
+
+
+def test_photo_batch_lanes_do_not_wait_for_the_first_compile(fake_coreml, slow_first_compile):
+    """Without a program the batch hands its photos to the normal path, which does not wait
+    for it either and starts the conversion after its first photo."""
+    converted = CoreMLImageDescriptor(
+        fake_coreml.original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="lanes"
+    )
+    sample = image(32, 32)[None]
+    started = time.monotonic()
+    assert converted.batch_lanes(sample, (32, 32), gpu=True) == []
+    assert time.monotonic() - started < 1.0
+    assert slow_first_compile.sources == [] and fake_coreml.loads == []
+
+
+def test_a_video_still_waits_for_its_compile(fake_coreml, slow_first_compile):
+    """Only a photo goes ahead without the program: a video job compiles first, as before."""
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="v")
+    threading.Timer(0.3, slow_first_compile.release.set).start()
+    run(converted)
+    assert converted.model.active_unit == NEURAL_ENGINE
+    assert len(slow_first_compile.sources) == 1
+
+
+def test_another_model_is_read_only_after_the_background_compile(
+    fake_coreml, slow_first_compile, monkeypatch
+):
+    """The background compile and another model's inference never share a 16 GB Mac."""
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="m")
+    _photo(_engine_with(converted))
+    read = []
+
+    class Adapter:
+        cancel_event = None
+
+        def load(self, path, device, precision, **_kwargs):
+            read.append(preparation.busy_slot("coreml"))
+            return fake_coreml.original, None
+
+    engine = InferenceEngine(model_adapter=Adapter())
+    info = SimpleNamespace(architecture="DAT", scale=2, half_supported=False)
+    threading.Timer(0.3, slow_first_compile.release.set).start()
+    engine.load_model("other.pth", "cpu", "fp32", info, safe_memory=False)
+    assert read == [False]
+
+
+def test_a_prepare_waits_for_the_background_conversion_and_its_stop_leaves_it_running(
+    fake_coreml, slow_first_compile
+):
+    """A prepare (worker/prepare.py) waits for the conversion; the photo that stops it neither
+    waits nor starts a second one, and the conversion's program serves the next photo."""
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="pp")
+    stop = threading.Event()
+    converted.set_cancel_event(stop)
+    converted.prepare_tiles(16, 4)
+    threading.Timer(0.2, stop.set).start()
+    with pytest.raises(InterruptedError):
+        converted.load_program()
+    assert len(slow_first_compile.sources) == 1
+    converted.set_cancel_event(None)
+    notes = []
+    converted.set_note_callback(notes.append)
+    engine = _engine_with(converted)
+    started = time.monotonic()
+    _photo(engine)
+    assert time.monotonic() - started < 1.0
+    assert notes == [BACKGROUND_NOTE] and len(slow_first_compile.sources) == 1
+    slow_first_compile.release.set()
+    wait_for_idle_slot()
+    assert fake_coreml.loads == [NEURAL_ENGINE]
+    _photo(engine)
+    assert converted.model.active_unit == NEURAL_ENGINE
+
+
+def test_a_background_conversion_that_overruns_the_budget_is_stored_and_lifted_when_done(
+    fake_coreml, slow_first_compile, monkeypatch
+):
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="o")
+    engine = _engine_with(converted)
+    _photo(engine)
+    monkeypatch.setattr(coreml_runtime, "PREPARE_BUDGET_SECONDS", 0.2)
+    time.sleep(0.3)
+    notes = []
+    converted.set_note_callback(notes.append)
+    _photo(engine)
+    assert FakeProgram.stores[("o", (32, 32))][NEURAL_ENGINE]["timed_out"]
+    assert notes == [
+        "Running on the standard path: the faster one was not ready in time for this model earlier."
+    ]
+    slow_first_compile.release.set()
+    wait_for_idle_slot()
+    assert NEURAL_ENGINE not in FakeProgram.stores[("o", (32, 32))]
+    _photo(engine)
+    assert converted.model.active_unit == NEURAL_ENGINE
+
+
+def test_a_compiled_program_is_keyed_by_checkpoint_toolchain_shape_and_its_verdicts_by_unit(
+    tmp_path, monkeypatch
+):
+    """A program on disk belongs to one checkpoint digest, coremltools minor version, recipe and
+    shape; a verdict to one compute unit, chip and macOS version. Anything else starts over."""
+    fake_ct = SimpleNamespace(__version__="9.0")
+    monkeypatch.setitem(__import__("sys").modules, "coremltools", fake_ct)
+    base = coreml_runtime._Program(tmp_path, "ESRGAN", "a" * 64, (288, 288))
+    assert (
+        base.directory.name == f"ESRGAN-{'a' * 16}-288x288-r{coreml_runtime.RECIPE_VERSION}-ct9.0"
+    )
+    other_checkpoint = coreml_runtime._Program(tmp_path, "ESRGAN", "b" * 64, (288, 288))
+    other_shape = coreml_runtime._Program(tmp_path, "ESRGAN", "a" * 64, (544, 544))
+    monkeypatch.setitem(
+        __import__("sys").modules, "coremltools", SimpleNamespace(__version__="9.1")
+    )
+    other_toolchain = coreml_runtime._Program(tmp_path, "ESRGAN", "a" * 64, (288, 288))
+    directories = {p.directory for p in (base, other_checkpoint, other_shape, other_toolchain)}
+    assert len(directories) == 4
+    base.store_verdict(NEURAL_ENGINE, {"accepted": True, "reason": "matched"})
+    assert base.verdict(NEURAL_ENGINE)["accepted"]
+    assert base.verdict(CORE_ML_GPU) is None
+    base.macos = "99.0"
+    assert base.verdict(NEURAL_ENGINE) is None, "a macOS update checks the program again"
+
+
+@pytest.mark.skipif(not coreml_available(), reason="needs Core ML on Apple silicon")
+def test_real_corrupt_program_or_left_over_staging_falls_back_to_pytorch(tmp_path, monkeypatch):
+    """A compile killed halfway leaves only a staging folder, which is never loaded; a program
+    damaged on disk fails its load, and the photo runs on PyTorch with PyTorch's pixels."""
+    from spandrel.architectures.SPAN import SPAN
+
+    monkeypatch.setenv(coreml_runtime.CACHE_ENV, str(tmp_path))
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: 1.0),
+    )
+    torch.manual_seed(0)
+    network = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=8, upscale=2).eval()
+    with torch.no_grad():
+        for parameter in network.parameters():
+            parameter.mul_(0.3)
+    original = spandrel.ModelLoader().load_from_state_dict(network.state_dict()).eval()
+    sample = image(24, 24)[None]
+    # A killed compile: a staging folder with a partial program and nothing else.
+    staging = tmp_path / ".staging-killed"
+    (staging / "model.mlmodelc").mkdir(parents=True)
+    (staging / "model.mlmodelc" / "coremldata.bin").write_bytes(b"partial")
+    converted = CoreMLImageDescriptor(original, units=(NEURAL_ENGINE,), identity="corrupt")
+    converted.prepare_tiles(16, 4)
+    output = converted(sample)
+    assert converted.model.active_unit == NEURAL_ENGINE
+    (program,) = tmp_path.glob("SPAN-*")
+    # Damage the program the next job would load.
+    for path in (program / "model.mlmodelc").rglob("*"):
+        if path.is_file():
+            path.write_bytes(b"\0" * 16)
+    later = CoreMLImageDescriptor(original, units=(NEURAL_ENGINE,), identity="corrupt")
+    later.prepare_tiles(16, 4)
+    fallback = later(sample)
+    assert later.model.active_unit is None
+    with torch.no_grad():
+        expected = original(sample)
+    torch.testing.assert_close(fallback, expected)
+    assert output.shape == fallback.shape
+    verdicts = json.loads((program / "verdicts.json").read_text())
+    (key,) = [key for key in verdicts if key.startswith(NEURAL_ENGINE)]
+    assert verdicts[key]["accepted"] is False
+
+
+# The background conversion in its own process ------------------------------------
+
+
+# The converter only runs where Core ML does (coreml_available: macOS on Apple silicon, and
+# the engine reaches compile_in_child only for an "mps" job). Linux runs these tests too, for
+# the child-process handling; the stub child and the checks use POSIX priorities and signals,
+# which Windows does not have.
+posix_converter = pytest.mark.skipif(
+    os.name == "nt", reason="the Core ML converter child runs only on macOS; the stub needs POSIX"
+)
+
+
+def _stub_converter(monkeypatch, tmp_path, action):
+    """Replace the converter child with a small script: it records its pid and priority, then
+    runs ``action`` (Python source with ``staging`` bound)."""
+    import sys
+    import textwrap
+
+    record = tmp_path / "child.json"
+    script = tmp_path / "converter.py"
+    script.write_text(
+        textwrap.dedent(
+            f"""
+            import json, os, sys, time
+            from pathlib import Path
+            traced, staging = Path(sys.argv[1]), Path(sys.argv[2])
+            end = time.monotonic() + 2
+            while os.getpriority(os.PRIO_PROCESS, 0) == 0 and time.monotonic() < end:
+                time.sleep(0.01)
+            # Written aside and renamed, so a reader never sees the file before its content.
+            Path({str(record) + ".part"!r}).write_text(json.dumps({{
+                "pid": os.getpid(),
+                "nice": os.getpriority(os.PRIO_PROCESS, 0),
+                "traced": traced.stat().st_size,
+                "arguments": sys.argv[3:],
+            }}))
+            os.replace({str(record) + ".part"!r}, {str(record)!r})
+            """
+        )
+        + textwrap.dedent(action)
+    )
+    monkeypatch.setattr(
+        coreml_runtime,
+        "_converter_command",
+        lambda arguments: [sys.executable, str(script), *arguments],
+    )
+    return record
+
+
+def _fake_toolchain(monkeypatch):
+    monkeypatch.setitem(
+        __import__("sys").modules, "coremltools", SimpleNamespace(__version__="9.0")
+    )
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@posix_converter
+def test_a_background_conversion_runs_in_its_own_low_priority_process(tmp_path, monkeypatch):
+    """coremltools holds the GIL while it converts, so in a thread it slowed the next photo's
+    tiles 4x. In a child process it cannot; the child runs at nice 10 and its program lands at
+    the same cache path as an in-process conversion."""
+    _fake_toolchain(monkeypatch)
+    record = _stub_converter(
+        monkeypatch,
+        tmp_path,
+        """
+        (staging / "model.mlmodelc").mkdir()
+        (staging / "model.mlmodelc" / "coremldata.bin").write_bytes(b"program")
+        """,
+    )
+    program = coreml_runtime._Program(tmp_path / "cache", "SPAN", "abc", (16, 16))
+    program.compile_in_child(tiny_descriptor().model.eval(), 3)
+    child = json.loads(record.read_text())
+    assert child["pid"] != os.getpid()
+    assert child["nice"] >= 10
+    assert child["traced"] > 0
+    assert child["arguments"] == ["16", "16", "3"]
+    assert (program.compiled / "coremldata.bin").read_bytes() == b"program"
+    # Only the program is kept: no traced graph, log or staging folder.
+    assert sorted(path.name for path in program.directory.iterdir()) == ["model.mlmodelc"]
+    assert [path.name for path in program.directory.parent.iterdir()] == [program.directory.name]
+
+
+@posix_converter
+def test_a_conversion_that_never_returns_is_stopped_and_frees_the_helper(tmp_path, monkeypatch):
+    _fake_toolchain(monkeypatch)
+    record = _stub_converter(monkeypatch, tmp_path, "time.sleep(600)\n")
+    monkeypatch.setattr(coreml_runtime, "BACKGROUND_CONVERSION_SECONDS", 1.0)
+    program = coreml_runtime._Program(tmp_path / "cache", "SPAN", "abc", (16, 16))
+    started = time.monotonic()
+    with pytest.raises(TimeoutError) as raised:
+        program.compile_in_child(tiny_descriptor().model.eval(), 3)
+    assert time.monotonic() - started < 10
+    assert raised.value.seconds == 1.0
+    assert not _alive(json.loads(record.read_text())["pid"])
+    assert not (program.compiled / "coremldata.bin").exists()
+    assert list(program.directory.parent.iterdir()) == []
+
+
+@posix_converter
+def test_a_failed_child_conversion_reports_the_converter_s_error(tmp_path, monkeypatch):
+    _fake_toolchain(monkeypatch)
+    _stub_converter(
+        monkeypatch,
+        tmp_path,
+        f"""
+        print("Traceback: lots of detail", file=sys.stderr)
+        print({coreml_runtime.CONVERT_ERROR_PREFIX!r} + "unsupported op", file=sys.stderr)
+        sys.exit(1)
+        """,
+    )
+    program = coreml_runtime._Program(tmp_path / "cache", "SPAN", "abc", (16, 16))
+    with pytest.raises(RuntimeError, match="^unsupported op$"):
+        program.compile_in_child(tiny_descriptor().model.eval(), 3)
+    assert list(program.directory.parent.iterdir()) == []
+
+
+@posix_converter
+def test_a_killed_converter_is_a_resource_failure_and_stores_nothing(tmp_path, monkeypatch):
+    _fake_toolchain(monkeypatch)
+    _stub_converter(monkeypatch, tmp_path, "os.kill(os.getpid(), 9)\n")
+    program = coreml_runtime._Program(tmp_path / "cache", "SPAN", "abc", (16, 16))
+    with pytest.raises(Exception) as raised:
+        program.compile_in_child(tiny_descriptor().model.eval(), 3)
+    assert coreml_runtime._is_resource_failure(raised.value)
+
+
+@posix_converter
+def test_engine_shutdown_stops_a_background_conversion(tmp_path, monkeypatch):
+    from localsr.core import child_processes
+
+    _fake_toolchain(monkeypatch)
+    record = _stub_converter(monkeypatch, tmp_path, "time.sleep(600)\n")
+    program = coreml_runtime._Program(tmp_path / "cache", "SPAN", "abc", (16, 16))
+    errors = []
+
+    def convert():
+        try:
+            program.compile_in_child(tiny_descriptor().model.eval(), 3)
+        except Exception as error:  # noqa: BLE001 - recorded for the test
+            errors.append(error)
+
+    helper = threading.Thread(target=convert)
+    helper.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not record.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        pid = json.loads(record.read_text())["pid"]
+    finally:
+        child_processes.stop_all()  # what the engine runs on exit and on SIGTERM
+        helper.join(10)
+    assert not helper.is_alive() and not _alive(pid)
+    assert len(errors) == 1 and coreml_runtime._is_resource_failure(errors[0])
+
+
+def test_a_background_conversion_that_overran_is_stored_as_a_timeout(
+    fake_coreml, slow_first_compile, monkeypatch
+):
+    """A conversion stopped at its limit does not hold the helper: the next photo runs on
+    PyTorch at once and says why, without trying again."""
+
+    def overran(self, source, input_channels):
+        raise coreml_runtime._ConversionOverran(600.0)
+
+    monkeypatch.setattr(FakeProgram, "ensure_compiled", overran)
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="ov")
+    engine = _engine_with(converted)
+    _photo(engine)
+    wait_for_idle_slot()
+    assert not preparation.busy_slot("coreml")
+    assert FakeProgram.stores[("ov", (32, 32))][NEURAL_ENGINE]["timed_out"]
+    notes = []
+    converted.set_note_callback(notes.append)
+    started = time.monotonic()
+    _photo(engine)
+    assert time.monotonic() - started < 1.0
+    assert notes == [
+        "Running on the standard path: the faster one was not ready in time for this model earlier."
+    ]
+    assert fake_coreml.loads == [] and FakeProgram.conversions == 0
+
+
+@pytest.mark.skipif(not coreml_available(), reason="needs Core ML on Apple silicon")
+def test_real_conversion_in_its_own_process_matches_the_in_process_program(tmp_path):
+    from spandrel.architectures.SPAN import SPAN
+
+    torch.manual_seed(0)
+    network = SPAN(num_in_ch=3, num_out_ch=3, feature_channels=8, upscale=2).eval()
+    with torch.no_grad():
+        for parameter in network.parameters():
+            parameter.mul_(0.3)
+    inside = coreml_runtime._Program(tmp_path / "inside", "SPAN", "real", (16, 16))
+    inside.ensure_compiled(network, 3)
+    child = coreml_runtime._Program(tmp_path / "child", "SPAN", "real", (16, 16))
+    child.compile_in_child(network, 3)
+    sample = {"image": image(16, 16)[None].numpy()}
+    outputs = [
+        np.asarray(
+            coreml_runtime._load_compiled(program.compiled, CORE_ML_GPU).predict(sample)["restored"]
+        )
+        for program in (inside, child)
+    ]
+    np.testing.assert_array_equal(outputs[0], outputs[1])
+    assert sorted(path.name for path in child.directory.iterdir()) == ["model.mlmodelc"]

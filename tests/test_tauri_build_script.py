@@ -1396,6 +1396,8 @@ def test_linux_appimage_overlay_omits_engine_while_deb_keeps_it(
 ) -> None:
     config = _isolated_bundle_paths(monkeypatch, tmp_path)
     monkeypatch.setattr(build.sys, "platform", "linux")
+    # The Windows licence page follows windows_host() (os.name), not sys.platform.
+    monkeypatch.setattr(build, "windows_host", lambda: False)
 
     build.write_bundle_overlay(include_engine=False)
     appimage_resources = json.loads(config.read_text(encoding="utf-8"))["bundle"]["resources"]
@@ -1489,6 +1491,8 @@ def test_linux_deb_and_appimage_prune_gstreamer_plugins_with_same_allowlist(
     dpkg_commands: list[list[str]] = []
 
     def fake_run(command, **kwargs):
+        if command[0] == "readelf":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         dpkg_commands.append(list(command))
         if command[1] == "-R":
             dest = Path(command[3])
@@ -1564,6 +1568,8 @@ def test_linux_deb_and_appimage_prune_gstreamer_plugins_with_same_allowlist(
     mixed_trees: list[list[str]] = []
 
     def fake_run_mixed(command, **kwargs):
+        if command[0] == "readelf":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if command[1] == "-R":
             dest = Path(command[3])
             plugin_dir = dest / "usr" / "lib" / "LocalSR" / "gstreamer-1.0"

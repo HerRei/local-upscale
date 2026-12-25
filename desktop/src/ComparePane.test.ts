@@ -216,7 +216,7 @@ it('opens two videos in the image slider with one shared transport, then boxes f
     expect(screen.getByRole('group', { name: 'Slot 1 details' }).textContent).toContain('one');
     expect(screen.getByRole('group', { name: 'Slot 2 details' }).textContent).toContain('two');
     await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(1));
-    expect(prepareVideo).toHaveBeenCalledWith(1, expect.any(String), false, false);
+    expect(prepareVideo).toHaveBeenCalledWith(1, expect.any(String), false, false, 0);
     const video = view.container.querySelector('video')!;
     slotCount = 3;
     await view.rerender({ items: entries, generation: 2 });
@@ -1370,7 +1370,7 @@ it('waits for the new compare generation before preparing video on swap or add',
       cancelVideo,
     });
     await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(1));
-    expect(prepareVideo).toHaveBeenLastCalledWith(1, expect.any(String), false, false);
+    expect(prepareVideo).toHaveBeenLastCalledWith(1, expect.any(String), false, false, 0);
     // Swap items while host generation has not advanced yet (syncing / waiting for new generation).
     await view.rerender({
       ...props,
@@ -1393,10 +1393,98 @@ it('waits for the new compare generation before preparing video on swap or add',
       cancelVideo,
     } as Record<string, unknown>);
     await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(2));
-    expect(prepareVideo).toHaveBeenLastCalledWith(2, expect.any(String), false, false);
+    expect(prepareVideo).toHaveBeenLastCalledWith(2, expect.any(String), false, false, 0);
     view.unmount();
   } finally {
     pause.mockRestore();
     load.mockRestore();
+  }
+});
+
+it('plays long videos from 10 s windows of the shared timeline, never whole-clip copies', async () => {
+  // Lane 437 (after issue #269): the Compare workspace asks for the window around its playhead.
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (
+    this: HTMLMediaElement,
+  ) {
+    Object.defineProperty(this, 'paused', { configurable: true, value: true });
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (
+    this: HTMLMediaElement,
+  ) {
+    Object.defineProperty(this, 'paused', { configurable: true, value: false });
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  const windowCopy = (start: number): CompareVideoSources => ({
+    ...makeCombinedDescriptor(2, { durations: [1500, 1500] }),
+    video_url: `https://fixture/window-${start}.webm`,
+    duration: 10,
+    window_start: start,
+    full_duration: 1500,
+  });
+  const prepareVideo = vi.fn(
+    async (_generation: number, _request: string, _force = false, _busy = false, playhead = 0) =>
+      windowCopy(Math.floor(playhead / 10) * 10),
+  );
+  const entries = [item('one', 'v'), item('two', 'v')].map((entry) => ({
+    ...entry,
+    media_kind: 'video',
+    fps: 30,
+  }));
+  try {
+    const view = render(ComparePane, {
+      ...props,
+      items: entries,
+      generation: 1,
+      prepareVideo,
+      cancelVideo: async () => {},
+    });
+    await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(1));
+    expect(prepareVideo).toHaveBeenCalledWith(1, expect.any(String), false, false, 0);
+    const video = view.container.querySelector('video')!;
+    await vi.waitFor(() => expect(video.getAttribute('src')).toBe('https://fixture/window-0.webm'));
+    Object.defineProperties(video, {
+      duration: { value: 10, configurable: true },
+      readyState: { value: 4, configurable: true },
+      videoWidth: { value: 1280 },
+      videoHeight: { value: 1444 },
+    });
+    await fireEvent.loadedData(video);
+    const scrubber = screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement;
+    expect(scrubber.max).toBe('1500');
+    // Inside the window: the copy seeks; outside it: the window that holds the time loads.
+    await fireEvent.input(scrubber, { target: { value: '7' } });
+    expect(video.currentTime).toBeCloseTo(7, 1);
+    expect(prepareVideo).toHaveBeenCalledTimes(1);
+    await fireEvent.input(scrubber, { target: { value: '1205' } });
+    await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(2));
+    expect(prepareVideo.mock.calls[1][4]).toBeCloseTo(1205, 0);
+    await vi.waitFor(() =>
+      expect(video.getAttribute('src')).toBe('https://fixture/window-1200.webm'),
+    );
+    expect(scrubber.max).toBe('1500');
+    await fireEvent.loadedData(video);
+    expect(video.currentTime).toBeCloseTo(5, 1);
+    expect(scrubber.value).toBe(String(Number(scrubber.value)));
+    expect(Number(scrubber.value)).toBeCloseTo(1205, 0);
+    // Played to the end of the window, the timeline goes on in the next one.
+    const canvas = screen.getByRole('region', { name: 'Compare canvas' });
+    await fireEvent.keyDown(canvas, { key: ' ' });
+    await vi.waitFor(() => expect(video.paused).toBe(false));
+    video.currentTime = 10;
+    await fireEvent.ended(video);
+    await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(3));
+    expect(prepareVideo.mock.calls[2][4]).toBe(1210);
+    await vi.waitFor(() =>
+      expect(video.getAttribute('src')).toBe('https://fixture/window-1210.webm'),
+    );
+    await fireEvent.loadedData(video);
+    await vi.waitFor(() => expect(video.paused).toBe(false));
+    expect(video.currentTime).toBeCloseTo(0, 2);
+    view.unmount();
+  } finally {
+    vi.restoreAllMocks();
   }
 });

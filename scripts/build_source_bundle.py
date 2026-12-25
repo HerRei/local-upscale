@@ -31,6 +31,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -53,6 +54,24 @@ EXTRA_SOURCE_RULES = {
         "libquadmath (LGPL-2.1) bundled by NumPy's OpenBLAS; use the exact GCC source the "
         "NumPy wheel was built with",
     ),
+    "webkitgtk": (
+        # The AppImages bundle a pinned upstream WebKitGTK (scripts/build_webkitgtk.sh) instead
+        # of Ubuntu's, so no Ubuntu source package corresponds to it.
+        re.compile(
+            r"(^|/)usr/lib/(libwebkit2gtk-4\.1|libjavascriptcoregtk-4\.1)\.so[^/]*$"
+            r"|(^|/)usr/lib/x86_64-linux-gnu/webkit2gtk-4\.1/"
+        ),
+        "WebKitGTK built from the upstream release pinned in packaging/linux/webkitgtk.json; "
+        "use the source/ directory scripts/build_webkitgtk.sh build writes next to it",
+    ),
+    "nvshmem": (
+        # The Linux CUDA engine ships NVSHMEM's host library built from NVIDIA's Apache-2.0
+        # source (scripts/build_nvshmem.py) instead of the wheel's EULA binary.
+        re.compile(r"(^|/)libnvshmem_host\.so[^/]*$"),
+        "NVSHMEM's host library built from the Apache-2.0 release pinned in "
+        "packaging/linux/nvshmem.json; use the source/ directory scripts/build_nvshmem.py build "
+        "writes next to it",
+    ),
     "appimage-runtime": (
         re.compile(r"^AppRun$"),
         "AppImage type2-runtime 20251108 (MIT, including patches/libfuse/mount.c.diff) "
@@ -67,6 +86,10 @@ EXTRA_SOURCE_RULES = {
         "squashfuse 0.5.2 (BSD-2-Clause), statically linked into AppImage type2-runtime 20251108",
     ),
 }
+# The pinned upstream WebKitGTK the AppImages bundle (scripts/build_webkitgtk.sh).
+WEBKITGTK_PIN = ROOT / "packaging" / "linux" / "webkitgtk.json"
+# The pinned NVSHMEM source release the Linux CUDA engine's libnvshmem_host is built from.
+NVSHMEM_PIN = ROOT / "packaging" / "linux" / "nvshmem.json"
 # LGPL libraries a Linux package may only carry as the build host's own Ubuntu copies,
 # so that the Ubuntu source fetched for them is their exact corresponding source.
 # PyTorch's ROCm wheel bundles copies built on AlmaLinux; build_tauri_preview.py swaps
@@ -81,6 +104,14 @@ DISTRIBUTION_ONLY_CANDIDATE = re.compile(r"^lib(numa|elf|dw)([.\-][^/]*)?\.so")
 # GStreamer, ...), so rather than naming a subset, every library Debian packages provided
 # gets its source package; libraries no package owns (those inside wheels) are skipped.
 HOST_SHARED_LIBRARY = re.compile(r"(^|/)(?:lib|im-)[^/]*\.so(\.[0-9]+)*$")
+# Where a Linux AppDir carries the Debian copyright file of every host package it bundles, and
+# the common licence texts those files refer to (stage_host_package_notices).
+HOST_DOC_ROOT = Path("/usr/share/doc")
+HOST_COMMON_LICENCES = Path("/usr/share/common-licenses")
+HOST_NOTICE_DIRECTORY = "usr/share/doc"
+HOST_LICENCE_DIRECTORY = "usr/share/common-licenses"
+REQUIRED_COMMON_LICENCES = ("Apache-2.0", "BSD", "GPL-2", "GPL-3", "LGPL-2", "LGPL-2.1", "LGPL-3")
+COMMON_LICENCE_REFERENCE = re.compile(r"/usr/share/common-licenses/([A-Za-z0-9][A-Za-z0-9.+_-]*)")
 
 
 def sha256(path: Path) -> str:
@@ -222,7 +253,9 @@ def _safe_cache_component(text: str) -> str:
 
 
 def _cached_apt_package_files(entry_dir: Path, spec: str) -> list[Path] | None:
-    """Return verified files from ``entry_dir`` for ``spec``, or None if missing/corrupt."""
+    """The ``.dsc`` of ``spec`` in ``entry_dir`` and the files it lists, all matching its
+    SHA-256 checksums; None when any is missing or corrupt. Checks cache entries and fresh
+    downloads alike."""
     if not entry_dir.is_dir():
         return None
     source, _, version = spec.partition("=")
@@ -250,6 +283,127 @@ def _cached_apt_package_files(entry_dir: Path, spec: str) -> list[Path] | None:
     return files
 
 
+def host_library_packages(libraries: list[str]) -> set[str]:
+    """The Ubuntu packages that own bundled host libraries, as ``dpkg -S */<name>`` finds them.
+
+    The same set gets its source packages (``apt_sources``) and its copyright files
+    (``stage_host_package_notices``), so the notices and the sources cover the same packages.
+    """
+    packages: set[str] = set()
+    patterns = sorted({f"*/{Path(name).name}" for name in libraries})
+    # dpkg reads its file lists once per call, so ask for many names at a time; it exits 1
+    # when some name has no owner but still prints the owners it found.
+    for start in range(0, len(patterns), 200):
+        query = subprocess.run(
+            ["dpkg", "-S", *patterns[start : start + 200]],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        packages.update(owning_packages(query.stdout))
+    return packages
+
+
+def _copy_host_notice(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.unlink(missing_ok=True)
+    # The copyright file is often a symlink into a -base or -common package's directory.
+    shutil.copyfile(source.resolve(), destination)
+
+
+def stage_host_package_notices(
+    tree: Path,
+    *,
+    doc_root: Path = HOST_DOC_ROOT,
+    licence_root: Path = HOST_COMMON_LICENCES,
+) -> list[str]:
+    """Copy each bundled host package's Debian copyright file into a Linux AppDir.
+
+    Every package ``host_library_packages`` finds for the AppDir's host libraries gets
+    ``usr/share/doc/<package>/copyright``; the common licence texts those files point to
+    (``/usr/share/common-licenses/<name>``) and ``REQUIRED_COMMON_LICENCES`` go to
+    ``usr/share/common-licenses/``, the paths the copyright files name. Fails closed when the
+    build host lacks a copyright file or a required licence text. Returns the packages.
+    """
+    packages = sorted(host_library_packages(host_libraries(inventory(tree))))
+    missing = [name for name in packages if not (doc_root / name / "copyright").is_file()]
+    if missing:
+        raise SystemExit(
+            "the build host has no Debian copyright file for these bundled packages: "
+            + ", ".join(missing)
+        )
+    licences: set[str] = set(REQUIRED_COMMON_LICENCES)
+    for name in packages:
+        source = doc_root / name / "copyright"
+        _copy_host_notice(source, tree / HOST_NOTICE_DIRECTORY / name / "copyright")
+        text = source.resolve().read_text(encoding="utf-8", errors="replace")
+        licences.update(
+            match.rstrip(".,;:)'\"") for match in COMMON_LICENCE_REFERENCE.findall(text)
+        )
+    absent = sorted(
+        name for name in REQUIRED_COMMON_LICENCES if not (licence_root / name).is_file()
+    )
+    if absent:
+        raise SystemExit(f"the build host lacks {licence_root}/" + ", ".join(absent))
+    for name in sorted(licences):
+        source = licence_root / name
+        if source.is_file():
+            _copy_host_notice(source, tree / HOST_LICENCE_DIRECTORY / name)
+    return packages
+
+
+def missing_host_package_notices(tree: Path, libraries: list[str]) -> list[str]:
+    """Notices an AppDir should carry for its host packages but does not."""
+    missing = [
+        f"{HOST_NOTICE_DIRECTORY}/{name}/copyright"
+        for name in sorted(host_library_packages(libraries))
+        if not (tree / HOST_NOTICE_DIRECTORY / name / "copyright").is_file()
+    ]
+    missing += [
+        f"{HOST_LICENCE_DIRECTORY}/{name}"
+        for name in REQUIRED_COMMON_LICENCES
+        if not (tree / HOST_LICENCE_DIRECTORY / name).is_file()
+    ]
+    return missing
+
+
+def _clear_directory(directory: Path) -> None:
+    for child in directory.iterdir():
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+
+
+def fetch_source_package(source: str, version: str, staging: Path) -> str:
+    """Download ``source=version`` into the empty ``staging`` directory; returns its origin.
+
+    Tries, in order: ``apt-get source`` (the runner's deb-src lists), Launchpad (every
+    source version ever published in Ubuntu's primary archive) and snapshot.ubuntu.com.
+    The archive index only lists the newest version of each pocket, so a runner image built
+    before a security update was superseded has binaries whose exact source apt cannot find
+    (gcc-12 12.3.0-1ubuntu1~22.04.4 in RC2). Fails the build when none of them has it.
+    """
+    spec = f"{source}={version}"
+    downloaded = subprocess.run(
+        ["apt-get", "source", "--download-only", spec], cwd=staging, check=False
+    )
+    if downloaded.returncode == 0:
+        return "apt"
+    print(f"apt has no source for {spec}; trying Launchpad", file=sys.stderr, flush=True)
+    _clear_directory(staging)
+    if launchpad_source(source, version, staging):
+        return "launchpad"
+    print(f"Launchpad has no source for {spec}; trying snapshot.ubuntu.com", file=sys.stderr)
+    _clear_directory(staging)
+    if snapshot_source(source, version, staging):
+        return "snapshot"
+    raise SystemExit(
+        f"no source package found for {spec} in apt, Launchpad or snapshot.ubuntu.com; "
+        "the bundle would lack the corresponding source of a shipped host library"
+    )
+
+
 def apt_sources(
     libraries: list[str],
     tree: Path,
@@ -259,65 +413,56 @@ def apt_sources(
     """Download Ubuntu source packages for bundled host libraries (Linux only).
 
     Returns the ``source=version`` specs fetched; files no Debian package owns are ignored.
-    When ``cache_dir`` is given, each ``source=version`` package is stored and reused after
-    verifying every file against its ``.dsc`` SHA-256 checksums.
+    Every package's files are checked against its ``.dsc`` SHA-256 checksums before they
+    go into the bundle. When ``cache_dir`` is given, each ``source=version`` package is
+    stored there and reused after the same check.
     """
-    packages: set[str] = set()
-    for name in libraries:
-        query = subprocess.run(
-            ["dpkg", "-S", f"*/{Path(name).name}"], capture_output=True, text=True, check=False
-        )
-        packages.update(owning_packages(query.stdout))
+    packages = host_library_packages(libraries)
     specs: list[str] = []
     for package in sorted(packages):
         status = subprocess.run(
             ["dpkg", "-s", package], capture_output=True, text=True, check=False
         ).stdout
-        spec = source_package_spec(package, status)
-        if spec not in specs:
-            specs.append(spec)
+        for spec in source_package_specs(package, status):
+            if spec not in specs:
+                specs.append(spec)
     destination.mkdir(parents=True, exist_ok=True)
     if cache_dir is not None:
         cache_dir.mkdir(parents=True, exist_ok=True)
     kept_versions: dict[str, set[str]] = {}
     for spec in specs:
         source, _, version = spec.partition("=")
-        if cache_dir is None:
-            downloaded = subprocess.run(
-                ["apt-get", "source", "--download-only", spec], cwd=destination, check=False
-            )
-            if downloaded.returncode != 0:
-                # The runner image can carry a security update the mirror has superseded.
-                snapshot_source(source, version, destination)
-            continue
-
-        source_key = _safe_cache_component(source)
-        version_key = _safe_cache_component(version or "unversioned")
-        kept_versions.setdefault(source_key, set()).add(version_key)
-        entry_dir = cache_dir / source_key / version_key
-        cached_files = _cached_apt_package_files(entry_dir, spec)
-        if cached_files is not None:
-            for cached in cached_files:
-                shutil.copy2(cached, destination / cached.name)
-            continue
-
-        entry_dir.parent.mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix=f".{version_key}.", dir=entry_dir.parent))
+        entry_dir: Path | None = None
+        if cache_dir is not None:
+            source_key = _safe_cache_component(source)
+            version_key = _safe_cache_component(version)
+            kept_versions.setdefault(source_key, set()).add(version_key)
+            entry_dir = cache_dir / source_key / version_key
+            cached_files = _cached_apt_package_files(entry_dir, spec)
+            if cached_files is not None:
+                for cached in cached_files:
+                    shutil.copy2(cached, destination / cached.name)
+                continue
+            entry_dir.parent.mkdir(parents=True, exist_ok=True)
+            staging = Path(tempfile.mkdtemp(prefix=f".{version_key}.", dir=entry_dir.parent))
+        else:
+            staging = Path(tempfile.mkdtemp(prefix=".fetch.", dir=destination))
         try:
-            downloaded = subprocess.run(
-                ["apt-get", "source", "--download-only", spec], cwd=staging, check=False
-            )
-            if downloaded.returncode != 0:
-                # The runner image can carry a security update the mirror has superseded.
-                snapshot_source(source, version, staging)
-            staged_files = sorted(path for path in staging.iterdir() if path.is_file())
-            if not staged_files:
-                raise SystemExit(f"no source files downloaded for {spec}")
-            for staged in staged_files:
+            origin = fetch_source_package(source, version, staging)
+            verified = _cached_apt_package_files(staging, spec)
+            if verified is None:
+                raise SystemExit(
+                    f"the source files {origin} gave for {spec} are missing or do not match "
+                    "their .dsc checksums"
+                )
+            for staged in verified:
                 shutil.copy2(staged, destination / staged.name)
-            if entry_dir.exists():
-                shutil.rmtree(entry_dir)
-            staging.rename(entry_dir)
+            if entry_dir is not None:
+                if entry_dir.exists():
+                    shutil.rmtree(entry_dir)
+                staging.rename(entry_dir)
+            else:
+                shutil.rmtree(staging)
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
@@ -332,10 +477,6 @@ def apt_sources(
                 if sibling.name not in versions:
                     shutil.rmtree(sibling, ignore_errors=True)
     return specs
-
-
-SNAPSHOT_ARCHIVE = "https://snapshot.ubuntu.com/ubuntu"
-SNAPSHOT_AGES_DAYS = (7, 14, 30, 60, 120, 240, 400)
 
 
 def dsc_files(dsc: str) -> list[tuple[str, str]]:
@@ -354,15 +495,24 @@ def dsc_files(dsc: str) -> list[tuple[str, str]]:
     return files
 
 
+def dsc_field(dsc: str, name: str) -> str:
+    """A single-line field (``Source``, ``Version``) of a .dsc, or "" when it is absent."""
+    for line in dsc.splitlines():
+        key, separator, value = line.partition(":")
+        if separator and key == name:
+            return value.strip()
+    return ""
+
+
 # snapshot.ubuntu.com answers 503 now and then (it broke the 0.6.1 Linux builds); a 503
 # for a .dsc must not count as "not in this snapshot", and one for a source archive must
-# not end the build.
-SNAPSHOT_RETRY_SECONDS = (10, 30, 60, 120)
+# not end the build. Launchpad's API gets the same treatment.
+ARCHIVE_RETRY_SECONDS = (10, 30, 60, 120)
 
 
-def _snapshot_read(url: str, timeout: float) -> bytes | None:
-    """The body at url, None when snapshot says it is not there; retries server errors."""
-    delays = iter(SNAPSHOT_RETRY_SECONDS)
+def _archive_read(url: str, timeout: float) -> bytes | None:
+    """The body at url, None when the server says it is not there; retries server errors."""
+    delays = iter(ARCHIVE_RETRY_SECONDS)
     while True:
         try:
             with urllib.request.urlopen(url, timeout=timeout) as response:
@@ -380,8 +530,83 @@ def _snapshot_read(url: str, timeout: float) -> bytes | None:
         time.sleep(delay)
 
 
-def snapshot_source(source: str, version: str, destination: Path) -> None:
-    """Fetch an exact source package version from snapshot.ubuntu.com, verifying digests."""
+LAUNCHPAD_ARCHIVE_API = "https://api.launchpad.net/1.0/ubuntu/+archive/primary"
+# sourceFileUrls points here; each URL redirects to launchpadlibrarian.net over HTTPS.
+LAUNCHPAD_SOURCE_FILES = "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/"
+
+
+def launchpad_source(source: str, version: str, destination: Path) -> bool:
+    """Fetch an exact source package version from Launchpad's librarian.
+
+    Launchpad keeps every version published in Ubuntu's primary archive, superseded ones
+    included. Each file is checked against the SHA-256 Launchpad lists for it, the .dsc
+    must name this source and version, and its Checksums-Sha256 must list exactly the other
+    files. Returns False when Launchpad has no publication of ``source`` at ``version``.
+    """
+    query = urllib.parse.urlencode(
+        {
+            "ws.op": "getPublishedSources",
+            "source_name": source,
+            "version": version,
+            "exact_match": "true",
+        }
+    )
+    body = _archive_read(f"{LAUNCHPAD_ARCHIVE_API}?{query}", timeout=60)
+    if body is None:
+        return False
+    publications = [
+        entry
+        for entry in json.loads(body).get("entries", [])
+        if entry.get("source_package_name") == source
+        and entry.get("source_package_version") == version
+    ]
+    if not publications:
+        return False
+    # One version of one source has the same files in every pocket it was published to.
+    listing_url = f"{publications[0]['self_link']}?ws.op=sourceFileUrls&include_meta=true"
+    listing = _archive_read(listing_url, timeout=60)
+    if listing is None:
+        raise SystemExit(f"Launchpad lists {source}={version} but not its files ({listing_url})")
+    expected: dict[str, tuple[str, str]] = {}
+    for item in json.loads(listing):
+        url = item["url"]
+        name = urllib.parse.unquote(url.rsplit("/", 1)[-1])
+        if not url.startswith(LAUNCHPAD_SOURCE_FILES) or name in ("", ".", "..") or "/" in name:
+            raise SystemExit(f"unexpected Launchpad source file URL for {source}={version}: {url}")
+        expected[name] = (url, item["sha256"].lower())
+    plain = version.split(":", 1)[-1]
+    dsc_name = f"{source}_{plain}.dsc"
+    if dsc_name not in expected:
+        raise SystemExit(f"Launchpad lists no {dsc_name} for {source}={version}")
+    for name, (url, digest) in expected.items():
+        content = _archive_read(url, timeout=600)
+        if content is None:
+            raise SystemExit(f"Launchpad lists {url} but does not serve it")
+        target = destination / name
+        target.write_bytes(content)
+        if sha256(target) != digest:
+            raise SystemExit(f"{name} from Launchpad does not match the SHA-256 Launchpad lists")
+    dsc = (destination / dsc_name).read_text(encoding="utf-8", errors="replace")
+    if dsc_field(dsc, "Source") != source or dsc_field(dsc, "Version") != version:
+        raise SystemExit(f"{dsc_name} from Launchpad does not describe {source}={version}")
+    if {name for _, name in dsc_files(dsc)} != set(expected) - {dsc_name}:
+        raise SystemExit(f"{dsc_name} from Launchpad lists other files than Launchpad serves")
+    for digest, name in dsc_files(dsc):
+        if expected[name][1] != digest.lower():
+            raise SystemExit(f"{name} from Launchpad does not match its .dsc digest")
+    return True
+
+
+SNAPSHOT_ARCHIVE = "https://snapshot.ubuntu.com/ubuntu"
+SNAPSHOT_AGES_DAYS = (7, 14, 30, 60, 120, 240, 400)
+
+
+def snapshot_source(source: str, version: str, destination: Path) -> bool:
+    """Fetch an exact source package version from snapshot.ubuntu.com, verifying digests.
+
+    Only probes a few snapshot ages, so it misses a version that was in the archive for a
+    few days only; Launchpad comes first. Returns False when no probed snapshot has it.
+    """
     plain = version.split(":", 1)[-1]
     prefix = source[:4] if source.startswith("lib") else source[0]
     now = datetime.datetime.now(datetime.UTC)
@@ -389,20 +614,20 @@ def snapshot_source(source: str, version: str, destination: Path) -> None:
         stamp = (now - datetime.timedelta(days=days)).strftime("%Y%m%dT%H%M%SZ")
         for component in ("main", "universe", "restricted", "multiverse"):
             base = f"{SNAPSHOT_ARCHIVE}/{stamp}/pool/{component}/{prefix}/{source}/"
-            dsc = _snapshot_read(f"{base}{source}_{plain}.dsc", timeout=60)
+            dsc = _archive_read(f"{base}{source}_{plain}.dsc", timeout=60)
             if dsc is None:
                 continue
             (destination / f"{source}_{plain}.dsc").write_bytes(dsc)
             for digest, name in dsc_files(dsc.decode("utf-8", "replace")):
                 target = destination / name
-                body = _snapshot_read(base + name, timeout=600)
+                body = _archive_read(base + name, timeout=600)
                 if body is None:
                     raise SystemExit(f"{base}{name} is listed in its .dsc but missing")
                 target.write_bytes(body)
                 if sha256(target) != digest:
                     raise SystemExit(f"{name} from {base} does not match its .dsc digest")
-            return
-    raise SystemExit(f"no source package found for {source}={version}")
+            return True
+    return False
 
 
 # Bundled host libraries come from the system library directories. A file with the same
@@ -425,18 +650,41 @@ def owning_packages(dpkg_search: str) -> set[str]:
 
 
 def source_package_spec(package: str, status: str) -> str:
-    """Map ``dpkg -s`` output to ``source=version`` for ``apt-get source``."""
+    """Map one ``dpkg -s`` stanza to ``source=version`` for ``apt-get source``.
+
+    ``Source: name (version)`` names a source version that differs from the binary's
+    ``Version`` (a binNMU or a binary built from an older upload); ``Source: name`` alone
+    means the source has the binary's version, and no ``Source`` field means the source
+    has the binary's name. Fails when the stanza has no version, so the bundle never gets
+    an unversioned (newest) source in place of the shipped one.
+    """
     fields = dict(
         line.split(":", 1) for line in status.splitlines() if ":" in line and not line[0].isspace()
     )
     version = fields.get("Version", "").strip()
+    name = package
     source = fields.get("Source", "").strip()
     if source:
         name, _, rest = source.partition(" ")
+        rest = rest.strip()
         if rest.startswith("(") and rest.endswith(")"):
-            version = rest[1:-1]
-        return f"{name}={version}" if version else name
-    return f"{package}={version}" if version else package
+            version = rest[1:-1].strip()
+    if not version:
+        raise SystemExit(f"dpkg -s {package} gives no version; cannot pick its exact source")
+    return f"{name}={version}"
+
+
+def source_package_specs(package: str, status: str) -> list[str]:
+    """``source=version`` for every installed instance ``dpkg -s`` lists (one per architecture)."""
+    stanzas = [stanza for stanza in re.split(r"\n\s*\n", status) if stanza.strip()]
+    if not stanzas:
+        raise SystemExit(f"dpkg -s {package} gives no status; cannot pick its exact source")
+    specs: list[str] = []
+    for stanza in stanzas:
+        spec = source_package_spec(package, stanza)
+        if spec not in specs:
+            specs.append(spec)
+    return specs
 
 
 def copy_tree(source: Path, destination: Path) -> None:
@@ -458,6 +706,39 @@ def _registered_libraw_archives(rawpy_version: str) -> set[str]:
         if entry.get("rawpy_version") == rawpy_version:
             archives.add(entry["url"].rsplit("/", 1)[-1])
     return archives
+
+
+def _verify_webkitgtk_extra_source(supplied: Path) -> None:
+    """The pinned WebKitGTK's source directory must hold exactly what the pin names."""
+    pin = json.loads(WEBKITGTK_PIN.read_text(encoding="utf-8"))
+    tarball = supplied / f"webkitgtk-{pin['version']}.tar.xz"
+    if not tarball.is_file() or sha256(tarball) != pin["sha256"]:
+        raise SystemExit(
+            f"--extra-source webkitgtk ({supplied}) lacks webkitgtk-{pin['version']}.tar.xz "
+            f"with the pinned SHA-256 {pin['sha256']}"
+        )
+    needed = [Path(patch).name for patch in pin["patches"]]
+    needed += ["build_webkitgtk.sh", "webkitgtk.json", "BUILD-INFO.txt"]
+    missing = [name for name in needed if not (supplied / name).is_file()]
+    if not any((supplied / "licences").glob("*LGPL-2.1*")):
+        missing.append("licences/*LGPL-2.1*")
+    if missing:
+        raise SystemExit(f"--extra-source webkitgtk ({supplied}) lacks {', '.join(missing)}")
+
+
+def _verify_nvshmem_extra_source(supplied: Path) -> None:
+    """The NVSHMEM source directory must hold the pinned tarball, recipe and licence texts."""
+    pin = json.loads(NVSHMEM_PIN.read_text(encoding="utf-8"))
+    tarball = supplied / f"nvshmem-{pin['tag']}.tar.gz"
+    if not tarball.is_file() or sha256(tarball) != pin["sha256"]:
+        raise SystemExit(
+            f"--extra-source nvshmem ({supplied}) lacks nvshmem-{pin['tag']}.tar.gz "
+            f"with the pinned SHA-256 {pin['sha256']}"
+        )
+    needed = [*pin["notice_files"], "build_nvshmem.py", "nvshmem.json", "BUILD-INFO.txt"]
+    missing = [name for name in needed if not (supplied / name).is_file()]
+    if missing:
+        raise SystemExit(f"--extra-source nvshmem ({supplied}) lacks {', '.join(missing)}")
 
 
 def _verify_libraw_extra_source(files: list[str], supplied: Path) -> None:
@@ -538,8 +819,17 @@ def build(arguments: argparse.Namespace) -> dict:
         if supplied.is_dir():
             if name == "libraw":
                 _verify_libraw_extra_source(files, supplied)
+            if name == "webkitgtk":
+                _verify_webkitgtk_extra_source(supplied)
+            if name == "nvshmem":
+                _verify_nvshmem_extra_source(supplied)
             copy_tree(supplied, target)
         elif supplied.is_file():
+            if name in ("webkitgtk", "nvshmem"):
+                raise SystemExit(
+                    f"--extra-source {name} must be the source/ directory of the pinned build "
+                    "(tarball, build script and licence texts), not a single file"
+                )
             if name == "libraw":
                 _verify_libraw_extra_source(files, supplied)
             target.mkdir(parents=True, exist_ok=True)
@@ -553,6 +843,18 @@ def build(arguments: argparse.Namespace) -> dict:
         report["components"]["host-libraries"] = host
         if arguments.apt_sources:
             report["components"]["distribution-copies"] = verify_distribution_copies(files, tree)
+            if (tree / "AppRun").exists():
+                # An AppImage carries each host package's copyright file itself
+                # (build_tauri_preview.py stages them with stage_host_package_notices).
+                missing_notices = missing_host_package_notices(tree, host)
+                if missing_notices:
+                    raise SystemExit(
+                        "the AppImage lacks the Debian notices of its host packages: "
+                        + ", ".join(missing_notices)
+                    )
+                report["components"]["host-package-notices"] = sorted(
+                    path.parent.name for path in (tree / HOST_NOTICE_DIRECTORY).glob("*/copyright")
+                )
             apt_cache = getattr(arguments, "apt_source_cache", None)
             report["components"]["ubuntu-source-packages"] = apt_sources(
                 host,
@@ -631,6 +933,24 @@ def build(arguments: argparse.Namespace) -> dict:
         if "opencv" in report["components"]
         else ""
     )
+    webkitgtk_note = (
+        "`extra-sources/webkitgtk/` holds the exact WebKitGTK release tarball the AppImage's\n"
+        "WebKitGTK was built from, the patches, the build script with its pin\n"
+        "(`webkitgtk.json`, including the CMake options), `BUILD-INFO.txt` and the licence texts.\n"
+        "To use a modified WebKitGTK, rebuild it with that script, copy the libraries and helper\n"
+        "processes into the unpacked AppImage (`--appimage-extract`) and apply the `/usr` to `././`\n"
+        "path rewrite, as THIRD_PARTY_NOTICES.md (Linux AppImage WebKitGTK notice) describes.\n"
+        if "webkitgtk" in report["components"]
+        else ""
+    )
+    nvshmem_note = (
+        "`extra-sources/nvshmem/` holds the NVSHMEM release tarball (NVIDIA's Apache-2.0 source)\n"
+        "the Linux CUDA engine's `libnvshmem_host.so.3` was built from, unmodified, with the build\n"
+        "script, its pin (`nvshmem.json`, including the CMake options and the CUDA toolkit),\n"
+        "`BUILD-INFO.txt` and NVSHMEM's `LICENSE`, `NOTICE` and `License.txt`.\n"
+        if "nvshmem" in report["components"]
+        else ""
+    )
     appimage_runtime_note = (
         "`extra-sources/appimage-runtime/`, `extra-sources/libfuse/` and "
         "`extra-sources/squashfuse/` hold the exact source archives (and libfuse patch) for the\n"
@@ -651,6 +971,8 @@ def build(arguments: argparse.Namespace) -> dict:
         "and other components that require them, and the license texts of bundled components.\n"
         + opencv_note
         + appimage_runtime_note
+        + webkitgtk_note
+        + nvshmem_note
         + "This software uses libraries from the FFmpeg project under the LGPLv2.1; LocalSR does\n"
         "not own FFmpeg. To relink the media runtime, rebuild it with `media-runtime/README.md`\n"
         "and replace the bundled `libav*`/`libsw*` shared libraries.\n",

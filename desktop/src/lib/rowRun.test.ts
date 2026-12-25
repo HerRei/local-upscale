@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   beingWorkedOn,
   followAllowed,
+  ENGINE_MEMORY_REASON,
   formatTook,
+  interruptedLabel,
+  interruptedReason,
   keepSameRows,
   liveQueueRow,
   mediaRuns,
@@ -13,6 +16,7 @@ import {
   waitingOrder,
 } from './rowRun';
 import { demoSnapshot } from './demo';
+import { translate } from './i18n';
 import { STEPS, type StepDefinition } from './steps';
 import type { EnhanceSettings, JobRecord, JobStep, MediaItem, UiSettings } from './types';
 
@@ -310,6 +314,33 @@ describe('queueRowStates', () => {
       'Cancelled by the user.',
     );
     expect((states.get('redone') as { cancelled?: JobRecord })?.cancelled).toBeUndefined();
+  });
+
+  it('a stopped or failed section preview leaves the video row as it was (GUI campaign B19)', () => {
+    const jobs = [
+      job('full', 'clip', { status: 'completed', media_kind: 'video', created_at: 1_000 }),
+      job('stopped-section', 'clip', {
+        status: 'cancelled',
+        media_kind: 'video',
+        error: 'Cancelled by the user.',
+        created_at: 2_000,
+      }),
+      job('failed-section', 'other', {
+        status: 'failed',
+        media_kind: 'video',
+        error: 'Preview failed.',
+        created_at: 2_000,
+      }),
+    ];
+    const previews = new Set(['stopped-section', 'failed-section']);
+    const states = queueRowStates(jobs, '', [], undefined, undefined, previews);
+    expect(states.get('clip')?.cancelled).toBeUndefined();
+    expect(states.get('clip')?.failed).toBeUndefined();
+    expect(states.get('other')?.failed).toBeUndefined();
+    // Without the preview ids the rows read as before.
+    const plain = queueRowStates(jobs, '', []);
+    expect(plain.get('clip')?.cancelled?.id).toBe('stopped-section');
+    expect(plain.get('other')?.failed?.id).toBe('failed-section');
   });
 });
 
@@ -655,5 +686,21 @@ describe('waitingOrder', () => {
     const order = waitingOrder(jobs);
     expect(order.get('j3')).toEqual({ i: 1, n: 2 });
     expect(order.get('j2')).toEqual({ i: 2, n: 2 });
+  });
+});
+
+describe('an interrupted job the engine ran out of memory on (lane 457, R2-02)', () => {
+  const de = (key: Parameters<typeof translate>[0], params?: Parameters<typeof translate>[1]) =>
+    translate(key, params, 'de');
+
+  it('names the memory on the badge and translates the advice', () => {
+    expect(interruptedLabel(ENGINE_MEMORY_REASON)).toBe('Stopped by system');
+    expect(interruptedLabel('The desktop host stopped before the job finished.')).toBe(
+      'Interrupted',
+    );
+    expect(interruptedLabel(ENGINE_MEMORY_REASON, de)).toBe('Vom System beendet');
+    expect(interruptedReason(ENGINE_MEMORY_REASON, de)).toBe(
+      'Das System hat die Engine beendet, meist weil der Speicher nicht reichte. Versuche den Modus „Speicherschonend“ oder eine kleinere Kachel.',
+    );
   });
 });

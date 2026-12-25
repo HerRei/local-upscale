@@ -136,6 +136,18 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     expect(openSource).toHaveBeenCalledWith('dpdfnet8_48khz_hr');
   });
 
+  it('shows the short summary, not the whole description, on an audio row (M44)', async () => {
+    const user = userEvent.setup();
+    const snapshot = demoSnapshot();
+    renderLibrary();
+    await user.click(screen.getByRole('button', { name: /^Audio/ }));
+    const model = snapshot.catalog.audio_models?.find((m) => m.model_id === 'dpdfnet8_48khz_hr');
+    expect(model?.summary).toBeTruthy();
+    const row = screen.getByRole('button', { name: /^DPDFNet\b/ });
+    expect(row.querySelector('.role')?.textContent).toBe(model?.summary);
+    expect(row.querySelector('.role')?.textContent).not.toBe(model?.description);
+  });
+
   it('shows source link, license link, and commercial-use note for interpolation models', async () => {
     const user = userEvent.setup();
     const { openLicense, openSource } = renderLibrary();
@@ -182,7 +194,11 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
 
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByRole('heading', { name: 'FLUX.2 klein 4B' })).toBeTruthy();
-    expect(within(detail).getByText(/8 GB Mac: 512 px when about 5\.5 GB is free\./)).toBeTruthy();
+    expect(
+      within(detail).getByText(
+        /On an 8 GB Mac it edits at 512 px when about 5\.5 GB of memory is free\./,
+      ),
+    ).toBeTruthy();
     expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
 
     await user.click(within(detail).getByRole('button', { name: 'Apache-2.0 ↗' }));
@@ -220,12 +236,12 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     expect(downloadBtn.disabled).toBe(true);
 
     const checkbox = within(detail).getByRole('checkbox', {
-      name: /I reviewed the FLUX Kommunity v1\.0 and Acceptable Use Policy and accept them\./,
+      name: /I reviewed the FLUX Kommunity License v1\.0, including its content-filtering, output-review and AI-disclosure duties \(Section 2\.e\) and its restrictions \(Section 4\), and accept it\./,
     });
     await user.click(checkbox);
     expect(downloadBtn.disabled).toBe(false);
 
-    await user.click(within(detail).getByRole('button', { name: 'FLUX Kommunity v1.0 ↗' }));
+    await user.click(within(detail).getByRole('button', { name: 'FLUX Kommunity License v1.0 ↗' }));
     expect(openLicense).toHaveBeenCalledWith('flux3_image_klein_q4_k_m');
 
     await user.click(downloadBtn);
@@ -233,6 +249,102 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
       expect.objectContaining({ model_id: 'flux3_image_klein_q4_k_m' }),
       true,
     );
+  });
+
+  it('lists Mage-Flow-Edit-Turbo in Labs with its disclosure and MIT attribution', async () => {
+    const user = userEvent.setup();
+    renderLibrary();
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByRole('heading', { name: /^Mage-Flow-Edit-Turbo/ })).toBeTruthy();
+    expect(detail.querySelector('.title-line .pill.labs')?.textContent?.trim()).toBe('Labs');
+    const description = detail.querySelector('.model-description')?.textContent ?? '';
+    expect(description).toContain(
+      'Microsoft says its Mage models are “released for research purposes only and are not intended for product or service deployment”.',
+    );
+    expect(description).toContain(
+      'LocalSR runs this model without Microsoft’s own content filter.',
+    );
+    expect(description).toContain('LocalSR is not endorsed by Microsoft.');
+    expect(within(detail).getByRole('button', { name: 'MIT ↗' })).toBeTruthy();
+    expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
+  });
+
+  it('lets a too-heavy edit model download once its licence is ticked, as its title says (D2-03)', async () => {
+    const user = userEvent.setup();
+    const download = vi.fn(async () => {});
+    const tooHeavy = {
+      model_id: 'flux3_image_klein_q4_k_m',
+      device: 'cpu',
+      plan: null,
+      automatic: false,
+      reason: 'too_heavy',
+      message: 'Needs more memory than this computer has.',
+      required_bytes: 20 * 1024 ** 3,
+      available_ram: 4 * 1024 ** 3,
+      available_gpu: 0,
+      missing_bytes: 16 * 1024 ** 3,
+      ceiling: 0,
+      smaller_size: null,
+      sizes: [],
+    };
+    renderLibrary(undefined, {}, { download, editPreviews: [tooHeavy] });
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    const more = screen.queryByRole('button', { name: /^Show \d+ more/ });
+    if (more) await user.click(more);
+    await user.click(screen.getByRole('button', { name: /^FLUX\.3 Image Klein/ }));
+    const detail = screen.getByLabelText('Model details');
+    const downloadBtn = within(detail).getByRole('button', {
+      name: /^Download /,
+    }) as HTMLButtonElement;
+    expect(downloadBtn.title).toBe(
+      'Too heavy for this computer. You can still download it, for example to move it to another one.',
+    );
+    expect(downloadBtn.disabled).toBe(true);
+    // Fix is a plan-line button: the library does not send the user to it (D2-10).
+    expect(detail.textContent).not.toContain('Use Fix');
+    await user.click(within(detail).getByRole('checkbox', { name: /^I reviewed the FLUX/ }));
+    expect(downloadBtn.disabled).toBe(false);
+    await user.click(downloadBtn);
+    expect(download).toHaveBeenCalledWith(
+      expect.objectContaining({ model_id: 'flux3_image_klein_q4_k_m' }),
+      true,
+    );
+  });
+
+  it('keeps focus in the details after Remove, on the Download that replaces it (D2-17)', async () => {
+    const user = userEvent.setup();
+    let update: (snapshot: AppSnapshot) => void = () => {};
+    const remove = vi.fn(async () => {
+      const next = structuredClone(view.snapshot);
+      for (const model of next.catalog.models) {
+        if (model.model_id === 'span_photo_x4') model.installed = false;
+      }
+      update(next);
+    });
+    const view = renderLibrary(
+      (snapshot) => {
+        for (const model of snapshot.catalog.models) {
+          if (model.model_id === 'span_photo_x4') model.installed = true;
+        }
+      },
+      {},
+      { remove },
+    );
+    update = (snapshot) => void view.rerender({ snapshot, settings: snapshot.settings });
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    await user.click(screen.getByRole('button', { name: /^SPAN ×4 NomosUni/ }));
+    const detail = screen.getByLabelText('Model details');
+    await user.click(within(detail).getByRole('button', { name: 'Remove from this computer' }));
+    await user.click(within(detail).getByRole('button', { name: 'Remove' }));
+    expect(remove).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect((document.activeElement as HTMLElement | null)?.textContent ?? '').toMatch(
+        /^\s*Download/,
+      ),
+    );
+    expect(detail.contains(document.activeElement)).toBe(true);
   });
 
   it('shows filename and "Your own file" without invented license for user custom files', async () => {
@@ -476,6 +588,16 @@ describe('Mage-Flow-Edit-Turbo on a PC', () => {
     expect(facts).toContain('10 GB memory');
     expect(facts).toContain('stable-diffusion.cpp · CPU');
     expect(text(detail)).toContain('Fits this computer · this computer has 16 GB of memory');
+  });
+
+  it('has one size, so its description says nothing about smaller sizes', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => pc(snapshot, 16));
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }));
+    const description = text(screen.getByLabelText('Model details'));
+    expect(description).toContain('4-step editor (CPU only).');
+    expect(description).not.toContain('smaller sizes download faster');
   });
 
   it('calls it too heavy when the system memory is short, whatever the card holds', async () => {
@@ -882,10 +1004,17 @@ describe('Generative', () => {
   afterEach(() => {
     for (const model of demoSnapshot().catalog.photo_models ?? []) model.installed = false;
   });
-  /** A 12 GB graphics card; the engine lists Kandinsky ImageSR unless `feature` is false. */
+  /** A 12 GB graphics card; the engine lists Kandinsky ImageSR unless `feature` is false, and
+   * Flash (Labs) only with `flash` (its switch on), else the marker that the switch exists. */
   function card(
     snapshot: AppSnapshot,
-    options: { feature?: boolean; installed?: string[]; chosen?: string; vramGb?: number } = {},
+    options: {
+      feature?: boolean;
+      flash?: boolean;
+      installed?: string[];
+      chosen?: string;
+      vramGb?: number;
+    } = {},
   ) {
     snapshot.capabilities.devices = [
       {
@@ -905,7 +1034,14 @@ describe('Generative', () => {
       minimum_protocol_version: 1,
       engine_id: 'test',
       engine_version: '0.7.0',
-      features: options.feature === false ? ['image'] : ['image', 'image_kandinsky_sr'],
+      features:
+        options.feature === false
+          ? ['image']
+          : [
+              'image',
+              'image_kandinsky_sr',
+              options.flash ? 'image_kandinsky_sr_flash' : 'image_kandinsky_sr_flash_labs',
+            ],
       model_formats: [],
       video_engines: [],
     };
@@ -942,9 +1078,22 @@ describe('Generative', () => {
       }
       return rows;
     };
-    // The AMD-only INT8 is left out on this NVIDIA card: two sizes.
+    // The AMD-only INT8 is left out on this NVIDIA card: two sizes. Flash (Labs) stays out
+    // while its switch in Settings › Labs is off.
     expect(rowsAfterHead()).toEqual(['Kandinsky ImageSR 2.02 sizes']);
     const withRows = counts();
+    cleanup();
+    renderLibrary((snapshot) => card(snapshot, { flash: true }), { slot: 'primary' });
+    // With the switch on, Flash is a row of its own family.
+    expect(rowsAfterHead()).toEqual([
+      'Kandinsky ImageSR 2.02 sizes',
+      'Kandinsky ImageSR 2.0 Flash Q8',
+    ]);
+    const flashRow = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Flash/ });
+    expect(text(flashRow)).toContain('Labs');
+    const withFlash = counts();
+    expect(withFlash['For this job']).toBe(withRows['For this job'] + 1);
+    expect(withFlash['Upscale photos']).toBe(withRows['Upscale photos'] + 1);
     cleanup();
     renderLibrary((snapshot) => card(snapshot, { feature: false }), { slot: 'primary' });
     const without = counts();
@@ -958,6 +1107,7 @@ describe('Generative', () => {
     renderLibrary((snapshot) => card(snapshot), { task: 'edit', slot: 'edit' });
     await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
     expect(screen.getByText('Generative · Labs')).toBeTruthy();
+    // Flash stays out while its Labs switch is off.
     expect(screen.getAllByRole('button', { name: /^Kandinsky ImageSR 2\.0/ })).toHaveLength(1);
   });
 
@@ -976,7 +1126,7 @@ describe('Generative', () => {
   it('tags a variant the card cannot hold in Quantisations and disables Use for this job', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
-    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ });
     await user.click(row);
     const detail = screen.getByLabelText('Model details');
     const quantisations = within(detail).getByRole('list', { name: 'Sizes of this model' });
@@ -993,7 +1143,7 @@ describe('Generative', () => {
   it('shows the facts, Creativity example stops, the licences of both parts and two files, and no video lines', async () => {
     const user = userEvent.setup();
     const { openLicense } = renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
-    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }));
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByRole('heading', { name: 'Kandinsky ImageSR 2.0' })).toBeTruthy();
     expect(within(detail).getByText('Labs')).toBeTruthy();
@@ -1037,7 +1187,7 @@ describe('Generative', () => {
     renderLibrary((snapshot) => card(snapshot, { chosen: 'kandinsky_imagesr_2_q8' }), {
       slot: 'primary',
     });
-    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const row = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ });
     expect(within(row).getByText('Chosen')).toBeTruthy();
     expect(row.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('heading', { name: 'Kandinsky ImageSR 2.0' })).toBeTruthy();
@@ -1114,9 +1264,9 @@ describe('Examples', () => {
     const after = picture.getAttribute('src');
     expect(within(detail).getByText('Example · Noise')).toBeTruthy();
     const group = within(detail).getByRole('radiogroup', { name: 'Example picture' });
-    expect(
-      within(group).getByRole('radio', { name: 'RealPLKSR Denoise' }).getAttribute('aria-checked'),
-    ).toBe('true');
+    expect(within(group).getByRole('radio', { name: 'Result' }).getAttribute('aria-checked')).toBe(
+      'true',
+    );
     await user.click(within(group).getByRole('radio', { name: 'Original' }));
     expect(
       within(detail)
@@ -1187,9 +1337,11 @@ describe('Examples', () => {
     expect(ownless.map(([id]) => id).sort()).toEqual([
       'deepfilternet3', // audio: nothing to show
       'dpdfnet8_48khz_hr', // audio
+      'flux2_klein_4b_expand', // Labs add-on: no picture of its own
       'flux3_image_klein_q8_0', // borrows Q4_K_M's picture
       'kandinsky_5_i2i_lite_int8', // new 0.8.0 Labs Kandinsky 5.0 I2I Lite: no own picture yet
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
+      'kandinsky_imagesr_2_flash_q8', // new Flash Labs model: no own picture yet
       'kandinsky_imagesr_2_int8', // borrows Q8's picture
       'kandinsky_vsr_2_q8', // the benchmark clip is local and no example is bundled
       'localsr_anime_x4_v1', // new 0.7.0 domain model: no own picture yet
@@ -1204,6 +1356,7 @@ describe('Examples', () => {
       'rawdenoise_treenet_xtrans', // RAW example input
       'seedvr2_7b_q4', // made on a large GPU; none yet, and none borrowed
       'seedvr2_7b_sharp_q4',
+      'seedvr2_recover_3b_q4', // new Labs Recover: the blind-test scans are not ours to ship
       'vosr_2', // the VOSR benchmark pictures live outside the app
     ]);
     const choices = new Map(
@@ -1218,6 +1371,7 @@ describe('Examples', () => {
       'deepfilternet3',
       'dpdfnet8_48khz_hr',
       'kandinsky_5_i2i_lite_int8',
+      'kandinsky_imagesr_2_flash_q8',
       'kandinsky_vsr_2_q8',
       'localsr_anime_x4_v1',
       'localsr_diagnosis_v2',
@@ -1301,7 +1455,7 @@ describe('Examples', () => {
     ).toEqual(['Original', 'Large', 'Small']);
     await user.click(screen.getByRole('button', { name: /^SwinIR/ }));
     const radios = within(detail).getAllByRole('radio');
-    expect(radios.map((radio) => radio.textContent)).toEqual(['Original', 'SwinIR ×4 Real']);
+    expect(radios.map((radio) => radio.textContent)).toEqual(['Original', 'Result']);
     expect(radios[1].getAttribute('aria-checked')).toBe('true');
   });
 
@@ -1380,6 +1534,20 @@ describe('Examples', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("names a one-size model's example Result on the switch and the badge, not its full name (D-03)", () => {
+    renderLibrary(undefined, { select: 'denoise_realplksr_1x' });
+    const detail = screen.getByLabelText('Model details');
+    const group = within(detail).getByRole('radiogroup', { name: 'Example picture' });
+    expect(
+      within(group)
+        .getAllByRole('radio')
+        .map((radio) => radio.textContent?.trim()),
+    ).toEqual(['Original', 'Result']);
+    // The split picture's right badge says Result too, not "RealPLKSR Denoise".
+    expect(detail.querySelector('.divider-labels')?.textContent).toContain('Result');
+    expect(detail.querySelector('.divider-labels')?.textContent).not.toContain('RealPLKSR');
   });
 
   it('says so when the source page cannot be opened', async () => {
@@ -1893,6 +2061,48 @@ describe('Library rows', () => {
     expect(seed.querySelector('.time')?.textContent).toContain('per frame · estimate');
   });
 
+  it('gives a video model that cannot run here no time, from the host either (GUI test R2 B2-18)', async () => {
+    const user = userEvent.setup();
+    const api = await import('./lib/api');
+    const estimate = {
+      seconds: 0.3,
+      low: 0.1,
+      high: 0.7,
+      source: 'measured',
+      measured_at: 1,
+      parts: [],
+    };
+    const times = vi.spyOn(api, 'modelTimes').mockResolvedValue(
+      ['seedvr2_3b', 'flashvsr_v11', 'rife_4_26'].map((model_id) => ({
+        model_id,
+        estimate,
+      })) as Awaited<ReturnType<typeof api.modelTimes>>,
+    );
+    renderLibrary((snapshot) => {
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: [],
+        model_formats: [],
+        video_engines: [],
+      };
+    });
+    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
+    const list = within(screen.getByLabelText('Models'));
+    // RIFE runs here and takes the host's time; the Unavailable rows show none.
+    await waitFor(() =>
+      expect(list.getByRole('button', { name: /^RIFE/ }).textContent).toContain('per frame'),
+    );
+    for (const name of [/^SeedVR2-3B/, /^FlashVSR v1\.1/]) {
+      const row = list.getByRole('button', { name });
+      expect(row.textContent).toContain('Unavailable');
+      expect(row.textContent).not.toContain('per frame');
+    }
+    times.mockRestore();
+  });
+
   it('shows a measured edit and the Lightning add-on one edit each', async () => {
     const user = userEvent.setup();
     renderLibrary(
@@ -2038,10 +2248,16 @@ describe('Library details', () => {
   });
 
   it('shows Labs on the name line of a Labs model', () => {
-    renderLibrary(timedMac, { select: 'realplksr_hfa2k_anime_x4' });
+    renderLibrary(
+      (snapshot) => {
+        const model = snapshot.catalog.models.find((m) => m.model_id === 'hat_s_x4');
+        if (model) model.support_tier = 'labs';
+      },
+      { select: 'hat_s_x4' },
+    );
     const line = detail().querySelector('.title-block .title-line');
-    expect(line?.querySelector('h3')?.textContent).toBe('RealPLKSR ×4 HFA2k');
     expect(line?.querySelector('.pill.labs')?.textContent).toBe('Labs');
+    expect(line?.querySelector('.pill.legacy')).toBeNull();
   });
 
   it('gives a step model Time here only when it has one', async () => {
@@ -2417,6 +2633,49 @@ describe('Coming soon', () => {
     await user.click(screen.getByRole('button', { name }));
   };
 
+  it("LocalSR's own stand-ins show their planned licence, a third-party one none (M30)", async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      (snapshot) => {
+        const own = snapshot.catalog.models.find((m) => m.model_id === 'localsr_scans_m_x4_v1')!;
+        // The demo catalog is shared between tests: add the third-party stand-in to a copy.
+        snapshot.catalog = {
+          ...snapshot.catalog,
+          models: [
+            ...snapshot.catalog.models,
+            {
+              ...own,
+              model_id: 'other_lab_photo_x4',
+              name: 'Other Lab Photo',
+              display_name: 'Other Lab Photo',
+              author: 'Other Lab',
+              license_name: 'Apache-2.0',
+            },
+          ],
+        };
+      },
+      { slot: 'primary', task: 'upscale', content: 'photo', quality: 'quick' },
+    );
+    const list = screen.getByLabelText('Models');
+    await openGroup(user, /^Upscale photos/);
+    const row = within(list).getByRole('button', { name: 'LocalSR Scans M, coming soon' });
+    expect(row.querySelector('.pill')?.textContent).toBe('Planned licence: PolyForm Shield 1.0.0');
+    await user.click(row);
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('Status')).toBeTruthy();
+    expect(within(detail).getByText('Planned licence')).toBeTruthy();
+    expect(within(detail).getByText('PolyForm Shield 1.0.0')).toBeTruthy();
+    await user.click(within(detail).getByRole('button', { name: 'About Status' }));
+    expect(within(detail).getByText(/The licence shown is the planned one\.$/)).toBeTruthy();
+
+    const other = within(list).getByRole('button', { name: 'Other Lab Photo, coming soon' });
+    expect(other.querySelector('.pill')).toBeNull();
+    await user.click(other);
+    const otherDetail = screen.getByLabelText('Model details');
+    expect(within(otherDetail).queryByText('Planned licence')).toBeNull();
+    expect(within(otherDetail).queryByText(/Apache-2\.0/)).toBeNull();
+  });
+
   it('stand-ins sit under Coming soon at the end of their group', async () => {
     const user = userEvent.setup();
     renderLibrary(undefined, {
@@ -2466,7 +2725,8 @@ describe('Coming soon', () => {
         expect(row.querySelector('.right b')).toBeNull();
         expect(row.querySelector('.right')?.textContent?.trim()).toBe('Coming soon');
         expect(row.querySelector('.pill.soon')).toBeNull();
-        expect(row.querySelector('.pills .pill')?.textContent?.trim()).toBeTruthy();
+        // Every stand-in here is LocalSR's own: it shows the licence it is planned to ship under.
+        expect(row.querySelector('.pills .pill')?.textContent).toMatch(/^Planned licence: \S/);
         const name = row.querySelector('.name')?.textContent?.trim() ?? '';
         expect(row.getAttribute('aria-label')).toBe(`${name}, coming soon`);
       }
@@ -2559,11 +2819,14 @@ describe('Coming soon', () => {
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByRole('heading', { name: 'LocalSR Colour v2' })).toBeTruthy();
     expect(detail.querySelector('.title-line .pill.soon')?.textContent).toBe('Soon');
-    expect(within(detail).getByText('Colour for black-and-white photos')).toBeTruthy();
+    expect(
+      within(detail).getByText('Planned colour model for black-and-white photos'),
+    ).toBeTruthy();
     expect(within(detail).getByText('Status')).toBeTruthy();
     expect(within(detail).getByText('Coming soon')).toBeTruthy();
     expect(within(detail).getByText('about 240 MB')).toBeTruthy();
-    expect(within(detail).getByText('PolyForm-Shield-1.0.0')).toBeTruthy();
+    expect(within(detail).queryByText('PolyForm-Shield-1.0.0')).toBeNull();
+    expect(within(detail).getByText('PolyForm Shield 1.0.0')).toBeTruthy();
     expect(within(detail).getByText('By')).toBeTruthy();
 
     await user.click(within(detail).getByRole('button', { name: 'About Status' }));
@@ -3719,5 +3982,73 @@ describe('ModelLibrary local quant and optimisation notes', () => {
 
     await user.click(screen.getByRole('button', { name: /^FlashVSR v1\.1/ }));
     expect(screen.getByRole('button', { name: /MLX/i })).toBeTruthy();
+  });
+});
+
+describe('GUI campaign (lane 452)', () => {
+  it('explains Your own file in the details pane when no file is chosen (D-09)', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => {
+      snapshot.settings.custom_models = [];
+    });
+    await user.click(screen.getByRole('button', { name: /^Your own file/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(detail.textContent).toContain("You are responsible for the model's licence.");
+  });
+
+  it('shows another model from the top of the details pane (A-04)', async () => {
+    const user = userEvent.setup();
+    renderLibrary();
+    const detail = screen.getByLabelText('Model details');
+    await user.click(screen.getByRole('button', { name: /HAT-S ×4/ }));
+    // jsdom has no layout: scrollTop is a plain stored number here.
+    detail.scrollTop = 210;
+    expect(detail.scrollTop).toBe(210);
+    const other = screen
+      .getAllByRole('button', { pressed: false })
+      .find((button) => button.closest('.detail') === null && button.getAttribute('aria-pressed'));
+    expect(other).toBeTruthy();
+    await user.click(other!);
+    expect(detail.scrollTop).toBe(0);
+  });
+});
+
+describe('ModelLibrary in the Intel Mac edition', () => {
+  function intelMac(snapshot: AppSnapshot) {
+    snapshot.build = { arch: 'x64', labs: true, emulated: false, edition: 'macos-intel' };
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'macos-x86_64-cpu',
+      engine_version: '0.8.0',
+      features: ['image'],
+      model_formats: ['pth', 'safetensors'],
+      video_engines: ['spandrel_image'],
+    };
+  }
+
+  it('lists no Edit group: the edition ships no editing runtime', () => {
+    renderLibrary(intelMac);
+    expect(screen.queryByRole('button', { name: /^Edit with a prompt/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Video \(Labs\)/ })).toBeTruthy();
+  });
+
+  it('opens on another group when asked for the edit slot', () => {
+    renderLibrary(intelMac, { slot: 'edit' });
+    expect(screen.queryByRole('button', { name: /^Edit with a prompt/ })).toBeNull();
+    expect(screen.queryByText('Choose runtime…')).toBeNull();
+  });
+
+  it('gives temporal video models the edition reason', async () => {
+    const user = userEvent.setup();
+    renderLibrary(intelMac);
+    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
+    await user.click(screen.getByRole('button', { name: /^SeedVR2-3B/ }));
+    expect(screen.getAllByText(/Not in the Intel Mac edition/).length).toBeGreaterThan(0);
+  });
+
+  it('keeps the Edit group on Apple silicon', () => {
+    renderLibrary();
+    expect(screen.getByRole('button', { name: /^Edit with a prompt/ })).toBeTruthy();
   });
 });

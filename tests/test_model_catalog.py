@@ -289,7 +289,7 @@ def test_spandrel_compatible_models_metadata():
     assert span_photo.speed_factor == 0.96
     assert span_photo.memory_factor == 0.92
     assert span_photo.speed_tier == SpeedTier.FAST
-    assert "Quick Start preset" in span_photo.description
+    assert "Quick used it before LocalSR Photo S" in span_photo.description
 
     # 3. RealPLKSR NomosWebPhoto
     realplksr = CATALOG_BY_ID.get("realplksr_nomoswebphoto_x4")
@@ -302,7 +302,7 @@ def test_spandrel_compatible_models_metadata():
     assert realplksr.speed_factor == 0.70
     assert realplksr.memory_factor == 0.80
     assert realplksr.vram_estimate_mb == 1200
-    assert "Best Quality preset" in realplksr.description
+    assert "The Best preset uses it on graphics cards and Macs" in realplksr.description
 
     # 4. NAFNet Deblur
     nafnet_deblur = CATALOG_BY_ID.get("nafnet_gopro_deblur")
@@ -414,7 +414,11 @@ def test_video_model_catalog_tiers():
     for model in VIDEO_MODEL_CATALOG:
         assert 1 <= model.quality_tier <= 4
         assert 0 <= model.speed_tier <= 3
-        assert model.speed_tier <= slowest_image_speed
+        # Live ×2 is the one video model built for speed: whole 720p frames on the Neural Engine.
+        if model.model_id != "localsr_live_x2_v1":
+            assert model.speed_tier <= slowest_image_speed
+    live = VIDEO_CATALOG_BY_ID["localsr_live_x2_v1"]
+    assert (live.quality_tier, live.speed_tier) == (2, 3)
 
     for model in (*INTERPOLATION_MODEL_CATALOG, *AUDIO_MODEL_CATALOG):
         assert model.quality_tier == 0

@@ -164,7 +164,10 @@ describe('classifyHardware and planHardwareTag', () => {
     const model = (id: string) => snapshot.catalog.models.find((entry) => entry.model_id === id)!;
     const pulseM = model('localsr_best_x4_v1');
     const nafnet = snapshot.catalog.models.find((entry) => entry.architecture === 'NAFNet')!;
-    const plksr = snapshot.catalog.models.find((entry) => entry.architecture === 'RealPLKSR')!;
+    // The 1x RealPLKSR denoiser shares the photo's statistics across tiles, so it stays on
+    // PyTorch; the x4 RealPLKSR upscalers (Best) run on the Neural Engine.
+    const plksrDenoise = model('denoise_realplksr_1x');
+    const plksrBest = model('realplksr_nomoswebphoto_x4');
     const hat = snapshot.catalog.models.find((entry) => entry.architecture === 'HAT')!;
     const ddcolor = snapshot.catalog.models.find((entry) => entry.architecture === 'DDColor')!;
     const stage = (
@@ -204,12 +207,23 @@ describe('classifyHardware and planHardwareTag', () => {
     expect(planHardwareTag(pulseOnly, macOff, macCaps, macDevice)).toBe('GPU');
     expect(
       planHardwareTag(
-        [stage('upscale', 'primary', 'Upscale ×4', plksr)],
+        [stage('upscale', 'primary', 'Upscale ×4', plksrDenoise)],
         macOn,
         macCaps,
         macDevice,
       ),
     ).toBe('GPU');
+    const bestOnly = [stage('upscale', 'primary', 'Upscale ×4', plksrBest)];
+    expect(planHardwareTag(bestOnly, macOn, macCaps, macDevice)).toBe('Neural Engine');
+    expect(
+      planHardwareTag(
+        [stage('restore', 'fix', 'Noise', plksrDenoise), ...bestOnly],
+        macOn,
+        macCaps,
+        macDevice,
+      ),
+    ).toBe('Neural Engine + GPU');
+    expect(planHardwareTag(bestOnly, macOff, macCaps, macDevice)).toBe('GPU');
     expect(
       planHardwareTag(
         [
@@ -461,6 +475,16 @@ describe('hardware-aware Quick and Best presets', () => {
     expect(choosePhotoBundleForPreset(photoBundles, 'best', mac48, 48 * GIB)?.model_id).toBe(
       'kandinsky_imagesr_2_bf16',
     );
+    // Flash (Labs) is chosen by hand only, even where it is the one Q8 left or installed.
+    const flash = {
+      model_id: 'kandinsky_imagesr_2_flash_q8',
+      family: 'kandinsky_imagesr_2_flash',
+      installed: true,
+    } as CatalogVideoModel;
+    expect(choosePhotoBundleForPreset([flash], 'quick', DGPU_24GB)).toBeUndefined();
+    expect(choosePhotoBundleForPreset([flash, ...photoBundles], 'quick', DGPU_24GB)?.model_id).toBe(
+      'kandinsky_imagesr_2_q8',
+    );
 
     const videoBundles = [
       { model_id: 'flashvsr_v11', engine_kind: 'flashvsr', installed: false } as CatalogVideoModel,
@@ -479,6 +503,17 @@ describe('hardware-aware Quick and Best presets', () => {
     );
     expect(chooseVideoBundleForPreset(videoBundles, 'best', MAC_8GB)?.model_id).toBe(
       'seedvr2_3b_q4',
+    );
+    // Live ×2 (Labs) is a manual choice: no preset picks it, even when it is all there is.
+    const live = {
+      model_id: 'localsr_live_x2_v1',
+      engine_kind: 'live_ane',
+      installed: true,
+    } as CatalogVideoModel;
+    expect(chooseVideoBundleForPreset([live], 'quick', MAC_8GB)).toBeUndefined();
+    expect(chooseVideoBundleForPreset([live], 'best', MAC_8GB)).toBeUndefined();
+    expect(chooseVideoBundleForPreset([live, ...videoBundles], 'quick', MAC_8GB)?.model_id).toBe(
+      'flashvsr_v11',
     );
   });
 

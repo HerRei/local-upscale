@@ -3,6 +3,7 @@ import { planHardwareTag } from './hardwarePreset';
 import { translate, type Translator } from './i18n';
 import { jobFailureSentence, probeErrorSentence } from './plainError';
 import type { PlanStage } from './plan';
+import { modelDisplayName } from './modelNames';
 import { interruptedReason, keptPartialLabel, plainFailureReason } from './rowRun';
 import type {
   AppSnapshot,
@@ -565,7 +566,7 @@ export function effectiveStatusDetail(
   const detail = selectedCancelled
     ? backendDetail(selectedLatestJob?.error || '', tr) || tr('statusBar.status.cancelledDetail')
     : selectedInterrupted
-      ? interruptedReason(selectedLatestJob?.error)
+      ? interruptedReason(selectedLatestJob?.error, tr)
       : selectedFailed
         ? (selectedLatestJob &&
             jobFailureSentence(
@@ -676,4 +677,25 @@ export function idleSummary(
           ? `${selectedMedia.width} × ${selectedMedia.height} → ${outputDimensions} · ${idleHardwareTag}`
           : ''
     : '';
+}
+
+/**
+ * The model of the step that runs, in a job of several steps: FBCNN Color while JPEG artifacts
+ * are cleaned up, not the upscaler that comes after it (A2-08). '' when the job's own model
+ * runs, for a job of one step, and for a model the catalog does not name. The face pass runs
+ * inside the upscaler, which stays named.
+ */
+export function runningStepModelName(
+  snapshot: Pick<AppSnapshot, 'catalog' | 'edit' | 'runtime'>,
+  activeJob: Pick<JobRecord, 'model_id'> | undefined,
+  tr: Translator = translate,
+): string {
+  const steps = snapshot.runtime.job_steps ?? [];
+  if (!activeJob || steps.length < 2) return '';
+  const running = steps
+    .filter((step) => step.state === 'running' && step.kind !== 'face_restore')
+    .at(-1)?.model_id;
+  if (!running || running === activeJob.model_id) return '';
+  const name = modelDisplayName(snapshot, running, true, tr);
+  return name === tr('modelNames.fallback') ? '' : name;
 }

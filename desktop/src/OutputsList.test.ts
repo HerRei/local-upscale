@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, expect, describe, it, vi } from 'vitest';
 import OutputsList from './OutputsList.svelte';
 import { outputGroups } from './lib/compareOutputs';
@@ -76,8 +78,8 @@ it('lists an upscale and two edits of one input as three rows with their own lab
   const rows = [...list.querySelectorAll<HTMLElement>('.media-copy')];
   expect(rows.map((row) => [...row.children].map((part) => part.textContent))).toEqual([
     ['Original', '1600 × 1067'],
-    ['FLUX.2 klein 4B', '512 × 320 · PNG · 1:01'],
-    ['FLUX.2 klein 4B', '512 × 320 · PNG · 48 s'],
+    ['FLUX.2 klein 4B', '512 × 320 · PNG · 1:01', 'Remove the boat'],
+    ['FLUX.2 klein 4B', '512 × 320 · PNG · 48 s', 'x'.repeat(400)],
     ['SPAN ×4', 'Quick · 4× · PNG · 31 s'],
   ]);
   const tips = [...list.querySelectorAll<HTMLElement>('.media-row > .media-select')].map((row) =>
@@ -87,6 +89,23 @@ it('lists an upscale and two edits of one input as three rows with their own lab
   expect(tips[1]).toBe('Show this result\nRemove the boat');
   expect(tips[2]).toHaveLength('Show this result\n'.length + 121);
   expect(tips[2]?.endsWith('…')).toBe(true);
+});
+
+it('names the clean-up steps, so two runs of one preset differ (A2-17)', () => {
+  mount([
+    result('plain', { model_label: 'LocalSR Photo S', elapsed_seconds: 2 }),
+    result('jpeg', {
+      model_label: 'LocalSR Photo S',
+      elapsed_seconds: 9,
+      ui: { quality: 'quick', content: 'photo', recipe_name: '', fixes: ['jpeg'] },
+    }),
+  ]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const lines = [...list.querySelectorAll<HTMLElement>('.media-copy')].map(
+    (row) => row.children[1]?.textContent,
+  );
+  expect(lines).toContain('Quick · 4× · PNG · 2 s');
+  expect(lines).toContain('Quick · JPEG artifacts · 4× · PNG · 9 s');
 });
 
 it('starts an Edit result with its quality, Quick or Best, and says nothing for a model without the choice', () => {
@@ -125,6 +144,24 @@ it('shows the photo size and Mask in the tooltip for a masked Edit result', () =
     .querySelectorAll<HTMLElement>('.media-row > .media-select')[1]
     ?.getAttribute('title');
   expect(tip).toBe('Show this result\nWarm up the sky\nMask');
+});
+
+it('shows the instruction of an Edit result as one more line in the row (C4)', () => {
+  mount([
+    result('e1', {
+      kind: 'edit',
+      model_label: 'Qwen Image Edit 2511',
+      scale: 0,
+      max_dimension: 512,
+      prompt: 'Make the sky\n  more   dramatic',
+    }),
+    result('plain'),
+  ]);
+  const list = screen.getByRole('group', { name: 'Outputs' });
+  const rows = [...list.querySelectorAll<HTMLElement>('.media-copy')];
+  expect(rows[1]?.querySelector('.edit-prompt')?.textContent).toBe('Make the sky more dramatic');
+  expect(rows[2]?.querySelector('.edit-prompt')).toBeNull();
+  expect(rows[0]?.querySelector('.edit-prompt')).toBeNull();
 });
 
 it('shows reference counts and Mask · references in the tooltip for Edit results', () => {
@@ -825,8 +862,26 @@ describe('#248 Move to Trash in OutputsList', () => {
     await fireEvent.click(more);
     const menu = screen.getByRole('menu', { name: 'More output actions' });
     expect(within(menu).getByRole('menuitem', { name: 'Clear list' })).toBeTruthy();
-    const moveAll = within(menu).getByRole('menuitem', { name: 'Move all 2 to Trash…' });
+    const moveAll = within(menu).getByRole('menuitem', { name: 'Move 2 to Trash…' });
     await fireEvent.click(moveAll);
     expect(trashAllOutputs).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('room for the row buttons', () => {
+  it('the room the Inputs ✕ needs is not taken again from an Outputs row', () => {
+    // An Outputs row already ends its text before its trash button; the Inputs rule as well cut
+    // the duration ("Best · 4× · PNG · 1:04") down to "…" on a selected or hovered row.
+    const css = readFileSync(join(process.cwd(), 'src/styles.css'), 'utf8');
+    const rule = css.match(/([^{}]*)\{\s*padding-right:\s*calc\(24px \+ var\(--space-2\)\);\s*\}/);
+    const selectors = (rule?.[1] ?? '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .split(',')
+      .map((selector) => selector.trim())
+      .filter(Boolean);
+    expect(selectors.length).toBeGreaterThan(0);
+    for (const selector of selectors) {
+      expect(selector).toMatch(/^\.media-row:has\(> \.(remove|row-retry)\b/);
+    }
   });
 });

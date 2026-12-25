@@ -809,7 +809,13 @@ def test_a_job_shows_the_windows_and_keeps_the_picture(model_file, tmp_path, mon
         if m["type"] == "live_preview_frame" and m["data"]["preview_kind"] == "tile"
     ]
     shown = [f for f in frames if f.get("regions")]
-    assert [(f["output_x"], f["output_y"]) for f in shown] == [expected[0][:2], expected[-1][:2]]
+    # The encoder keeps only the newest frame (a capacity-one queue): on a busy machine the
+    # first window can still be waiting when the last one is forced in, and is then replaced.
+    # So the first may be missing, but nothing else may be sampled and the last always shows.
+    assert [(f["output_x"], f["output_y"]) for f in shown] in (
+        [expected[0][:2], expected[-1][:2]],
+        [expected[-1][:2]],
+    )
     assert all(f["jpeg_base64"] and f["image_width"] == 900 for f in shown)
     assert frames[-1]["output_width"] == 900 and "regions" not in frames[-1]
     # Plain tiles keep the wire format they always had.

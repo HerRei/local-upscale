@@ -556,7 +556,7 @@ const detailDefaults = {
   videoResult: undefined,
   effectiveStatusTitle: 'Ready',
 };
-const readyDetail = 'The isolated inference engine is ready.';
+const readyDetail = 'The engine is ready.';
 const outputWritten = 'Saved.';
 
 it.each([
@@ -801,3 +801,38 @@ cases(
     ['omits the summary when neither start nor prepare is possible', { canStart: false }, ''],
   ],
 );
+
+it('names the model of the step that runs, not the upscaler after it (A2-08)', () => {
+  const snapshot = demoSnapshot();
+  const fbcnn = snapshot.catalog.models.find((model) => model.model_id === 'fbcnn_color');
+  expect(fbcnn).toBeDefined();
+  const step = (model_id: string, kind: string, state: 'waiting' | 'running' | 'done') => ({
+    kind,
+    fix: '',
+    model_id,
+    state,
+    note: '',
+    preview_url: '',
+    kept: false,
+  });
+  const job = { model_id: 'localsr_quick_x4_v1' };
+  snapshot.runtime.job_steps = [
+    step('fbcnn_color', 'deblock', 'running'),
+    step('localsr_quick_x4_v1', 'upscale', 'waiting'),
+  ];
+  expect(status.runningStepModelName(snapshot, job)).toBe('FBCNN Color');
+  // The upscaler's own step: the job's own name stays.
+  snapshot.runtime.job_steps = [
+    step('fbcnn_color', 'deblock', 'done'),
+    step('localsr_quick_x4_v1', 'upscale', 'running'),
+  ];
+  expect(status.runningStepModelName(snapshot, job)).toBe('');
+  // The face pass runs inside the upscaler.
+  snapshot.runtime.job_steps = [
+    step('localsr_quick_x4_v1', 'upscale', 'running'),
+    step('gfpgan', 'face_restore', 'running'),
+  ];
+  expect(status.runningStepModelName(snapshot, job)).toBe('');
+  snapshot.runtime.job_steps = [step('fbcnn_color', 'deblock', 'running')];
+  expect(status.runningStepModelName(snapshot, job)).toBe('');
+});

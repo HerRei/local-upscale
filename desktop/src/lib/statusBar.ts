@@ -12,6 +12,8 @@ export interface StatusBarView {
   settings: UiSettings;
   booting: boolean;
   cancelling: boolean;
+  /** One file is stopping while others stay queued. */
+  stoppingOne?: boolean;
   saving: boolean;
   savingShown: boolean;
   optimisticRun: boolean;
@@ -33,6 +35,8 @@ export interface StatusBarView {
   effectiveStatusTitle: string;
   /** End-of-queue summary (`14 done · 2 cancelled · 9 min`) until selection, edit, or next start (W-26). */
   queueEndSummary?: string;
+  /** Under the end summary: the failed photo of the run and why (A2-14); '' when none failed. */
+  queueEndFailure?: string;
   queuedCount: number;
   activityDetail: string;
   downloadedNote: string;
@@ -126,6 +130,19 @@ export interface StatusBarView {
   queueSelection: readonly MediaItem[];
   startAfterDownload: string;
   canStart: boolean;
+  /**
+   * Expand (Labs): an expansion is set on the open photo. Its sizes make the Ready line;
+   * `tryAnotherSeed` is set while the last finished expand equals the settings now.
+   */
+  /** Edit › Mode = Expand: Start is named Expand even before a new size is set. */
+  expandMode?: boolean;
+  expand?: {
+    width: number;
+    height: number;
+    newWidth: number;
+    newHeight: number;
+    tryAnotherSeed: number | null;
+  } | null;
 }
 
 export interface StatusBarActions {
@@ -157,6 +174,8 @@ export interface StatusBarActions {
   prepareAndStart: () => Promise<void>;
   armStartAfterDownload: () => Promise<void>;
   start: () => Promise<boolean>;
+  /** Expand: the next seed, same settings. */
+  tryAnother?: () => Promise<boolean>;
 }
 
 export function sectionNeedsDownload(phase: SectionPhase): boolean {

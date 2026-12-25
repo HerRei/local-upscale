@@ -21,7 +21,8 @@ type VideoModel = Pick<
   | 'min_rocm_vram_gb'
   | 'unsupported_backends'
 >;
-type Engine = Pick<EngineInfo, 'video_engines'> | null | undefined;
+type Engine =
+  (Pick<EngineInfo, 'video_engines'> & Partial<Pick<EngineInfo, 'features'>>) | null | undefined;
 type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'> &
   Partial<Pick<CapabilityInfo, 'system_ram_available'>>;
 
@@ -40,6 +41,11 @@ export function isVideoTooHeavy(entry: VideoUnavailable | undefined): boolean {
   return Boolean(entry && videoMemoryShortages.has(entry));
 }
 
+/** Live ×2 (Labs): whole frames on the Neural Engine, streamed (`core/live_video.py`). */
+export const LIVE_ENGINE_KIND = 'live_ane';
+/** The engine runs Live ×2, so Settings › Labs can offer its switch (`catalog.rs`). */
+export const LIVE_LABS_FEATURE = 'video_live_ane_labs';
+
 /** An engine's name in running text; one this version does not know keeps its catalog id. */
 export function videoEngineName(kind: string): string {
   return kind === 'seedvr2'
@@ -48,7 +54,9 @@ export function videoEngineName(kind: string): string {
       ? 'FlashVSR'
       : kind === 'kandinsky_vsr'
         ? 'Kandinsky VSR'
-        : kind;
+        : kind === LIVE_ENGINE_KIND
+          ? 'Live ×2'
+          : kind;
 }
 
 /** The two ways a video is upscaled, as the "?" tips next to those words explain them. */
@@ -63,6 +71,19 @@ export function frameByFrameTip(tr: Translator = translate): string {
 
 export function severalFramesTip(tr: Translator = translate): string {
   return tr('modelLibrary.video.severalFramesTip');
+}
+
+/** Live ×2 (Labs) runs frame by frame on the Neural Engine, not on several frames at once. */
+export function isLiveVideo(model: { engine_kind?: string } | null | undefined): boolean {
+  return model?.engine_kind === LIVE_ENGINE_KIND;
+}
+
+/** The help text for a video model: Live ×2 has its own, the others read several frames. */
+export function videoModelTip(
+  model: { engine_kind?: string } | null | undefined,
+  tr: Translator = translate,
+): string {
+  return isLiveVideo(model) ? tr('modelLibrary.video.liveTip') : severalFramesTip(tr);
 }
 
 /** Catalog name before the tier suffix (` — Labs`). */
@@ -85,8 +106,29 @@ export function videoModelSummary(
       ? modelDescription({ model_id: model.model_id, description: model.description }, tr)
       : model.description
   ).trim();
-  const sentence = description.match(/^.+?[.!?](?=\s|$)/);
+  // A Chinese or Japanese full stop ends a sentence without a space after it.
+  const sentence = description.match(/^.+?(?:[.!?](?=\s|$)|[。！？])/);
   return sentence ? sentence[0] : description;
+}
+
+/**
+ * Summary of a family row in the model library (one row for several sizes): a member's summary,
+ * or the first sentence of the first member, without the size's quantisation ("…, Q8").
+ */
+export function videoFamilySummary(
+  members: readonly (Pick<CatalogVideoModel, 'summary' | 'description'> &
+    Partial<Pick<CatalogVideoModel, 'model_id'>>)[],
+  tr: Translator = translate,
+): string {
+  const first = members[0];
+  if (!first) return '';
+  const summaryMember = members.find((m) => m.summary?.trim());
+  const raw = summaryMember
+    ? summaryMember.model_id
+      ? modelSummary({ model_id: summaryMember.model_id, summary: summaryMember.summary }, tr)
+      : (summaryMember.summary?.trim() ?? '')
+    : videoModelSummary(first, tr).replace(/\b(?:Sharp\s+)?Q\d+\s+/i, '');
+  return raw.replace(/\s*[,，]\s*(?:Q\d+\S*|BF16|FP16|FP8)(?=\s*(?:\]|$))/i, '');
 }
 
 export const VSR_TUNING_PARAM = 'vsr_tuning';
@@ -340,6 +382,12 @@ export function seedvr2ShareOf1080p(outputSize?: { width: number; height: number
   return Math.min(1, load(outputSize.width, outputSize.height) / load(1920, 1080));
 }
 
+/** Whether a `width` × `height` video fits a Live ×2 program (up to 720p, either way up). */
+export function liveFits(width: number, height: number): boolean {
+  if (!(width > 0) || !(height > 0)) return true;
+  return (width <= 1280 && height <= 720) || (width <= 720 && height <= 1280);
+}
+
 export function videoModelUnavailable(
   model: VideoModel,
   engine: Engine,
@@ -348,6 +396,7 @@ export function videoModelUnavailable(
   tr: Translator = translate,
   intelMac = false,
   outputSize?: { width: number; height: number },
+  sourceSize?: { width: number; height: number },
 ): VideoUnavailable | undefined {
   const defaultTag = tr('performance.v3.unavailable');
   const listed = engine?.video_engines.includes(model.engine_kind) === true;
@@ -380,8 +429,9 @@ export function videoModelUnavailable(
     const appleGpu = capabilities.devices.some((device) => device.id === 'mps');
     const isCuda = /^cuda(?::\d+)?$/.test(deviceId);
     if (appleGpu && model.unsupported_backends?.includes('mps')) {
+      // FlashVSR+ Turbo and Base are one-size families: point to another model, not a size.
       return unavailable(
-        tr('modelLibrary.video.unavail.notForAppleGpu'),
+        tr('modelLibrary.video.unavail.notForAppleGpuModel'),
         tr('modelLibrary.video.unavail.notForAppleGpuTag'),
       );
     }
@@ -428,6 +478,29 @@ export function videoModelUnavailable(
       memoryRequirementIssue('Kandinsky VSR', model, capabilities, deviceId, tr) ??
       liveMemoryIssue('Kandinsky VSR', capabilities, deviceId, 2.6, 2.25, 5.9, tr)
     );
+  }
+  if (model.engine_kind === LIVE_ENGINE_KIND) {
+    if (!engine) return unavailable(VIDEO_UNAVAILABLE_COPY.notStarted('Live ×2', tr), defaultTag);
+    if (!listed)
+      // The host hides the engine while the Labs switch is off; elsewhere it never runs.
+      return engine.features?.includes(LIVE_LABS_FEATURE)
+        ? unavailable(
+            tr('modelLibrary.video.unavail.liveLabsOff'),
+            tr('modelLibrary.video.unavail.liveLabsOffTag'),
+          )
+        : unavailable(tr('modelLibrary.video.unavail.liveNeedsAppleSilicon'), defaultTag);
+    if (deviceId !== 'mps')
+      return unavailable(VIDEO_UNAVAILABLE_COPY.wrongDevice('Live ×2', tr), defaultTag);
+    // Its Neural Engine programs take 1280×720 or 720×1280 (live_video.program_shape).
+    if (sourceSize && !liveFits(sourceSize.width, sourceSize.height))
+      return unavailable(
+        tr('modelLibrary.video.unavail.liveTooLarge', {
+          width: sourceSize.width,
+          height: sourceSize.height,
+        }),
+        tr('modelLibrary.video.unavail.liveTooLargeTag'),
+      );
+    return undefined;
   }
   return listed
     ? undefined
@@ -476,6 +549,7 @@ export function videoAvailability(
   tr: Translator = translate,
   intelMac = false,
   outputSize?: { width: number; height: number },
+  sourceSize?: { width: number; height: number },
 ): Record<string, VideoUnavailable | undefined> {
   const result: Record<string, VideoUnavailable | undefined> = {};
   for (const model of models) {
@@ -487,6 +561,7 @@ export function videoAvailability(
       tr,
       intelMac,
       outputSize,
+      sourceSize,
     );
   }
   return result;

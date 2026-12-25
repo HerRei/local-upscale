@@ -166,7 +166,8 @@ def _run_spec_binary_filters(entries: list[tuple[str, str, str]]) -> list[tuple[
 
 def test_tauri_worker_spec_excludes_windows_system_dlls_on_synthetic_toc():
     """Licence review L-6: exclude non-redistributable Windows OS system DLLs from the engine
-    while keeping redistributable Microsoft VC++ runtime, dbghelp, and DirectML DLLs."""
+    while keeping redistributable Microsoft VC++ runtime and DirectML DLLs. dbghelp.dll is
+    excluded too (lane 434): Windows loads its own System32 copy."""
     excluded = [
         ("WINTRUST.dll", r"C:\Windows\System32\WINTRUST.dll", "BINARY"),
         (
@@ -200,6 +201,12 @@ def test_tauri_worker_spec_excludes_windows_system_dlls_on_synthetic_toc():
             "BINARY",
         ),
         ("CRYPT32.dll", r"C:\Windows\System32\CRYPT32.dll", "BINARY"),
+        (
+            "dbghelp.dll",
+            r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dbghelp.dll",
+            "BINARY",
+        ),
+        (r"nested\DBGHELP.DLL", r"C:\Windows Kits\dbghelp.dll", "BINARY"),
         ("ucrtbase.dll", r"C:\Windows\System32\ucrtbase.dll", "BINARY"),
         (r"nested\WINTRUST.dll", r"C:\Windows\System32\WINTRUST.dll", "BINARY"),
     ]
@@ -217,7 +224,6 @@ def test_tauri_worker_spec_excludes_windows_system_dlls_on_synthetic_toc():
             r"C:\venv\onnx.libs\msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll",
             "BINARY",
         ),
-        ("dbghelp.dll", r"C:\Windows\System32\dbghelp.dll", "BINARY"),
         (
             "onnxruntime/capi/DirectML.dll",
             r"C:\venv\onnxruntime\capi\DirectML.dll",

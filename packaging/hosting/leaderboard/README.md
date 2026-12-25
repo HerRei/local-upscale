@@ -44,6 +44,11 @@ sudo systemctl daemon-reload && sudo systemctl enable --now localsr-leaderboard
 curl -s http://127.0.0.1:8794/healthz
 ```
 
+Source offer (AGPL-3.0 section 13): the page footer and `GET /source` link to the service's
+source. Before `install`, replace `main` in the unit's `LOCALSR_LEADERBOARD_SOURCE` with the
+commit you deploy (`git rev-parse HEAD`), so the link shows the code that runs; check it with
+`curl -s http://127.0.0.1:8794/source`.
+
 Caddy: `Caddyfile.leaderboard.snippet` is a site block for the mini's shared Caddy (the one
 that terminates TLS for the relay), not a Caddy of its own. Append it to that Caddyfile like the
 backend snippet, then `caddy validate` and `systemctl reload caddy`. It has no global options on

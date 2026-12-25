@@ -22,6 +22,7 @@ _TEMPORAL_ENGINE_NAMES = {
     "seedvr2": "SeedVR2",
     "flashvsr": "FlashVSR",
     "kandinsky_vsr": "Kandinsky VSR 2.0",
+    "live_ane": "Live ×2",
 }
 
 
@@ -161,7 +162,8 @@ def preview_video_bundle(
     unit = "Apple GPU" if is_mps else ("GPU" if is_cuda else "")
     missing = _missing_bundle_bytes(model, installed_files)
     # SeedVR2-7B variants are manual Labs choices only, never automatic defaults (SPEC §1).
-    preset_ok = not is_seedvr2_7b(model.model_id)
+    # Live ×2 (Labs) is a manual choice too: presets restore, it only enlarges, and fast.
+    preset_ok = not is_seedvr2_7b(model.model_id) and model.engine_kind != "live_ane"
 
     min_vram_gb = _effective_vram_gb(model, is_rocm)
     req_gpu = int(min_vram_gb * GIB) if is_cuda else 0
@@ -285,7 +287,8 @@ def preview_video_bundle(
         if 0 < free_gpu_bytes < req_gpu:
             return blocked(
                 "gpu_shortage",
-                "FlashVSR needs about 9 GB of free GPU memory for 1080p. Choose a smaller output or Per frame.",
+                # A fixed need: a smaller output does not lower it.
+                "FlashVSR needs about 9 GB of free GPU memory. Close GPU apps or use Per frame.",
             )
     if model.engine_kind == "kandinsky_vsr":
         from localsr.video_models.kandinsky_vsr.plans import choose_plan, plan_host_need_bytes
@@ -582,7 +585,7 @@ class VideoMemoryMonitor:
                 return (
                     f"{self.engine_name} ran out of memory during {stage}: {size_detail}. "
                     f"{memory}Close other programs that use the GPU. "
-                    "Choose a smaller Output resolution, another video model, or tiled HAT-S. "
+                    "Choose a smaller Size or Target, another video model, or tiled HAT-S. "
                     "GPU capacity alone does not guarantee that this output fits."
                 )
             if info.blocks_to_swap and info.offload_tensors:
@@ -623,7 +626,7 @@ class VideoMemoryMonitor:
                 f"up to {info.clip_frames} frames/clip, "
                 f"{info.vae_tile_size} px VAE tiles, {offload}. "
                 f"{memory}{recovery}"
-                "Choose a smaller Output resolution, another video model, or tiled HAT-S. "
+                "Choose a smaller Size or Target, another video model, or tiled HAT-S. "
                 "GPU capacity alone does not guarantee that this output fits."
             )
 

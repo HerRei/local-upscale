@@ -161,7 +161,8 @@ describe('FindMarks', () => {
     );
   });
 
-  it('shows Finder under the sensitivity stops when repair models exist in the catalog', async () => {
+  // GUI campaign A-18: the choice is the fill model (MI-GAN only fills), so it is not a "Finder".
+  it('shows Fill with under the sensitivity stops when repair models exist in the catalog', async () => {
     const user = userEvent.setup();
     const snapshot = demoSnapshot();
     const updateSettings = vi.fn();
@@ -174,7 +175,8 @@ describe('FindMarks', () => {
       }),
     );
     const popover = await open(user);
-    const menu = within(popover).getByRole('menu', { name: 'Finder' });
+    expect(within(popover).queryByRole('menu', { name: 'Finder' })).toBeNull();
+    const menu = within(popover).getByRole('menu', { name: 'Fill with' });
     const items = within(menu).getAllByRole('menuitemradio') as HTMLButtonElement[];
     expect(items[0].querySelector('.picker-name')?.textContent?.trim()).toBe('Standard');
     const standIn = items.find((item) =>

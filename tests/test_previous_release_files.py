@@ -35,7 +35,9 @@ def _cuda_tree(root: Path) -> Path:
     _write(root / "usr/bin/localsr-next", ELF_MAGIC)
     _write(engine / "localsr-worker", ELF_MAGIC)
     _write(engine / "_internal/nvidia/cudnn/lib/libcudnn.so.9", ELF_MAGIC)
-    _write(engine / "_internal/nvidia/cudnn/lib/libcudnn_ext.so.9", ELF_MAGIC)
+    # A review_on_new cuDNN file that is new against the fake list and not in reviewed_new_files
+    # (libcudnn_ext.so.9 was reviewed in lane 445, so it no longer serves here).
+    _write(engine / "_internal/nvidia/cudnn/lib/libcudnn_ops.so.9", ELF_MAGIC)
     return root
 
 
@@ -76,6 +78,38 @@ def test_previous_list_is_empty_for_an_edition_the_release_did_not_publish(
     assert gate.load_previous_files(out) == set()
 
 
+def test_a_new_edition_with_a_review_baseline_diffs_against_that_editions_list(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The CUDA 12 (Legacy) edition is new in 0.8.0: the files it shares with the main CUDA
+    edition (cuDNN, NCCL, NVSHMEM's host library, cuda-bindings) were reviewed when that edition
+    shipped them, so only the files the main edition never shipped count as new."""
+    tag = previous_release_files.OLDER_RELEASES[-1]
+    fetched: list[str] = []
+
+    def fake_fetch(url: str, dest: Path) -> Path:
+        fetched.append(url)
+        if "CUDA12-Legacy" in url:
+            raise _http_error(url, 404)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        files = [{"path": "localsr-worker"}, {"path": "_internal/nvidia/cudnn/lib/libcudnn.so.9"}]
+        dest.write_text(json.dumps({"files": files}), encoding="utf-8")
+        return dest
+
+    monkeypatch.setattr(previous_release_files, "_fetch_file", fake_fetch)
+    out = tmp_path / "previous.json"
+    assert previous_release_files.write_previous_files("linux-x86_64-cuda12-legacy", out) == 2
+    base = f"https://github.com/HerRei/local-upscale/releases/download/{tag}/LocalSR-{tag}"
+    assert fetched == [
+        f"{base}-Linux-CUDA12-Legacy-x86_64.engine-files.json",
+        f"{base}-Linux-CUDA-x86_64.engine-files.json",
+    ]
+    assert gate.load_previous_files(out) == {
+        "engine/localsr-worker",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn.so.9",
+    }
+
+
 def test_previous_list_download_errors_fail_instead_of_skipping(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -107,7 +141,7 @@ def test_linux_release_gate_flags_new_review_on_new_files_from_the_previous_list
     assert gate.main([*args, "--output", str(report)]) == 1
     result = json.loads(report.read_text(encoding="utf-8"))
     assert [item["file"] for item in result["new_review_required"]] == [
-        "engine/_internal/nvidia/cudnn/lib/libcudnn_ext.so.9"
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_ops.so.9"
     ]
     assert gate.main([*args, "--preview", "--output", str(report)]) == 0
 

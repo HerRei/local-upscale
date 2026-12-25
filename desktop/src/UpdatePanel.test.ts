@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   checkUpdate: vi.fn(),
   downloadUpdate: vi.fn(),
   discardUpdate: vi.fn(),
+  setUpdateChannel: vi.fn(async () => {}),
   cancelUpdate: vi.fn(),
   recoverUpdateSettings: vi.fn(),
   openDownloadPage: vi.fn(async () => {}),
@@ -425,4 +426,34 @@ it('shows edition-not-ready status cleanly in English and German without unreach
   expect(screen.getByRole('button', { name: 'Nach Updates suchen' }).matches(':disabled')).toBe(
     false,
   );
+});
+
+it('saves a chosen release channel at once, without a check (bug hunt F7)', async () => {
+  const user = userEvent.setup();
+  const idle = {
+    configured: true,
+    channel: 'beta',
+    target: 'macos-arm64-mps',
+    stage: 'idle',
+    version: '',
+    notes: '',
+    size: 0,
+    downloaded: 0,
+    message: '',
+    settings_recovery: false,
+  };
+  api.updateStatus.mockResolvedValue(idle);
+  api.discardUpdate.mockResolvedValue(undefined);
+  render(UpdatePanel);
+  const select = await screen.findByLabelText('Release channel');
+  await waitFor(() => expect(select.matches(':disabled')).toBe(false));
+  api.updateStatus.mockResolvedValue({ ...idle, channel: 'stable' });
+  await user.selectOptions(select, 'stable');
+  await waitFor(() => expect(api.setUpdateChannel).toHaveBeenCalledWith('stable'));
+  expect(api.discardUpdate).toHaveBeenCalledTimes(1);
+  expect(api.discardUpdate.mock.invocationCallOrder[0]).toBeLessThan(
+    api.setUpdateChannel.mock.invocationCallOrder[0],
+  );
+  expect(api.checkUpdate).not.toHaveBeenCalled();
+  expect((select as HTMLSelectElement).value).toBe('stable');
 });

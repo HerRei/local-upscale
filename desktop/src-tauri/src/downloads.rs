@@ -578,8 +578,18 @@ fn check_summed_disk_space_locked(
         return Err(AppError::Download(refusal.into()));
     }
     let mut unique: HashMap<&Path, &PlannedFile> = HashMap::new();
+    // One file planned twice counts once, and as a download when any plan downloads it: a
+    // bundle file planned as a link whose link then failed is downloaded by its fallback plan,
+    // which a running entry's `linkable: true` copy must not hide (bug hunt F9).
     for file in running_files.chain(extra_files.iter()) {
-        unique.entry(file.destination.as_path()).or_insert(file);
+        unique
+            .entry(file.destination.as_path())
+            .and_modify(|kept| {
+                if kept.linkable && !file.linkable {
+                    *kept = file;
+                }
+            })
+            .or_insert(file);
     }
     let mut total_remaining: u64 = 0;
     for file in unique.into_values() {
@@ -747,7 +757,7 @@ pub fn cancel_download(state: &AppState, model_id: &str) -> AppResult<()> {
     let entry = downloads.get(model_id).ok_or_else(|| {
         AppError::coded(
             "errors.host.modelNotDownloading",
-            "that model is not being downloaded",
+            "That model is not being downloaded.",
         )
     })?;
     entry.cancellation.store(true, Ordering::SeqCst);
@@ -1203,6 +1213,7 @@ async fn download_one<R: tauri::Runtime>(
     let mut failures = 0_u32;
     let mut server_attempts = 0_u32;
     let mut trickle_reconnects = 0_u32;
+    let mut range_restarts = 0_u32;
     loop {
         check_cancel(cancellation)?;
         let before = fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
@@ -1231,6 +1242,15 @@ async fn download_one<R: tauri::Runtime>(
         let message = error.to_string();
         if message.starts_with("model server sent more data than expected") {
             return Err(error);
+        }
+        if message == RANGE_RESTART_ERROR {
+            range_restarts += 1;
+            if range_restarts > 1 {
+                return Err(AppError::Download(format!(
+                    "download size mismatch: the model server's file ends before the expected \
+                     {expected_size} bytes; the partial file was removed"
+                )));
+            }
         }
         let is_trickle = message.starts_with(TRICKLE_ERROR);
         let after = fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
@@ -1414,9 +1434,7 @@ async fn download_attempt<R: tauri::Runtime>(
     if offset > 0 && status == StatusCode::RANGE_NOT_SATISFIABLE {
         // Stale or mismatched partial file: discard and retry cleanly from byte 0.
         let _ = fs::remove_file(partial).await;
-        return Err(AppError::Download(
-            "connection ended before resume range could be satisfied".into(),
-        ));
+        return Err(AppError::Download(RANGE_RESTART_ERROR.into()));
     }
     if !status.is_success() {
         return Err(AppError::Download(format!(
@@ -1781,6 +1799,10 @@ const HEALTHY_BURST_BYTES: u64 = 5 * 1024 * 1024;
 const HEALTHY_BYTES_PER_SEC: u64 = 250 * 1024;
 const MAX_CONSECUTIVE_TRICKLE_RECONNECTS: u32 = 2;
 const TRICKLE_ERROR: &str = "the model server connection slowed to a trickle";
+/// A ranged GET answered 416: the partial file was removed and the download starts again from
+/// byte 0, once. A second 416 means the server's file ends before the catalog size, so a
+/// restart can only download the same short file again (bug hunt F8).
+const RANGE_RESTART_ERROR: &str = "connection ended before resume range could be satisfied";
 /// How often a wait for the server looks at the cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(250);
 
@@ -2657,6 +2679,101 @@ mod tests {
         });
     }
 
+    /// A server file shorter than the catalog size: the full GET ends early, the resume gets
+    /// 416, the part is removed and the download starts once more from byte 0. The second 416
+    /// fails with a size error instead of downloading the short file every ~10 s forever.
+    #[test]
+    fn a_server_file_shorter_than_the_catalog_restarts_once_then_fails_as_damaged() {
+        use tauri::Listener;
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap())
+            });
+            let payload = vec![42_u8; 2 * 1024 * 1024];
+            let short = payload[..1024 * 1024].to_vec();
+            let ranges = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let recorded = ranges.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let router = Router::new().route(
+                "/model.bin",
+                get(move |headers: axum::http::HeaderMap| {
+                    let short = short.clone();
+                    let recorded = recorded.clone();
+                    async move {
+                        let range = headers
+                            .get(http_header::RANGE)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_owned();
+                        recorded.lock().unwrap().push(range.clone());
+                        if range.is_empty() {
+                            Response::builder()
+                                .status(AxumStatus::OK)
+                                .header(http_header::CONTENT_LENGTH, short.len())
+                                .body(Body::from(short))
+                                .unwrap()
+                        } else {
+                            Response::builder()
+                                .status(AxumStatus::RANGE_NOT_SATISFIABLE)
+                                .header(http_header::CONTENT_RANGE, "bytes */1048576")
+                                .body(Body::empty())
+                                .unwrap()
+                        }
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            state.catalog.lock().unwrap().models = vec![test_image_model(
+                "m",
+                "model.bin",
+                &payload,
+                format!("http://{addr}/model.bin"),
+            )];
+            let clock = Box::leak(Box::new(FakeRetryClock::default()));
+            let result = download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "m".into(),
+                false,
+                DownloadEnv {
+                    allow_local_http: true,
+                    available_space_override: Some(10_000_000),
+                    retry_clock: Some(clock),
+                    progress_interval: None,
+                },
+            )
+            .await;
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("download size mismatch"), "{error}");
+            assert_eq!(
+                *ranges.lock().unwrap(),
+                ["", "bytes=1048576-", "", "bytes=1048576-"]
+            );
+            let events = events.lock().unwrap();
+            let failed = events
+                .iter()
+                .find(|e| e["type"] == "download-failed")
+                .unwrap();
+            assert_eq!(failed["data"]["reason"], "damaged");
+            assert_eq!(failed["data"]["downloaded_bytes"], 0);
+            assert!(!state.model_root().join("model.bin").exists());
+            server.abort();
+        });
+    }
+
     #[test]
     fn slow_download_publishes_each_second_and_verifies_in_order() {
         use tauri::Listener;
@@ -3427,6 +3544,62 @@ mod tests {
             too_tight
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_link_that_fell_back_to_a_download_counts_its_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let linked = PlannedFile {
+            destination: directory.path().join("shared.safetensors"),
+            partial: directory.path().join("shared.safetensors.part"),
+            expected_size: 1000,
+            linkable: true,
+        };
+        let fallback = PlannedFile {
+            linkable: false,
+            ..linked.clone()
+        };
+        let mut downloads = HashMap::new();
+        downloads.insert(
+            "bundle".into(),
+            DownloadEntry {
+                order: 0,
+                status: DownloadPhase::Downloading,
+                progress: 0.0,
+                downloaded_bytes: 0,
+                total_bytes: 1000,
+                received_bytes: 0,
+                phase: "downloading",
+                planned_files: vec![linked.clone()],
+                cancellation: Arc::new(AtomicBool::new(false)),
+                cancel_notify: Arc::new(Notify::new()),
+            },
+        );
+        let env = |space| DownloadEnv {
+            allow_local_http: true,
+            available_space_override: Some(space),
+            retry_clock: None,
+            progress_interval: None,
+        };
+        // 1000 bytes to download need 1150 with the margin: 500 free is refused up front.
+        assert!(check_summed_disk_space_locked(
+            &downloads,
+            std::slice::from_ref(&fallback),
+            directory.path(),
+            env(500)
+        )
+        .is_err());
+        assert!(check_summed_disk_space_locked(
+            &downloads,
+            &[fallback],
+            directory.path(),
+            env(1200)
+        )
+        .is_ok());
+        // A plan that still links needs no room.
+        assert!(
+            check_summed_disk_space_locked(&downloads, &[linked], directory.path(), env(0)).is_ok()
+        );
     }
 
     #[test]

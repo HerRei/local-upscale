@@ -116,3 +116,16 @@ export function nextWorkspacePane(
   const index = PANE_ORDER.indexOf(current);
   return PANE_ORDER[(index + direction + PANE_ORDER.length) % PANE_ORDER.length];
 }
+
+/**
+ * True for Cmd/Ctrl+A outside a text field: the window has no select-all of its own (no
+ * multi-select in the media list), so the web view's select-all would only paint every label of
+ * the interface blue. Text fields and copyable text (`pre`, details) keep it.
+ */
+export function isStraySelectAll(event: KeyboardEvent): boolean {
+  if (event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) return false;
+  if (event.key.toLowerCase() !== 'a') return false;
+  const element = event.target instanceof Element ? event.target : null;
+  if (isTextFieldTarget(element)) return false;
+  return !element?.closest('pre, [data-selectable]');
+}

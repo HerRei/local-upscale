@@ -42,7 +42,7 @@ const preview = 'Preparing preview… Wait for “photo.png” before starting.'
 const failedPreview = '“photo.png” cannot be processed: File damaged.';
 const downloadWait = 'Wait for the download to finish.';
 const planError = 'Could not work out the plan. Try again.';
-const busyOne = 'All 1 compatible item is already running or queued.';
+const busyOne = 'The compatible item is already running or queued.';
 const busyTwo = 'All 2 compatible items are already running or queued.';
 const mismatch = '“photo.png” does not match video; select a compatible item.';
 const selectItem = 'Select a compatible item before starting.';
@@ -701,7 +701,7 @@ cases(
     [
       'adds painted photo count to batch edit title when some photos have edit paint',
       { canStartAll: true, settings: { task: 'edit', edit_seed: 17 }, editPaintedCount: 1 },
-      'Edits 2 photos one after another, each with this instruction and seed 17. 1 of them have a painted area and change only there.',
+      'Edits 2 photos one after another, each with this instruction and seed 17. 1 of them has a painted area and changes only there.',
     ],
     ['omits the title for an ordinary ready batch', { canStartAll: true }, ''],
     ['explains an already occupied queue', { queueableMedia: [] }, busyTwo],
@@ -834,6 +834,22 @@ cases(
     ['needs fix models', { fixesReady: false }, requiredModels],
     ['needs interpolation models', { interpolationReady: false }, requiredModels],
     ['needs step models', { stepsReady: false }, requiredModels],
+    [
+      'names why an installed model cannot run instead of asking for a download',
+      { modelReady: false, modelReason: 'Recover needs a Mac with 16 GB of memory.' },
+      'Recover needs a Mac with 16 GB of memory.',
+    ],
+    ['still asks for a download without a model reason', { modelReady: false }, requiredModels],
+    [
+      'names the HDR conflict',
+      { hdrReason: 'Choose a HAT model for HDR preservation.' },
+      'Choose a HAT model for HDR preservation.',
+    ],
+    [
+      'names the missing Clean up audio model',
+      { audioReady: false },
+      'Download the Clean up audio model before starting.',
+    ],
     ['reports the general starting blocker', {}, 'The current settings are not ready to start.'],
   ],
 );

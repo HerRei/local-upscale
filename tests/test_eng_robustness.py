@@ -509,7 +509,9 @@ def test_openvino_gpu_watchdog_aborts_stall_during_gate_run(monkeypatch, tmp_pat
     finally:
         release_stall.set()
 
-    assert elapsed < 0.8
+    # The stall lasts 1.5 s: finishing well before it proves the watchdog fired. 0.8 s was
+    # too tight for a loaded CI runner (0.80 s seen on Linux CI, 24 Dec).
+    assert elapsed < 1.2
     assert gpu_guard.CrashNotes(tmp_path).crashed(converted.model._crash_key()) == "tile-timeout"
 
 

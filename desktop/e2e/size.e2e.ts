@@ -80,7 +80,7 @@ test.describe('Size decides', () => {
     }
     await page.keyboard.press('Escape');
     await expect(contentMenu).toHaveCount(0);
-    await expect(page.locator('.field-value')).toHaveText('1600×1067 → 6400 × 4268');
+    await expect(page.locator('.field-value')).toHaveText('1600 × 1067 → 6400 × 4268');
     await expect(fix(page, 'Noise')).toBeChecked();
     await expect(fix(page, 'Blur')).toBeChecked();
     await page.locator('.foot-plan').click();
@@ -175,7 +175,7 @@ test('Custom: the plan line reads Upscale ×3.2 to 5120 × 3414 px', async ({ pa
     'Upscale ×3.2 to 5120 × 3414 px',
   );
   await expect(sizeBox(page).getByRole('status')).toHaveText('5120 × 3414 px · ×3.2');
-  await expect(page.locator('.field-value')).toHaveText('1600×1067 → 5120 × 3414');
+  await expect(page.locator('.field-value')).toHaveText('1600 × 1067 → 5120 × 3414');
   await page.keyboard.press('Escape');
   await expect(custom(page)).toHaveAttribute('aria-checked', 'true');
   const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
@@ -184,7 +184,7 @@ test('Custom: the plan line reads Upscale ×3.2 to 5120 × 3414 px', async ({ pa
   expect(saved.settings.target_size).toEqual({ kind: 'long_edge', pixels: 5120 });
   // A factor takes the size off again.
   await page.getByRole('radio', { name: '3×' }).click();
-  await expect(page.locator('.field-value')).toHaveText('1600×1067 → 4800 × 3201');
+  await expect(page.locator('.field-value')).toHaveText('1600 × 1067 → 4800 × 3201');
   await expect(custom(page)).toHaveAttribute('aria-checked', 'false');
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', 'Upscale 3×');
 });

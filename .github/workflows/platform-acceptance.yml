@@ -3,6 +3,17 @@ name: Platform acceptance (Windows + Linux real-app)
 # Runs on a disposable GitHub-hosted VM.
 on:
   workflow_dispatch:
+    inputs:
+      windows_real_checks:
+        description: Run only the Windows real checks (windows-real-checks.yml) instead of the acceptance jobs
+        type: boolean
+        required: false
+        default: false
+      installer_run:
+        description: With windows_real_checks, the Windows installers run whose CPU installer the real checks install (empty keeps the workflow's default)
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -12,12 +23,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A workflow can be dispatched only once it is on the default branch; this one is, so it
+  # starts the Windows real checks of a branch whose own workflow is not there yet.
+  windows-real-checks:
+    if: ${{ inputs.windows_real_checks }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/windows-real-checks.yml
+    with:
+      installer_run: ${{ inputs.installer_run != '' && inputs.installer_run || '50975842872' }}
+
   windows:
+    if: ${{ !inputs.windows_real_checks }}
     runs-on: windows-2025
     timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: '2'
       PYTHONUTF8: '1'
+      # Some hosted Windows runners report AMX without a tile palette; see ci.yml.
+      ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
     defaults:
       run:
         shell: pwsh
@@ -102,6 +127,7 @@ jobs:
           }
 
   linux-realapp:
+    if: ${{ !inputs.windows_real_checks }}
     name: Linux real-app smoke (T4)
     runs-on: ubuntu-24.04
     timeout-minutes: 45

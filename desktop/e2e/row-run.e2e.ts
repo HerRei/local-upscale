@@ -238,7 +238,7 @@ test.describe('removing while a queue runs', () => {
     expect(await hostCalls(page, 'remove_media')).toEqual([]);
     await expect(
       page.locator('.media-row', { hasText: 'Alpine lake 5.jpg' }).locator('.queue-state'),
-    ).toHaveText('Not in the queue');
+    ).toHaveText('Not in this run');
   });
 
   test('a refusal from the host shows its sentence', async ({ page }) => {

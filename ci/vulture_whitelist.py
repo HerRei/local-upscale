@@ -143,6 +143,8 @@ datas
 metadata_names
 collect_runtime  # packaging/tauri_worker.spec
 filter_binaries  # packaging/tauri_worker.spec
+llvm_openmp  # packaging/tauri_worker.spec (Windows ROCm engine)
+replace_microsoft_openmp  # packaging/tauri_worker.spec (Windows ROCm engine)
 
 # Public helpers kept by decision and exercised by tests.
 IMAGE_PIPELINE_STAGE_KINDS  # core/steps.py: tested in test_steps_registry.py
@@ -381,3 +383,19 @@ resolve_device_for_family
 
 # Public single-platform signed feed merge helper in scripts/beta_update_signing.py (tested in test_tauri_release_tools.py).
 merge_platform
+
+# Generative Expand (Labs): the seam check helper for the real-model run, and two protocol fields
+# the engine reads by key (data.get / data[...]) from the request model.
+seam_metric
+composite_tag
+expand_lora_path
+expand_upscale_model_path
+
+# Called by packaging/tauri_worker.spec (not parsed by vulture) and tested in test_build_nvshmem.py.
+replaced_distribution
+is_replaced_metadata
+licence_datas
+rewrite_binaries
+
+# torch_import's loader wrapper hands a module its own loader back; the import system reads it.
+__loader__

@@ -105,17 +105,84 @@ pub fn runs_on_cpu(model_id: &str) -> bool {
         .any(|id| id == model_id)
 }
 
-/// Whether the edit an `edit_job_request`'s data asks for runs on the CPU on every computer:
-/// a catalog bundle by its `cpu_only`, your own files by their family's.
+/// Whether an edit model of this catalog id has the CPU route (`cpu_fallback`): it runs on the
+/// CPU when the edit is asked for a device that is no editing GPU.
+pub fn has_cpu_fallback(model_id: &str) -> bool {
+    static CPU_FALLBACK: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CPU_FALLBACK
+        .get_or_init(|| {
+            bundled_entries()
+                .map(|models| {
+                    models
+                        .iter()
+                        .filter(|model| model.cpu_fallback && model.kind.is_none())
+                        .map(|model| model.model_id.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .iter()
+        .any(|id| id == model_id)
+}
+
+/// Whether the edit an `edit_job_request`'s data asks for runs on the CPU: a catalog bundle by
+/// its `cpu_only`, or by its `cpu_fallback` when the edit is asked for a device that is no
+/// editing GPU; your own files by their family's.
 pub fn request_runs_on_cpu(data: &serde_json::Value) -> bool {
     match data["model_id"].as_str() {
         Some(CUSTOM_EDIT_MODEL_ID) => data["family"]
             .as_str()
             .and_then(find_family_spec)
             .is_some_and(|spec| spec.cpu_only),
-        Some(model_id) => runs_on_cpu(model_id),
+        Some(model_id) => {
+            runs_on_cpu(model_id)
+                || (has_cpu_fallback(model_id)
+                    && !is_edit_gpu_id(data["device"].as_str().unwrap_or("mps")))
+        }
         None => false,
     }
+}
+
+/// The engine feature for an edit of a `cpu_fallback` bundle on the CPU.
+pub const CPU_FALLBACK_FEATURE: &str = "edit_cpu_fallback";
+
+/// Whether native editing can use the device of this id as its GPU: Metal or a CUDA/ROCm card
+/// (`edit_memory.edit_gpu`). An integrated card is ruled out by `is_edit_gpu`.
+pub fn is_edit_gpu_id(id: &str) -> bool {
+    id == "mps"
+        || id == "cuda"
+        || id.strip_prefix("cuda:").is_some_and(|index| {
+            !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+/// Whether editing can use this device as its GPU, as the window's `editGpuDevice` says.
+pub fn is_edit_gpu(device: &DeviceInfo) -> bool {
+    device.id == "mps" || (!device.is_integrated && is_edit_gpu_id(&device.id))
+}
+
+/// The edit models as this computer runs them: where the engine has the CPU route and no
+/// device can edit as a GPU (only the CPU, DirectML, XPU or an integrated card), the
+/// `cpu_fallback` bundles are marked `cpu_only`, so the window offers them on the CPU and
+/// judges them by system memory. Before the devices are known (`CapabilityInfo::detecting`
+/// lists only the CPU, with no memory) nothing changes.
+pub fn on_this_computer(
+    mut models: Vec<EditModel>,
+    capabilities: &CapabilityInfo,
+    features: &[String],
+) -> Vec<EditModel> {
+    let cpu_route = features
+        .iter()
+        .any(|feature| feature == CPU_FALLBACK_FEATURE)
+        && capabilities.system_ram_total > 0
+        && capabilities.devices.iter().any(|device| device.id == "cpu")
+        && !capabilities.devices.iter().any(is_edit_gpu);
+    if cpu_route {
+        for model in models.iter_mut().filter(|model| model.cpu_fallback) {
+            model.cpu_only = true;
+        }
+    }
+    models
 }
 
 pub fn find_family_spec(id: &str) -> Option<&'static EditFamilySpec> {
@@ -129,6 +196,10 @@ pub const LIGHTNING_SPEED: &str = "lightning";
 /// The catalog `kind` of a pipeline step's model: a bundle the native editing runtime runs
 /// for one step (Reflections' WindowSeat sizes), never a model to edit with.
 pub const STEP_MODEL_KIND: &str = "step_model";
+/// The catalog `kind` of a task add-on: a LoRA that gives one task to a model family (Expand,
+/// Labs), applied on top of an edit model, never a model to edit with.
+pub const TASK_ADDON_KIND: &str = "task_addon";
+pub const EXPAND_TASK: &str = "expand";
 
 /// Per-component licence attribution for multi-component edit bundles (Kandinsky 5.0 I2I Lite).
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -191,6 +262,12 @@ pub struct EditModel {
     /// is what it needs free beside a dedicated GPU too (`edit_memory.runs_on_cpu`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cpu_only: bool,
+    /// The bundle runs on the CPU backend where no GPU can edit (FLUX.2 klein 4B): an edit asked
+    /// for the CPU runs all of it there and is admitted on system memory, as a `cpu_only` one
+    /// (`edit_memory.on_device`). The window's snapshot marks it `cpu_only` on such a computer
+    /// (`on_this_computer`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cpu_fallback: bool,
     /// What a 512 px edit (a Reflections tile on a step model) needs free on a Mac, without
     /// the reserve for other apps, as the engine admits it (`edit_memory.unified_peak_bytes`,
     /// `dereflect.unified_required`). 0 on a step model not measured on a Mac. The window's
@@ -354,6 +431,62 @@ pub struct StartEditInput {
     /// Reference image ids for this edit, in order (`image 2`, `image 3`, ...).
     #[serde(default)]
     pub reference_ids: Vec<String>,
+    /// Expand (Labs): pixels to add on each side of the photo. Absent for an ordinary edit.
+    #[serde(default)]
+    pub expand: Option<ExpandInput>,
+}
+
+/// Pixels added on each side of the photo by Expand, in the photo's own pixels.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ExpandInput {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+impl ExpandInput {
+    pub fn total(&self) -> u64 {
+        u64::from(self.left) + u64::from(self.top) + u64::from(self.right) + u64::from(self.bottom)
+    }
+
+    /// The expanded picture's size for a `width` x `height` photo: the photo's own pixels
+    /// with the new area around them (`Expand.canvas` in `core/image_expand.py`).
+    pub fn canvas(&self, width: u32, height: u32) -> (u32, u32) {
+        (
+            width.saturating_add(self.left).saturating_add(self.right),
+            height.saturating_add(self.top).saturating_add(self.bottom),
+        )
+    }
+
+    /// The most Expand adds on one side of a photo `extent` px long: half of it (the two-pass
+    /// cap; the engine and the window compute the same).
+    pub fn side_limit(extent: u32) -> u32 {
+        extent / 2
+    }
+
+    /// Refuses a side that adds more than half of the photo. Unknown sizes (0) are left to the
+    /// engine, which checks against the decoded photo.
+    pub fn check_against_photo(&self, width: u32, height: u32) -> Result<(), String> {
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        for (name, value, extent) in [
+            ("left", self.left, width),
+            ("right", self.right, width),
+            ("top", self.top, height),
+            ("bottom", self.bottom, height),
+        ] {
+            let limit = Self::side_limit(extent);
+            if value > limit {
+                return Err(format!(
+                    "Expand adds at most half of the photo on each side: {name} is {value} px, \
+                     the limit is {limit} px."
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl StartEditInput {
@@ -486,7 +619,7 @@ pub fn setup_entries_in(
     for entry in entries_in(model_root)? {
         match entry.kind.as_deref() {
             None => models.push(entry),
-            Some(SPEED_ADDON_KIND) => addons.push(entry),
+            Some(SPEED_ADDON_KIND | TASK_ADDON_KIND) => addons.push(entry),
             Some(STEP_MODEL_KIND) => step_models.push(entry),
             Some(_) => {}
         }
@@ -507,6 +640,14 @@ pub fn addons_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
     Ok(entries_in(model_root)?
         .into_iter()
         .filter(|model| model.kind.as_deref() == Some(SPEED_ADDON_KIND))
+        .collect())
+}
+
+/// The task add-ons (Expand, Labs), with their install state.
+pub fn task_addons_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
+    Ok(entries_in(model_root)?
+        .into_iter()
+        .filter(|model| model.kind.as_deref() == Some(TASK_ADDON_KIND))
         .collect())
 }
 
@@ -548,6 +689,16 @@ pub fn speed_addon<'a>(
             && addon.kind.as_deref() == Some(SPEED_ADDON_KIND)
             && addon.family == family
             && addon.speed.as_deref() == Some(speed)
+    })
+}
+
+/// The Expand add-on of a model family, if the catalog has one.
+pub fn expand_addon<'a>(addons: &'a [EditModel], family: &str) -> Option<&'a EditModel> {
+    addons.iter().find(|addon| {
+        !addon.is_coming_soon()
+            && addon.kind.as_deref() == Some(TASK_ADDON_KIND)
+            && addon.family == family
+            && addon.task.as_deref() == Some(EXPAND_TASK)
     })
 }
 
@@ -692,8 +843,19 @@ pub fn estimate_edit_memory(files: &[ModelFile], unified: bool, limit: u64) -> u
     ((conditioning.max(sampling) as f64) * 1.1) as u64
 }
 
+/// System memory an edit of a `cpu_fallback` bundle on the CPU needs at `limit` px: the whole
+/// bundle, as sd-cli maps it, and a quarter GiB for every 512 x 512 px area beyond the first
+/// (`edit_memory.cpu_route_memory`, from the peaks measured with real weights).
+fn cpu_route_memory(files: &[ModelFile], limit: u64) -> u64 {
+    let mapped: u64 = files.iter().map(|file| file.size_bytes).sum();
+    let growth = ((limit as f64 / 512.0).powi(2) - 1.0).max(0.0);
+    mapped + ((GIB / 4) as f64 * growth) as u64
+}
+
 fn cpu_edit_host_memory(model: &EditModel, limit: u64) -> u64 {
-    if !model.files.is_empty() {
+    if model.cpu_fallback && !model.files.is_empty() {
+        cpu_route_memory(&model.files, limit)
+    } else if !model.files.is_empty() {
         estimate_edit_memory(&model.files, true, limit)
     } else if model.peak_unified_bytes > 0 {
         let extra = activation_memory(true, limit).saturating_sub(activation_memory(true, 512));
@@ -747,7 +909,7 @@ pub fn validate_edit_memory(
         capabilities.system_ram_total
     };
 
-    if model.cpu_only {
+    if model.cpu_only || (device.id == "cpu" && model.cpu_fallback) {
         if effective_ram > 0 && !allow_any_size {
             let required = cpu_edit_host_memory(model, limit);
             let reserve = reserve_for(capabilities.system_ram_total.max(effective_ram), unified);
@@ -927,6 +1089,7 @@ pub fn custom_edit_model(custom: &CustomEditModel) -> Option<EditModel> {
         min_unified_memory_gb,
         min_vram_gb,
         cpu_only: spec.cpu_only,
+        cpu_fallback: false,
         peak_unified_bytes,
         peak_unified_quick_bytes: None,
         default_steps: spec.default_steps,
@@ -1437,18 +1600,36 @@ pub fn model_reference_limit(model: &EditModel) -> usize {
 }
 
 pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String> {
-    if input.prompt.trim().is_empty()
+    // Expand fills the new area by itself: its prompt is optional.
+    if (input.prompt.trim().is_empty() && input.expand.is_none())
         || input.prompt.chars().count() > 4000
         || input.prompt.contains('\0')
     {
         return Err("Describe the edit in 1–4000 characters.".into());
     }
+    if let Some(expand) = &input.expand {
+        if model.family != "flux2-klein-4b" {
+            return Err("Expand needs FLUX.2 klein 4B.".into());
+        }
+        if expand.total() == 0 {
+            return Err("Expand adds nothing: make at least one side larger.".into());
+        }
+        if !input.reference_ids.is_empty() {
+            return Err("Expand uses no reference images.".into());
+        }
+        if input.speed != "full" {
+            return Err("Expand has its own speed; do not combine it with Quick.".into());
+        }
+        if input.media_ids.len() > 1 {
+            return Err("Expand works on one photo at a time.".into());
+        }
+    }
     match input.speed.parse::<crate::protocol::EditSpeed>() {
-        Err(_) => return Err("Choose Quick or Best for the edit.".into()),
+        Err(_) => return Err("Turn Lightning on or off for the edit.".into()),
         // The Lightning file is made for the catalog's bundles of its family, not your own files.
         Ok(crate::protocol::EditSpeed::Lightning) if model.model_id == CUSTOM_EDIT_MODEL_ID => {
             return Err(format!(
-                "Quick is not available for {}. Choose Best.",
+                "Lightning is not available for {}. Turn Lightning off.",
                 model.name
             ));
         }
@@ -1461,15 +1642,19 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
     {
         return Err("Invalid edit size, step count, or seed.".into());
     }
-    let supported = input.device == "mps"
-        || input.device == "cuda"
-        || input.device.strip_prefix("cuda:").is_some_and(|index| {
-            !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
-        })
-        || input.device == "cpu" && model.cpu_only;
+    let cpu_route = input.device == "cpu" && model.cpu_fallback;
+    let supported =
+        is_edit_gpu_id(&input.device) || input.device == "cpu" && model.cpu_only || cpu_route;
+    if cpu_route && input.expand.is_some() {
+        return Err(
+            "Expand needs an Apple, NVIDIA or AMD GPU. On the CPU, FLUX.2 klein 4B edits but does not expand."
+                .into(),
+        );
+    }
     if !supported {
         return Err(
-            "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or use Fix.".into(),
+            "This model needs an Apple or NVIDIA/AMD GPU. Use Mage-Flow on CPU or Upscale & restore."
+                .into(),
         );
     }
     if model.terms_acceptance_required && !input.accepted_terms {
@@ -1511,6 +1696,7 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
 
 #[cfg(test)]
 mod tests {
+    use crate::test_sparse::SparseLen;
     #[test]
     fn desktop_preserves_worker_edit_plans_and_refusals() {
         let cases: serde_json::Value = serde_json::from_str(include_str!(
@@ -1534,7 +1720,10 @@ mod tests {
                     );
                     assert!(result.available_ram >= result.required_bytes);
                     if result.device == "cpu" {
-                        assert!(runs_on_cpu(&result.model_id));
+                        // Mage-Flow everywhere, FLUX.2 klein 4B where no GPU can edit.
+                        assert!(
+                            runs_on_cpu(&result.model_id) || has_cpu_fallback(&result.model_id)
+                        );
                     }
                 } else if let Some(size) = result.smaller_size {
                     assert!(result.reason == "host_memory" || result.reason == "size_limit");
@@ -1657,7 +1846,7 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         for file in &model.files {
             let handle = std::fs::File::create(directory.join(&file.filename)).unwrap();
-            handle.set_len(file.size_bytes).unwrap();
+            handle.set_sparse_len(file.size_bytes).unwrap();
         }
     }
 
@@ -1707,7 +1896,8 @@ mod tests {
     #[test]
     fn all_edit_bundles_pin_each_component_under_an_open_license() {
         let entries: Vec<EditModel> = bundled_entries().unwrap().to_vec();
-        assert_eq!(entries.len(), 17);
+        // 13 bundles, the Lightning add-on, the Expand add-on and 3 step models.
+        assert_eq!(entries.len(), 18);
         let (step_models, entries): (Vec<EditModel>, Vec<EditModel>) = entries
             .into_iter()
             .partition(|model| model.kind.as_deref() == Some(STEP_MODEL_KIND));
@@ -1715,6 +1905,24 @@ mod tests {
         let (addons, models): (Vec<EditModel>, Vec<EditModel>) =
             entries.into_iter().partition(|model| model.kind.is_some());
         assert_eq!(models.len(), 13);
+        let (task_addons, addons): (Vec<EditModel>, Vec<EditModel>) = addons
+            .into_iter()
+            .partition(|model| model.kind.as_deref() == Some(TASK_ADDON_KIND));
+        let [expand] = task_addons.as_slice() else {
+            panic!("one task add-on")
+        };
+        assert_eq!(expand.model_id, "flux2_klein_4b_expand");
+        assert_eq!(expand.task.as_deref(), Some(EXPAND_TASK));
+        assert_eq!(expand.files.len(), 1);
+        assert_eq!(expand.files[0].size_bytes, 76_038_936);
+        assert_eq!(
+            expand.files[0].sha256,
+            "b8a5142b40f2e24aa1f5cfd0710323188836f49ea70b15b5f85b1e364316bc5b"
+        );
+        assert!(expand.files[0]
+            .download_url
+            .contains("/resolve/b11770ac6a3cf9325dcf81742c12b1c4e257880f/"));
+        assert_eq!(expand.license_name, "Apache-2.0");
         let [addon] = addons.as_slice() else {
             panic!("one speed add-on")
         };
@@ -1751,7 +1959,7 @@ mod tests {
             assert!(model.source_url.starts_with("https://"));
             assert!(model.license_url.starts_with("https://"));
             if model.family == "flux-3-image-klein" {
-                assert_eq!(model.license_name, "FLUX Kommunity v1.0");
+                assert_eq!(model.license_name, "FLUX Kommunity License v1.0");
                 assert_eq!(model.commercial_use_allowed, Some(false));
                 assert!(model.attribution_required);
                 assert!(model.terms_acceptance_required);
@@ -1765,7 +1973,8 @@ mod tests {
                     "Apache-2.0" | "MIT" | "MIT AND Apache-2.0"
                 ));
                 assert_eq!(model.commercial_use_allowed, Some(true));
-                assert_eq!(model.attribution_required, model.license_name != "MIT");
+                // MIT included: the Model Library keeps the copyright and permission notice.
+                assert!(model.attribution_required);
                 assert!(!model.terms_acceptance_required);
             }
         }
@@ -1828,7 +2037,7 @@ mod tests {
             .join("qwen16-M-imat.gguf");
         std::fs::File::create(&own)
             .unwrap()
-            .set_len(6_861_712_576)
+            .set_sparse_len(6_861_712_576)
             .unwrap();
         assert!(find("qwen_edit_2511_small").installed);
         // Removing Small keeps what Q2_K uses; removing Q2_K then keeps nothing of Small's.
@@ -1998,6 +2207,7 @@ mod tests {
             edit_allow_over_minimum: None,
             speed: "full".into(),
             reference_ids: Vec::new(),
+            expand: None,
         };
         assert!(validate(&input, model).unwrap_err().contains("license"));
         input.accepted_terms = true;
@@ -2013,7 +2223,7 @@ mod tests {
         input.speed = "turbo".into();
         assert!(validate(&input, model)
             .unwrap_err()
-            .contains("Quick or Best"));
+            .contains("Turn Lightning on or off"));
         input.speed = "lightning".into();
         assert!(validate(&input, model).is_ok());
         input.device = "cpu".into();
@@ -2028,6 +2238,271 @@ mod tests {
         input.speed = "full".into();
         input.model_id.clone_from(&mage.model_id);
         assert!(validate(&input, &mage).is_ok());
+    }
+
+    fn cpu_route_device(id: &str, integrated: bool) -> DeviceInfo {
+        DeviceInfo {
+            id: id.into(),
+            device_type: id.split(':').next().unwrap_or(id).into(),
+            name: id.into(),
+            total_memory: 8 * GIB,
+            is_integrated: integrated,
+            ..DeviceInfo::default()
+        }
+    }
+
+    fn cpu_route_capabilities(devices: Vec<DeviceInfo>) -> CapabilityInfo {
+        CapabilityInfo {
+            system_ram_total: 16 * GIB,
+            devices,
+            ..CapabilityInfo::default()
+        }
+    }
+
+    #[test]
+    fn a_pc_without_an_editing_gpu_gets_klein_on_the_cpu() {
+        let models: Vec<EditModel> = bundled_entries().unwrap().to_vec();
+        let fallback: Vec<&str> = models
+            .iter()
+            .filter(|model| model.cpu_fallback)
+            .map(|model| model.model_id.as_str())
+            .collect();
+        assert_eq!(fallback, ["flux2_klein_4b_q4_0", "flux2_klein_4b_q8_0"]);
+        let features = vec![CPU_FALLBACK_FEATURE.to_string()];
+        let cpu_ids = |models: Vec<EditModel>| -> Vec<String> {
+            models
+                .into_iter()
+                .filter(|model| model.cpu_only && model.kind.is_none())
+                .map(|model| model.model_id)
+                .collect()
+        };
+        // Only the CPU, or beside it a device editing cannot use: klein runs on the CPU.
+        for devices in [
+            vec![cpu_route_device("cpu", false)],
+            vec![
+                cpu_route_device("cpu", false),
+                cpu_route_device("directml:0", false),
+            ],
+            vec![
+                cpu_route_device("cpu", false),
+                cpu_route_device("cuda:0", true),
+            ],
+        ] {
+            let here =
+                on_this_computer(models.clone(), &cpu_route_capabilities(devices), &features);
+            assert_eq!(
+                cpu_ids(here),
+                [
+                    "flux2_klein_4b_q4_0",
+                    "flux2_klein_4b_q8_0",
+                    "mage_flow_edit_turbo_q6_k"
+                ]
+            );
+        }
+        // A GPU that can edit, an engine without the route, or devices not known yet: as listed.
+        let gpu = cpu_route_capabilities(vec![
+            cpu_route_device("cpu", false),
+            cpu_route_device("cuda:0", false),
+        ]);
+        let mac = cpu_route_capabilities(vec![cpu_route_device("mps", false)]);
+        let listed = cpu_ids(models.clone());
+        assert_eq!(listed, ["mage_flow_edit_turbo_q6_k"]);
+        assert_eq!(
+            cpu_ids(on_this_computer(models.clone(), &gpu, &features)),
+            listed
+        );
+        assert_eq!(
+            cpu_ids(on_this_computer(models.clone(), &mac, &features)),
+            listed
+        );
+        let cpu = cpu_route_capabilities(vec![cpu_route_device("cpu", false)]);
+        assert_eq!(cpu_ids(on_this_computer(models.clone(), &cpu, &[])), listed);
+        assert_eq!(
+            cpu_ids(on_this_computer(
+                models,
+                &CapabilityInfo::detecting(),
+                &features
+            )),
+            listed
+        );
+    }
+
+    #[test]
+    fn a_klein_edit_asked_for_the_cpu_runs_there_and_does_not_expand() {
+        let request =
+            |device: &str| serde_json::json!({"model_id": "flux2_klein_4b_q4_0", "device": device});
+        assert!(request_runs_on_cpu(&request("cpu")));
+        assert!(request_runs_on_cpu(&request("directml:0")));
+        assert!(!request_runs_on_cpu(&request("cuda:0")));
+        assert!(!request_runs_on_cpu(&request("mps")));
+        let qwen = serde_json::json!({"model_id": "qwen_edit_2511_q2_k", "device": "cpu"});
+        assert!(!request_runs_on_cpu(&qwen));
+
+        let mut klein = bundled_entries()
+            .unwrap()
+            .iter()
+            .find(|model| model.model_id == "flux2_klein_4b_q4_0")
+            .unwrap()
+            .clone();
+        klein.installed = true;
+        let mut input = StartEditInput {
+            then_upscale: false,
+            then_scale: None,
+            media_id: "image".into(),
+            media_ids: Vec::new(),
+            launch_ids: Vec::new(),
+            model_id: klein.model_id.clone(),
+            prompt: "Add snow.".into(),
+            runtime_path: "sd-cli".into(),
+            device: "cpu".into(),
+            max_dimension: 512,
+            steps: 4,
+            seed: 42,
+            accepted_terms: false,
+            output_directory: String::new(),
+            ask_output_directory: None,
+            edit_text_encoder: "auto".into(),
+            edit_vae: "auto".into(),
+            edit_vram_limit_mb: None,
+            edit_allow_any_size: None,
+            edit_allow_over_minimum: None,
+            speed: "full".into(),
+            reference_ids: Vec::new(),
+            expand: None,
+        };
+        assert!(validate(&input, &klein).is_ok());
+        input.prompt = String::new();
+        input.expand = Some(ExpandInput {
+            left: 100,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        });
+        assert!(validate(&input, &klein)
+            .unwrap_err()
+            .starts_with("Expand needs an Apple, NVIDIA or AMD GPU."));
+        input.device = "cuda:0".into();
+        assert!(validate(&input, &klein).is_ok());
+    }
+
+    #[test]
+    fn the_cpu_route_checks_system_memory_before_start() {
+        let klein = bundled_entries()
+            .unwrap()
+            .iter()
+            .find(|model| model.model_id == "flux2_klein_4b_q4_0")
+            .unwrap()
+            .clone();
+        let cpu = cpu_route_device("cpu", false);
+        let mut capabilities = cpu_route_capabilities(vec![cpu.clone()]);
+        // The whole 4.93 GiB bundle at 512 px and 4 GiB for the system: 8.5 GiB free is too
+        // little (edit_memory.cpu_route_memory).
+        capabilities.system_ram_available = 17 * GIB / 2;
+        let refused =
+            validate_edit_memory(&klein, &capabilities, &cpu, 512, false, false).unwrap_err();
+        assert!(refused.contains("needs about 8.9 GB of RAM"), "{refused}");
+        capabilities.system_ram_available = 9 * GIB;
+        assert!(validate_edit_memory(&klein, &capabilities, &cpu, 512, false, false).is_ok());
+    }
+
+    #[test]
+    fn expand_needs_klein_one_photo_no_references_and_may_have_no_prompt() {
+        let mut models: Vec<EditModel> = bundled_entries().unwrap().to_vec();
+        let klein = models
+            .iter_mut()
+            .find(|model| model.model_id == "flux2_klein_4b_q4_0")
+            .unwrap();
+        klein.installed = true;
+        let klein = klein.clone();
+        let mut qwen = models
+            .iter()
+            .find(|model| model.family == "qwen-image-edit-2511" && model.kind.is_none())
+            .unwrap()
+            .clone();
+        qwen.installed = true;
+        let mut input = StartEditInput {
+            then_upscale: false,
+            then_scale: None,
+            media_id: "image".into(),
+            media_ids: Vec::new(),
+            launch_ids: Vec::new(),
+            model_id: klein.model_id.clone(),
+            prompt: String::new(),
+            runtime_path: "sd-cli".into(),
+            device: "mps".into(),
+            max_dimension: 512,
+            steps: 4,
+            seed: 42,
+            accepted_terms: false,
+            output_directory: String::new(),
+            ask_output_directory: None,
+            edit_text_encoder: "auto".into(),
+            edit_vae: "auto".into(),
+            edit_vram_limit_mb: None,
+            edit_allow_any_size: None,
+            edit_allow_over_minimum: None,
+            speed: "full".into(),
+            reference_ids: Vec::new(),
+            expand: None,
+        };
+        // Without expand an empty prompt is still refused.
+        assert!(validate(&input, &klein).unwrap_err().contains("Describe"));
+        input.expand = Some(ExpandInput {
+            left: 100,
+            top: 0,
+            right: 100,
+            bottom: 0,
+        });
+        assert!(validate(&input, &klein).is_ok());
+        assert_eq!(
+            validate(&input, &qwen).unwrap_err(),
+            "Expand needs FLUX.2 klein 4B."
+        );
+        input.reference_ids = vec!["ref".into()];
+        assert!(validate(&input, &klein).unwrap_err().contains("reference"));
+        input.reference_ids.clear();
+        input.media_ids = vec!["a".into(), "b".into()];
+        assert!(validate(&input, &klein).unwrap_err().contains("one photo"));
+        input.media_ids.clear();
+        input.speed = "lightning".into();
+        assert!(validate(&input, &klein).unwrap_err().contains("Quick"));
+        input.speed = "full".into();
+        input.expand = Some(ExpandInput {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        });
+        assert!(validate(&input, &klein).unwrap_err().contains("nothing"));
+    }
+
+    #[test]
+    fn expand_sides_are_capped_at_half_the_photo_like_the_engine_and_the_window() {
+        let sides = |left, top, right, bottom| ExpandInput {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        // 4000 x 3000: half is 2000 wide, 1500 high.
+        assert!(sides(2000, 1500, 2000, 1500)
+            .check_against_photo(4000, 3000)
+            .is_ok());
+        for over in [
+            sides(2001, 0, 0, 0),
+            sides(0, 1501, 0, 0),
+            sides(0, 0, 2001, 0),
+            sides(0, 0, 0, 1501),
+        ] {
+            let message = over.check_against_photo(4000, 3000).unwrap_err();
+            assert!(message.contains("half of the photo"), "{message}");
+        }
+        // Odd sizes round down, as in the engine (103 px: 51) and the window.
+        assert_eq!(ExpandInput::side_limit(103), 51);
+        assert!(sides(51, 0, 51, 0).check_against_photo(103, 200).is_ok());
+        assert!(sides(52, 0, 0, 0).check_against_photo(103, 200).is_err());
+        // An unknown size is left to the engine.
+        assert!(sides(9_999, 0, 0, 0).check_against_photo(0, 0).is_ok());
     }
 
     fn write_gguf_header(path: &Path, tensor_names: &[&str], model_name_meta: Option<&str>) {
@@ -2070,7 +2545,7 @@ mod tests {
             (&vis, GIB),
             (&vae, 256 * 1024 * 1024),
         ] {
-            File::create(path).unwrap().set_len(size).unwrap();
+            File::create(path).unwrap().set_sparse_len(size).unwrap();
         }
         let custom = CustomEditModel {
             family: "qwen-image-2.1".into(),
@@ -2121,9 +2596,15 @@ mod tests {
         assert_eq!(mage.cfg_scale, 1.0);
 
         // Small cards get 4 GB and 6 GB minimums from the 0.87 diffusion rule.
-        File::create(&diff).unwrap().set_len(3 * GIB).unwrap();
+        File::create(&diff)
+            .unwrap()
+            .set_sparse_len(3 * GIB)
+            .unwrap();
         assert_eq!(custom_edit_model(&custom).unwrap().min_vram_gb, 4);
-        File::create(&diff).unwrap().set_len(4 * GIB).unwrap();
+        File::create(&diff)
+            .unwrap()
+            .set_sparse_len(4 * GIB)
+            .unwrap();
         assert_eq!(custom_edit_model(&custom).unwrap().min_vram_gb, 6);
     }
 
@@ -2335,10 +2816,12 @@ mod tests {
         let catalog: Vec<EditModel> = bundled_entries().unwrap().to_vec();
         let peaks = cases["peaks"].as_object().unwrap();
         let mut seen = 0;
-        for model in catalog
-            .iter()
-            .filter(|model| model.kind.as_deref() != Some(SPEED_ADDON_KIND))
-        {
+        for model in catalog.iter().filter(|model| {
+            !matches!(
+                model.kind.as_deref(),
+                Some(SPEED_ADDON_KIND | TASK_ADDON_KIND)
+            )
+        }) {
             let expected = &peaks[&model.model_id];
             assert_eq!(
                 model.peak_unified_bytes,
@@ -2389,7 +2872,7 @@ mod tests {
             // Sparse files: the sizes are what matters.
             let handle = std::fs::File::create(&path).unwrap();
             handle
-                .set_len(file["size_bytes"].as_u64().unwrap())
+                .set_sparse_len(file["size_bytes"].as_u64().unwrap())
                 .unwrap();
             paths.insert(role.to_string(), path.to_string_lossy().to_string());
         }
@@ -2437,7 +2920,11 @@ mod tests {
         let expected = |root: &Path| {
             serde_json::to_value(EditSetup {
                 models: catalog_in(root).unwrap(),
-                addons: addons_in(root).unwrap(),
+                addons: addons_in(root)
+                    .unwrap()
+                    .into_iter()
+                    .chain(task_addons_in(root).unwrap())
+                    .collect(),
                 step_models: step_models_in(root).unwrap(),
                 edit_kinds: bundled_edit_kinds().unwrap().to_vec(),
                 runtime_path: String::new(),

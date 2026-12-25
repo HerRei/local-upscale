@@ -1164,8 +1164,15 @@ def _interpolate_after_stage(ctx: VideoChainContext) -> VideoStreamStage:
             if ctx.synthesizer is not None
             else None
         )
+        # A keeping stop still writes the frames the upscale finished (bug hunt V10).
         timed = interpolate_frames(
-            (item.frame for item in frames), target, synthesizer, ctx.cancel_event
+            (item.frame for item in frames),
+            target,
+            synthesizer,
+            ctx.cancel_event,
+            keep=lambda: ctx.should_keep_partial_fn(
+                ctx.config.keep_partial if ctx.keep_partial is None else ctx.keep_partial
+            ),
         )
         for frame in timed:
             yield StreamFrame(frame=frame)

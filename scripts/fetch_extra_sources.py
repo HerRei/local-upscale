@@ -15,6 +15,8 @@ import hashlib
 import json
 import shutil
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -45,6 +47,35 @@ def entries_for(platform: str, registry: dict) -> list[tuple[str, dict]]:
     return selected
 
 
+DOWNLOAD_ATTEMPTS = 4
+
+
+def _download(
+    request: urllib.request.Request,
+    partial: Path,
+    *,
+    attempts: int = DOWNLOAD_ATTEMPTS,
+    sleep=time.sleep,
+) -> None:
+    """Download to ``partial``, retrying a dropped connection (CI saw WinError 10054 resets).
+
+    The SHA-256 check in ``fetch`` still decides whether the bytes are right."""
+    for attempt in range(1, attempts + 1):
+        try:
+            with (
+                urllib.request.urlopen(request, timeout=300) as response,
+                partial.open("wb") as out,
+            ):
+                shutil.copyfileobj(response, out)
+            return
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
+            partial.unlink(missing_ok=True)
+            if attempt == attempts:
+                raise
+            print(f"download failed ({error}); retry {attempt}/{attempts - 1}", file=sys.stderr)
+            sleep(5 * attempt)
+
+
 def fetch(entry: dict, destination: Path) -> Path:
     destination.mkdir(parents=True, exist_ok=True)
     target = destination / entry["url"].rsplit("/", 1)[-1]
@@ -52,8 +83,7 @@ def fetch(entry: dict, destination: Path) -> Path:
         return target
     partial = target.with_name(target.name + ".partial")
     request = urllib.request.Request(entry["url"], headers={"User-Agent": "LocalSR-build/1"})
-    with urllib.request.urlopen(request, timeout=300) as response, partial.open("wb") as out:
-        shutil.copyfileobj(response, out)
+    _download(request, partial)
     actual = sha256(partial)
     if actual != entry["sha256"]:
         partial.unlink()

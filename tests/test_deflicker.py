@@ -93,6 +93,57 @@ def test_deflicker_reduces_static_region_shimmer_by_at_least_35_percent():
     assert reduction >= 0.35
 
 
+def _pan_clip(
+    count: int, step: int, seed: int
+) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    """A slow pan of ``step`` output px (``step / 2`` source px) per frame.
+
+    Returns the source frames, the ground-truth output windows and the raw output: the
+    ground truth plus per-frame shimmer, as a GAN upscaler gives on every frame.
+    """
+    rng = np.random.default_rng(seed)
+    wide = _make_textured_frame(240, 320 + step * count, seed=seed)
+    gt = [np.ascontiguousarray(wide[:, step * t : step * t + 320]) for t in range(count)]
+    src = [cv2.resize(g, (160, 120), interpolation=cv2.INTER_AREA) for g in gt]
+    raw = [
+        np.clip(g.astype(np.float32) + rng.normal(0.0, 6.0, g.shape), 0.0, 255.0)
+        .round()
+        .astype(np.uint8)
+        for g in gt
+    ]
+    return src, gt, raw
+
+
+def _aligned_flicker(frames: list[np.ndarray], step: int) -> float:
+    """Per-pixel temporal luma std after undoing the pan (the ground truth scores 0)."""
+    count = len(frames)
+    width = 320 - step * (count - 1)
+    stack = np.stack(
+        [
+            _luma(f)[8:-8, step * (count - 1 - t) : step * (count - 1 - t) + width]
+            for t, f in enumerate(frames)
+        ]
+    )
+    return float(stack.std(axis=0).mean())
+
+
+def test_deflicker_follows_a_slow_pan_instead_of_smearing_it():
+    """Stage B must calm shimmer on a panning shot too, not blend each frame with the old position."""
+    count, step = 16, 2
+    src, gt, raw = _pan_clip(count, step, seed=11)
+
+    proc = _run_pairs(src, raw, device_str="cpu")
+
+    late = range(4, count)
+    raw_psnr = float(np.mean([_psnr(raw[t], gt[t]) for t in late]))
+    proc_psnr = float(np.mean([_psnr(proc[t], gt[t]) for t in late]))
+    raw_flicker = _aligned_flicker(raw[4:], step)
+    proc_flicker = _aligned_flicker(proc[4:], step)
+    # Blending with the old position smears the pan below the raw frames (RC2: -1.1 dB).
+    assert proc_psnr >= raw_psnr + 3.0, (raw_psnr, proc_psnr)
+    assert proc_flicker <= 0.75 * raw_flicker, (raw_flicker, proc_flicker)
+
+
 def test_deflicker_reduces_source_flicker_and_improves_psnr():
     rng = np.random.default_rng(202)
     src_base = _make_textured_frame(120, 160, seed=2)

@@ -153,6 +153,14 @@ function isNpuPreparingText(text: string, tr: Translator = translate): boolean {
   return Boolean(prefix && text.startsWith(prefix) && (!suffix || text.endsWith(suffix)));
 }
 
+/** The engine's line while it reads a model file, as `backendDetail` words it (A2-08). */
+function isModelReadingText(text: string, tr: Translator = translate): boolean {
+  if (text === tr('backend.format.readingModel')) return true;
+  const template = tr('backend.format.readingModelSlow', { elapsed: '\u0000', left: '\u0000' });
+  const [prefix, , suffix] = template.split('\u0000');
+  return Boolean(prefix && text.startsWith(prefix) && (!suffix || text.endsWith(suffix)));
+}
+
 function isStepTitleText(title: string, tr: Translator = translate): boolean {
   if (title.startsWith('Step ')) return true;
   const template = tr('worker.detail.stepTitle', { step: '\u0000', total: 0, name: '' });
@@ -243,7 +251,7 @@ export function formatEngineStatus(
     );
     return match
       ? modelDisplayName(snapshot, match.model_id, false, tr)
-      : tr('worker.detail.thisModel');
+      : tr('worker.detail.thisModelInline');
   });
   return backendDetail(
     replaced.replace(/ runs on the GPU \(PyTorch\)\.$/, tr('worker.detail.runsOnGpuNotNeural')),
@@ -631,6 +639,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       'video_stage_progress',
     ].includes(envelope.type) &&
     (next.runtime.hardware_note.includes(' s so far;') ||
+      isModelReadingText(next.runtime.hardware_note) ||
       isNpuPreparingText(next.runtime.hardware_note))
   )
     next.runtime.hardware_note = '';

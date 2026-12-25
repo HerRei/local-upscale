@@ -381,6 +381,7 @@ fn estimates_detectors_zero_extra_alignment_and_non_photo_probe_guard() {
         is_integrated: false,
         recommended_tile_sizes: vec![256],
         neural_engine: false,
+        identity: None,
     }];
     lock(&state.engine).unwrap().replace(EngineInfo {
         protocol_version: 1,
@@ -899,6 +900,7 @@ fn l3_intel_mac_build_info_rosetta_cpu_only_and_checkpoint_approval_drop() {
                 is_integrated: true,
                 recommended_tile_sizes: vec![256],
                 neural_engine: false,
+                identity: None,
                 chip: None,
             },
             DeviceInfo {
@@ -911,6 +913,7 @@ fn l3_intel_mac_build_info_rosetta_cpu_only_and_checkpoint_approval_drop() {
                 is_integrated: false,
                 recommended_tile_sizes: vec![128],
                 neural_engine: false,
+                identity: None,
                 chip: None,
             },
         ],
@@ -982,5 +985,28 @@ fn l3_intel_mac_build_info_rosetta_cpu_only_and_checkpoint_approval_drop() {
     assert_eq!(
         commands::INTEL_MAC_HELP_URL,
         "https://localsr.com/help/#intel-mac"
+    );
+}
+
+#[test]
+fn intel_mac_edit_refusal_names_the_edition_not_an_update() {
+    use crate::commands::edit_unsupported_message;
+    use crate::types::BuildInfo;
+
+    let intel = BuildInfo::from_target("macos", "x86_64", Some("1"), Some("cpu"), false);
+    assert_eq!(
+        edit_unsupported_message(&intel),
+        "Editing is not in the Intel Mac edition. Use Fix."
+    );
+    let apple_silicon = BuildInfo::from_target("macos", "aarch64", None, Some("mps"), false);
+    assert_eq!(
+        edit_unsupported_message(&apple_silicon),
+        "This worker does not support editing. Update LocalSR."
+    );
+    // The Windows on ARM edition has no editing runtime either (DEFERRED T21).
+    let windows_arm = BuildInfo::from_target("windows", "aarch64", Some("1"), Some("cpu"), false);
+    assert_eq!(
+        edit_unsupported_message(&windows_arm),
+        "Editing is not in the Windows on ARM edition. Use Fix."
     );
 }

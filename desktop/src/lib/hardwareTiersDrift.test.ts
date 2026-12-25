@@ -1,5 +1,5 @@
 // The window's own memory gates, preset defaults and cold-start estimates, held against what
-// the worker does when a job starts on the same 84 simulated machines
+// the worker does when a job starts on the same 87 simulated machines
 // (hardwareTiers.fixture.json, written by scripts/hardware_tiers.py from the real Python
 // admission code) and against the measured runs in hardwareMeasurements.json.
 import { describe, expect, it } from 'vitest';
@@ -88,9 +88,9 @@ const photoModels = (catalog.photo_models ?? []).filter(
 );
 const videoModels = catalog.video_models.filter((model) => model.availability !== 'coming_soon');
 
-describe('hardware tiers: the window agrees with the worker on 84 machines', () => {
+describe('hardware tiers: the window agrees with the worker on 87 machines', () => {
   it('has the fixture for every profile and every bundle model', () => {
-    expect(profiles).toHaveLength(84);
+    expect(profiles).toHaveLength(87);
     for (const model of [...photoModels, ...videoModels]) {
       expect(kinds[model.model_id], model.model_id).toBeDefined();
     }

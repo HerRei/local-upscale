@@ -18,7 +18,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from . import cpu_threads, fast_cnn
+from . import cpu_threads, fast_cnn, speed_modes
+from .coreml_units import GATE_ARCH_ALIASES
 from .memory_errors import DeviceOutOfMemoryError, is_out_of_memory
 from .model_catalog import file_stamp
 from .mps_quantise import quantise_core, quantise_core_hwc
@@ -26,6 +27,16 @@ from .output_writer import OutputWriter
 from .rocm_env import configure_rocm_env_for_device, rocm_gfx_arch
 from .tile_statistics import TileStatistics, has_group_norm, sample_tiles
 from .tiling import TileCoordinates, generate_tiles, make_tile
+
+# Networks where every output pixel sees the whole input: DAT pools its channel attention over
+# the tile and anchors its 8x32 attention windows at the tile's corner. Pixels mirrored around a
+# tile at the picture's edge change that whole tile, not only the border band (4xBHI DAT2: 42 dB
+# against a plain FP32 run), so their edge tiles stop at the picture's edge, as upstream runs them.
+EDGE_CUT_ARCHITECTURES = frozenset({"DAT"})
+
+
+def _cuts_edges(model_info: Any) -> bool:
+    return getattr(model_info, "architecture", "") in EDGE_CUT_ARCHITECTURES
 
 
 def _tile_compute_pixels(tile: TileCoordinates, model_info: Any, model: Any) -> int:
@@ -35,8 +46,10 @@ def _tile_compute_pixels(tile: TileCoordinates, model_info: Any, model: Any) -> 
         fh, fw = int(fixed_shape[0]), int(fixed_shape[1])
         if fh > 0 and fw > 0:
             return fh * fw
-    tw = int(tile.halo_w) + int(tile.pad_left) + int(tile.pad_right)
-    th = int(tile.halo_h) + int(tile.pad_top) + int(tile.pad_bottom)
+    tw, th = int(tile.halo_w), int(tile.halo_h)
+    if not _cuts_edges(model_info):
+        tw += int(tile.pad_left) + int(tile.pad_right)
+        th += int(tile.pad_top) + int(tile.pad_bottom)
     mult = max(1, int(getattr(model_info, "size_requirements_mult", 1) or 1))
     min_size = max(1, int(getattr(model_info, "size_requirements_min", 1) or 1))
     square = bool(getattr(model_info, "size_requirements_square", False))
@@ -1064,6 +1077,87 @@ def _network_config(model, architecture: str, scale: int) -> tuple | None:
     return architecture, int(channels), blocks, int(scale)
 
 
+# CPU video tiles (GUI test R2 B2-02). A CPU convolution unfolds its input (im2col): a 3x3
+# layer with 64 channels holds 9 x 64 floats per output pixel at once. A network that
+# convolves at the output size (ESRGAN's nearest-neighbour upsampling) then needs about
+# 2 GB for one 256 px tile at 4x, where one that shuffles pixels at the end (SPAN, PULSE)
+# needs a few hundred MB. Unlike a GPU, a CPU that runs out is not told: the system kills
+# the engine, so the tile is sized before the first frame instead.
+_CPU_TILE_PROBE = 32
+_CPU_TILE_BUDGET_SHARE = 0.3
+_CPU_TILE_BUDGET_MIN = 256 * 1024**2
+_CPU_TILE_BUDGET_MAX = 1536 * 1024**2
+
+
+def conv_bytes_per_input_pixel(network, in_channels: int, element_size: int = 4) -> float | None:
+    """The most bytes one convolution layer of ``network`` holds per input pixel on the
+    CPU: its input, its output and the unfolded input of a kernel larger than 1x1. Measured
+    with one small probe; None when ``network`` is no PyTorch module or the probe fails."""
+    network = getattr(network, "model", network)
+    if not isinstance(network, torch.nn.Module):
+        return None
+    worst = 0.0
+    probe_pixels = _CPU_TILE_PROBE * _CPU_TILE_PROBE
+
+    def measure(module, inputs, output):
+        nonlocal worst
+        if not inputs or not isinstance(output, torch.Tensor) or output.dim() != 4:
+            return
+        source = inputs[0]
+        if not isinstance(source, torch.Tensor) or source.dim() != 4:
+            return
+        out_pixels = output.shape[-1] * output.shape[-2]
+        in_pixels = source.shape[-1] * source.shape[-2]
+        kernel = module.kernel_size[0] * module.kernel_size[1]
+        unfolded = (module.in_channels // module.groups) * kernel * out_pixels if kernel > 1 else 0
+        held = module.in_channels * in_pixels + module.out_channels * out_pixels + unfolded
+        worst = max(worst, held * element_size / probe_pixels)
+
+    hooks = [
+        module.register_forward_hook(measure)
+        for module in network.modules()
+        if isinstance(module, torch.nn.Conv2d)
+    ]
+    if not hooks:
+        return None
+    try:
+        parameter = next(network.parameters(), None)
+        dtype = parameter.dtype if parameter is not None else torch.float32
+        with torch.inference_mode():
+            network(torch.zeros(1, in_channels, _CPU_TILE_PROBE, _CPU_TILE_PROBE, dtype=dtype))
+    except Exception:  # noqa: BLE001 - a network that needs other sizes keeps its tile
+        return None
+    finally:
+        for hook in hooks:
+            hook.remove()
+    return worst or None
+
+
+def cpu_tile_bound(network, in_channels: int, *, halo: int, budget: int) -> int | None:
+    """The largest tile (a multiple of 16, at least 64) whose convolutions fit ``budget``
+    bytes on the CPU; None when the network cannot be measured or needs no bound."""
+    per_pixel = conv_bytes_per_input_pixel(network, in_channels)
+    if per_pixel is None:
+        return None
+    side = int(math.sqrt(budget / per_pixel)) - 2 * max(0, halo)
+    return max(64, side // 16 * 16)
+
+
+def _cpu_tile_budget() -> int:
+    """What one CPU tile may hold: a share of the memory available now, within bounds."""
+    import psutil
+
+    available = int(psutil.virtual_memory().available * _CPU_TILE_BUDGET_SHARE)
+    return max(_CPU_TILE_BUDGET_MIN, min(_CPU_TILE_BUDGET_MAX, available))
+
+
+def _indexed_device(backend, device: torch.device) -> torch.device:
+    """``device`` with its index: torch's per-process memory fraction refuses a bare "cuda"."""
+    if device.index is not None:
+        return device
+    return torch.device(device.type, backend.current_device())
+
+
 def _integrated_gpu(backend, device: torch.device) -> bool:
     """Whether the device shares system memory; unknown counts as discrete, as before."""
     try:
@@ -1089,6 +1183,7 @@ def _apply_gpu_memory_limit(device: torch.device, safe_memory: bool) -> float | 
     """Apply a hard allocator ceiling and return its fraction of device capacity."""
     if device.type in {"cuda", "xpu"}:
         backend = torch.cuda if device.type == "cuda" else torch.xpu
+        device = _indexed_device(backend, device)
         if _integrated_gpu(backend, device):
             # An integrated GPU (an AMD APU under ROCm, say) reports only its BIOS
             # carve-out here, often 512 MiB, while it really allocates from shared
@@ -1128,7 +1223,10 @@ def _clear_gpu_memory_limit(device: torch.device) -> None:
             setter(0.0)
     elif device.type in {"cuda", "xpu"}:
         backend = torch.cuda if device.type == "cuda" else getattr(torch, "xpu", None)
-        if backend is None or _integrated_gpu(backend, device):
+        if backend is None:
+            return
+        device = _indexed_device(backend, device)
+        if _integrated_gpu(backend, device):
             return
         setter = getattr(backend, "set_per_process_memory_fraction", None)
         if callable(setter):
@@ -1262,7 +1360,7 @@ AUTO_FP16_NOTE_GPU = "Ran in FP16 on the GPU (verified for this model on this ba
 # Models that run whole in PyTorch and have no ONNX, DirectML or OpenVINO path: on those
 # devices they run on the CPU (DDColor, BiRefNet, and HVI-CIDNet for Low light).
 CPU_ONLY_ON_OTHER_BACKENDS = frozenset({"DDColor", "BiRefNet", "HVI-CIDNet"})
-_GATE_ARCH_ALIASES = {"RealESRGAN": "ESRGAN", "RealPLKSR": "PLKSR"}
+_GATE_ARCH_ALIASES = GATE_ARCH_ALIASES
 
 # The FP16 gate's pass bar (scripts/fp16_gate.py measures it per backend).
 FP16_PASS_PSNR_DB = 45.0
@@ -1270,10 +1368,11 @@ FP16_PASS_PSNR_DB = 45.0
 FP16_PASS_MAX_ABS_ERROR = 16
 FP16_PASS_SPEEDUP = 1.15
 APPLE_FP16_BACKEND = "mps-apple"
-# RealESRGAN-style models are off by up to 54 levels in FP16 on the GPUs measured after
-# Apple, so Auto keeps them FP32 on every backend but the Apple one (whose committed
-# decision predates this rule and stays as measured).
-_FP32_OFF_APPLE = frozenset({"ESRGAN", "RealESRGAN"})
+# RealESRGAN-style models were off by up to 54 levels in FP16 on ROCm (lane 362), and both
+# ROCm entries fail the bar above (max error 24-25), so they stay FP32 there in Balanced. Off
+# Apple they take FP16 only where their own backend's entry passed with the numbers: today
+# the T4 (cuda-sm75, max error 11 over the checkpoints and the real photos). Until 0.8.0
+# a separate rule kept them FP32 on every non-Apple backend even with a passed entry.
 _GFX906_FP16_BACKEND = "rocm-gfx906"
 
 
@@ -1400,6 +1499,20 @@ def select_cuda_restoration_tile_size(
     return requested_tile_size if requested_tile_size > 0 else _CUDA_RESTORE_DEFAULT_TILE
 
 
+def _nvidia_fp16_is_slow(device_index: int | None) -> bool:
+    """Whether this NVIDIA card's FP16 is slower than its FP32 (cuda_policy.fp16_is_fast)."""
+    if getattr(torch.version, "hip", None):
+        return False
+    try:
+        index = torch.cuda.current_device() if device_index is None else device_index
+        properties = torch.cuda.get_device_properties(index)
+    except (RuntimeError, AssertionError, AttributeError, TypeError, ValueError):
+        return False
+    from .cuda_policy import fp16_is_fast
+
+    return not fp16_is_fast((int(properties.major), int(properties.minor)))
+
+
 def resolve_precision(
     precision_str: str,
     device_type: str,
@@ -1410,6 +1523,7 @@ def resolve_precision(
     gate: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
     device_index: int | None = None,
     backend: str | None = None,
+    speed_mode: str = "balanced",
 ) -> tuple[torch.dtype, bool]:
     """Resolve requested precision to a torch dtype and whether auto chose GPU FP16.
 
@@ -1418,12 +1532,20 @@ def resolve_precision(
     ``auto`` selects FP16 only when the architecture passed the committed gate entry of
     this very backend (``fp16_backend_key``) and ``half_supported`` is true, and not on
     MPS with Core ML. A backend with no entry, or none of its own, keeps FP32.
+
+    ``speed_mode`` changes only ``auto`` (core/speed_modes.py): Finest keeps FP32, and Faster
+    also takes FP16 where the entry's numbers meet Faster's own, looser floor.
     """
     if device_type == "cpu":
         return torch.float32, False
+    if device_type == "cuda" and _nvidia_fp16_is_slow(device_index):
+        # A GeForce GTX 10xx (Pascal sm_61) runs FP16 at 1/64 of its FP32 rate.
+        half_supported = False
     if precision_str == "fp16":
         return (torch.float16 if half_supported else torch.float32), False
     if precision_str == "auto":
+        if speed_mode == speed_modes.FINEST:
+            return torch.float32, False
         if device_type in {"mps", "cuda"} and not coreml_active and half_supported:
             if backend is None:
                 backend = fp16_backend_key(device_type, device_index)
@@ -1440,10 +1562,10 @@ def resolve_precision(
             backend_table = table.get(backend) if backend else None
             if isinstance(backend_table, Mapping):
                 canonical = _GATE_ARCH_ALIASES.get(architecture, architecture)
-                if backend != APPLE_FP16_BACKEND and canonical in _FP32_OFF_APPLE:
-                    return torch.float32, False
                 entry = backend_table.get(architecture) or backend_table.get(canonical)
                 if _entry_allows_fp16(entry, backend):
+                    return torch.float16, True
+                if speed_mode == speed_modes.FASTER and speed_modes.faster_allows_fp16(entry):
                     return torch.float16, True
         return torch.float32, False
     return torch.float32, False
@@ -1554,6 +1676,9 @@ class InferenceEngine:
         # Neural Engine. Jobs set this from the user's setting; benchmarks
         # measure PyTorch and turn it off.
         self.neural_engine_enabled = True
+        # The running job's speed (core/speed_modes.py); the worker puts it back to Balanced
+        # when the job ends, so nothing else inherits it.
+        self.speed_mode = speed_modes.BALANCED
         # Jobs whose hardware was picked automatically may follow an ONNX gate's CPU verdict.
         self._automatic_device = False
         self._automatic_cpu_fallback = False
@@ -1696,7 +1821,7 @@ class InferenceEngine:
                     announce_key = (skipped_id, gpu_guard.normalize_family(architecture) or "*")
                     if announce_key not in self._announced_auto_skips:
                         self._announced_auto_skips.add(announce_key)
-                        note = f"Auto skipped {skipped_name} after it crashed last time."
+                        note = f"Automatic skipped {skipped_name} after it crashed last time."
                         self.add_note(note)
                         if self.status_callback is not None:
                             self.status_callback(note)
@@ -1763,7 +1888,11 @@ class InferenceEngine:
         )
         coreml_units: tuple[str, ...] = ()
         scoped_compact_auto = False
-        if onnx_route is None and device.type == "mps" and self.neural_engine_enabled:
+        if (
+            onnx_route is None
+            and device.type == "mps"
+            and speed_modes.uses_neural_engine(self.neural_engine_enabled, self.speed_mode)
+        ):
             from .coreml_runtime import (
                 NEURAL_ENGINE,
                 compact_sustained_auto_load_eligible,
@@ -1774,12 +1903,10 @@ class InferenceEngine:
             # A model that shares the photo's statistics runs on PyTorch: a compiled program
             # cannot take them.
             catalog_entry = CATALOG_BY_FILENAME.get(os.path.basename(model_path))
-            coreml_units = (
-                ()
-                if getattr(model_info, "shared_tile_statistics", False)
-                else coreml_units_for_checkpoint(
-                    getattr(catalog_entry, "model_id", None), architecture
-                )
+            coreml_units = coreml_units_for_checkpoint(
+                getattr(catalog_entry, "model_id", None),
+                architecture,
+                shared_tile_statistics=bool(getattr(model_info, "shared_tile_statistics", False)),
             )
             if (
                 not coreml_units
@@ -1803,6 +1930,7 @@ class InferenceEngine:
             bool(model_info.half_supported),
             coreml_active=bool(coreml_units),
             device_index=getattr(device, "index", None),
+            speed_mode=self.speed_mode,
         )
         torch_precision = precision
         if coreml_units:
@@ -1813,12 +1941,15 @@ class InferenceEngine:
                 bool(model_info.half_supported),
                 coreml_active=False,
                 device_index=getattr(device, "index", None),
+                speed_mode=self.speed_mode,
             )
         from . import pulse_tensorrt
 
+        # TensorRT builds FP16 engines, so Finest (FP32) stays on PyTorch.
         use_tensorrt = (
             onnx_route is None
             and not coreml_units
+            and self.speed_mode != speed_modes.FINEST
             and pulse_tensorrt.eligible(architecture, device, precision_str)
         )
         backend_id = (
@@ -1875,6 +2006,10 @@ class InferenceEngine:
             self._loaded_stamps.pop(model_path, None)
             gc.collect()
 
+        from .coreml_runtime import wait_for_background_compile
+
+        # A photo's background Core ML conversion ends before another model is read.
+        wait_for_background_compile(getattr(self.model_adapter, "cancel_event", None))
         if onnx_route is not None:
             model, _ = self.model_adapter.load(model_path, device, precision, onnx_route=onnx_route)
         elif coreml_units:
@@ -2560,7 +2695,8 @@ class InferenceEngine:
         tile_size: int | None = None,
     ) -> tuple[torch.Tensor, int, int]:
         """A tile's network input and the core's offset inside it: a fixed window for a
-        fixed-shape backend, else the tile with its halo and edge padding."""
+        fixed-shape backend, else the tile with its halo and edge padding (none for
+        EDGE_CUT_ARCHITECTURES: their edge tiles stop at the picture's edge)."""
         fixed_shape = getattr(model, "fixed_input_shape", None)
         phase = getattr(model, "window_phase", 1)
         # Match the better-context fixed window on PyTorch's partial ESRGAN
@@ -2593,6 +2729,8 @@ class InferenceEngine:
         tile_input = img_tensor[
             :, tile.halo_y : tile.halo_y + tile.halo_h, tile.halo_x : tile.halo_x + tile.halo_w
         ]
+        if _cuts_edges(model_info):
+            return tile_input, halo - tile.pad_top, halo - tile.pad_left
 
         if tile.pad_left > 0 or tile.pad_right > 0 or tile.pad_top > 0 or tile.pad_bottom > 0:
             if (
@@ -2940,6 +3078,21 @@ class InferenceEngine:
                 workload="video",
                 safe_memory=safe_memory,
             )
+            # The bound is never under 64 px, so a smaller tile needs no probe.
+            if device.type == "cpu" and self._torch_route and chosen > 64:
+                bound = cpu_tile_bound(
+                    model,
+                    int(getattr(model_info, "in_channels", 3) or 3),
+                    halo=halo,
+                    budget=_cpu_tile_budget(),
+                )
+                if bound is not None and bound < chosen:
+                    logging.getLogger(__name__).info(
+                        "CPU video tile %d -> %d px: the network's convolutions would not fit",
+                        chosen,
+                        bound,
+                    )
+                    chosen = bound
             decided = self._video_tile_sizes[tile_key] = (chosen, chosen)
         configured_tile_size = decided[1]
         current_tile_size = configured_tile_size
@@ -3450,6 +3603,10 @@ class InferenceEngine:
                             expected_frames=None,
                         )
                     self.prepare_tiles(current_tile_size, halo)
+                    # A photo never waits for its model's first Core ML conversion (lane 395).
+                    defer_compile = getattr(self.active_model or model, "defer_compile", None)
+                    if callable(defer_compile):
+                        defer_compile()
                     _assign_tile_work(tiles, model_info, self.active_model or model)
                     run_model = model
                     if self._torch_route and device.type == "cuda" and statistics is None:
@@ -3578,6 +3735,11 @@ class InferenceEngine:
                     if strip_precompressor is not None:
                         writer.strip_precompressor = strip_precompressor
                     self._clear_crash_on_success(model, model_info)
+                    # Now that the tiles are done, the Core ML conversion this photo did not
+                    # wait for starts in the background (lane 395).
+                    compile_deferred = getattr(model, "compile_deferred", None)
+                    if callable(compile_deferred):
+                        compile_deferred()
                     return writer
 
                 except (RuntimeError, MemoryError) as e:

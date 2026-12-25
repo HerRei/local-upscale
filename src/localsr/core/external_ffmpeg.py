@@ -204,6 +204,44 @@ def _file(path: str | os.PathLike[str]) -> str:
     return "file:" + os.fspath(path)
 
 
+# How a playlist or a list of other files starts: HLS, FFmpeg's concat list, XML (DASH, IMF).
+_FILE_LIST_STARTS = (b"#EXTM3U", b"ffconcat", b"<")
+
+
+def _names_other_files(argument: str) -> bool:
+    """Whether the local input ``file:…`` is a playlist or file list rather than a video."""
+    if not argument.startswith("file:"):
+        return False
+    path = argument.removeprefix("file:")
+    try:
+        if not os.path.isfile(path):
+            return False
+        with open(path, "rb") as stream:
+            head = stream.read(64)
+    except OSError:
+        return False
+    return head.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(_FILE_LIST_STARTS)
+
+
+def local_inputs_only(command: list[str]) -> list[str]:
+    """``command`` with every input limited to the file and pipe protocols, refusing a
+    playlist or file list saved as a video (HLS or DASH text named .mp4). An FFmpeg without
+    the CVE-2023-6601 fix (before 6.1) would follow it to a URL or put other local files
+    into the output."""
+    guarded: list[str] = []
+    for index, argument in enumerate(command):
+        if argument == "-i":
+            following = command[index + 1] if index + 1 < len(command) else ""
+            if _names_other_files(following):
+                raise ExternalFFmpegError(
+                    f"{Path(following.removeprefix('file:')).name} is a playlist or a list of "
+                    "other files, not a video. LocalSR does not open it."
+                )
+            guarded += ["-protocol_whitelist", "file,pipe"]
+        guarded.append(argument)
+    return guarded
+
+
 def _start_failure(selected: str, executable: str, result: subprocess.CompletedProcess) -> str:
     """Why the selected FFmpeg did not answer ``-version``: how it ended and the last line it
     wrote, such as the library the system's loader could not use. Other paths in that line
@@ -373,7 +411,7 @@ def _run(
     ]
     with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as errors:
         process = start_child(
-            command,
+            local_inputs_only(command),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=errors,
@@ -463,7 +501,7 @@ def _run_frame_pipe(
     with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as errors:
         try:
             process = start_child(
-                command,
+                local_inputs_only(command),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=errors,
@@ -828,7 +866,7 @@ _FPS = re.compile(r"(\d+(?:\.\d+)?) fps")
 def external_timing(ffmpeg: ExternalFFmpeg, path: str) -> tuple[float, float]:
     """Read ``(fps, duration_seconds)`` from FFmpeg's input summary."""
     result = subprocess.run(
-        [ffmpeg.path, "-hide_banner", "-i", _file(path)],
+        local_inputs_only([ffmpeg.path, "-hide_banner", "-i", _file(path)]),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -849,7 +887,7 @@ def external_timing(ffmpeg: ExternalFFmpeg, path: str) -> tuple[float, float]:
 def external_has_audio(ffmpeg: ExternalFFmpeg, path: str) -> bool:
     """Whether FFmpeg's input summary lists an audio stream."""
     result = subprocess.run(
-        [ffmpeg.path, "-hide_banner", "-i", _file(path)],
+        local_inputs_only([ffmpeg.path, "-hide_banner", "-i", _file(path)]),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -1019,7 +1057,7 @@ def _probe_hardware_encoder(ffmpeg: ExternalFFmpeg, encoder: str, main10: bool) 
     for mode, quality_args in modes:
         try:
             result = subprocess.run(
-                [*command, *quality_args, *tail],
+                local_inputs_only([*command, *quality_args, *tail]),
                 input=bytes(size * size * (6 if main10 else 3)),
                 capture_output=True,
                 timeout=15,

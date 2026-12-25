@@ -160,11 +160,11 @@ describe('paint targets', () => {
 
   it('the Remove objects tip names the download only while MI-GAN is missing', () => {
     expect(removeTip('')).toBe(
-      `Paint slightly past what should go, shadow included. Larger objects are filled by MI-GAN; detailed backgrounds can look invented. Generative is for small objects: up to 15 % of the photo each.${SHORTCUTS}`,
+      `Paint slightly past what should go, shadow included. Larger objects are filled by MI-GAN; detailed backgrounds can look invented. Generative is for small objects: up to 15% of the photo each.${SHORTCUTS}`,
     );
     expect(removeTip('28 MB')).toContain(` The first start downloads 28 MB.${SHORTCUTS}`);
     expect(removeTip('', 0.159)).toContain(
-      ' Generative is for small objects: up to 15 % of the photo each.',
+      ' Generative is for small objects: up to 15% of the photo each.',
     );
     expect(removeTip('', 0)).not.toContain('Generative');
   });

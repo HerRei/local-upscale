@@ -32,6 +32,10 @@ SYSTEM_RESERVE = 8_000_000_000
 # https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/how-to-determine-the-appropriate-page-file-size-for-64-bit-versions-of-windows#system-managed-page-files
 WINDOWS_SYSTEM_RESERVE = 3_000_000_000
 OTHER_RESERVE = 1_000_000_000
+#: A data volume (a USB stick, an SD card, a second drive) keeps only what a job's own
+#: files need around them: a quarter of the job's bytes, at least this and at most
+#: ``OTHER_RESERVE``. The system volume keeps its full reserve for swap and the OS.
+OTHER_MIN_RESERVE = 16_000_000
 # Headers, an ICC profile and EXIF around the pixels.
 _SLACK = 1 << 20
 # The output memmap holds uint8 or uint16 samples.
@@ -208,10 +212,11 @@ def volume_of(folder: str | os.PathLike) -> Volume:
     return Volume(device, free, total, device in _system_devices())
 
 
-def reserve_for(volume: Volume) -> int:
+def reserve_for(volume: Volume, need: int | None = None) -> int:
     """What must stay free: the system volume keeps 3 GB on Windows, otherwise 8 GB.
 
-    Any other volume keeps 1 GB.
+    Any other volume keeps a quarter of ``need`` (the bytes the jobs will write there),
+    between 16 MB and 1 GB; without a ``need`` it keeps 1 GB.
 
     ``LOCALSR_DISK_RESERVE_BYTES`` replaces the rule; the test suite sets it to 0, so that
     its small jobs do not depend on the free space of the machine that runs them.
@@ -220,7 +225,9 @@ def reserve_for(volume: Volume) -> int:
     if override.isdecimal():
         return int(override)
     if not volume.system:
-        return OTHER_RESERVE
+        if need is None:
+            return OTHER_RESERVE
+        return min(OTHER_RESERVE, max(OTHER_MIN_RESERVE, max(need, 0) // 4))
     if sys.platform == "win32":
         return WINDOWS_SYSTEM_RESERVE
     return SYSTEM_RESERVE
@@ -249,7 +256,7 @@ def _refusal(folder: str | os.PathLike, need: int, volume: Volume) -> DiskFullEr
     return DiskFullError(
         f'Not enough free disk space in "{_shown(folder)}": about {format_size(need)} is '
         f"needed, but only {format_size(volume.free)} is free, and "
-        f"{format_size(reserve_for(volume))} must stay free so the computer keeps working."
+        f"{format_size(reserve_for(volume, need))} must stay free so the computer keeps working."
     )
 
 
@@ -268,7 +275,7 @@ def require_room(
         entry = wanted.setdefault(volume.device, [volume, 0, folder])
         entry[1] += nbytes
     for volume, need, folder in wanted.values():
-        if volume.free - reserve_for(volume) < need:
+        if volume.free - reserve_for(volume, need) < need:
             raise _refusal(folder, need, volume)
 
 
@@ -412,9 +419,11 @@ def require_save_memory(
 ) -> None:
     """Refuse, before any inference, a save this computer's memory cannot hold."""
     if total_memory is None:
-        import psutil
+        from localsr.core.system_memory import total_memory_bytes
 
-        total_memory = int(psutil.virtual_memory().total)
+        # A cgroup cap (a container, Flatpak, systemd's MemoryMax) counts: the kernel kills
+        # a save above it, after the whole model run.
+        total_memory = total_memory_bytes()
     need = save_memory_bytes(native_pixels, out_width * out_height, fmt, alpha, bit_depth)
     if need > _SAVE_MEMORY_SHARE * total_memory:
         gib = 1024**3
@@ -505,6 +514,13 @@ def require_video_room(
         # Each picture may approach the uncompressed size. Allow row overhead,
         # per-image headers and the sidecar; scratch sits beside the result.
         require_room([(folder, (6 * width * height + 2 * height + 4096) * max(frames, 1))])
+        return
+    if data.get("video_codec") == "ffv1" and not master:
+        # Lossless FFV1 is nowhere near the lossy 1/20 byte per pixel: reserve what a
+        # lossless master takes (0.9 byte per pixel and frame at 8 bits, a quarter more
+        # above), once for the encoded file and once for the final mux (GUI test R2 B2-06).
+        per_copy = 0.9 * (1.25 if int(data.get("video_bit_depth") or 8) > 8 else 1.0)
+        require_room([(folder, 2 * int(width * height * max(frames, 1) * per_copy) + 2 * _SLACK)])
         return
     if data.get("video_codec") == "prores_hq" and not master:
         # ProRes HQ needs a much larger compressed-output allowance than inter-frame

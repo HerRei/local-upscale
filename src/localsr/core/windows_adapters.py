@@ -239,3 +239,30 @@ def directml_adapters(*, include_software: bool = False, probe: bool = True) -> 
     finally:
         _release(factory)
     return adapters
+
+
+def adapter_identities(adapters: list[dict]) -> list[str | None]:
+    """A stable name for each adapter, in the order given.
+
+    The DirectML index is the DXGI enumeration order, which Windows changes with a driver
+    update, a plugged-in eGPU or the primary display. The identity is what DXGI_ADAPTER_DESC1
+    gives that does not depend on the order: vendor, device, subsystem and revision ids, then
+    the description. The LUID is not used, it differs after every boot. Two identical cards
+    get a ``#2`` (and so on) in enumeration order. An adapter without ids has no identity."""
+    seen: dict[str, int] = {}
+    identities: list[str | None] = []
+    for adapter in adapters:
+        vendor = adapter.get("vendor_id")
+        if vendor is None:
+            identities.append(None)
+            continue
+        base = "{:04x}:{:04x}:{:08x}:{:02x}|{}".format(
+            int(vendor),
+            int(adapter.get("device_id") or 0),
+            int(adapter.get("subsystem_id") or 0),
+            int(adapter.get("revision") or 0),
+            " ".join(str(adapter.get("name") or "").split()),
+        )
+        seen[base] = seen.get(base, 0) + 1
+        identities.append(base if seen[base] == 1 else f"{base}#{seen[base]}")
+    return identities

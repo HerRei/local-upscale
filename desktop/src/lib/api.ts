@@ -106,6 +106,8 @@ export interface ChosenMediaFolder {
   resultsLeftOut?: number;
   queueRunning?: boolean;
   question?: AddFolderQuestion;
+  /** The chosen folder. */
+  folder?: string;
 }
 
 export async function chooseMediaFolder(): Promise<ChosenMediaFolder | null> {
@@ -123,6 +125,7 @@ export async function chooseMediaFolder(): Promise<ChosenMediaFolder | null> {
   }
   if ('media_ids' in result) {
     return {
+      folder: selection,
       mediaIds: result.media_ids,
       mode: result.mode,
       outputDirectory: result.output_directory,
@@ -146,6 +149,12 @@ export async function chooseOutputDirectory(
     'choose_output_directory',
     forStart ? { current, forStart: true } : { current },
   );
+}
+
+/** The bytes a job may use in a picked output folder when they are under 1 GB, else null. */
+export async function outputFolderRoom(path: string): Promise<number | null> {
+  if (!isTauri()) return null;
+  return invoke<number | null>('output_folder_room', { path });
 }
 
 export async function chooseModelDirectory(current: string): Promise<string | null> {
@@ -255,8 +264,18 @@ export async function chooseCustomModel(): Promise<string | null> {
   return invoke<string | null>('choose_custom_model');
 }
 
-/** Adds media; resolves with the ids of the items for `paths` (added or already listed). */
-export const addMedia = (paths: string[], replace: boolean): Promise<string[]> =>
+/** What `add_media` answers: the ids of the items for `paths` (added or already listed), and
+ *  the files it left out because LocalSR cannot read them (every name; a sentence with three
+ *  names for the screen and one with all of them for Details). */
+export interface AddMediaReply {
+  ids: string[];
+  skipped: string[];
+  skipped_message: string;
+  skipped_detail: string;
+}
+
+/** Adds media: the readable files of `paths` are added even when some are left out. */
+export const addMedia = (paths: string[], replace: boolean): Promise<AddMediaReply> =>
   invoke('add_media', { paths, replace });
 /** Adds a granted folder, or returns a sequence question when numbered frames are found (C17). */
 export const addFolder = (folder: string, replace?: boolean): Promise<AddFolderResponse> =>
@@ -380,6 +399,10 @@ export type PreferenceName =
   | 'preview_patch'
   | 'preview_patch_shown'
   | 'suggestions'
+  | 'photo_recover'
+  | 'photo_flash'
+  | 'live_video'
+  | 'expand'
   | 'hardware_video_encode'
   | 'hardware_video_decode'
   | 'auto_detect_content'
@@ -710,6 +733,8 @@ interface RawCompareVideoSources {
   width: number;
   height: number;
   duration: number;
+  window_start?: number | null;
+  full_duration?: number | null;
   slots: {
     x: number;
     y: number;
@@ -724,7 +749,12 @@ interface RawCompareVideoSources {
 }
 
 function resolveCompareVideoSources(result: RawCompareVideoSources): CompareVideoSources {
+  const window =
+    typeof result.window_start === 'number' && typeof result.full_duration === 'number'
+      ? { window_start: result.window_start, full_duration: result.full_duration }
+      : {};
   return {
+    ...window,
     playback_note: result.playback_note,
     video_url: result.video_url ?? (result.video_path ? convertFileSrc(result.video_path) : ''),
     width: result.width,
@@ -791,12 +821,15 @@ export const prepareCompareVideo = async (
   requestId: string,
   forceCompatible = false,
   deferConversion = false,
+  playhead = 0,
 ): Promise<CompareVideoSources> => {
+  // The host makes the 10 s window that holds the playhead.
   const result = await invoke<RawCompareVideoSources>('prepare_compare_video', {
     generation,
     requestId,
     forceCompatible,
     deferConversion,
+    playhead,
   });
   return resolveCompareVideoSources(result);
 };
@@ -1071,6 +1104,8 @@ export const downloadUpdate = (): Promise<void> => invoke('download_update');
 export const installUpdate = (): Promise<void> => invoke('install_update');
 export const cancelUpdate = (): Promise<void> => invoke('cancel_update');
 export const discardUpdate = (): Promise<void> => invoke('discard_update');
+export const setUpdateChannel = (channel: string): Promise<void> =>
+  invoke('set_update_channel', { channel });
 export const recoverUpdateSettings = (): Promise<void> => invoke('recover_update_settings');
 export const listenForUpdates = (callback: (status: UpdateStatus) => void): Promise<UnlistenFn> =>
   listen<UpdateStatus>('update-status', (event) => callback(event.payload));

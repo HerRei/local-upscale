@@ -439,7 +439,7 @@ describe('EnhancePanel', () => {
     cleanup();
     // A readable photo keeps its sizes.
     render(EnhancePanel, panel(view.selectedMedia!));
-    expect(heading()?.textContent?.trim()).toBe('1600×1067 → 6400 × 4268');
+    expect(heading()?.textContent?.trim()).toBe('1600 × 1067 → 6400 × 4268');
   });
 
   it('Edit is disabled for a video and says why; a photo has no such title (GUI round 2, #8)', () => {
@@ -1216,6 +1216,23 @@ describe('Model row without a dot (GUI check 18 Dec, item 10)', () => {
     note = document.querySelector('.upscale-model-row .plan-note')?.textContent?.trim() ?? '';
     expect(note).toMatch(/^Invents fine texture/);
   });
+
+  it('the Size tip says Same redraws only for a photo model that runs at 1×', () => {
+    const { snapshot, view } = makeView({}, { task: 'upscale', content: 'photo' });
+    const bundle = (id: string) =>
+      (snapshot.catalog.photo_models ?? []).find((model) => model.model_id === id)!;
+    render(EnhancePanel, panelProps({ ...view, chosenPhotoModel: bundle('vosr_2') }));
+    let text = document.body.textContent ?? '';
+    expect(text).not.toContain('Same redraws the photo');
+    expect(text).toContain('Same keeps the pixel size and runs only your ticked tools.');
+    cleanup();
+    render(
+      EnhancePanel,
+      panelProps({ ...view, chosenPhotoModel: bundle('kandinsky_imagesr_2_q8') }),
+    );
+    text = document.body.textContent ?? '';
+    expect(text).toContain('Same redraws the photo');
+  });
 });
 
 describe('Method segments (GUI check 18 Dec, item 2)', () => {
@@ -1303,6 +1320,16 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
     termsAccepted: {},
   });
   const row = () => document.querySelector('.foot-cost') as HTMLElement | null;
+
+  it('counts videos as videos, not photos (GUI test R2 B2-09)', () => {
+    const { view } = makeView({ costCount: 3 }, { task: 'video' });
+    render(EnhancePanel, {
+      props: props({ ...view, startAnswer: answer(600), estimateScope: scope }),
+    });
+    const value = row()!.querySelector('.foot-cost-time')!;
+    expect(value.textContent).toContain('for 3 videos');
+    expect(value.textContent).not.toContain('photos');
+  });
 
   it('the estimate is a Time row with no date in its value', () => {
     const { view } = makeView();
@@ -1428,7 +1455,7 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
     expect(actions.openSettings).toHaveBeenCalledWith('benchmark');
   });
 
-  it('renders measured, anchor, arch and job states as plain measured with no button', () => {
+  it('renders measured and job times as measured, anchor and arch as estimate, with no button (R1-04)', () => {
     const sources: Array<NonNullable<EnhancePanelView['startAnswer']>> = [
       answer(240),
       { ...answer(240), source: 'job', whole_job: true },
@@ -1448,7 +1475,9 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
       },
       { ...answer(240), source: 'arch' },
     ];
-    for (const startAnswer of sources) {
+    // A time taken from another model or from the architecture was not measured (R1-04).
+    const words = ['measured', 'measured', 'estimate', 'estimate'];
+    for (const [index, startAnswer] of sources.entries()) {
       cleanup();
       const { view } = makeView();
       render(EnhancePanel, {
@@ -1459,8 +1488,8 @@ describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
       expect(within(footRow).queryByRole('button')).toBeNull();
       expect(footRow.textContent).not.toContain('·');
       expect(footRow.querySelector('.foot-cost-value')?.textContent?.trim()).toBe('4 min');
-      expect(footRow.querySelector('.foot-cost-word')?.textContent?.trim()).toBe('measured');
-      expect(footRow.querySelector('.visually-hidden')?.textContent).toContain('measured');
+      expect(footRow.querySelector('.foot-cost-word')?.textContent?.trim()).toBe(words[index]);
+      expect(footRow.querySelector('.visually-hidden')?.textContent).toContain(words[index]);
     }
   });
 
@@ -1742,5 +1771,251 @@ describe('Content menu (GUI check 18 Dec, item 1)', () => {
     );
     render(EnhancePanel, props(view));
     expect(screen.getByRole('button', { name: 'Content, Illustration (Auto)' })).toBeTruthy();
+  });
+});
+
+describe('Edit › Mode: Change | Expand (Labs)', () => {
+  async function mountMode(
+    opts: {
+      labs?: boolean;
+      feature?: boolean;
+      expand?: boolean;
+      viewPatch?: Partial<EnhancePanelView>;
+      actionsPatch?: Partial<EnhancePanelActions>;
+    } = {},
+  ) {
+    const { expandMode, expandSides } = await import('./lib/expandStore');
+    expandSides.set({});
+    expandMode.set(Boolean(opts.expand));
+    const { view, snapshot } = makeView(opts.viewPatch ?? {}, {
+      task: 'edit',
+      edit_model_id: 'flux2_klein_4b_q4_0',
+      expand: opts.labs ?? true,
+    });
+    snapshot.engine!.features.push('edit_mask', 'edit_references');
+    if (opts.feature ?? true) snapshot.engine!.features.push('edit_expand');
+    const actions = { ...makeActions(), ...opts.actionsPatch };
+    const result = render(EnhancePanel, {
+      props: {
+        view,
+        actions,
+        editPrompt: 'Replace the background',
+        recipeName: '',
+        recipeEditorOpen: false,
+        termsAccepted: {},
+      },
+    });
+    return { ...result, actions, view, expandMode, expandSides };
+  }
+  afterEach(async () => {
+    const { expandMode, expandSides } = await import('./lib/expandStore');
+    expandMode.set(false);
+    expandSides.set({});
+  });
+
+  it('has no Mode row with Labs › Expand off', async () => {
+    await mountMode({ labs: false });
+    expect(screen.queryByRole('radiogroup', { name: 'Mode' })).toBeNull();
+    expect(screen.getByRole('region', { name: 'Edit prompt' })).toBeTruthy();
+  });
+  it('has no Mode row when the engine does not list edit_expand', async () => {
+    await mountMode({ feature: false });
+    expect(screen.queryByRole('radiogroup', { name: 'Mode' })).toBeNull();
+  });
+  it('shows Mode under Task with Change chosen, and the composer without an Expand tool', async () => {
+    await mountMode();
+    const group = screen.getByRole('radiogroup', { name: 'Mode' });
+    const radios = within(group).getAllByRole('radio');
+    expect(radios.map((radio) => radio.textContent?.trim())).toEqual(['Change', 'Expand']);
+    expect(radios[0].getAttribute('aria-checked')).toBe('true');
+    expect(radios[0].tabIndex).toBe(0);
+    expect(radios[1].tabIndex).toBe(-1);
+    expect(group.getAttribute('aria-describedby')).toBeTruthy();
+    // Under Task, in the same top section.
+    const task = screen.getByRole('radiogroup', { name: 'Task' });
+    expect(task.closest('section')).toBe(group.closest('section'));
+    expect(
+      task.closest('.panel-row')!.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Edit prompt' })).toBeTruthy();
+    expect(screen.queryByText('Expand…')).toBeNull();
+    expect(document.querySelector('.recipe-bar')).not.toBeNull();
+  });
+  it('names Expand in the Mode tip and drops the old Expand paragraph from What to change', async () => {
+    const user = userEvent.setup();
+    await mountMode();
+    await user.click(screen.getByRole('button', { name: 'About Mode' }));
+    expect(screen.getByRole('tooltip').textContent).toContain(
+      'Expand makes the photo larger and fills the new area.',
+    );
+    await user.click(screen.getByRole('button', { name: 'About What to change' }));
+    expect(screen.getByRole('tooltip').textContent).not.toContain('Expand');
+  });
+  it('swaps What to change for the Expand section, keeps After, and hides Recipes', async () => {
+    const user = userEvent.setup();
+    const { expandMode } = await mountMode();
+    await user.click(screen.getByRole('radio', { name: 'Expand' }));
+    const { get } = await import('svelte/store');
+    expect(get(expandMode)).toBe(true);
+    const region = await screen.findByRole('region', { name: 'Expand' });
+    expect(screen.queryByRole('region', { name: 'Edit prompt' })).toBeNull();
+    expect(within(region).getByText('Labs')).toBeTruthy();
+    expect(within(region).getByRole('combobox', { name: 'Shape' })).toBeTruthy();
+    expect(within(region).getByLabelText('Width in pixels')).toBeTruthy();
+    expect(within(region).getByLabelText('What the new area should show (optional)')).toBeTruthy();
+    expect(within(region).getByText('After')).toBeTruthy();
+    expect(within(region).queryByText('Paint mask…')).toBeNull();
+    expect(within(region).queryByRole('button', { name: 'Examples' })).toBeNull();
+    expect(document.querySelector('.recipe-bar')).toBeNull();
+    // The Mode segment keeps the focus.
+    expect(document.activeElement?.textContent?.trim()).toBe('Expand');
+  });
+  it('sets the size from the section and puts the new size on the Edit row', async () => {
+    const user = userEvent.setup();
+    const { expandSides } = await mountMode({ expand: true });
+    const region = await screen.findByRole('region', { name: 'Expand' });
+    await user.selectOptions(within(region).getByRole('combobox', { name: 'Shape' }), '16:9');
+    const { get } = await import('svelte/store');
+    expect(get(expandSides)['photo-1']).toEqual({ left: 149, top: 0, right: 148, bottom: 0 });
+    expect(await screen.findByText('Expand to 1897 × 1067 · Labs')).toBeTruthy();
+  });
+  it('shows no Expand size line in Change mode, even with a size remembered', async () => {
+    const { expandSides } = await mountMode();
+    expandSides.set({ 'photo-1': { left: 149, top: 0, right: 148, bottom: 0 } });
+    await tick();
+    expect(screen.queryByText('Expand to 1897 × 1067 · Labs')).toBeNull();
+  });
+  it('names a painted mask in Expand mode with Clear the mask', async () => {
+    const user = userEvent.setup();
+    const clearEditMask = vi.fn();
+    await mountMode({
+      expand: true,
+      viewPatch: { editMasked: true },
+      actionsPatch: { clearEditMask },
+    });
+    expect(await screen.findByText('Expand cannot use the painted mask.')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Clear the mask' }));
+    expect(clearEditMask).toHaveBeenCalled();
+  });
+  it('speaks German: Modus, Ändern, Erweitern', async () => {
+    const { setLocalePreference, resetLocaleForTests } = await import('./lib/i18n');
+    setLocalePreference('de');
+    try {
+      await mountMode();
+      const group = screen.getByRole('radiogroup', { name: 'Modus' });
+      expect(
+        within(group)
+          .getAllByRole('radio')
+          .map((r) => r.textContent?.trim()),
+      ).toEqual(['Ändern', 'Erweitern']);
+    } finally {
+      resetLocaleForTests();
+    }
+  });
+  it('names the Model section’s edit row in the interface language (Bearbeiten, 编辑)', async () => {
+    const { setLocalePreference, resetLocaleForTests } = await import('./lib/i18n');
+    try {
+      for (const [locale, word] of [
+        ['de', 'Bearbeiten'],
+        ['zh-CN', '编辑'],
+      ] as const) {
+        setLocalePreference(locale);
+        const view = await mountMode();
+        expect(view.container.querySelector('.edit-model-row .stage')?.textContent?.trim()).toBe(
+          word,
+        );
+        view.unmount();
+      }
+    } finally {
+      resetLocaleForTests();
+    }
+  });
+});
+
+describe('Edit task in the Intel Mac edition', () => {
+  const panelProps = (view: EnhancePanelView) => ({
+    props: {
+      view,
+      actions: makeActions(),
+      editPrompt: '',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    },
+  });
+
+  it('is disabled with the edition reason, and enabled elsewhere', () => {
+    const { view } = makeView();
+    render(EnhancePanel, panelProps({ ...view, intelMacEdition: true }));
+    const intel = screen.getByRole('radio', { name: 'Edit' }) as HTMLButtonElement;
+    expect(intel.disabled).toBe(true);
+    expect(intel.title).toBe('Not in the Intel Mac edition');
+
+    cleanup();
+    render(EnhancePanel, panelProps(view));
+    const appleSilicon = screen.getByRole('radio', { name: 'Edit' }) as HTMLButtonElement;
+    expect(appleSilicon.disabled).toBe(false);
+  });
+
+  it('is disabled in the Windows on ARM edition too, which has no editing runtime (T21)', () => {
+    const { view } = makeView();
+    render(EnhancePanel, panelProps({ ...view, windowsArmEdition: true }));
+    const arm = screen.getByRole('radio', { name: 'Edit' }) as HTMLButtonElement;
+    expect(arm.disabled).toBe(true);
+    expect(arm.title).toBe('Not in the Windows on ARM edition');
+  });
+});
+
+describe('Fast preview decoder switch', () => {
+  const panelProps = (view: EnhancePanelView, actions = makeActions()) => ({
+    props: {
+      view,
+      actions,
+      editPrompt: '',
+      recipeName: '',
+      recipeEditorOpen: false,
+      termsAccepted: {},
+    },
+  });
+
+  it('uses a full-width switch row for models declaring fast_preview_decoder and hides it for INT8', async () => {
+    const user = userEvent.setup();
+    const { snapshot, view } = makeView({}, { task: 'upscale', content: 'photo' });
+    const bundle = (id: string) =>
+      (snapshot.catalog.photo_models ?? []).find((model) => model.model_id === id)!;
+    const withPhotoModel = (id: string) => {
+      const photoModel = bundle(id);
+      const stages: PlanStage[] = [
+        {
+          role: 'primary',
+          kind: 'upscale',
+          label: 'Upscale',
+          photoModel,
+          installed: true,
+          canDownload: true,
+          needsFile: false,
+          sizeBytes: 0,
+        },
+      ];
+      return {
+        ...view,
+        chosenPhotoModel: photoModel,
+        plan: stages,
+        planState: { status: 'ready' as const, stages },
+      };
+    };
+    const actions = makeActions();
+    render(EnhancePanel, panelProps(withPhotoModel('kandinsky_imagesr_2_q8'), actions));
+    const toggle = screen.getByRole('switch', { name: 'Fast preview decoder' });
+    expect(toggle.closest('.panel-row')?.classList.contains('panel-switch-row')).toBe(true);
+    await user.click(toggle);
+    expect(actions.updateSettings).toHaveBeenCalledWith({
+      primary_params: { fast_preview_decoder: true },
+    });
+
+    cleanup();
+    render(EnhancePanel, panelProps(withPhotoModel('kandinsky_imagesr_2_int8')));
+    expect(screen.getByRole('radiogroup', { name: 'Creativity' })).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: 'Fast preview decoder' })).toBeNull();
   });
 });

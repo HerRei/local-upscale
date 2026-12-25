@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import rawCatalog from '../../src-tauri/resources/model-catalog.json';
 import { available, comingSoon } from './comingSoon';
+import type { Translator } from './i18n';
 import type { CatalogManifest, CatalogVideoModel, DeviceInfo } from './types';
 import {
+  LIVE_ENGINE_KIND,
+  LIVE_LABS_FEATURE,
+  isLiveVideo,
+  severalFramesTip,
   videoAvailability,
   videoEngineName,
+  videoFamilySummary,
   videoModelShortName,
   videoModelSummary,
+  videoModelTip,
   videoModelUnavailable,
   videoModelsForJob,
   videoUnavailableSummary,
@@ -75,9 +82,10 @@ describe('FlashVSR availability', () => {
       unsupported_backends: ['mps'],
     };
     expect(videoModelUnavailable(plus, macEngine, pc, 'cuda:0')).toBeUndefined();
+    // Turbo and Base are one-size families, so there is no other size to choose.
     const expected = {
       reason:
-        'This checkpoint needs an NVIDIA or AMD graphics card. Choose another size or a frame-by-frame model.',
+        'This model needs an NVIDIA or AMD graphics card. Choose another model or a frame-by-frame model.',
       tag: 'Not on Mac',
     };
     expect(videoModelUnavailable(plus, macEngine, mac(64), 'mps')).toEqual(expected);
@@ -244,23 +252,30 @@ describe('per-model availability and library helpers', () => {
     const allVideoModels = rawCatalog.video_models as unknown as CatalogVideoModel[];
     const shipped = available(allVideoModels);
     expect(new Set(shipped.map((model) => model.engine_kind))).toEqual(
-      new Set(['seedvr2', 'flashvsr', 'kandinsky_vsr']),
+      new Set(['seedvr2', 'flashvsr', 'kandinsky_vsr', 'live_ane']),
     );
     expect(comingSoon(allVideoModels)).toHaveLength(6);
     expect(new Set(comingSoon(allVideoModels).map((model) => model.model_id)).size).toBe(6);
     const state = videoAvailability(shipped, macEngine, mac(16), 'mps');
     expect(Object.keys(state)).toContain('flashvsr_v11');
+    // macEngine has no live_ane: the engine of this Mac does not run Live ×2.
     expect(ids(state)).toEqual([
       'seedvr2_3b_fp8',
       'seedvr2_7b_q4',
       'seedvr2_7b_sharp_q4',
       'flashvsr_plus_turbo',
       'flashvsr_plus_base',
+      'localsr_live_x2_v1',
     ]);
     expect(state.seedvr2_7b_q4?.tag).toBe('Needs 24 GB memory');
 
     const onMac32 = videoAvailability(shipped, macEngine, mac(32), 'mps');
-    expect(ids(onMac32)).toEqual(['seedvr2_3b_fp8', 'flashvsr_plus_turbo', 'flashvsr_plus_base']);
+    expect(ids(onMac32)).toEqual([
+      'seedvr2_3b_fp8',
+      'flashvsr_plus_turbo',
+      'flashvsr_plus_base',
+      'localsr_live_x2_v1',
+    ]);
 
     const pc4 = { devices: [device('cpu', 16), device('cuda:0', 4)], system_ram_total: 16 * GIB };
     const onCuda4 = videoAvailability(shipped, macEngine, pc4, 'cuda:0');
@@ -299,6 +314,54 @@ describe('per-model availability and library helpers', () => {
     );
   });
 
+  it('runs Live ×2 only where the engine lists it, on the Apple GPU device, and says why not', () => {
+    const live = (rawCatalog.video_models as unknown as CatalogVideoModel[]).find(
+      (model) => model.model_id === 'localsr_live_x2_v1',
+    )!;
+    expect(live.engine_kind).toBe(LIVE_ENGINE_KIND);
+    const liveEngine = { video_engines: [...macEngine.video_engines, LIVE_ENGINE_KIND] };
+    expect(videoModelUnavailable(live, liveEngine, mac(8), 'mps')).toBeUndefined();
+    expect(videoModelUnavailable(live, liveEngine, mac(16), 'cpu')?.reason).toBe(
+      'Live ×2 cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.',
+    );
+    // Off in Settings › Labs: the host keeps the engine kind back but lists the switch's marker.
+    const off = { video_engines: macEngine.video_engines, features: [LIVE_LABS_FEATURE] };
+    expect(videoModelUnavailable(live, off, mac(16), 'mps')).toEqual({
+      reason:
+        'Live ×2 is a Labs experiment. Turn it on in Settings › Labs, or choose another model.',
+      tag: 'Off in Labs',
+    });
+    // An engine that never runs it (not Apple silicon) says so.
+    expect(
+      videoModelUnavailable(live, { video_engines: ['spandrel_image'] }, pc, 'cuda:0')?.reason,
+    ).toBe(
+      'Live ×2 runs on the Neural Engine of Macs with Apple silicon only. Choose another video model.',
+    );
+    expect(videoModelUnavailable(live, null, mac(16), 'mps')?.tag).toBe('Unavailable');
+    // Bug hunt V14: a video above 720p is refused at start, so the row says so before it.
+    const forSource = (width: number, height: number) =>
+      videoModelUnavailable(live, liveEngine, mac(16), 'mps', undefined, false, undefined, {
+        width,
+        height,
+      });
+    expect(forSource(1280, 720)).toBeUndefined();
+    expect(forSource(720, 1280)).toBeUndefined();
+    expect(forSource(640, 360)).toBeUndefined();
+    expect(forSource(1920, 1080)).toEqual({
+      reason:
+        'Live ×2 works on videos up to 1280×720 (or 720×1280 upright); this one is 1920×1080. Choose another video model, or a smaller copy of the video.',
+      tag: 'Over 720p',
+    });
+    expect(forSource(1080, 1920)?.tag).toBe('Over 720p');
+    expect(forSource(1281, 600)?.tag).toBe('Over 720p');
+    expect(videoEngineName(LIVE_ENGINE_KIND)).toBe('Live ×2');
+    // It runs frame by frame: its help text is its own, not the several-frames one.
+    expect(isLiveVideo(live)).toBe(true);
+    expect(isLiveVideo(flash)).toBe(false);
+    expect(videoModelTip(live)).toMatch(/^Live ×2: a small model doubles each frame/);
+    expect(videoModelTip(flash)).toBe(severalFramesTip());
+  });
+
   it('lets an engine this version does not know run when the worker lists it', () => {
     const next = {
       model_id: 'next',
@@ -319,7 +382,7 @@ describe('per-model availability and library helpers', () => {
   it('lists video models only for video Upscale and skips coming-soon entries', () => {
     const catalog = rawCatalog as unknown as CatalogManifest;
     const listed = videoModelsForJob(catalog, 'video', 'upscale');
-    expect(listed).toHaveLength(9);
+    expect(listed).toHaveLength(10);
     expect(listed.some((model) => model.model_id === 'kandinsky_vsr_2_q8')).toBe(true);
     expect(listed.every((model) => model.availability !== 'coming_soon')).toBe(true);
     expect(videoModelsForJob(catalog, 'video', 'denoise')).toEqual([]);
@@ -333,7 +396,7 @@ describe('per-model availability and library helpers', () => {
     const catalog = rawCatalog as unknown as CatalogManifest;
     const listed = videoModelsForJob(catalog, 'video', 'upscale', true);
     const ids = listed.map((model) => model.model_id);
-    expect(listed).toHaveLength(11);
+    expect(listed).toHaveLength(12);
     for (const sameSize of [
       'localsr_video_denoise',
       'localsr_deint_clean',
@@ -469,4 +532,29 @@ it('lowers Kandinsky VSR to 8 GB on CUDA while keeping unmeasured ROCm at 16 GB'
     system_ram_available: Math.floor(11.2 * GIB),
   };
   expect(videoModelUnavailable(kvsr, engines, rocm16, 'cuda:0')).toBeUndefined();
+});
+
+describe('video family row summaries', () => {
+  const zh: Record<string, string> = {
+    'modelCatalog.seedvr2_7b_q4.description':
+      '面向高性能硬件的实验性 7B 视频修复模型。支持 NVIDIA CUDA、AMD ROCm 和 Apple Metal。',
+    'modelCatalog.kandinsky_imagesr_2_q8.summary': '照片一步扩散重绘，Q8',
+  };
+  const zhTr = ((key: string) => zh[key] ?? key) as Translator;
+
+  it('ends the first sentence at a Chinese full stop', () => {
+    expect(
+      videoModelSummary({ model_id: 'seedvr2_7b_q4', summary: '', description: 'x' }, zhTr),
+    ).toBe('面向高性能硬件的实验性 7B 视频修复模型。');
+  });
+
+  it('drops the quantisation after a full-width comma from a family row', () => {
+    const member = {
+      model_id: 'kandinsky_imagesr_2_q8',
+      summary: 'One-step diffusion for photos, Q8',
+      description: '',
+    };
+    expect(videoFamilySummary([member], zhTr)).toBe('照片一步扩散重绘');
+    expect(videoFamilySummary([member])).toBe('One-step diffusion for photos');
+  });
 });

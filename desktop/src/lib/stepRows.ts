@@ -18,7 +18,7 @@ export const STEP_MODEL_TIPS = {
     'Standard evens out brightness from frame to frame. A model also steadies the shimmer that frame-by-frame upscaling leaves in fine detail.',
   repair:
     'Standard finds small specks and hairs by their shape. A model also finds stains and long scratches.',
-  text: 'Standard makes each found line again from the photo with a sharp resize. A model redraws small lettering.',
+  text: 'Standard rebuilds each detected line of text from the photo with a sharp resize. A model redraws small lettering.',
   deinterlace:
     'Standard weaves the two fields with motion in mind. A model rebuilds the missing lines and removes more combing on fast motion.',
 } as const;

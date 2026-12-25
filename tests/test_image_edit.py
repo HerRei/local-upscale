@@ -1131,7 +1131,7 @@ def test_catalog_offers_open_defaults_and_gates_flux3_behind_explicit_license_ac
         "flux3_image_klein_q8_0",
     ]
     for m in gated_bundles:
-        assert m["license_name"] == "FLUX Kommunity v1.0"
+        assert m["license_name"] == "FLUX Kommunity License v1.0"
         assert m["commercial_use_allowed"] is False
         assert m["default_steps"] == 16
         assert m["cfg_scale"] == 1.0
@@ -3695,6 +3695,47 @@ def test_flux2_q4_catalog_values_and_mage_flow_floor():
     by_id = {entry["model_id"]: entry for entry in image_edit.edit_catalog()}
     flux_q4 = by_id["flux2_klein_4b_q4_0"]
     assert flux_q4["min_unified_memory_gb"] == 8
-    assert flux_q4["description"] == "8 GB Mac: 512 px when about 5.5 GB is free."
+    assert flux_q4["description"] == (
+        "On an 8 GB Mac it edits at 512 px when about 5.5 GB of memory is free."
+    )
     assert by_id["flux2_klein_4b_q8_0"]["min_unified_memory_gb"] == 16
     assert by_id["mage_flow_edit_turbo_q6_k"]["min_unified_memory_gb"] == 16
+
+
+def test_the_edit_plan_counts_photo_s_when_expand_will_use_it(tmp_path):
+    # LocalSR Photo S stays loaded in the engine while the model runs (its resident part adds to
+    # the edit) and enlarges the new area after the model process has exited (its peak counts
+    # only where it is larger than the edit's own need).
+    from localsr.core import edit_memory
+
+    resident = edit_memory.EXPAND_PHOTO_MODEL_RESIDENT_BYTES
+    peak = edit_memory.EXPAND_PHOTO_MODEL_PEAK_BYTES
+    assert 0 < resident < peak
+    plan = plan_edit(model("Q4_0", "flux2-klein-4b"), EditMemory(16 * GIB, 12 * GIB, unified=True))
+    counted = edit_memory.with_expand_photo_model(plan)
+    assert counted.required_ram == max(plan.required_ram + resident, peak)
+    small = replace(plan, required_ram=peak // 4)
+    assert edit_memory.with_expand_photo_model(small).required_ram == peak
+    assert replace(counted, required_ram=plan.required_ram) == plan
+
+
+def test_the_window_memory_check_includes_photo_s_for_an_expand(tmp_path):
+    klein = model("Q4_0", "flux2-klein-4b")
+    memory = EditMemory(16 * GIB, 12 * GIB, unified=True)
+    base = {"model_id": klein["model_id"], "max_dimension": 512}
+    plain = image_edit.preview_edits("mps", [base], sampler=lambda _: memory)[0]
+    photo = str(tmp_path / "4xLocalSRPhoto_PULSE-64x8.safetensors")
+    counted = image_edit.preview_edits(
+        "mps", [{**base, "expand_upscale_model_path": photo}], sampler=lambda _: memory
+    )[0]
+    from localsr.core.edit_memory import with_expand_photo_model
+
+    expected = with_expand_photo_model(EditPlan(**plain["plan"])).required_ram
+    assert counted["plan"]["required_ram"] == expected > plain["plan"]["required_ram"]
+    assert counted["required_bytes"] - plain["required_bytes"] == (
+        expected - plain["plan"]["required_ram"]
+    )
+    # And the job itself is admitted with the same need.
+    request = {"expand_upscale_model_path": photo, "max_dimension": 512, "edit_exact_size": True}
+    admitted = image_edit._admit_edit_load(klein, None, memory, request)
+    assert admitted.required_ram == expected

@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import os
 from dataclasses import dataclass, field
+from fractions import Fraction
 
 # Engine features (worker `engine_info`): `video_bit_depth` 10 on an SDR video job, and
 # SVT-AV1 film-grain synthesis/denoise options on AV1 video export. Whether the chosen codec
@@ -42,8 +43,8 @@ WEBM_COPY_AUDIO = frozenset({"opus", "vorbis"})
 MOV_COPY_AUDIO = MP4_COPY_AUDIO - {"flac", "opus"}
 
 EXTERNAL_FFMPEG_HINT = (
-    "Install FFmpeg on this computer — LocalSR then uses it automatically — or convert "
-    "the video to AV1, VP9 or FFV1 first."
+    "Install FFmpeg on this computer and select it under Settings › Storage › External "
+    "FFmpeg, or convert the video to AV1, VP9 or FFV1 first."
 )
 UNDECODABLE_VIDEO_MESSAGE = (
     "This video uses a patent-licensed format (for example H.264, HEVC, WMV or MPEG-4 "
@@ -271,14 +272,31 @@ def add_parameter_copy(output, template):
     from av.bitstream import BitStreamFilterContext
 
     BitStreamFilterContext("null", in_stream=template, out_stream=stream)
+    if "matroska" in str(getattr(output.format, "name", "")):
+        # Matroska names codecs by ID, yet FFmpeg's muxer refuses a copied foreign tag
+        # (MP4's ``mp4a`` for AAC) at normal strictness, so an MP4's AAC was dropped from
+        # MKV exports (GUI test R2 B2-03). Below normal it is accepted and not written.
+        output.container_options.setdefault("strict", "unofficial")
+    copy_stream_tags(stream, template)
     return stream
+
+
+def copy_stream_tags(stream, template) -> None:
+    """Carry ``template``'s language and title over, so players still pick the right
+    audio and caption track (GUI test R2 B2-05)."""
+    for key in ("language", "title"):
+        value = template.metadata.get(key)
+        if value and value != "und":
+            stream.metadata[key] = value
 
 
 def add_copied_stream(output, template):
     """The output stream ``template``'s packets travel into unchanged. A decodable stream
     is set up from its codec context, so the muxer chooses the tag for its container."""
     if stream_decodable(template):
-        return output.add_stream_from_template(template)
+        stream = output.add_stream_from_template(template)
+        copy_stream_tags(stream, template)
+        return stream
     return add_parameter_copy(output, template)
 
 
@@ -329,13 +347,106 @@ def subtitle_is_bitmap(stream) -> bool:
 
 
 def needs_subtitle_transcode(stream, container: str) -> bool:
-    """Whether a text subtitle track must be encoded as ``mov_text`` for ``container``."""
+    """Whether a text subtitle track must become ``mov_text`` for ``container``. The
+    samples are written by :func:`mov_text_sample`, so no subtitle encoder is needed (the
+    runtime LocalSR ships has none)."""
     return (
         normalize_container(container) in {"mp4", "mov"}
         and subtitle_is_text(stream)
         and stream.codec_context.name != "mov_text"
-        and encoder_available("mov_text")
     )
+
+
+# The tx3g sample description FFmpeg's own mov_text encoder writes: display flags,
+# justification, background colour, text box, one default style and a font table.
+# AVFoundation drops a timed-text track whose description lacks them.
+TX3G_SAMPLE_ENTRY = (
+    bytes(4)  # display flags
+    + bytes([0x01, 0xFF])  # horizontal and vertical justification
+    + bytes(4)  # background colour
+    + bytes(8)  # default text box
+    + bytes([0, 0, 0, 0, 0, 1, 0, 0x12, 0xFF, 0xFF, 0xFF, 0xFF])  # style record
+    + bytes([0, 0, 0, 0x12])
+    + b"ftab"
+    + bytes([0, 1, 0, 1, 5])
+    + b"Serif"
+)
+
+
+def add_mov_text_stream(output, template):
+    """An MP4/MOV timed-text stream for ``template``'s captions, fed with
+    :func:`mov_text_sample` packets. Its codec parameters come from a tiny in-memory MP4,
+    so it needs only the mov_text decoder, and it gets the full tx3g description."""
+    import av
+
+    buffer = io.BytesIO()
+    with av.open(buffer, mode="w", format="mp4") as model:
+        stream = model.add_mux_stream("mov_text", time_base=Fraction(1, 1000))
+        packet = av.Packet(mov_text_sample(b""))
+        packet.stream = stream
+        packet.pts = packet.dts = 0
+        packet.duration = 1
+        packet.time_base = Fraction(1, 1000)
+        model.mux(packet)
+    buffer.seek(0)
+    with av.open(buffer, format="mp4") as model:
+        out = output.add_stream_from_template(model.streams.subtitles[0])
+    out.codec_context.extradata = TX3G_SAMPLE_ENTRY
+    out.time_base = template.time_base or Fraction(1, 1000)
+    copy_stream_tags(out, template)
+    return out
+
+
+def mov_text_sample(text: bytes) -> bytes:
+    """One ``mov_text`` sample: the 16-bit big-endian length, then the UTF-8 text."""
+    text = text[:0xFFFF]
+    return len(text).to_bytes(2, "big") + text
+
+
+def subtitle_dialogue(stream, packet) -> bytes | None:
+    """The plain text of one text subtitle packet (ASS markup removed, lines kept), or
+    None when it shows nothing."""
+    subtitles = stream.codec_context.decode2(packet)
+    if subtitles is None:
+        return None
+    lines = [
+        rect.dialogue.replace(b"\r\n", b"\n")
+        for rect in subtitles
+        if getattr(rect, "dialogue", b"").strip()
+    ]
+    return b"\n".join(lines) or None
+
+
+def is_mov_text(stream) -> bool:
+    """Whether ``stream`` holds MP4/MOV timed text (``mov_text``), which Matroska cannot
+    store as it is."""
+    if stream.type != "subtitle":
+        return False
+    try:
+        name = stream.codec_context.name
+    except (AttributeError, ValueError):
+        name = getattr(getattr(stream, "codec", None), "name", "")
+    return name == "mov_text"
+
+
+def add_subrip_stream(output, template):
+    """A SubRip stream for ``template``'s captions, written as :func:`mov_text_to_subrip`
+    packets; it needs no subtitle encoder, which LocalSR's runtime does not ship."""
+    stream = output.add_mux_stream("subrip", time_base=template.time_base or Fraction(1, 1000))
+    for key in ("language", "title"):
+        if key in template.metadata:
+            stream.metadata[key] = template.metadata[key]
+    return stream
+
+
+def mov_text_to_subrip(payload: bytes) -> bytes | None:
+    """The text of one ``mov_text`` sample (a 16-bit big-endian length, the UTF-8 text,
+    then optional style boxes) as a SubRip packet; None for an empty (clearing) sample."""
+    if len(payload) < 2:
+        return None
+    length = int.from_bytes(payload[:2], "big")
+    text = payload[2 : 2 + length].replace(b"\r\n", b"\n")
+    return text if text.strip() else None
 
 
 def subtitle_omitted_note(container: str, *, bitmap: bool = False) -> str:

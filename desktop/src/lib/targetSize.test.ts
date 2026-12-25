@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { translate } from './i18n';
 import {
   allReady,
   describeTarget,
@@ -396,6 +397,13 @@ describe('what a format limit says about the result of a photo', () => {
     expect(formatOptionLimit('webp', 0)).toBeNull();
   });
 
+  it('refuses a native scale past the pixel limit, as a target size does (R1-08)', () => {
+    expect(scaleFormatProblem(4, 'png', [12_000, 8400])).toBe(
+      'A 12000 × 8400 px photo enlarged to 48000 × 33600 px is larger than LocalSR can write.',
+    );
+    expect(scaleFormatProblem(2, 'png', [12_000, 8400])).toBeNull();
+  });
+
   it('checks native scale against format limits and formats target dimensions', () => {
     expect(scaleFormatProblem(4, 'webp', [6000, 4000])).toBe(
       'A WebP image holds at most 16383 pixels on a side, and this one would be 24000 × 16000 px. Choose a smaller size or another format.',
@@ -454,4 +462,36 @@ it('reports native size limits per photo and gives a target draft error preceden
   expect(targetSizeProblemFor(longEdge(1), 'draft error', 'webp', items, 'upscale', false, 4)).toBe(
     'draft error',
   );
+});
+
+describe('the too-large reason names the output format (GUI campaign A-08)', () => {
+  it('a PNG result past 65535 px says LocalSR cannot write it, not that JPEG cannot hold it', () => {
+    const warning = resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'png', [20000, 200]);
+    const tooLarge = translate('targetSize.error.tooLarge', {
+      width: 20000,
+      height: 200,
+      outW: 80000,
+      outH: 800,
+    });
+    expect(warning).toBe(tooLarge);
+    expect(warning).not.toContain('JPEG');
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'tiff', [20000, 200])).toBe(
+      tooLarge,
+    );
+    // JPEG and WebP keep their own fact.
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'jpg', [20000, 200])).toBe(
+      '4× makes this photo 80000 px wide. A JPEG image holds at most 65500 pixels on a side.',
+    );
+  });
+
+  it('a width target that makes the other side too large for PNG does not name JPEG', () => {
+    expect(targetProblem({ kind: 'width', pixels: 10_000 }, 'png', [1000, 7000])).toBe(
+      translate('targetSize.error.tooLarge', {
+        width: 1000,
+        height: 7000,
+        outW: 10000,
+        outH: 70000,
+      }),
+    );
+  });
 });

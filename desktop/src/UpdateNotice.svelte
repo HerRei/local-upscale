@@ -141,7 +141,9 @@
           {status.settings_recovery
             ? $t('update.notice.readyRecovery')
             : processing
-              ? $t('update.notice.readyWaiting')
+              ? $deferredUpdateInstall
+                ? $t('update.notice.readyWaiting')
+                : $t('update.notice.readyAfterQueue')
               : $t('update.notice.readyRestart')}
         </span>
       {/if}

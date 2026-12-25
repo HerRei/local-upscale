@@ -169,7 +169,7 @@ for example `v=0.1.6-beta&t=darwin-aarch64-mps-native&c=beta` or
 times out after five seconds and never affects the check. The app keeps only the date of the last count it sent, in
 `update-count-day` beside the settings; a failed send is tried again at the next check. The usage counter counts active
 installs per day without storing the IP address (see `packaging/hosting/stats/`).
-Turn it off with **Send an anonymous count with each update check** in
+Turn it off with **Send an anonymous daily count with update checks** in
 **Settings → Privacy & updates** (setting `anonymous_update_count`). With the launch check off, the count is
 sent only after a check you ask for. Store editions and loopback test feeds never
 send it; `LOCALSR_USAGE_PING` points a build at another HTTPS endpoint.
@@ -203,14 +203,21 @@ The platform key in a feed is `<os>-<architecture>-<backend>-<kind>`:
 | Edition | Platform key |
 | --- | --- |
 | macOS, Apple Silicon | `darwin-aarch64-mps-native` |
+| macOS, Intel (Labs) | `darwin-x86_64-cpu-native` |
 | Windows CUDA, CPU, DirectML | `windows-x86_64-cuda-native`, `windows-x86_64-cpu-native`, `windows-x86_64-directml-native` |
 | Linux CPU, CUDA, ROCm AppImage | `linux-x86_64-cpu-native`, `linux-x86_64-cuda-native`, `linux-x86_64-rocm-native` |
+| Linux Intel XPU AppImage (Labs) | `linux-x86_64-xpu-native` |
+| Linux CUDA 12 (Legacy) AppImage for Pascal and Volta (Labs) | `linux-x86_64-cuda12-native` |
 | Unpacked Linux host | `linux-x86_64-<backend>-portable` |
 | Linux CPU .deb | `linux-x86_64-cpu-deb` (no feed entry; reads `linux-x86_64-cpu-native`) |
 
 The Stable channel rejects prereleases, and both channels reject entries whose
 backend, package kind or worker protocol do not match the installed build. The
-public beta feed is `https://localsr.com/updates/beta.json`.
+public beta feed is `https://localsr.com/updates/beta.json`. When localsr.com cannot be
+reached, the app reads the same file from the latest GitHub release
+(`https://github.com/HerRei/local-upscale/releases/latest/download/beta.json`), so each
+release carries `beta.json` and `stable.json` as assets
+([Releasing](releasing.md), `scripts/attach_release_feeds.py`).
 
 ## Feed format
 

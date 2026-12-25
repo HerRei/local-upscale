@@ -509,6 +509,14 @@ def test_tiny_bundle_runs_end_to_end_on_the_cpu():
 # ----- admission, creativity, bundle checks ---------------------------------------------------
 
 
+def test_a_gpu_only_model_on_another_device_is_not_pointed_at_the_cpu():
+    assert Q8.gpu_only
+    with pytest.raises(kandinsky_sr.KandinskyRefused) as refused:
+        kandinsky_sr.admit(Q8, "directml:0", "auto", total_ram=32 * GIB)
+    assert "runs on Apple, NVIDIA and AMD graphics." in str(refused.value)
+    assert "CPU" not in str(refused.value)
+
+
 def test_q8_runs_on_a_sixteen_gigabyte_mac_and_bf16_needs_more():
     admitted = kandinsky_sr.admit(Q8, "mps", "auto", total_ram=16 * GIB, mps_free=10 * GIB)
     assert admitted.device == torch.device("mps")
@@ -636,8 +644,9 @@ def test_out_of_memory_advice_points_to_the_smaller_variant():
 
 
 def test_the_catalog_pins_both_variants_and_their_shared_vae():
-    kandinsky = [model for model in PHOTO_MODEL_CATALOG if model.engine_kind == "kandinsky_sr"]
-    # Lane 400 added the AMD-only INT8 ConvRot variant (tests/test_kandinsky_int8_convrot.py).
+    # The 4B family; Flash (tests/test_kandinsky_flash.py) is its own family. Lane 400 added
+    # the AMD-only INT8 ConvRot variant (tests/test_kandinsky_int8_convrot.py).
+    kandinsky = [model for model in PHOTO_MODEL_CATALOG if model.family == "kandinsky_imagesr_2"]
     assert [model.model_id for model in kandinsky] == [
         "kandinsky_imagesr_2_q8",
         "kandinsky_imagesr_2_bf16",
@@ -933,7 +942,10 @@ def test_only_kandinsky_keeps_its_stage_at_one_times():
 def test_the_engine_lists_its_feature():
     from localsr.worker.server import _engine_features
 
-    assert kandinsky_sr.FEATURE in _engine_features(["spandrel_image"])
+    features = _engine_features(["spandrel_image"])
+    assert kandinsky_sr.FEATURE in features
+    # Flash (Labs) runs wherever the 4B runs; the host gates it behind its Labs switch.
+    assert kandinsky_sr.FLASH_FEATURE in features
 
 
 def test_batches_leave_kandinsky_photos_to_the_normal_runner(tmp_path):

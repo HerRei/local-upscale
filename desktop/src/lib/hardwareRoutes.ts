@@ -1,4 +1,5 @@
 import { formatList, translate, type Translator } from './i18n';
+import { isIntelMacEdition } from './buildEdition';
 import type { AppSnapshot, CapabilityInfo, DeviceInfo } from './types';
 import type { FfmpegPlatform } from './platform';
 
@@ -138,13 +139,15 @@ export function isWindowsArm(
   );
 }
 
-/** Hardware HelpTip copy, with the Snapdragon sentence added on Windows on ARM. */
+/** Hardware HelpTip copy: the Snapdragon sentence on Windows on ARM, and no Neural Engine
+ * sentence in the Intel Mac edition, which runs every model on the CPU. */
 export function hardwareHelpText(
   capabilities: Pick<CapabilityInfo, 'devices'>,
   platform: FfmpegPlatform,
   build?: AppSnapshot['build'],
   tr: Translator = translate,
 ): string {
+  if (isIntelMacEdition(build)) return tr('settings.performance.hardware.tipIntelMac');
   return isWindowsArm(capabilities, platform, build)
     ? tr('settings.performance.hardware.tipArm')
     : tr('settings.performance.hardware.tip');
@@ -187,6 +190,23 @@ export function cpuFasterNote(
   return tr('settings.performance.hardware.cpuFasterNote', {
     device: cleanDeviceName(choice.slower_name),
   });
+}
+
+/**
+ * Windows ROCm edition: why an AMD GPU runs through DirectML (or the CPU) instead of ROCm, the
+ * engine having no ROCm kernels for it or HIP not starting. A HIP crash during a job is the
+ * Automatic skip note instead (`autoSkippedCrashedNote`). Empty when ROCm serves another GPU.
+ */
+export function rocmFallbackNote(
+  capabilities: Pick<CapabilityInfo, 'rocm_fallback'>,
+  tr: Translator = translate,
+): string {
+  const fallback = capabilities.rocm_fallback;
+  if (!fallback || fallback.uses === 'rocm') return '';
+  const device = cleanDeviceName(fallback.name);
+  return fallback.uses === 'directml'
+    ? tr('settings.performance.hardware.rocmFallbackDirectml', { device })
+    : tr('settings.performance.hardware.rocmFallbackCpu', { device });
 }
 
 export interface SkippedCrashedDevice {
@@ -277,6 +297,20 @@ export function cpuHint(
           : name === 'Intel graphics'
             ? tr('hardware.cpuHint.intelGraphics')
             : name;
+    // R1-01: the download the GPU needs is the one running, so the hint names what keeps it away.
+    // PA-02: ROCm has no code for this card, so no download helps.
+    if (gpu.unusable === 'arch')
+      return {
+        text: tr('hardware.cpuHint.rocmUnsupported', { device, arch: gpu.arch ?? '' }),
+        downloads: false,
+      };
+    if (gpu.unusable === 'kfd')
+      return { text: tr('hardware.cpuHint.rocmNoAccess', { device }), downloads: false };
+    if (gpu.unusable)
+      return {
+        text: tr('hardware.cpuHint.gpuNotStarted', { device, download: gpu.download }),
+        downloads: false,
+      };
     return gpu.download === 'intel-driver'
       ? { text: tr('hardware.cpuHint.intelDriver', { device }), downloads: false }
       : {

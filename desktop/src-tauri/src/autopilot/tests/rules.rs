@@ -262,6 +262,29 @@ fn temporal_denoise_stays_off_with_strong_blockiness() {
     assert!(!has_step(&harness.plan(), "temporal_denoise"));
 }
 
+#[test]
+fn video_blocking_never_gets_the_jpeg_fix() {
+    // GD-4 (080-list): FBCNN gains 0.00 dB on H.264 blocking, so a video never gets it.
+    let harness = video();
+    harness.checked(json!({
+        "jpeg":{"level":"strong", "sure":true, "severity":0.9, "evidence":{"table_quality":null, "grid_crops":8}},
+        "shake":found("none", true)
+    }));
+    let change = harness.plan().change.unwrap_or_default();
+    assert_ne!(change.model_id, FBCNN);
+    assert!(
+        change.fixes.iter().all(|fix| fix.fix != "jpeg"),
+        "{:?}",
+        change.fixes
+    );
+
+    // The same finding on a photo still gets it.
+    let harness = photo();
+    harness.checked(jpeg("strong"));
+    let change = harness.plan().change.unwrap();
+    assert!(change.model_id == FBCNN || change.fixes.iter().any(|fix| fix.fix == "jpeg"));
+}
+
 fn strict_photo(device: &str, memory: u64) -> Harness {
     let harness = photo();
     lock(&harness.state.capabilities).unwrap().devices = vec![DeviceInfo {

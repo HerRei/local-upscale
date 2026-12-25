@@ -1,7 +1,7 @@
 import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { StoredCrashReport } from './api';
-import { createCrashReports, type CrashReportsApi } from './crashReports';
+import { createCrashReports, noticeCrashes, type CrashReportsApi } from './crashReports';
 
 const sampleCrash = (overrides: Partial<StoredCrashReport['report']> = {}): StoredCrashReport => ({
   id: 'crash-1',
@@ -513,5 +513,51 @@ describe('createCrashReports', () => {
     expect(get(controller.reportMessage)).toBe('');
     expect(get(controller.reviewedCrash)).toEqual(secondCrash);
     expect(get(controller.reportOpen)).toBe(true);
+  });
+});
+
+describe('the start notice (GUI test R2 B2-07)', () => {
+  const engineOom = (id: string): StoredCrashReport => ({
+    id,
+    report: {
+      os: 'linux',
+      source: 'engine',
+      message: 'ran out of memory, try Safe memory or a smaller tile',
+      exit: 'signal: 9 (SIGKILL)',
+    },
+  });
+  const frontend = (id: string): StoredCrashReport => ({
+    id,
+    report: { os: 'linux', source: 'frontend', message: 'TypeError: x is undefined' },
+  });
+
+  it('leaves out engine memory kills: the window said Out of memory when they happened', () => {
+    expect(noticeCrashes([engineOom('a'), engineOom('b')])).toEqual([]);
+    expect(noticeCrashes([engineOom('a'), frontend('c')]).map((crash) => crash.id)).toEqual(['c']);
+  });
+
+  it('Delete report deletes every report of that kind at once', async () => {
+    let stored = [frontend('f1'), engineOom('a'), frontend('f2'), sampleCrash()];
+    const api = makeApi({
+      listCrashReports: vi.fn(async () => stored),
+      deleteCrashReport: vi.fn(async (id: string) => {
+        stored = stored.filter((crash) => crash.id !== id);
+      }),
+    });
+    const controller = createCrashReports({ api, reportError: vi.fn(), closeModal: vi.fn() });
+    await controller.refreshCrashReports();
+    await controller.discardCrash();
+    expect(stored.map((crash) => crash.id)).toEqual(['a', 'crash-1']);
+    expect(noticeCrashes(get(controller.crashReports)).map((crash) => crash.id)).toEqual([
+      'crash-1',
+    ]);
+  });
+
+  it('reviews the first report the notice is about', async () => {
+    const api = makeApi({ listCrashReports: vi.fn(async () => [engineOom('a'), frontend('f1')]) });
+    const controller = createCrashReports({ api, reportError: vi.fn(), closeModal: vi.fn() });
+    await controller.refreshCrashReports();
+    controller.reviewCrash();
+    expect(get(controller.reviewedCrash)?.id).toBe('f1');
   });
 });

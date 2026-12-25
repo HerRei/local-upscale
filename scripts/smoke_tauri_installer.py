@@ -86,7 +86,7 @@ def _grant_windows_temp_dir_dacl(path: str) -> None:
     Under an elevated CI administrator, the creator owner resolves to BUILTIN\\Administrators,
     which is deny-only in the de-elevated LUA token used by _run_windows_normal_user().
     """
-    if os.name != "nt" or sys.platform != "win32" or not _windows_is_elevated():
+    if not windows_host() or sys.platform != "win32" or not _windows_is_elevated():
         return
     sid = _windows_current_user_sid()
     subprocess.run(
@@ -103,7 +103,7 @@ def temporary_directory(prefix: str, dir: Path | str | None = None) -> Iterator[
         _grant_windows_temp_dir_dacl(path)
         yield path
     finally:
-        shutil.rmtree(path, ignore_errors=os.name == "nt")
+        shutil.rmtree(path, ignore_errors=windows_host())
 
 
 def run(
@@ -208,6 +208,25 @@ def smoke_macos(artifact: Path, report: Path, env: dict[str, str], timeout: floa
         detach_dmg(device, env, min(timeout, 30.0))
 
 
+# The licence files the Windows installer puts beside LocalSR.exe. LICENSE-WINDOWS.txt is also
+# the installer's licence page, with the end-user terms of the Microsoft Visual C++ runtime.
+WINDOWS_LICENCE_FILES = (
+    "LICENSE",
+    "LICENSE-EXCEPTIONS",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE-WINDOWS.txt",
+)
+
+
+def check_installed_windows_licences(install_dir: Path) -> None:
+    missing = [name for name in WINDOWS_LICENCE_FILES if not (install_dir / name).is_file()]
+    if missing:
+        raise RuntimeError(f"the installer did not install {', '.join(missing)} in {install_dir}")
+    terms = (install_dir / "LICENSE-WINDOWS.txt").read_text(encoding="utf-8-sig")
+    if "Microsoft Visual C++ runtime files" not in terms or "AGPL-3.0-only" not in terms:
+        raise RuntimeError("the installed LICENSE-WINDOWS.txt is not LocalSR's licence page")
+
+
 def installed_windows_executable(directory: Path) -> Path:
     candidates = sorted(
         path
@@ -295,8 +314,14 @@ def record_windows_payload_architectures(
     report.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def windows_host() -> bool:
+    """True when the smoke runs on Windows. Tests patch this, never the global ``os.name``:
+    with ``os.name`` changed, every ``Path()`` in the process (pytest's own included) raises."""
+    return os.name == "nt"
+
+
 def _windows_is_elevated() -> bool:
-    if os.name != "nt":
+    if not windows_host():
         return False
     import ctypes
     from ctypes import wintypes
@@ -351,7 +376,7 @@ def _pack_token_mandatory_label(
 
 
 def _hklm_uninstall_key_exists() -> bool:
-    if os.name != "nt" or sys.platform != "win32":
+    if not windows_host() or sys.platform != "win32":
         return False
     import winreg
 
@@ -365,7 +390,7 @@ def _hklm_uninstall_key_exists() -> bool:
 
 
 def _pending_file_rename_operations() -> list[str]:
-    if os.name != "nt" or sys.platform != "win32":
+    if not windows_host() or sys.platform != "win32":
         return []
     import winreg
 
@@ -584,6 +609,7 @@ def _smoke_windows_install(
     else:
         run(install_cmd, env=env, timeout=timeout)
     executable = installed_windows_executable(install_dir)
+    check_installed_windows_licences(install_dir)
     # A Windows service or CI runner may run in Session 0, with no
     # interactive desktop. Exercise the installed Rust host and bundled worker before
     # WebView initialization so this acceptance test does not require an
@@ -687,7 +713,7 @@ def _files_and_folders(root: Path) -> tuple[set[Path], set[Path]]:
 
 def _registered_install_location() -> str | None:
     """Where the per-user uninstall entry says LocalSR is, or None without one."""
-    if os.name != "nt":
+    if not windows_host():
         return None
     import winreg
 

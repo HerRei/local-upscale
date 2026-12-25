@@ -257,7 +257,7 @@ describe('Kandinsky ImageSR in the plan', () => {
     const snapshot = kandinskySnapshot(false);
     const q8 = photoModel(snapshot, 'kandinsky_imagesr_2_q8')!;
     expect(q8.scales).toEqual([1, 2, 4]);
-    expect(q8.parameters).toEqual(['creativity']);
+    expect(q8.parameters).toEqual(['creativity', 'fast_preview_decoder']);
     expect(q8.licenses?.map((part) => part.license_name)).toEqual(['MIT', 'Apache-2.0']);
     expect(photoModelRunsAt1x(q8)).toBe(true);
     expect(photoModel(snapshot, 'span_photo_x4')).toBeUndefined();

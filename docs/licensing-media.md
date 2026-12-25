@@ -138,13 +138,17 @@ On Windows, PATH search uses absolute drive or network share folders and ignores
 
 ## Usability consequences
 
-- H.264/HEVC videos need a user-installed FFmpeg on Windows and Linux; macOS
-  uses its own codecs.
-- The desktop defaults to Automatic: HEVC through the Mac hardware encoder for
-  SDR MP4 exports, AV1 otherwise. The Python API defaults to AV1 in MP4. AV1
-  encodes more slowly than x264 and some older players and editors cannot open
-  it; VP9 and lossless FFV1 (MKV) are alternatives.
-- Comparison playback copies are VP9/Opus WebM.
+- H.264/HEVC videos need a user-installed FFmpeg on Linux. macOS uses its own
+  codecs, and Windows its Media Foundation codecs through `localsr-media.exe`
+  (HEVC needs an installed HEVC transform); a format neither covers needs a
+  user-installed FFmpeg there too.
+- The desktop defaults to Automatic: HEVC through the system encoder for SDR MP4
+  exports where macOS or Windows Media Foundation passed the encode probe, AV1
+  otherwise. The Python API defaults to AV1 in MP4. AV1 encodes more slowly than
+  x264 and some older players and editors cannot open it; VP9 and lossless FFV1
+  (MKV) are alternatives.
+- Playback copies are MP4 through the system codecs on a Mac (H.264, HEVC above
+  2304 px) and VP9/Opus WebM on Windows and Linux.
 - HDR preservation exports 10-bit AV1, VP9 or FFV1, or HEVC Main 10 through the
   user's FFmpeg (libx265).
 - Linux AppImages cannot play H.264 in the comparison player without conversion.
@@ -167,6 +171,9 @@ Release builds run the following checks:
    matching `nvidia_name_pattern` (including `nvfatbin`, `cudla`, `nvptxcompiler`,
    `libdevice`, `cuobjclient`, `cusolverMg`, and `*.alt.dll`), or a Windows PE
    binary whose `VERSIONINFO` `CompanyName` identifies NVIDIA outside the allowlist.
+   NVSHMEM passes only as LocalSR's own build of NVIDIA's Apache-2.0 source
+   (`scripts/build_nvshmem.py`, pin in `packaging/linux/nvshmem.json`): the wheel's
+   binary, under the CUDA Toolkit EULA, carries NVIDIA's build path and fails.
    Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
    not listed as distributable and are left out;
 4. a per-platform fail-closed allowlist for every shipped native binary
@@ -238,7 +245,8 @@ packages are labelled untested wherever they are offered
   against `packaging/nvidia/redistributables.json`, rejecting explicit `forbidden`
   entries and any file matching `nvidia_name_pattern` that is not in the `allowed`
   list (libraries that NVIDIA's CUDA Toolkit EULA Attachment A or cuDNN supplement
-  identify as distributable, including cuFile and nvJPEG, plus Apache-2.0 NVSHMEM).
+  identify as distributable, including cuFile and nvJPEG, plus NVSHMEM built by CI from
+  NVIDIA's Apache-2.0 source in place of the wheel's EULA binary).
   Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
   removed, and no driver library is bundled. The optional user-installed
   [NVIDIA TensorRT pack](licensing-nvidia.md) is obtained directly from NVIDIA
@@ -291,13 +299,17 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
 4. **Proprietary GPU runtimes next to AGPL LocalSR and LGPL FFmpeg.** Since 0.7.0
    LocalSR's own code is under the GNU AGPL v3. The NVIDIA CUDA and cuDNN
    libraries, Intel's OpenMP runtime and MKL (which PyTorch bundles or links
-   into its x86 CPU builds), DirectML
-   and parts of ROCm are not System Libraries in the AGPL's sense when a package
-   carries them, so the AGPL alone would not allow conveying them with LocalSR.
-   The section 7 additional permission in `LICENSE-EXCEPTIONS` allows it for the
-   GPU and accelerator runtimes of NVIDIA, Intel, Microsoft and AMD, and keeps
-   their source out of LocalSR's Corresponding Source; they stay under their
-   vendors' terms. Only the copyright holder can grant that permission, so code
+   into its x86 CPU builds), DirectML, the Microsoft Visual C++ runtime
+   libraries the Windows builds ship (vcruntime140, msvcp140, vcomp140,
+   concrt140) and parts of ROCm are not System Libraries in the AGPL's sense
+   when a package carries them, so the AGPL alone would not allow conveying them
+   with LocalSR. The section 7 additional permission in `LICENSE-EXCEPTIONS`
+   allows it for the GPU and accelerator runtimes of NVIDIA, Intel, Microsoft
+   and AMD, and keeps their source out of LocalSR's Corresponding Source; they
+   stay under their vendors' terms. Since 24 December 2026 its Microsoft entry
+   reads, in the owner's approved wording: "DirectML, and the Microsoft Visual
+   C++ runtime libraries (vcruntime140, msvcp140, vcomp140, concrt140) as
+   distributed by Microsoft". Only the copyright holder can grant that permission, so code
    under the GPL or AGPL from others must not be linked into the worker (it
    already leaves out GNU readline for this reason). Up to 0.6.4 LocalSR was MIT
    and needed no permission.
@@ -310,7 +322,21 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
 5. **cuDNN 9 Windows DLLs.** The license text inside the pinned wheels named only
    `cudnn64_7.dll`, but NVIDIA's current cuDNN supplement (updated 2 September 2026)
    makes "the runtime files .so and .dll" distributable without naming files.
-   Settled: the cuDNN 9 DLLs ship in the Windows CUDA package.
+   Settled: the cuDNN 9 DLLs ship in the Windows CUDA package. From 0.8.0 the
+   torch 2.15.0+cu132 wheel brings cuDNN 9.26.0.51 with two more runtime DLLs,
+   `cudnn_engines_tensor_ir64_9.dll` (the Tensor IR sub-library, new in cuDNN
+   9.21) and `cudnn_ext64_9.dll` (the extensions library). Both are runtime .dll
+   files under the same supplement section 2 and were reviewed on 23 December
+   2026 (`reviewed_new_files` of `nvidia-cudnn-windows`).
+   The Linux CUDA AppImage ships the same two as `libcudnn_engines_tensor_ir.so.9`
+   and `libcudnn_ext.so.9` (`nvidia-cudnn-linux`), and eight CUDA 13.2 runtime
+   files new since 0.7.x (`nvidia-cuda-attachment-a-linux`), each listed in the
+   CUDA Toolkit EULA Attachment A and byte-identical to NVIDIA's wheels (section
+   2.3: Linux files only "provided that the object code files are not modified").
+   The auditwheel copies in `torchvision.libs` are renamed, not modified:
+   `libcudart.3eda8113.so.13` has the bytes of nvidia-cuda-runtime 13.2.86's
+   `libcudart.so.13`, `libnvjpeg.4a0b5c81.so.13` those of nvidia-nvjpeg
+   13.1.0.59's `libnvjpeg.so.13`. Reviewed on 23 December 2026.
 6. **Operating system codecs.** Apple and Microsoft license H.264, HEVC and AAC
    for use through their public APIs, which every video application on those
    systems relies on. The same holds for HEIC/HEIF photos decoded and written by
@@ -390,6 +416,14 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
    - The Intel GPU driver and Level Zero loader (`libze_loader.so.1`) come from
      the user's Linux system and are not distributed by LocalSR. Settled for
      Tier B (Labs).
+   - Which Intel files are Redistributables: the EULA (section 1.I) means "the
+     files (if any) listed in the redist.txt, redist-rt.txt or similarly-named
+     text files". Intel's `credist.txt` for the oneAPI DPC++/C++ Compiler
+     2026.1.1 (`share/doc/compiler/credist.txt` in Intel's apt package
+     `intel-oneapi-dpcpp-cpp-2026.1`) lists all nine EULA files LocalSR ships.
+     On 23 December 2026 all 30 bundled Intel files and the two ONNX Runtime
+     files were checked byte-identical to their locked wheels' RECORD hashes
+     and recorded in `reviewed_new_files`.
 9. **Intel OpenMP (`libiomp5.dylib`, 2022 build) and statically linked MKL in
    PyTorch 2.2.2 on Intel Mac (`macos-x86_64-cpu`, Labs, Tier B).**
    Recorded on 21 December 2026 by Hermes Reisner (project owner). Extends the

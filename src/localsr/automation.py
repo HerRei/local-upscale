@@ -332,6 +332,11 @@ class AutomationRunner:
         self.engine = InferenceEngine(self.adapter)
 
     def close(self) -> None:
+        from localsr.core.coreml_runtime import wait_for_background_compile
+
+        # A Core ML conversion a photo did not wait for (lane 395) finishes before the run
+        # ends, so the next run finds the program.
+        wait_for_background_compile()
         self.engine.release_all()
         self.adapter.release()
 
@@ -558,6 +563,21 @@ class AutomationRunner:
                     writer.mmap.flush()
                     save_scale = 1
                 else:
+                    # As the app does: the PNG/TIFF strips of the finished rows are compressed
+                    # while later tiles run, so the save after the last tile has little left.
+                    strip_precompressor = None
+                    if (
+                        not wide
+                        and output_scale == native_scale
+                        and manager.alpha_channel is None
+                        and model_info.architecture != "DDColor"
+                        and getattr(model_info, "out_channels", 3) == 3
+                    ):
+                        from localsr.core import png_writer
+
+                        strip_precompressor = png_writer.precompressor_for(
+                            output_format, (out_width, out_height), 8, manager.grayscale
+                        )
                     writer = self.engine.process_image(
                         img_data=image_data,
                         model_info=model_info,
@@ -578,6 +598,11 @@ class AutomationRunner:
                         safe_memory=True,
                         temporary_directory=str(default_work_directory()),
                         **({"output_bit_depth": 16} if wide else {}),
+                        **(
+                            {"strip_precompressor": strip_precompressor}
+                            if strip_precompressor is not None
+                            else {}
+                        ),
                     )
                     save_scale = native_scale
                 if self.cancel_event.is_set():

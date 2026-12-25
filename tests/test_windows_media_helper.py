@@ -58,7 +58,7 @@ def answer(payload, code=0, error=""):
 
 if command == "version":
     answer({"helper": "localsr-media", "platform": config["platform"],
-            "stream": "localsr-media/1", "version": 2})
+            "stream": "localsr-media/1", "version": config.get("version", 2)})
 if command == "selftest" and "selftest" in config:
     result = config["selftest"]
     answer(result, 0 if result.get("ok") else 1, "" if result.get("ok") else result.get("reason", ""))
@@ -82,18 +82,16 @@ answer(None, 1, "localsr-media: unknown command " + command)
 @pytest.fixture(autouse=True)
 def _fresh_detection():
     """Every test detects the helper anew; the caches are per process."""
-    for cache in (
+    caches = (
         system_codecs._detected,
         system_codecs._encode_probe,
         system_codecs._audio_encode_probe,
-    ):
+        system_codecs._late_light_probe,
+    )
+    for cache in caches:
         cache.clear()
     yield
-    for cache in (
-        system_codecs._detected,
-        system_codecs._encode_probe,
-        system_codecs._audio_encode_probe,
-    ):
+    for cache in caches:
         cache.clear()
 
 
@@ -188,13 +186,45 @@ def test_windows_reports_only_the_encoders_it_has(fake):
     assert report["encode"] == ["h264", "aac"]
     assert report["decode"] == ["h264", "aac"]
     assert report["containers"] == ["mp4"]
-    # Automatic keeps LocalSR's own AV1 encoder when Windows has no HEVC encoder.
-    assert automatic_video_codec(MediaBridge(system=win), "mp4", "") == "av1"
+    # Without an HEVC encoder Automatic takes Windows' H.264 encoder, which it can decode.
+    assert automatic_video_codec(MediaBridge(system=win), "mp4", "") == "h264"
 
     fake.configure(encoders={"h264": True, "hevc": True})
     system_codecs._encode_probe.clear()
     assert win.encoder_for("hevc", container="mp4") == "hevc_mf"
-    assert automatic_video_codec(MediaBridge(system=win), "mp4", "") == "hevc"
+    # An HEVC encoder without an HEVC decoder (no HEVC Video Extensions): Automatic writes
+    # H.264, which this PC, LocalSR's preview and WebView2 can all play (lane 464, P5c-1).
+    assert automatic_video_codec(MediaBridge(system=win), "mp4", "") == "h264"
+
+
+@pytest.mark.parametrize(
+    "encoders,decoders,expected",
+    [
+        # The laptop of lane 464: Intel's HEVC encoder MFT, no HEVC Video Extensions.
+        ({"h264": True, "hevc": True}, {"h264": True, "hevc": False, "aac": True}, "h264"),
+        ({"h264": True, "hevc": True}, {"h264": True, "hevc": True, "aac": True}, "hevc"),
+        ({"h264": False, "hevc": True}, {"h264": True, "hevc": False, "aac": True}, "av1"),
+        ({"h264": True, "hevc": True}, {"h264": False, "hevc": False, "aac": True}, "av1"),
+    ],
+)
+def test_windows_automatic_picks_only_a_codec_windows_can_also_decode(
+    fake, encoders, decoders, expected
+):
+    fake.configure(encoders=encoders, selftest={"ok": True, "decoders": decoders})
+    system_codecs._encode_probe.clear()
+    win = detect()
+    assert win is not None
+    assert automatic_video_codec(MediaBridge(system=win), "mp4", "") == expected
+    # MOV is not a Windows system container; Automatic keeps its HEVC-for-MOV rule.
+    assert automatic_video_codec(MediaBridge(system=win), "mov", "") == "hevc"
+
+
+def test_macos_automatic_still_picks_the_hardware_hevc_encoder(monkeypatch):
+    mac = SystemCodecs("/fake/localsr-media", 2, "macOS", decoders=("h264", "aac"))
+    monkeypatch.setattr(SystemCodecs, "can_encode", lambda *_args, **_kwargs: True)
+    assert automatic_video_codec(MediaBridge(system=mac), "mp4", "") == "hevc"
+    assert automatic_video_codec(MediaBridge(system=mac), "mov", "") == "hevc"
+    assert automatic_video_codec(MediaBridge(system=mac), "mp4", "preserve") == "av1"
 
 
 def test_windows_without_hevc_hands_the_export_to_the_users_ffmpeg(fake):
@@ -289,6 +319,66 @@ def test_windows_aac_gets_44_1_or_48_khz_audio(fake, tmp_path):
     kept = mac.source_audio(source, tmp_path / "mac.wav", None)
     with wave.open(str(kept), "rb") as decoded:
         assert decoded.getframerate() == 32000
+
+
+@pytest.mark.parametrize(
+    ("label", "version", "muxes"),
+    [
+        ("Windows", 2, False),
+        ("Windows", 3, True),
+        ("macOS", 3, False),
+        ("macOS", 4, True),
+    ],
+)
+def test_the_helper_adds_a_soundtrack_after_the_picture_from_its_mux_version(label, version, muxes):
+    """Lane 394's ``mux`` is in the macOS helper from version 4 and in the Windows helper
+    from version 3; an older helper keeps the master route for sound."""
+    assert SystemCodecs("/fake/localsr-media", version, label).muxes_soundtracks is muxes
+
+
+@pytest.mark.parametrize(("version", "streams"), [(2, False), (3, True)])
+def test_a_windows_trim_with_sound_streams_its_pictures_with_a_mux_capable_helper(
+    fake, tmp_path, version, streams
+):
+    """The engine's choice (video_io._streams_to_system_pictures) is the macOS one: a
+    trimmed H.264 export with sound skips the FFV1 master once the helper can mux."""
+    from localsr.core.video_io import _streams_to_system_pictures
+
+    fake.configure(version=version)
+    win = detect()
+    assert win is not None and win.version == version
+    source = tone(tmp_path / "sound.mkv", 48000)
+    assert (
+        _streams_to_system_pictures(
+            MediaBridge(system=win), "h264", "mp4", "", 8, 128, 96, audio_source=str(source), fps=25
+        )
+        is streams
+    )
+    assert _streams_to_system_pictures(
+        MediaBridge(system=win), "h264", "mp4", "", 8, 128, 96, audio_source=None, fps=25
+    )
+
+
+def test_a_windows_helper_with_mux_probes_whether_late_light_can_be_written(fake):
+    """SDR-to-PQ light levels measured while rendering (lane 394 case 1): the Windows
+    helper takes the same placeholder probe as the Mac's. This fake writes no file, so
+    the answer is no and the export keeps the master route; version 2 is not asked."""
+    fake.configure(version=2, main10=True)
+    assert detect().content_light_finalizable() is False
+    assert not [call for call in fake.calls() if call[:1] == ["encode"]]
+
+    fake.configure(version=3, main10=True)
+    win = detect()
+    assert win.content_light_finalizable() is False
+    probes = [call for call in fake.calls() if call[:1] == ["encode"]]
+    assert len(probes) == 1
+    probe = probes[0]
+    assert probe[probe.index("--codec") + 1] == "hevc"
+    assert probe[probe.index("--hdr") + 1] == "PQ"
+    assert probe[probe.index("--content-light") + 1] == "ffffffff"
+    # Cached for the helper and process.
+    assert win.content_light_finalizable() is False
+    assert len([call for call in fake.calls() if call[:1] == ["encode"]]) == 1
 
 
 def mingw() -> str | None:

@@ -845,6 +845,13 @@ def _defects(
             sure = sure and float(np.median(reading.variance[name])) <= variance_max[name]
         if name == "noise" and reading.shadow_noise is not None:
             shadow_active_raw = [raw for raw in reading.shadow_noise if raw > 0.0]
+            # Past the last knot of the noise curve the reading is outside the calibrated range of
+            # sensor noise: on the ladder it comes only from pixel-scale weave (fabric-madras, about
+            # 20 levels), while the shadow noise this path is for reads 6 to 8. Heavy real noise is
+            # still read by the pixels or the network themselves.
+            ceiling = calibration.curves["noise"][-1][0]
+            if shadow_active_raw and float(np.median(shadow_active_raw)) > ceiling:
+                shadow_active_raw = []
             if shadow_active_raw:
                 shadow_pixels = [
                     calibration.severity("noise", raw) if raw > 0.0 else 0.0
@@ -1289,7 +1296,7 @@ def _measure_video(
 
     stop()
     try:
-        container = av.open(path)
+        container = av.open(path, options={"protocol_whitelist": "file"})
     except (av.FFmpegError, OSError, ValueError, EOFError) as error:
         raise DiagnosisUnsupported("unreadable", _unreadable_video_message(path)) from error
 

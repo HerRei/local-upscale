@@ -698,7 +698,7 @@ test('Text: failed search offers Try again and queue refusal shows host text', a
   await page.locator('.fix-value[data-paints="text"]').click();
   const bar = page.getByRole('toolbar', { name: 'Text' });
   const status = bar.getByRole('status');
-  await expect(status).toContainText('Could not find the text.');
+  await expect(status).toContainText('Could not search for text.');
   const tryAgain = status.getByRole('button', { name: 'Try again' });
   await expect(tryAgain).toBeVisible();
   const viewerWidth = (await page.locator('.preview-pane').boundingBox())!.width;

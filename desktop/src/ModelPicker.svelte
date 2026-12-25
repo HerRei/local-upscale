@@ -6,6 +6,7 @@
    */
   import HelpTip from './HelpTip.svelte';
   import Icon from './Icon.svelte';
+  import { keepUnits } from './lib/format';
   import { t } from './lib/i18n';
   import { tabFromKey } from './lib/keyboard';
   import type { PickerOption } from './lib/modelPicker';
@@ -148,7 +149,7 @@
               {preset === 'quick' ? $t('benchmark.role.quick') : $t('benchmark.role.best')}
             </span>{/each}
         </span>
-        {#if sub}<span class="picker-sub">{sub}</span>{/if}
+        {#if sub}<span class="picker-sub">{keepUnits(sub)}</span>{/if}
       </span>
     </button>
   {/each}

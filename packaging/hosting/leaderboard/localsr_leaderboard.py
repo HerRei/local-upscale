@@ -38,6 +38,21 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 MAX_BODY = 16 * 1024
+# The service is part of LocalSR, free software under the GNU AGPL v3 only. Section 13 asks that
+# people who use it over the network are offered its source: the page footer and GET /source
+# link to it. Set LOCALSR_LEADERBOARD_SOURCE to the tree URL at the deployed commit
+# (README.md, Install); without it the link points to the main branch.
+SOURCE_DEFAULT = "https://github.com/HerRei/local-upscale/tree/main/packaging/hosting/leaderboard"
+
+
+def source_url() -> str:
+    """Where this service's source is: an https URL from the environment, or the default."""
+    url = os.environ.get("LOCALSR_LEADERBOARD_SOURCE", "").strip()
+    if re.fullmatch(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._~/%-]*", url):
+        return url
+    return SOURCE_DEFAULT
+
+
 # Stored runs, hidden ones included, before new runs are refused as "full" (memory stays bounded).
 MAX_ROWS = 5000
 # How long a statement waits for another connection's lock (the owner CLI) before giving up.
@@ -1075,7 +1090,11 @@ def render_page(
         '<p class="mut">The service stores the submission and time rounded to the hour, '
         "but no IP address or other information about the sender. To request removal, "
         'see <a href="//localsr.com/privacy/">Privacy</a> and describe the hardware; '
-        "the app cannot remove a shared result itself.</p></main></body></html>"
+        "the app cannot remove a shared result itself.</p>"
+        '<p class="mut">This service is part of LocalSR, free software under the GNU AGPL v3. '
+        # Scheme-relative, like the Privacy link: the page names no absolute URL.
+        f'<a href="{_e(source_url().removeprefix("https:"))}">Its source code</a>.</p>'
+        "</main></body></html>"
     )
     return "".join(out)
 
@@ -1537,6 +1556,8 @@ def make_handler(app: App):
             q = parse_qs(url.query)
             if url.path == "/healthz":
                 return self.json(200, {"ok": True, "read_only": app.read_only()})
+            if url.path == "/source":
+                return self.json(200, {"licence": "AGPL-3.0-only", "source": source_url()})
             if url.path == "/v1/leaderboard":
                 body, etag = app.cached_response("/v1/leaderboard")
                 return self.send_cached(body, etag, "application/json")

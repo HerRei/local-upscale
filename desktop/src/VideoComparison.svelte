@@ -46,6 +46,9 @@
   /** What a stopped job kept, as the host measured it in the file: frames and seconds. */
   export let keptFrames = 0;
   export let keptSeconds = 0;
+  /** The source's own frame count, for a source shown alone: a sub-second clip whose
+   *  container runs longer than its frames is counted by them (GUI test R2 B2-10). */
+  export let sourceFrames = 0;
   export let viewerBackground: ViewerBackground = 'checker';
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
   export let peeking = false;
@@ -176,7 +179,12 @@
   );
   $: single = !enhancedSrc;
   $: displayView = view;
-  $: useCombined = Boolean(!single && combined && combined.video_url && combined.slots.length >= 2);
+  // A pair plays from its two slots; the source alone (no result yet) from a one-slot window.
+  $: useCombined = Boolean(
+    combined &&
+    combined.video_url &&
+    (single ? combined.slots.length === 1 : combined.slots.length >= 2),
+  );
   $: if ((combined?.video_url ?? '') !== lastCombinedUrl) {
     // The next window replaces this one in place: start again from the pane's start time.
     if (lastCombinedUrl && windowLoading) {
@@ -195,7 +203,7 @@
   }
   let combinedAudioFallback = false;
   let lastAudioSyncAt = 0;
-  $: primaryCombinedAudioUrl = useCombined ? combined?.slots[1]?.audio_url || '' : '';
+  $: primaryCombinedAudioUrl = useCombined ? combined?.slots[single ? 0 : 1]?.audio_url || '' : '';
   $: combinedAudioUrl =
     useCombined && primaryCombinedAudioUrl
       ? combinedAudioFallback && enhancedSrc && !windowed
@@ -220,9 +228,11 @@
       ? keptFrames
       : sequence && sequenceFrames > 0
         ? sequenceFrames
-        : frameRate > 0 && duration > 0
-          ? Math.max(1, Math.ceil(duration * frameRate - 1e-6))
-          : 0;
+        : sourceFrames > 0 && duration > 0 && duration < 1
+          ? sourceFrames
+          : frameRate > 0 && duration > 0
+            ? Math.max(1, Math.ceil(duration * frameRate - 1e-6))
+            : 0;
   $: sequenceDuration =
     sequence && sequenceFrames > 0 && frameRate > 0 ? sequenceFrames / frameRate : 0;
   $: sequenceRateScale = sequenceDuration > 0 && duration > 0 ? duration / sequenceDuration : 1;
@@ -447,7 +457,8 @@
   function drawCombinedFrame(): boolean {
     if (!useCombined || !combined || !enhancedLoaded) return false;
     const s0 = combined.slots[0];
-    const s1 = combined.slots[1];
+    // The source alone fills both sides of the (hidden) divider.
+    const s1 = combined.slots[1] ?? s0;
     if (!s0 || !s1 || s0.width <= 0 || s0.height <= 0 || s1.width <= 0 || s1.height <= 0)
       return false;
     const sourceFrame = combinedSourceFrame();
@@ -1269,7 +1280,23 @@
 
   function mediaError(which: string, event: Event): void {
     const video = event.currentTarget as HTMLVideoElement;
-    const code = video.error?.code ?? 0;
+    playbackFailed(which, video.error?.code ?? 0);
+  }
+
+  /**
+   * A file whose sound plays but whose picture this webview cannot decode loads with no
+   * picture size and fires no error (PA-07: HEVC in WebView2 without the HEVC Video Extensions,
+   * H.264/HEVC in the Linux AppImage). It is treated as the unsupported format it is
+   * (MEDIA_ERR_SRC_NOT_SUPPORTED): the preview asks for a compatible copy.
+   */
+  function pictureMissing(which: string, event: Event): boolean {
+    const video = event.currentTarget as HTMLVideoElement;
+    if (video.readyState < 2 || (video.videoWidth > 0 && video.videoHeight > 0)) return false;
+    playbackFailed(which, 4);
+    return true;
+  }
+
+  function playbackFailed(which: string, code: number): void {
     playing = false;
     wantedPlay = false;
     wantedPlaySilent = false;
@@ -1464,7 +1491,8 @@
                 void commitPlay();
               }
             }}
-            on:loadeddata={() => {
+            on:loadeddata={(event) => {
+              if (pictureMissing($t('modelExample.original'), event)) return;
               originalLoaded = true;
               if (wantedPlay && enhancedLoaded && !original?.seeking && !enhanced?.seeking) {
                 void commitPlay();
@@ -1491,7 +1519,8 @@
               else enhancedMetadata();
               scheduleDualClock('enhanced');
             }}
-            on:loadeddata={() => {
+            on:loadeddata={(event) => {
+              if (pictureMissing(single ? '' : effectiveResultLabel, event)) return;
               enhancedLoaded = true;
               if (loops) void startLoop();
             }}

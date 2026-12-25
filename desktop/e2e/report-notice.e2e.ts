@@ -21,7 +21,7 @@ test('report previews diagnostics and opens the prefilled issue', async ({ page 
   await dialog.getByLabel('What happened?').fill('It stopped');
   await dialog.getByText('Preview diagnostics').click();
   await expect(dialog.locator('textarea[readonly]')).not.toContainText('alice');
-  await dialog.getByRole('button', { name: 'Open GitHub Issue' }).click();
+  await dialog.getByRole('button', { name: 'Open GitHub issue' }).click();
   await expect.poll(async () => (await hostCalls(page, 'open_bug_report')).length).toBe(1);
   const calls = await hostCalls(page, 'open_bug_report');
   const url = new URL((calls[0].args as { url: string }).url);
@@ -34,7 +34,7 @@ test('the diagnostics view opens the report dialog', async ({ page }) => {
   await emit(page, 'native-menu-action', 'view.performance');
   await page
     .getByRole('dialog', { name: 'Performance & Diagnostics' })
-    .getByRole('button', { name: 'Report a problem…' })
+    .getByRole('button', { name: 'Report a Problem…' })
     .click();
   await expect(page.getByRole('dialog', { name: 'Report a problem' })).toBeVisible();
   await expect(page.getByRole('dialog', { name: 'Performance & Diagnostics' })).toHaveCount(0);
@@ -56,7 +56,7 @@ test('report dialog supports full keyboard Tab navigation collapsed and expanded
   const details = dialog.locator('details');
   const diagnostics = dialog.getByRole('textbox', { name: 'Preview diagnostics' });
   const cancel = dialog.getByRole('button', { name: 'Cancel' });
-  const openIssue = dialog.getByRole('button', { name: 'Open GitHub Issue' });
+  const openIssue = dialog.getByRole('button', { name: 'Open GitHub issue' });
 
   await expect(openIssue).toBeEnabled();
   await expect(details).toHaveJSProperty('open', false);

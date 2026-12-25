@@ -435,11 +435,21 @@ export const EMPTY_QUEUE_ROW: QueueRowState = {
   cancelled: undefined,
 };
 
+/** What the host stores on a job whose engine the system killed for memory (`EngineCrash`). */
+export const ENGINE_MEMORY_REASON = 'ran out of memory, try Safe memory or a smaller tile';
+
 export function interruptedReason(error?: string, tr: Translator = translate): string {
   if (!error || error === 'The desktop host stopped before the job finished.') {
     return tr('queue.row.interruptedClosed');
   }
-  return error;
+  return backendDetail(error, tr);
+}
+
+/** The row's badge for an interrupted job: a job the engine ran out of memory on says so. */
+export function interruptedLabel(error?: string, tr: Translator = translate): string {
+  return error?.trim() === ENGINE_MEMORY_REASON
+    ? tr('queue.row.outOfMemory')
+    : tr('queue.row.interrupted');
 }
 
 /**
@@ -458,6 +468,11 @@ export function queueRowStates(
   engineJobIds: string[],
   live?: ActiveJobLive,
   tr: Translator = translate,
+  /**
+   * Section previews (a few seconds of a video, run from the viewer): a stopped or failed one
+   * has its own state in the Section bar and does not mark the whole video's row.
+   */
+  previewJobIds: ReadonlySet<string> = new Set(),
 ): Map<string, QueueRowState> {
   const groups = new Map<string, JobRecord[]>();
   const times: number[] = [];
@@ -489,7 +504,10 @@ export function queueRowStates(
   const multiJob = isMultiJobRun(jobs, activeJobId);
   for (const [id, own] of groups) {
     let latest: JobRecord | undefined;
-    for (const job of own) if (!latest || job.created_at > latest.created_at) latest = job;
+    for (const job of own) {
+      if (previewJobIds.has(job.id)) continue;
+      if (!latest || job.created_at > latest.created_at) latest = job;
+    }
     let failed = latest?.status === 'failed' ? latest : undefined;
     let chainedFailed: JobRecord | undefined;
     if (failed?.chained_from) {

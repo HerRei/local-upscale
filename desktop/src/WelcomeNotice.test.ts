@@ -46,7 +46,10 @@ it('keeps the welcome short: privacy and downloads, no tour of the window', () =
 
 it('says where the launch check and the count can be turned off without a button for it', () => {
   render(WelcomeNotice, { anonymousUpdateCount: true, checkAtLaunch: true });
-  expect(screen.getByText(/You can turn either off in the .* menu/)).toBeTruthy();
+  expect(
+    screen.getByText(/You can turn either off in Settings → Privacy & updates\./),
+  ).toBeTruthy();
+  expect(screen.queryByText(/off in the .* menu/)).toBeNull();
   expect(screen.queryByRole('button', { name: /turn off/i })).toBeNull();
 });
 

@@ -570,20 +570,32 @@ export function tailBlockReason(
     videoFormatBlockReason,
     settings,
     editInstructionReady,
+    expanding = false,
     modelReady,
     fixesReady,
     interpolationReady,
     stepsReady,
+    modelReason = '',
+    hdrReason = '',
+    audioReady = true,
   }: {
     editBlockReason: string;
     editReferenceReason: string;
     videoFormatBlockReason: string;
     settings: Pick<UiSettings, 'task'>;
     editInstructionReady: boolean;
+    /** Edit › Mode = Expand: what is missing is the new size, not a prompt. */
+    expanding?: boolean;
     modelReady: boolean;
     fixesReady: boolean;
     interpolationReady: boolean;
     stepsReady: boolean;
+    /** Why the chosen, installed model cannot run here (device, memory, Labs off), if it can't. */
+    modelReason?: string;
+    /** Why the chosen model cannot keep HDR, while Keep HDR is on for an HDR video. */
+    hdrReason?: string;
+    /** Whether the Clean up audio model is installed (or not needed). */
+    audioReady?: boolean;
   },
   tr: Translator = translate,
 ) {
@@ -592,10 +604,15 @@ export function tailBlockReason(
     editReferenceReason ||
     videoFormatBlockReason ||
     (settings.task === 'edit' && !editInstructionReady
-      ? tr('startReasons.writePromptFirst')
-      : !modelReady || !fixesReady || !interpolationReady || !stepsReady
-        ? tr('startReasons.chooseModels')
-        : tr('startReasons.notReady'))
+      ? expanding
+        ? tr('startReasons.expandSetSizeFirst')
+        : tr('startReasons.writePromptFirst')
+      : !modelReady && modelReason
+        ? modelReason
+        : !modelReady || !fixesReady || !interpolationReady || !stepsReady
+          ? tr('startReasons.chooseModels')
+          : hdrReason ||
+            (audioReady ? tr('startReasons.notReady') : tr('startReasons.downloadAudioModel')))
   );
 }
 

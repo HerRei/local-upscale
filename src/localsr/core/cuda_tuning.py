@@ -19,6 +19,7 @@ from typing import Any
 
 import torch
 
+from .cuda_policy import fp16_is_fast
 from .triton_runtime import log_cuda_path
 
 logger = logging.getLogger(__name__)
@@ -248,6 +249,20 @@ class RocmTuningRule:
     measured_gain: str
 
 
+# RDNA3 (gfx1100-1102), RDNA3.5 APUs (gfx1150/1151) and RDNA4 (gfx1200/1201): the gfx11 and
+# gfx12 cards the Linux ROCm engine runs on (rocm_env.ROCM_ENGINE_ARCHES). Only rules whose
+# output is bit-identical by construction may use this family list (OD-4); FP16 and other
+# output-changing rules stay keyed to the card they were measured on.
+ROCM_RDNA3_RDNA4_ARCHES: tuple[str, ...] = (
+    "gfx1100",
+    "gfx1101",
+    "gfx1102",
+    "gfx1150",
+    "gfx1151",
+    "gfx1200",
+    "gfx1201",
+)
+
 ROCM_TUNING_TABLE: tuple[RocmTuningRule, ...] = (
     RocmTuningRule(
         model="PULSE",
@@ -271,7 +286,11 @@ ROCM_TUNING_TABLE: tuple[RocmTuningRule, ...] = (
         model="tiled_gpu_queue",
         setting="queue_tiles",
         value=True,
-        arches=("gfx906", "gfx1200"),
+        # Measured on gfx906 and gfx1200. The queue only overlaps the next tile's upload with
+        # this tile's compute, so its output is bit-identical on any card; it is extended to
+        # the RDNA3/3.5/4 siblings the engine runs on (OD-4, PA-16: the RX 9070 is gfx1201).
+        # The speed gain there is not measured.
+        arches=("gfx906", *ROCM_RDNA3_RDNA4_ARCHES),
         min_free_vram_mib=0,
         switch=GPU_QUEUE_CUDA_SWITCH,
         measured_gain=(
@@ -584,18 +603,30 @@ def select_cuda_seedvr2_resident(
     return True
 
 
+def _older_capability(info: CudaDeviceInfo | None) -> tuple[int, int] | None:
+    """The compute capability of a card older than Turing (Pascal, Volta), else None."""
+    if info is None or info.capability is None or info.arch_class != "older":
+        return None
+    return (int(info.capability[0]), int(info.capability[1]))
+
+
 def select_cuda_flashvsr_dtype(
     device: torch.device | str | None = None,
     *,
     info: CudaDeviceInfo | None = None,
 ) -> torch.dtype:
-    """Select FlashVSR v1.1 CUDA dtype: FP16 on Turing (sm_75, +80%), BF16 on sm_80+."""
+    """Select FlashVSR v1.1 CUDA dtype: FP16 on Turing (sm_75, +80%), BF16 on sm_80+.
+
+    Pascal and Volta (the CUDA 12 edition) have no BF16: FP16 where it is fast (Tesla P100
+    sm_60, Volta sm_70) and FP32 on a GeForce GTX 10xx (sm_61), whose FP16 rate is 1/64."""
     rule = _find_rule("flashvsr_v11", "precision")
     resolved = _resolve_info(device, info)
     if _rule_matches(rule, resolved):
         assert resolved is not None
         _log_rule(rule, resolved)
         return torch.float16
+    if _older_capability(resolved) is not None:
+        return torch.float16 if fp16_is_fast(_older_capability(resolved)) else torch.float32
     return torch.bfloat16
 
 
@@ -637,14 +668,17 @@ def select_cuda_rife_half(
     *,
     info: CudaDeviceInfo | None = None,
 ) -> bool:
-    """Return ``False`` (FP32) for RIFE 4.26 on CUDA sm_80+ (+16.3% on L4 2.15), ``True`` else."""
+    """Return ``False`` (FP32) for RIFE 4.26 on CUDA sm_80+ (+16.3% on L4 2.15), ``True`` else.
+
+    A GeForce GTX 10xx (Pascal sm_61, FP16 at 1/64 of FP32) also runs FP32."""
     rule = _find_rule("rife_4_26", "precision")
     resolved = _resolve_info(device, info)
     if _rule_matches(rule, resolved):
         assert resolved is not None
         _log_rule(rule, resolved)
         return False
-    return True
+    older = _older_capability(resolved)
+    return older is None or fp16_is_fast(older)
 
 
 def select_cuda_face_batch(
@@ -802,9 +836,11 @@ def select_cuda_tile_queue(
     """Whether tiled GPU ahead-of-time queueing is enabled on CUDA/ROCm.
 
     Explicit ``LOCALSR_GPU_QUEUE_CUDA=0`` always turns it off and ``=1`` always turns it
-    on (including ROCm). When unset, NVIDIA CUDA sm_75+ (+8.3% L4 / +12% T4) and AMD
-    Radeon VII ``gfx906`` (1.06-1.09x, bit-identical) default on unless disabled via
-    ``LOCALSR_DISABLE_CUDA_TUNING=1`` or ``LOCALSR_DISABLE_ROCM_TUNING=1``.
+    on (including ROCm). When unset, NVIDIA CUDA sm_75+ (+8.3% L4 / +12% T4), AMD Radeon VII
+    ``gfx906`` (1.06-1.09x) and the RDNA3/4 family (``ROCM_RDNA3_RDNA4_ARCHES``; RX 9060 XT
+    ``gfx1200`` 1.13-1.73x, the others by family, unmeasured) default on unless disabled via
+    ``LOCALSR_DISABLE_CUDA_TUNING=1`` or ``LOCALSR_DISABLE_ROCM_TUNING=1``. The output is
+    bit-identical either way.
     """
     explicit = _env_flag(GPU_QUEUE_CUDA_SWITCH)
     if explicit is not None:

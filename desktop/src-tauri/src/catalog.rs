@@ -89,6 +89,83 @@ pub fn bundles_mut(catalog: &mut CatalogManifest) -> impl Iterator<Item = &mut C
 }
 
 pub const VOSR_MODEL_ID: &str = "vosr_2";
+/// Recover (Labs): SeedVR2-3B Q4 on single photos (`core/seedvr2_photo.py`).
+pub const RECOVER_MODEL_ID: &str = "seedvr2_recover_3b_q4";
+pub const RECOVER_ENGINE_KIND: &str = "seedvr2_photo";
+/// The engine runs Recover (it has the SeedVR2 engine).
+pub const RECOVER_FEATURE: &str = "image_seedvr2_recover";
+/// What the window sees instead while the Labs switch is off: the switch can be offered.
+pub const RECOVER_LABS_FEATURE: &str = "image_seedvr2_recover_labs";
+
+/// Kandinsky ImageSR 2.0 Flash (Labs): the 2B one-step photo model, its own family.
+pub const FLASH_FAMILY: &str = "kandinsky_imagesr_2_flash";
+/// The engine runs Flash (`core/kandinsky_sr.FLASH_FEATURE`).
+pub const FLASH_FEATURE: &str = "image_kandinsky_sr_flash";
+/// What the window sees instead while the Labs switch is off: the switch can be offered.
+pub const FLASH_LABS_FEATURE: &str = "image_kandinsky_sr_flash_labs";
+
+/// Whether `model` is a Kandinsky ImageSR 2.0 Flash photo bundle.
+pub fn is_flash(model: &CatalogVideoModel) -> bool {
+    model.family == FLASH_FAMILY
+}
+
+/// Live ×2 (Labs): the video engine kind that streams whole frames through the Neural Engine
+/// (`core/live_video.py`). The engine lists it on Apple silicon Macs with Core ML.
+pub const LIVE_ENGINE_KIND: &str = "live_ane";
+/// What the window sees while the engine runs Live ×2: its Labs switch can be offered.
+pub const LIVE_LABS_FEATURE: &str = "video_live_ane_labs";
+
+/// The catalog as the window sees it: Live ×2 (Labs) only while the user's switch is on, or
+/// once it is installed (so it can still be read about and removed).
+pub fn catalog_for_window(
+    mut catalog: CatalogManifest,
+    settings: &crate::types::UiSettings,
+) -> CatalogManifest {
+    if !settings.live_video {
+        catalog
+            .video_models
+            .retain(|model| model.engine_kind != LIVE_ENGINE_KIND || model.installed);
+    }
+    catalog
+}
+
+/// The engine as the window sees it: Recover's and Flash's features and Live ×2's engine only
+/// while the user's Labs switch for each is on, and a marker that the switch can be offered
+/// whenever the engine runs it.
+pub fn engine_for_window(
+    mut engine: crate::types::EngineInfo,
+    settings: &crate::types::UiSettings,
+) -> crate::types::EngineInfo {
+    if engine.features.iter().any(|f| f == RECOVER_FEATURE) {
+        if !settings.photo_recover {
+            engine.features.retain(|f| f != RECOVER_FEATURE);
+        }
+        if !engine.features.iter().any(|f| f == RECOVER_LABS_FEATURE) {
+            engine.features.push(RECOVER_LABS_FEATURE.into());
+        }
+    }
+    if engine.features.iter().any(|f| f == FLASH_FEATURE) {
+        if !settings.photo_flash {
+            engine.features.retain(|f| f != FLASH_FEATURE);
+        }
+        if !engine.features.iter().any(|f| f == FLASH_LABS_FEATURE) {
+            engine.features.push(FLASH_LABS_FEATURE.into());
+        }
+    }
+    if engine
+        .video_engines
+        .iter()
+        .any(|kind| kind == LIVE_ENGINE_KIND)
+    {
+        if !settings.live_video {
+            engine.video_engines.retain(|kind| kind != LIVE_ENGINE_KIND);
+        }
+        if !engine.features.iter().any(|f| f == LIVE_LABS_FEATURE) {
+            engine.features.push(LIVE_LABS_FEATURE.into());
+        }
+    }
+    engine
+}
 
 /// The photo bundle named `model_id`.
 pub fn photo_model<'a>(
@@ -363,6 +440,7 @@ pub fn safe_model_filename(filename: &str) -> AppResult<&str> {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_sparse::SparseLen;
     use std::io::Write;
 
     use super::*;
@@ -452,7 +530,7 @@ mod tests {
         assert!(!catalog.interpolation_models[0].installed);
         File::create(&checkpoint)
             .unwrap()
-            .set_len(rife.files[0].size_bytes)
+            .set_sparse_len(rife.files[0].size_bytes)
             .unwrap();
         refresh_install_state(&mut catalog, &paths);
         let refreshed = &catalog.interpolation_models[0];
@@ -529,16 +607,16 @@ mod tests {
         std::fs::create_dir_all(&rife_dir).unwrap();
         File::create(&quick_path)
             .unwrap()
-            .set_len(quick.size_bytes)
+            .set_sparse_len(quick.size_bytes)
             .unwrap();
         File::create(&detector_path)
             .unwrap()
-            .set_len(detector.size_bytes)
+            .set_sparse_len(detector.size_bytes)
             .unwrap();
         for file in &rife.files {
             File::create(rife_dir.join(&file.filename))
                 .unwrap()
-                .set_len(file.size_bytes)
+                .set_sparse_len(file.size_bytes)
                 .unwrap();
         }
         refresh_install_state_in(&mut catalog, &paths.model_root);
@@ -600,7 +678,7 @@ mod tests {
         // Restoring the exact-size file flips `installed` back to true.
         File::create(&quick_path)
             .unwrap()
-            .set_len(quick.size_bytes)
+            .set_sparse_len(quick.size_bytes)
             .unwrap();
         reconcile_live_install_state_in(&mut catalog, &paths.model_root);
         let quick_restored = catalog
@@ -759,7 +837,7 @@ mod tests {
         std::fs::create_dir_all(&dir_3b).unwrap();
         std::fs::File::create(dir_3b.join("ema_vae_fp16.safetensors"))
             .unwrap()
-            .set_len(501_324_814)
+            .set_sparse_len(501_324_814)
             .unwrap();
         refresh_install_state(&mut catalog, &paths);
         // 3B Q4 now needs only its DiT; 7B keeps its separate family folder so still needs both.
@@ -778,7 +856,7 @@ mod tests {
         std::fs::create_dir_all(&dir_7b).unwrap();
         std::fs::File::create(dir_7b.join("ema_vae_fp16.safetensors"))
             .unwrap()
-            .set_len(501_324_814)
+            .set_sparse_len(501_324_814)
             .unwrap();
         refresh_install_state(&mut catalog, &paths);
         assert_eq!(
@@ -793,7 +871,7 @@ mod tests {
         // Complete 3B Q4: missing drops to 0 and installed becomes true.
         std::fs::File::create(dir_3b.join("seedvr2_ema_3b-Q4_K_M.gguf"))
             .unwrap()
-            .set_len(1_995_344_224)
+            .set_sparse_len(1_995_344_224)
             .unwrap();
         refresh_install_state(&mut catalog, &paths);
         assert_eq!(find(&catalog, "seedvr2_3b_q4").missing_size_bytes, Some(0));

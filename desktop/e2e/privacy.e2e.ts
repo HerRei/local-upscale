@@ -39,7 +39,7 @@ test('first launch setup previews live, saves choices, and persists across reloa
     .getByRole('switch', { name: 'Check for updates when LocalSR starts', exact: true })
     .uncheck();
   await setup
-    .getByRole('switch', { name: 'Send an anonymous count with each update check', exact: true })
+    .getByRole('switch', { name: 'Send an anonymous daily count with update checks', exact: true })
     .uncheck();
   await setup.getByRole('switch', { name: 'Offer to report crashes', exact: true }).uncheck();
   await setup.getByRole('button', { name: 'Continue' }).click();

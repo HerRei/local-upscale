@@ -78,14 +78,20 @@ test('stopping a photo with finished tiles asks whether to keep them', async ({ 
   await expect(page.locator('.status-detail')).toContainText('10 of 35 tiles');
   await page.getByRole('button', { name: 'Cancel' }).click();
   const dialog = page.getByRole('dialog', { name: 'Stop Alpine lake 1.jpg?' });
-  await expect(dialog).toContainText(
+  // What is finished, then that the job runs on while the question is open.
+  const messages = dialog.locator('.modal-message');
+  await expect(messages).toHaveText([
     '10 of 35 tiles are finished. If you keep it, the photo is saved at full size with the rest left as in the original.',
-  );
+    'LocalSR keeps working while you choose, so Keep finished part keeps what is done by then.',
+  ]);
   // The question fits its dialog at the smallest window too.
   await page.setViewportSize({ width: 880, height: 640 });
-  const [inner, outer] = [await box(dialog.locator('.modal-message')), await box(dialog)];
-  expect(inner.x).toBeGreaterThanOrEqual(outer.x);
-  expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width);
+  const outer = await box(dialog);
+  for (const message of await messages.all()) {
+    const inner = await box(message);
+    expect(inner.x).toBeGreaterThanOrEqual(outer.x);
+    expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width);
+  }
   await dialog.getByRole('button', { name: 'Keep finished part' }).click();
   await expect(dialog).toHaveCount(0);
   await expect

@@ -144,7 +144,7 @@ function stageUnitAndStep(
   if (stage.model) {
     const step = stage.role === 'primary' && !stage.fix ? displayName(stage.model) : stage.label;
     const arch = stage.model.architecture;
-    const accel = runsOnAccelerator(settings, capabilities, arch);
+    const accel = runsOnAccelerator(settings, capabilities, stage.model);
     if (accel) return { unit: accel, step };
     if (device?.type.toLowerCase() === 'npu') return { unit: 'CPU', step };
     if (
@@ -409,7 +409,11 @@ export function choosePhotoBundleForPreset(
   device?: DeviceInfo,
   systemRamTotal?: number,
 ): CatalogVideoModel | undefined {
-  const bundles = available(availableBundles);
+  // Recover and Kandinsky ImageSR Flash (both Labs) are chosen by hand only.
+  const bundles = available(availableBundles).filter(
+    (bundle) =>
+      bundle.engine_kind !== 'seedvr2_photo' && bundle.family !== 'kandinsky_imagesr_2_flash',
+  );
   if (!bundles.length) return undefined;
   const tier = classifyHardware(device, systemRamTotal);
   const memGb = deviceMemoryGb(device, systemRamTotal);
@@ -436,6 +440,7 @@ function isSeedvr2SevenB(modelId: string): boolean {
  * - Quick: FlashVSR -> SeedVR2-3B Q4 -> Kandinsky VSR -> remaining compatible 3B.
  * - Best: Full on >= 22 GB cards or >= 48 GB Macs; FP8 on 14-<22 GB cards (never Mac); Q4 below.
  * - SeedVR2-7B Q4 and Sharp Q4 are manual Labs variants only and are never picked by a preset.
+ * - Live ×2 (Labs) is never picked by a preset either.
  */
 export function chooseVideoBundleForPreset(
   availableBundles: CatalogVideoModel[],
@@ -449,6 +454,8 @@ export function chooseVideoBundleForPreset(
     if (backend && bundle.unsupported_backends?.includes(backend)) return false;
     if (backend === 'mps' && /fp8/i.test(bundle.model_id)) return false;
     if (isSeedvr2SevenB(bundle.model_id)) return false;
+    // Live ×2 (Labs) only enlarges, fast: a manual choice, never a preset's.
+    if (bundle.engine_kind === 'live_ane') return false;
     const preview = previews?.[bundle.model_id];
     if (preview && (!preview.admitted || !preview.preset_eligible)) return false;
     return true;

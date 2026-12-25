@@ -2,7 +2,7 @@ import { translate, type Translator } from './i18n';
 import type { CatalogManifest, EditSetup, ModelAvailability, UiSettings } from './types';
 
 export const COMING_SOON_TIP =
-  'Still being trained or tested. Each model ships in an update once it beats what LocalSR uses today in a blind test.';
+  'Not released yet. A model ships in a later update only if it beats what LocalSR uses today in a blind test. The licence shown is the planned one.';
 
 export function comingSoonTip(tr: Translator = translate): string {
   return tr('modelLibrary.comingSoon.tip');

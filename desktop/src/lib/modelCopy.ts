@@ -114,3 +114,8 @@ export function stepLabel(stepId: string, tr: Translator = translate): string {
   if (key) return tr(key);
   return STEPS.find((step) => step.id === stepId)?.label ?? '';
 }
+
+/** The runtime a catalog model's weights run in, for the details pane's Architecture line. */
+export function modelRuntimeLabel(model: { engine_id?: string | null }): string {
+  return model.engine_id === 'localsr.onnx' ? 'ONNX Runtime' : 'Spandrel';
+}

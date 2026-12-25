@@ -173,7 +173,7 @@ class SeedVR2Engine:
         if self.device == "cpu":
             raise ValueError(
                 "SeedVR2 cannot run on the CPU. Choose an Apple, NVIDIA CUDA or AMD ROCm GPU; "
-                "Frame by frame works on this computer."
+                "Per frame works on this computer."
             )
         self.debug = Debug(enabled=debug)
         if model_id:
@@ -181,7 +181,7 @@ class SeedVR2Engine:
             if self.device in model.unsupported_backends:
                 raise ValueError(
                     "SeedVR2 FP8 needs an NVIDIA CUDA or AMD ROCm GPU and cannot run on an Apple GPU. "
-                    "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Frame by frame instead."
+                    "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Per frame instead."
                 )
             self.dit_model = next(file.filename for file in model.files if file.role == "dit")
             if not (self.bundle_dir / self.dit_model).is_file():
@@ -193,11 +193,19 @@ class SeedVR2Engine:
         if self.device == "mps" and "fp8" in self.dit_model.lower():
             raise ValueError(
                 "SeedVR2 FP8 needs an NVIDIA CUDA or AMD ROCm GPU and cannot run on an Apple GPU. "
-                "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Frame by frame instead."
+                "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Per frame instead."
             )
         checkpoint = self.bundle_dir / self.dit_model
         frame_size = output_size or (1280, 720)
         memory = read_memory(self.device) if self.device != "cpu" else {}
+        if self.device == "mps":
+            from localsr.core import hardware
+
+            # What macOS can free for this job; psutil's "available" leaves out the memory it
+            # compresses and swaps on demand (hardware.macos_obtainable).
+            obtainable = hardware.macos_obtainable_memory()
+            if obtainable is not None:
+                memory["system_ram_available"] = obtainable
         if output_size is not None:
             import psutil
 

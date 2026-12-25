@@ -526,7 +526,6 @@ def test_redistributable_microsoft_dlls_still_pass(tmp_path: Path) -> None:
         "engine/_internal/MSVCP140_1.dll",
         "engine/_internal/VCOMP140.DLL",
         "engine/_internal/concrt140.dll",
-        "engine/_internal/dbghelp.dll",
         "engine/_internal/onnxruntime/capi/DirectML.dll",
     ):
         _write(tree / rel, build_minimal_pe(company_name="Microsoft Corporation"))
@@ -755,7 +754,9 @@ def test_linux_dpkg_host_library_verification_fails_closed(tmp_path: Path, monke
     import verify_shipped_binaries as gate
 
     tree = _clean_linux_tree(tmp_path)
-    _write(tree / "usr/lib/libwebkit2gtk-4.1.so.0", ELF_MAGIC)
+    # (Not WebKitGTK: the AppImages bundle a pinned upstream build of it, which no Ubuntu
+    # package may own; tests/test_build_webkitgtk.py covers that rule.)
+    _write(tree / "usr/lib/libsoup-3.0.so.0", ELF_MAGIC)
 
     # Without --verify-dpkg, usr/lib/ host libraries do not match the Ubuntu rule.
     assert gate.main([str(tree), "--platform", "linux"]) == 1
@@ -764,7 +765,7 @@ def test_linux_dpkg_host_library_verification_fails_closed(tmp_path: Path, monke
     monkeypatch.setattr(
         gate,
         "dpkg_owner",
-        lambda path: "libwebkit2gtk-4.1-0" if path == "usr/lib/libwebkit2gtk-4.1.so.0" else None,
+        lambda path: "libsoup-3.0-0" if path == "usr/lib/libsoup-3.0.so.0" else None,
     )
     assert gate.main([str(tree), "--platform", "linux", "--verify-dpkg"]) == 0
 
@@ -1114,7 +1115,6 @@ def test_linux_appimage_rc2_native_groups(tmp_path: Path, monkeypatch) -> None:
                 "pnm",
                 "qtif",
                 "tga",
-                "tiff",
                 "xbm",
                 "xpm",
             )
@@ -1629,6 +1629,22 @@ def test_l7_macos_x86_64_libiomp5_rawpy_and_ort_pass_with_notices_and_fail_when_
     assert bad_parsed["missing_notices"]
 
 
+def test_intel_mac_torchvision_dylibs_pass_the_gate(tmp_path: Path) -> None:
+    """torchvision 0.17.2's x86_64 wheel (the Intel Mac lock) ships these in `.dylibs`;
+    PyInstaller puts them next to the worker. GitHub's Intel Mac runner found libz 1.2.13."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_macos_tree(tmp_path / "intel-mac")
+    internal = tree / "Contents/Resources/engine/_internal"
+    for name in ("libz.1.2.13.dylib", "libpng16.16.dylib", "libjpeg.8.2.2.dylib"):
+        _write(internal / name, MACHO_MAGIC)
+    report = tmp_path / "report.json"
+    rc = gate.main([str(tree), "--platform", "macos", "--output", str(report)])
+    parsed = json.loads(report.read_text(encoding="utf-8"))
+    assert rc == 0, parsed["unmatched"]
+    assert parsed["matched_entries"]["zlib"] == 1
+
+
 def test_windows_vcruntime140_threads_passes_release_and_preview_without_loosening(
     tmp_path: Path,
 ) -> None:
@@ -1855,6 +1871,336 @@ def test_windows_cudnn_entry_covers_every_linux_cudnn_component():
     assert linux - windows == set()
 
 
+CUDNN_9_WINDOWS_DLLS = (
+    "cudnn64_9",
+    "cudnn_adv64_9",
+    "cudnn_cnn64_9",
+    "cudnn_engines_precompiled64_9",
+    "cudnn_engines_runtime_compiled64_9",
+    "cudnn_engines_tensor_ir64_9",
+    "cudnn_ext64_9",
+    "cudnn_graph64_9",
+    "cudnn_heuristic64_9",
+    "cudnn_ops64_9",
+)
+
+
+def test_windows_cudnn_9_26_runtime_passes_release_mode_gate(tmp_path: Path) -> None:
+    """Regression review 22 Dec H2: torch 2.15.0+cu132 for Windows ships cuDNN 9.26.0.51 with two
+    sub-libraries 0.7.x did not have (cudnn_engines_tensor_ir64_9.dll, new in cuDNN 9.21, and
+    cudnn_ext64_9.dll). Release mode drops --preview, so without a review record both landed in
+    new_review_required and the CUDA leg attached nothing."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_windows_tree(tmp_path / "tree")
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    for name in CUDNN_9_WINDOWS_DLLS:
+        # The real 9.26.0.51 DLLs carry CompanyName "Windows (R) Win 7 DDK provider", not NVIDIA.
+        _write(
+            tree / f"engine/_internal/torch/lib/{name}.dll",
+            build_minimal_pe(company_name="Windows (R) Win 7 DDK provider"),
+        )
+    prev_files = gate.load_previous_files(ROOT / "packaging/windows/previous-engine-files.txt")
+    manifest = gate.load_manifest(MANIFEST_PATH)
+
+    for preview_mode in (True, False):
+        report = gate.verify_trees(
+            [tree],
+            platform_name="windows",
+            manifest=manifest,
+            preview=preview_mode,
+            previous_files=prev_files,
+            check_notices=True,
+        )
+        assert report["passed"], (preview_mode, report)
+        assert report["new_review_required"] == []
+        assert report["warnings"] == []
+        assert report["vendor_mismatches"] == []
+        assert report["matched_entries"].get("nvidia-cudnn-windows") == len(CUDNN_9_WINDOWS_DLLS)
+        assert sorted(f for f in report["new_native_files"] if "cudnn" in f) == [
+            "engine/_internal/torch/lib/cudnn_engines_tensor_ir64_9.dll",
+            "engine/_internal/torch/lib/cudnn_ext64_9.dll",
+        ]
+
+    # The review covers exactly these two files; the entry stays review_on_new.
+    entry = next(e for e in manifest["entries"] if e["id"] == "nvidia-cudnn-windows")
+    assert entry["review_on_new"] is True
+    assert sorted(entry["reviewed_new_files"]) == [
+        "engine/_internal/torch/lib/cudnn_engines_tensor_ir64_9.dll",
+        "engine/_internal/torch/lib/cudnn_ext64_9.dll",
+    ]
+
+
+def test_windows_cudnn_review_names_the_shipped_cudnn_version() -> None:
+    """The Windows review record names the cuDNN build it covers. The Windows torch wheel bundles
+    the same cuDNN build the Linux lock pins (9.26.0.51, read from the DLLs' version resources), so
+    a cuDNN bump in the lock fails here until the record is reviewed again."""
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    entry = next(e for e in manifest["entries"] if e["id"] == "nvidia-cudnn-windows")
+    lock = (ROOT / "requirements/locks/linux-x86_64-cuda.txt").read_text(encoding="utf-8")
+    pinned = re.search(r"^nvidia-cudnn-cu13==([0-9.]+)", lock, re.MULTILINE)
+    assert pinned is not None
+    assert f"cuDNN {pinned.group(1)}" in entry["basis"]
+
+
+def test_windows_cuda_13_2_renamed_runtime_files_pass_release_mode_gate(tmp_path: Path) -> None:
+    """RC2 Windows run 50975842872: besides the two cuDNN DLLs, release mode also flagged the
+    CUDA 13.2 renames of two files 0.7.x already shipped (cupti64_2025.3.0.dll ->
+    cupti64_2026.1.2.dll, nvrtc-builtins64_130.dll -> nvrtc-builtins64_132.dll)."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_windows_tree(tmp_path / "tree")
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    for name in CUDNN_9_WINDOWS_DLLS:
+        _write(
+            tree / f"engine/_internal/torch/lib/{name}.dll",
+            build_minimal_pe(company_name="Windows (R) Win 7 DDK provider"),
+        )
+    # Real version resources: CUPTI says NVIDIA Corporation, nvrtc-builtins has none.
+    _write(
+        tree / "engine/_internal/torch/lib/cupti64_2026.1.2.dll",
+        build_minimal_pe(company_name="NVIDIA Corporation"),
+    )
+    _write(tree / "engine/_internal/torch/lib/nvrtc-builtins64_132.dll", build_minimal_pe())
+    prev_files = gate.load_previous_files(ROOT / "packaging/windows/previous-engine-files.txt")
+    manifest = gate.load_manifest(MANIFEST_PATH)
+
+    for preview_mode in (True, False):
+        report = gate.verify_trees(
+            [tree],
+            platform_name="windows",
+            manifest=manifest,
+            preview=preview_mode,
+            previous_files=prev_files,
+            check_notices=True,
+        )
+        assert report["passed"], (preview_mode, report)
+        assert report["new_review_required"] == []
+        assert report["warnings"] == []
+        assert report["vendor_mismatches"] == []
+
+    entry = next(e for e in manifest["entries"] if e["id"] == "nvidia-cuda-attachment-a-windows")
+    assert entry["review_on_new"] is True
+    assert sorted(entry["reviewed_new_files"]) == [
+        "engine/_internal/torch/lib/cupti64_2026.1.2.dll",
+        "engine/_internal/torch/lib/nvrtc-builtins64_132.dll",
+    ]
+
+    # A later CUPTI or NVRTC rename still needs a review in release mode.
+    (tree / "engine/_internal/torch/lib/cupti64_2026.1.2.dll").unlink()
+    _write(
+        tree / "engine/_internal/torch/lib/cupti64_2027.1.0.dll",
+        build_minimal_pe(company_name="NVIDIA Corporation"),
+    )
+    later = gate.verify_trees(
+        [tree],
+        platform_name="windows",
+        manifest=manifest,
+        preview=False,
+        previous_files=prev_files,
+        check_notices=True,
+    )
+    assert not later["passed"]
+    assert [item["file"] for item in later["new_review_required"]] == [
+        "engine/_internal/torch/lib/cupti64_2027.1.0.dll"
+    ]
+
+
+def test_windows_cuda_review_names_the_locked_cuda_version() -> None:
+    """The Attachment A review names the CUDA build of the pinned Windows torch wheel (+cu132 =
+    CUDA 13.2), so a CUDA bump in the lock fails here until the record is reviewed again."""
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    entry = next(e for e in manifest["entries"] if e["id"] == "nvidia-cuda-attachment-a-windows")
+    lock = (ROOT / "requirements/locks/windows-x86_64-cuda.txt").read_text(encoding="utf-8")
+    pinned = re.search(r"^torch==[0-9.]+\+cu([0-9]+)([0-9]) ", lock, re.MULTILINE)
+    assert pinned is not None
+    assert f"CUDA {pinned.group(1)}.{pinned.group(2)}" in entry["basis"]
+
+
+# Release-mode review_on_new hits from the green Linux run 51203472011 (preview warnings), all
+# byte-identical to the locked NVIDIA / Intel / Microsoft wheels (lane 445).
+LINUX_RELEASE_REVIEWED = {
+    "nvidia-cudnn-linux": [
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_engines_tensor_ir.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_ext.so.9",
+    ],
+    "nvidia-cuda-attachment-a-linux": [
+        "engine/_internal/libcudart.3eda8113.so.13",
+        "engine/_internal/libnvjpeg.4a0b5c81.so.13",
+        "engine/_internal/nvidia/cu13/lib/libcufftw.so.12",
+        "engine/_internal/nvidia/cu13/lib/libcufile_rdma.so.1",
+        "engine/_internal/nvidia/cu13/lib/libnvrtc-builtins.so.13.2",
+        "engine/_internal/nvidia/cu13/lib/libnvtx3interop.so.1",
+        "engine/_internal/torchvision.libs/libcudart.3eda8113.so.13",
+        "engine/_internal/torchvision.libs/libnvjpeg.4a0b5c81.so.13",
+    ],
+    "intel-xpu-eula-runtime-linux": [
+        "engine/_internal/libimf.so",
+        "engine/_internal/libintlc.so.5",
+        "engine/_internal/libirng.so",
+        "engine/_internal/libsvml.so",
+        "engine/_internal/libsycl.so.9",
+        "engine/_internal/libur_adapter_level_zero.so.0",
+        "engine/_internal/libur_adapter_level_zero_v2.so.0",
+        "engine/_internal/libur_adapter_opencl.so.0",
+        "engine/_internal/libur_loader.so.0",
+    ],
+    "intel-xpu-onemkl-linux": [
+        f"engine/_internal/libmkl_{name}"
+        for name in (
+            "avx10.so.3",
+            "avx2.so.3",
+            "avx512.so.3",
+            "core.so.3",
+            "def.so.3",
+            "gnu_thread.so.3",
+            "intel_lp64.so.3",
+            "mc3.so.3",
+            "sycl_blas.so.6",
+            "sycl_dft.so.6",
+            "sycl_lapack.so.6",
+            "vml_avx10.so.3",
+            "vml_avx2.so.3",
+            "vml_avx512.so.3",
+            "vml_cmpt.so.3",
+            "vml_def.so.3",
+            "vml_mc3.so.3",
+        )
+    ],
+    "intel-xpu-oneccl-linux": ["engine/_internal/libccl.so.2"],
+    "intel-xpu-hwloc-linux": ["engine/_internal/libhwloc.so.15"],
+    "intel-xpu-pti-linux": ["engine/_internal/libpti_view.so.1"],
+    "intel-xpu-umf-linux": ["engine/_internal/libumf.so.1"],
+    "onnxruntime-core": [
+        "engine/_internal/onnxruntime/capi/libonnxruntime_providers_shared.so",
+        "engine/_internal/onnxruntime/capi/onnxruntime_pybind11_state.cpython-311-x86_64-linux-gnu.so",
+    ],
+}
+
+
+def test_linux_cuda_and_xpu_new_runtime_files_pass_release_mode_gate(tmp_path: Path) -> None:
+    """Linux run 51203472011: release mode (no --preview) put 10 CUDA AppImage files and 32
+    Intel XPU AppImage files in new_review_required. Every one is reviewed exactly by path."""
+    import verify_shipped_binaries as gate
+
+    cuda_ids = ("nvidia-cudnn-linux", "nvidia-cuda-attachment-a-linux")
+    cuda_files = [rel for key in cuda_ids for rel in LINUX_RELEASE_REVIEWED[key]]
+    xpu_files = [
+        rel for key, paths in LINUX_RELEASE_REVIEWED.items() if key not in cuda_ids for rel in paths
+    ]
+
+    cuda_tree = tmp_path / "cuda"
+    for rel in cuda_files:
+        _write(cuda_tree / rel, ELF_MAGIC)
+    _write(
+        cuda_tree / "engine/_internal/THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    _write(
+        cuda_tree / "engine/_internal/nvidia_cudnn_cu13-9.26.0.51.dist-info/licenses/License.txt",
+        b"cuDNN runtime license",
+    )
+
+    # The XPU AppImage tree with byte-identity records for the Intel files, plus ONNX Runtime.
+    xpu_tree, _ = _linux_xpu_tree(tmp_path / "xpu")
+    internal = xpu_tree / "usr/lib/LocalSR/engine/_internal"
+    for rel in LINUX_RELEASE_REVIEWED["onnxruntime-core"]:
+        _write(internal / rel.removeprefix("engine/_internal/"), ELF_MAGIC)
+    _write(internal / "onnxruntime/ThirdPartyNotices.txt", b"ONNX Runtime notices")
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    # The shared Linux fixture also carries libcudart.so.13, which 0.7.x already shipped.
+    previous = {"engine/localsr-worker", "engine/_internal/nvidia/cu13/lib/libcudart.so.13"}
+
+    def run(tree: Path, preview: bool) -> dict:
+        return gate.verify_trees(
+            [tree],
+            platform_name="linux",
+            manifest=manifest,
+            preview=preview,
+            previous_files=previous,
+            check_notices=True,
+            repo_root=tree,
+        )
+
+    for tree, files in ((cuda_tree, cuda_files), (xpu_tree, xpu_files)):
+        for preview_mode in (True, False):
+            report = run(tree, preview_mode)
+            assert report["passed"], (tree.name, preview_mode, report)
+            assert report["unmatched"] == []
+            assert report["new_review_required"] == []
+            assert report["warnings"] == []
+            assert set(files) <= set(report["new_native_files"])
+
+    entries = {e["id"]: e for e in manifest["entries"]}
+    for entry_id, paths in LINUX_RELEASE_REVIEWED.items():
+        assert entries[entry_id]["review_on_new"] is True, entry_id
+        linux_reviewed = [
+            p for p in entries[entry_id]["reviewed_new_files"] if p in set(cuda_files + xpu_files)
+        ]
+        assert sorted(linux_reviewed) == sorted(paths), entry_id
+
+    # A later file under the same entries still needs a review in release mode.
+    _write(cuda_tree / "engine/_internal/nvidia/cu13/lib/libnvrtc-builtins.so.13.3", ELF_MAGIC)
+    later = run(cuda_tree, False)
+    assert not later["passed"]
+    assert [item["file"] for item in later["new_review_required"]] == [
+        "engine/_internal/nvidia/cu13/lib/libnvrtc-builtins.so.13.3"
+    ]
+
+
+def _locked(lock: str, package: str) -> str:
+    text = (ROOT / "requirements/locks" / lock).read_text(encoding="utf-8")
+    found = re.search(rf"^{re.escape(package)}==([^ ]+) ", text, re.MULTILINE)
+    assert found is not None, (lock, package)
+    return found.group(1)
+
+
+@pytest.mark.parametrize(
+    ("entry_id", "lock", "packages"),
+    [
+        ("nvidia-cudnn-linux", "linux-x86_64-cuda.txt", ["nvidia-cudnn-cu13"]),
+        (
+            "nvidia-cuda-attachment-a-linux",
+            "linux-x86_64-cuda.txt",
+            [
+                "nvidia-cuda-runtime",
+                "nvidia-cufft",
+                "nvidia-cufile",
+                "nvidia-cuda-nvrtc",
+                "nvidia-nvtx",
+            ],
+        ),
+        (
+            "intel-xpu-eula-runtime-linux",
+            "linux-x86_64-xpu.txt",
+            ["intel-sycl-rt", "intel-cmplr-lib-ur", "intel-cmplr-lib-rt"],
+        ),
+        (
+            "intel-xpu-onemkl-linux",
+            "linux-x86_64-xpu.txt",
+            ["mkl", "onemkl-sycl-blas", "onemkl-sycl-dft", "onemkl-sycl-lapack"],
+        ),
+        ("intel-xpu-oneccl-linux", "linux-x86_64-xpu.txt", ["oneccl"]),
+        ("intel-xpu-hwloc-linux", "linux-x86_64-xpu.txt", ["tcmlib"]),
+        ("intel-xpu-pti-linux", "linux-x86_64-xpu.txt", ["intel-pti"]),
+        ("intel-xpu-umf-linux", "linux-x86_64-xpu.txt", ["umf"]),
+        ("onnxruntime-core", "linux-x86_64-xpu.txt", ["onnxruntime"]),
+    ],
+)
+def test_linux_release_reviews_name_the_locked_wheel_versions(
+    entry_id: str, lock: str, packages: list[str]
+) -> None:
+    """Each Linux review names the wheel versions it checked, so a bump in the lock fails here
+    until the files are looked at again."""
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    entry = next(e for e in manifest["entries"] if e["id"] == entry_id)
+    for package in packages:
+        assert f"{package} {_locked(lock, package)}" in entry["basis"], (entry_id, package)
+
+
 def test_gate_fails_on_a_tree_without_native_files(tmp_path: Path) -> None:
     """A wrong or empty path must not pass as a clean package (regression review L15)."""
     import verify_shipped_binaries as gate
@@ -2073,8 +2419,6 @@ def test_ubuntu_host_rule_rejects_gpl_only_packages(
 
 
 # Entries that pointed at the whole notices file without a section naming them (lane 420).
-# microsoft-dbghelp is not here: Microsoft publishes its redistribution terms only inside the
-# Windows SDK installer, so there is no text to quote yet.
 _NOTICE_SECTIONS = {
     "openssl-3": "OpenSSL 3 Apache-2.0 notice",
     "vulkan-loader": "Khronos Vulkan Loader Apache-2.0 notice",
@@ -2093,3 +2437,118 @@ def test_entry_notice_names_a_section_of_the_notices_file(entry_id: str) -> None
     assert entry["notice"] == f"THIRD_PARTY_NOTICES.md#{heading}"
     notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
     assert re.search(rf"^#+ {re.escape(heading)}$", notices, re.M), heading
+
+
+def test_bundled_dbghelp_is_a_forbidden_system_dll(tmp_path: Path) -> None:
+    """Lane 434: the engine must not bundle dbghelp.dll; Windows loads its System32 copy."""
+    import verify_shipped_binaries as gate
+
+    assert "dbghelp.dll" in gate.WINDOWS_SYSTEM_DLLS
+    tree = _clean_windows_tree(tmp_path)
+    _write(
+        tree / "engine/_internal/dbghelp.dll",
+        build_minimal_pe(company_name="Microsoft Corporation"),
+    )
+    report_file = tmp_path / "report.json"
+    rc = gate.main([str(tree), "--platform", "windows", "--output", str(report_file)])
+    assert rc != 0
+    assert "engine/_internal/dbghelp.dll" in json.dumps(json.loads(report_file.read_text("utf-8")))
+
+
+def test_no_dbghelp_manifest_entry_or_notice_section() -> None:
+    manifest = json.loads((ROOT / "packaging/third-party/binaries.json").read_text("utf-8"))
+    assert not [e for e in manifest["entries"] if e["id"] == "microsoft-dbghelp"]
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
+    assert "dbghelp" not in notices.lower()
+
+
+def test_a_licence_text_named_copying_lib_is_not_a_native_file(tmp_path: Path) -> None:
+    """WebKitGTK ships Source/JavaScriptCore/COPYING.LIB, a plain LGPL text: the .lib suffix alone
+    must not make the licence gate treat it as an unlisted static library."""
+    import verify_shipped_binaries as vsb
+
+    text = tmp_path / "Source_JavaScriptCore_COPYING.LIB"
+    text.write_text("GNU LIBRARY GENERAL PUBLIC LICENSE\n", encoding="utf-8")
+    assert vsb.is_native_file(text, "usr/share/doc/webkitgtk-localsr/" + text.name) == (False, None)
+
+
+@pytest.mark.parametrize("name", ["libfoo.a", "foo.lib"])
+def test_a_real_static_library_stays_native(tmp_path: Path, name: str) -> None:
+    import verify_shipped_binaries as vsb
+
+    lib = tmp_path / name
+    lib.write_bytes(b"!<arch>\n" + b"\x00" * 60)
+    assert vsb.is_native_file(lib, "usr/lib/" + name) == (True, None)
+
+
+@pytest.mark.parametrize("cuda", [False, True])
+def test_windows_edit_runtime_needs_the_archive_licences_it_links(
+    tmp_path: Path, cuda: bool
+) -> None:
+    """sd-cli.exe links BoringSSL statically; the package must carry its boringssl.txt."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_windows_tree(tmp_path / "windows")
+    _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    edit = tree / "engine/_internal/edit"
+    for name in ("sd-cli.exe", "stable-diffusion.dll", "ggml.dll", "ggml-cpu-x64.dll"):
+        _write(edit / name, build_minimal_pe())
+    if cuda:
+        _write(edit / "ggml-cuda.dll", build_minimal_pe())
+        _write(edit / "cutlass.txt", b"CUTLASS licence")
+    manifest = gate.load_manifest(MANIFEST_PATH)
+
+    missing = gate.verify_trees(
+        [tree], platform_name="windows", manifest=manifest, check_notices=True
+    )
+    assert not missing["passed"]
+    assert {
+        "entry": "edit-runtime-sd-cli-windows",
+        "notice": "engine/_internal/edit/boringssl.txt",
+    } in missing["missing_notices"]
+
+    _write(edit / "boringssl.txt", b"BoringSSL licence")
+    report = gate.verify_trees(
+        [tree], platform_name="windows", manifest=manifest, check_notices=True
+    )
+    assert report["passed"], report
+    assert report["matched_entries"]["edit-runtime-sd-cli-windows"] == 1
+    assert report["matched_entries"]["edit-runtime-sd-library-windows"] == 1
+
+
+def test_linux_rocm_engine_gfx906_rocblas_library_is_reviewed(tmp_path: Path) -> None:
+    """The ROCm engine's own gfx906 rocBLAS files (Fedora 44 rocBLAS 7.1.1) need their entry."""
+    import verify_shipped_binaries as gate
+
+    library = "engine/_internal/rocblas-gfx906/library"
+    natives = [
+        f"{library}/Kernels.so-000-gfx906-xnack-.hsaco",
+        f"{library}/TensileLibrary_Type_SS_Contraction_l_Ailk_Bjlk_Cijk_Dijk_gfx906.co",
+        f"{library}/TensileLibrary_Type_SS_Contraction_l_Ailk_Bjlk_Cijk_Dijk_gfx906-xnack-.hsaco",
+        f"{library}/TensileLibrary_Type_ZZ_Contraction_l_Alik_Bljk_Cijk_Dijk_fallback_gfx906-xnack-.hsaco",
+    ]
+    for name in natives:
+        _write(tmp_path / name, b"\x7fELF" + b"\x02\x01\x01\x00" + b"\x00" * 56)
+    _write(tmp_path / f"{library}/TensileLibrary_lazy_gfx906.dat", b"index")
+    _write(tmp_path / "engine/_internal/rocblas-gfx906/LICENSE.md", b"MIT licence")
+    _write(
+        tmp_path / "engine/_internal/THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    report = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=gate.load_manifest(MANIFEST_PATH),
+        check_notices=True,
+        repo_root=tmp_path,
+    )
+    assert report["passed"], report
+    assert report["native_files_checked"] == len(natives)
+
+    # Only gfx906 code objects belong to that entry.
+    _write(tmp_path / f"{library}/TensileLibrary_Type_SS_gfx1201.co", ELF_MAGIC)
+    report = gate.verify_trees(
+        [tmp_path], platform_name="linux", manifest=gate.load_manifest(MANIFEST_PATH)
+    )
+    assert report["unmatched"] == [f"{library}/TensileLibrary_Type_SS_gfx1201.co"], report

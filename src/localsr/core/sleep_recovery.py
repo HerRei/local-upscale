@@ -22,10 +22,12 @@ from __future__ import annotations
 import ctypes
 import gc
 import logging
+import os
 import sys
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from .memory_errors import DeviceOutOfMemoryError, Refusal, is_out_of_memory
@@ -113,15 +115,18 @@ class SleepRecoveryError(RuntimeError):
         self.partial_output_path = partial_output_path
 
 
-def sleep_failure_message(*, partial_saved: bool, platform_name: str | None = None) -> str:
-    """Plain user-facing message (no error codes) when sleep retry fails."""
+def sleep_failure_message(
+    *, saved_path: str | os.PathLike | None, platform_name: str | None = None
+) -> str:
+    """Plain user-facing message (no error codes) when sleep retry fails. The app shows no
+    file for a failed job, so a saved part is named here (it sits beside the output)."""
     subject = "The Mac" if (platform_name or sys.platform) == "darwin" else "The computer"
     base = (
         f"{subject} went to sleep while this video was processing "
         "(for example, the lid was closed)."
     )
-    if partial_saved:
-        return f"{base} The finished part is saved."
+    if saved_path:
+        return f"{base} The finished part is saved in the output folder as {Path(saved_path).name}."
     return base
 
 

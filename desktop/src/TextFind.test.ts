@@ -19,7 +19,7 @@ describe('TextFind', () => {
     expect(screen.getByRole('button', { name: /No text found/ })).toBeTruthy();
   });
 
-  it('a failure shows Could not find the text. with Try again and the message as title', async () => {
+  it('a failure shows Could not search for text. with Try again and the message as title', async () => {
     const user = userEvent.setup();
     const retry = vi.fn();
     render(TextFind, {
@@ -28,7 +28,7 @@ describe('TextFind', () => {
       retry,
     });
     const status = screen.getByRole('status');
-    expect(status.textContent).toContain('Could not find the text.');
+    expect(status.textContent).toContain('Could not search for text.');
     expect(status.getAttribute('title')).toBe('The text detector could not be installed.');
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     expect(retry).toHaveBeenCalledTimes(1);

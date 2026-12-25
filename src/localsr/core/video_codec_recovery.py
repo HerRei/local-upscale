@@ -129,9 +129,8 @@ def automatic_export(
                 raise
             if cache is None:
                 raise SystemCodecsError(
-                    f"{error}. Choose Automatic or AV1 under Advanced > Video format. "
-                    "The video encoder stopped part-way; run the job again with "
-                    "AV1 under Advanced > Video format."
+                    f"{error}. The video encoder stopped part-way; run the job again with "
+                    "AV1 under Output › Video format."
                 ) from error
             if warning_callback:
                 warning_callback(f"HEVC export failed on {system_name}; retrying with AV1. {error}")

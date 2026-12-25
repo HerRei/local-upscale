@@ -1,3 +1,5 @@
+import { get } from 'svelte/store';
+import { expandRun } from './expandStore';
 import { formatList, formatNumber, translate, type MessageKey, type Translator } from './i18n';
 import type { OutputFallbackNote } from './types';
 import { keptTilesText, keptVideoText } from './unfinished';
@@ -77,7 +79,11 @@ export const backendTitleKeys: Readonly<Record<string, MessageKey>> = {
 
 const detailKeys: Readonly<Record<string, MessageKey>> = {
   'Use Fix.': 'backend.detail.useFix',
+  'Close GPU apps or use Per frame.': 'backend.detail.closeGpuAppsOrPerFrame',
   'Use Faithful.': 'backend.detail.useFaithful',
+  'Choose a smaller scale or Kandinsky ImageSR 2.0 Q8, which works in tiles.':
+    'backend.detail.flashSmallerOrTiles',
+  'Choose Kandinsky ImageSR 2.0 Q8, which works in tiles.': 'backend.detail.flashTiles',
   'Use Per frame.': 'backend.detail.usePerFrame',
   'Pick it under Change…, then retry.': 'backend.detail.pickEditAlternative',
   'Choose a smaller model or Per frame.': 'backend.detail.smallerModelOrPerFrame',
@@ -109,7 +115,7 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'the picture no longer exists': 'backend.detail.patchPictureMissing',
   'the preview patch needs a photo or video that is ready': 'backend.detail.patchNeedsReadyMedia',
   'The preview patch is turned off in Settings.': 'backend.detail.patchTurnedOff',
-  'The suggested plan is previewed in slot b, on its own.': 'backend.detail.patchPlanSlotB',
+  'The suggested plan is previewed in slot B, on its own.': 'backend.detail.patchPlanSlotB',
   'that photo is no longer in the queue': 'backend.detail.photoNotQueued',
   'The file of found marks cannot be read.': 'backend.detail.marksMissing',
   'Text can be searched when the queue is done.': 'backend.detail.textBusy',
@@ -118,16 +124,27 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'CPU engine (slower than a graphics card)': 'backend.detail.gpuCpuEngine',
   'ROCm engine': 'backend.detail.gpuRocmEngine',
   'DirectML engine': 'backend.detail.gpuDirectmlEngine',
+  'NVIDIA CUDA 12 engine': 'backend.detail.gpuCuda12Engine',
+  "; LocalSR's CUDA 12 (Legacy) AppImage runs it": 'backend.detail.gpuLegacyAppImageOne',
+  "; LocalSR's CUDA 12 (Legacy) AppImage runs them": 'backend.detail.gpuLegacyAppImageMany',
   ', and DirectML cannot run (it needs Direct3D 12)': 'backend.detail.gpuDriverNoDirectml',
   ', and cannot run DirectML (it needs Direct3D 12)': 'backend.detail.gpuOldNoDirectml',
   'Disk full.': 'backend.detail.diskFull',
   'Loading VOSR 2.0': 'backend.detail.loadingVosr',
+  'Recover is a Labs experiment. Turn it on in Settings › Labs, or choose another model.':
+    'modelLibrary.photoBundle.unavail.recoverLabsOff',
+  'Kandinsky ImageSR 2.0 Flash is a Labs experiment. Turn it on in Settings › Labs, or choose another model.':
+    'modelLibrary.photoBundle.unavail.flashLabsOff',
+  'Recover has no preview patch: it loads its model for each photo. Start the job to see it.':
+    'backend.detail.recoverNoPatch',
   'The LZW TIFF was read at 8 bits.': 'backend.detail.lzwTiffRead8Bit',
   'Not started: the edit failed.': 'backend.detail.jobFailedChain',
   Cancelled: 'backend.detail.cancelledRun',
   'The engine reported a result the app did not ask for.': 'backend.detail.resultNotAsked',
   'File already exists.': 'backend.detail.fileExists',
   'Could not make a playback copy.': 'backend.detail.playbackCopy',
+  "Hardware video decoding could not preserve the video's timing. Turn off hardware video decoding under Settings › Labs and run again.":
+    'backend.detail.hardwareDecodeTiming',
   "Hardware video decoding could not preserve the video's timing. Turn off hardware video decoding under Settings > Labs and run again.":
     'backend.detail.hardwareDecodeTiming',
 
@@ -152,12 +169,13 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'The source audio stays unchanged.': 'backend.detail.audioUnchanged',
   'Trying another video encoder because the hardware encoder is unavailable.':
     'backend.detail.hardwareEncoderFallback',
-  'Install FFmpeg on this computer — LocalSR then uses it automatically — or convert the video to AV1, VP9 or FFV1 first.':
+  'Install FFmpeg on this computer and select it under Settings › Storage › External FFmpeg, or convert the video to AV1, VP9 or FFV1 first.':
     'backend.detail.ffmpegHint',
   'An additional audio track uses a format LocalSR does not include and will be omitted.':
     'backend.detail.extraAudio',
   "This video's audio uses a format LocalSR does not include, so the enhanced video will have no sound.":
     'backend.detail.noAudio',
+  'No space was left on the disk to finish writing.': 'backend.detail.diskFullWriting',
   'Editing cancelled.': 'backend.detail.editCancelled',
   'Text encoder and VAE ran on the CPU.': 'backend.detail.editBothCpu',
   'VAE ran on the GPU; text encoder ran on the CPU.': 'backend.detail.editVaeGpu',
@@ -170,6 +188,8 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
     'backend.detail.coremlTimeout',
   'Running on the standard path: the faster one is still being prepared for an earlier model.':
     'backend.detail.coremlBusy',
+  'Running on the standard path: the faster one is being prepared in the background for the next photos.':
+    'backend.detail.coremlBackground',
   'Install the CPU edition of LocalSR for this computer.': 'backend.detail.cpuEdition',
   'Install the DirectML edition of LocalSR to use this card.': 'backend.detail.directmlEdition',
   'Download or import an engine under Settings › Performance › Engine.': 'backend.detail.engineGet',
@@ -230,12 +250,18 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'The GPU device was lost; restarting the engine to recover it.': 'backend.detail.gpuLost',
   'FPS override changes playback speed; source audio and subtitles are omitted.':
     'backend.detail.fpsOverride',
-  'Quick editing isn’t available with this runtime. Choose Best.': 'backend.detail.editQuick',
+  'Lightning editing isn’t available with this runtime. Turn Lightning off.':
+    'backend.detail.editQuick',
   'Editing isn’t available in this build. Use Fix.': 'backend.detail.editUnavailable',
   'This model needs an Apple or NVIDIA/AMD GPU.': 'backend.detail.editGpu',
   'Memory pressure is high. Close other apps and check again, or use Fix.':
     'backend.detail.editPressure',
+  'Leave part of the photo unpainted: Remove objects fills the painted area from the rest of the photo.':
+    'backend.detail.removeWholePhoto',
+  // Engines before 0.8.0 RC3 sent this, with the stage in front, for the same mask.
+  'Classic fill needs some unmasked pixels in the window.': 'backend.detail.removeWholePhoto',
   'Too little VRAM is free. Close GPU apps and check again.': 'backend.detail.editGpuMemory',
+  'Low-memory editing supports 512 px only.': 'backend.detail.editStagedSize',
   'This staged plan supports 512 px.': 'backend.detail.editStagedSize',
   'Not enough disk space to finish downloading.': 'backend.detail.notEnoughDisk',
   'The model folder cannot be written to; check its permissions or choose another folder.':
@@ -269,6 +295,34 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
   'An administrator must install this update from the download page.':
     'backend.detail.updateAdminRequired',
   'Update download cancelled': 'backend.detail.updateCancelled',
+  // Updater errors (updates.rs) that UpdatePanel and UpdateNotice show (bug hunt F4).
+  'Not enough free disk space to download and install this update': 'backend.detail.updateNoSpace',
+  'Update size or checksum verification failed': 'backend.detail.updateChecksum',
+  'Update exceeded its declared download size': 'backend.detail.updateTooLarge',
+  'Finish processing, cancellation and model downloads before installing':
+    'backend.detail.updateBusy',
+  'Finish or cancel processing before opening Store updates': 'backend.detail.updateStoreBusy',
+  'Discard the downloaded update before changing channels': 'backend.detail.updateDiscardFirst',
+  'This release does not match the installed backend, channel or worker protocol':
+    'backend.detail.updateMismatch',
+  'This release is not newer than the installed version': 'backend.detail.updateNotNewer',
+  'An update operation is already running': 'backend.detail.updateRunning',
+  'An engine installation is already running': 'backend.detail.engineInstallRunning',
+  'The signed release statement does not match this update or this build':
+    'backend.detail.updateStatementMismatch',
+  'This release has no valid signed release statement': 'backend.detail.updateNoStatement',
+  'Update recovery is pending; restart LocalSR before changing or discarding updates':
+    'backend.detail.updateRecoveryPending',
+  'The staged update belongs to a different release; download the update again':
+    'backend.detail.updateStagedOther',
+  'Check for updates first': 'backend.detail.updateCheckFirst',
+  'Download and verify the update first': 'backend.detail.updateDownloadFirst',
+  'No available update to skip': 'backend.detail.updateNothingToSkip',
+  'Automatic update checks are disabled': 'backend.detail.updateChecksOff',
+  'Choose update privacy settings first': 'backend.detail.updatePrivacyFirst',
+  'Signed updates have not been configured for this build': 'backend.detail.updateNotConfigured',
+  'The inference worker did not stop; update was not installed':
+    'backend.detail.updateWorkerDidNotStop',
 };
 
 const decimal = (value: string): string =>
@@ -310,6 +364,8 @@ export function backendTitle(title: string | null | undefined, tr: Translator = 
   const direct = lookup(backendTitleKeys, title, tr);
   if (direct) return direct;
   const stage = /^(.+) · stage (\d+)\/(\d+)$/.exec(title);
+  // "stage 1/1" says nothing: a run of one stage shows the stage alone (R1-05).
+  if (stage && stage[2] === '1' && stage[3] === '1') return backendStageName(stage[1], tr);
   if (stage) {
     return tr('backend.format.stageTitle', {
       name: backendStageName(stage[1], tr),
@@ -361,14 +417,14 @@ const patterns: readonly DetailPattern[] = [
   },
   {
     pattern:
-      /^Windows cannot encode the video's (\d+) Hz audio as AAC\. Choose AV1 under Advanced > Video format\.$/,
+      /^Windows cannot encode the video's (\d+) Hz audio as AAC\. Choose AV1 under Output › Video format\.$/,
     key: 'backend.format.windowsAac',
     params: (m) => ({ rate: decimal(m[1]) }),
   },
 
   {
     pattern:
-      /^This portable copy carries no engine: the (.+) engine is larger than one download may be\. Download it, or import its files under Settings › Performance › Engine\.$/,
+      /^This portable copy carries no engine: the (.+) engine is (?:larger than one download may be|too large for a single download)\. Download it, or import its files under Settings › Performance › Engine\.$/,
     key: 'backend.format.engineNoPortable',
     params: (m) => ({ name: m[1] }),
   },
@@ -376,6 +432,22 @@ const patterns: readonly DetailPattern[] = [
     pattern: /^LocalSR has no (.+) engine of this version that it can start\.$/,
     key: 'backend.format.engineNoVersion',
     params: (m) => ({ name: m[1] }),
+  },
+  {
+    pattern: /^(.+) is damaged or is not a video format LocalSR can read\.$/,
+    key: 'errors.probe.damagedVideo',
+    params: (m) => ({ name: m[1] }),
+  },
+  {
+    pattern:
+      /^Source video ended early after (.+?) of (.+?) \((\d+) of (\d+) frames\); the file may be damaged\.$/,
+    key: 'backend.format.sourceEndedEarly',
+    params: (m) => ({ actual: m[1], expected: m[2], done: decimal(m[3]), total: decimal(m[4]) }),
+  },
+  {
+    pattern: /^Source video ended early after (\d+) of (\d+) frames; the file may be damaged\.$/,
+    key: 'backend.format.sourceEndedEarlyFrames',
+    params: (m) => ({ done: decimal(m[1]), total: decimal(m[2]) }),
   },
   {
     pattern: /^Upscaled (\d+)×, then resized to (\d+) × (\d+)\.$/,
@@ -448,6 +520,38 @@ const patterns: readonly DetailPattern[] = [
     params: (m) => ({ program: m[1] }),
   },
   {
+    pattern: /^Subtitles incompatible with (.+) were omitted\.$/,
+    key: 'backend.format.subtitlesOmitted',
+    params: (m) => ({ format: m[1] }),
+  },
+  {
+    pattern: /^Bitmap subtitles cannot be stored in (.+) and were omitted\.$/,
+    key: 'backend.format.bitmapSubtitlesOmitted',
+    params: (m) => ({ format: m[1] }),
+  },
+  {
+    pattern:
+      /^The disk ran out of room while the sound and captions were added, so the video was saved without them\. Adding them needs about (.+) more free space\.$/,
+    key: 'backend.format.muxDiskFull',
+    params: (m) => ({ size: m[1] }),
+  },
+  {
+    pattern: /^No space was left on the disk to write in "(.+)" \((.+) free\)\.$/,
+    key: 'backend.format.diskFullIn',
+    params: (m) => ({ folder: m[1], free: m[2] }),
+  },
+  {
+    pattern: /^No space was left on the disk to write in "(.+)"\.$/,
+    key: 'backend.format.diskFullInFolder',
+    params: (m) => ({ folder: m[1] }),
+  },
+  {
+    pattern:
+      /^Not enough free disk space in "(.+)": about (.+) is needed, but only (.+) is free, and (.+) must stay free so the computer keeps working\.$/,
+    key: 'backend.format.diskRefusal',
+    params: (m) => ({ folder: m[1], needed: m[2], free: m[3], reserve: m[4] }),
+  },
+  {
     pattern: /^(.+) does not run on the Neural Engine, so it runs on the Apple GPU\.$/,
     key: 'backend.format.routeCoremlGpu',
     params: (m) => ({ model: m[1] }),
@@ -459,7 +563,7 @@ const patterns: readonly DetailPattern[] = [
   },
   {
     pattern:
-      /^Not enough free disk space to prepare (.+) for (\d+)x(\d+) px frames \(([\d.]+) GB needed, ([\d.]+) GB free\)\. Using smaller tiles instead\.$/,
+      /^Not enough free disk space to prepare (.+) for (\d+)(?:x| × )(\d+) px frames \(([\d.]+) GB needed, ([\d.]+) GB free\)\. Using smaller tiles instead\.$/,
     key: 'backend.format.routeCoremlSpace',
     params: (m) => ({
       model: m[1],
@@ -511,11 +615,6 @@ const patterns: readonly DetailPattern[] = [
     params: (m) => ({ done: decimal(m[1]), total: decimal(m[2]) }),
   },
   {
-    pattern: /^Editing · step (\d+) of (\d+)$/,
-    key: 'backend.format.editStep',
-    params: (m) => ({ done: decimal(m[1]), total: decimal(m[2]) }),
-  },
-  {
     pattern:
       /^(Filling large marks|Removing objects|Brightening|Restoring text|Faces|Cleaning RAW noise): (\d+) of (\d+)$/,
     key: 'backend.format.countedPhase',
@@ -553,12 +652,19 @@ const patterns: readonly DetailPattern[] = [
   {
     pattern: /^Writing a ([\d,]+) × ([\d,]+) (\w+) \(([\d.]+) MP\)\.$/,
     key: 'backend.format.writing',
+    // Sizes without separators, as the panel, the rows and the compare label write them (R1-06).
     params: (m) => ({
-      width: decimal(m[1].replaceAll(',', '')),
-      height: decimal(m[2].replaceAll(',', '')),
+      width: m[1].replaceAll(',', ''),
+      height: m[2].replaceAll(',', ''),
       format: m[3],
       mp: decimal(m[4]),
     }),
+  },
+  {
+    // A hand-picked GPU gave a different result for this model, so it ran on the CPU.
+    pattern: /^(.+?) runs on the CPU because (.+) gives different results\.$/,
+    key: 'worker.detail.automaticCpuParity',
+    params: (m) => ({ model: m[1], device: m[2] }),
   },
   {
     pattern: /^Resized to (.+); no model ran\.$/,
@@ -586,6 +692,13 @@ const patterns: readonly DetailPattern[] = [
     }),
   },
   {
+    // A disk that filled up mid-download: the raw OS error (ENOSPC, Windows ERROR_DISK_FULL).
+    pattern:
+      /^(?:I\/O error: )?(?:No space left on device|There is not enough space on the disk\.?) \(os error (?:28|112)\)\.?$/i,
+    key: 'backend.detail.notEnoughDisk',
+    params: () => ({}),
+  },
+  {
     pattern: /^(.+) would fit at (\d+) px\.$/,
     key: 'backend.format.editAlternativeFits',
     params: (m) => ({ model: m[1], size: decimal(m[2]) }),
@@ -604,6 +717,12 @@ const patterns: readonly DetailPattern[] = [
     pattern: /^Edit needs ([\d.]+) GB of memory on this Mac\.$/,
     key: 'backend.format.editMacNeeds',
     params: (m) => ({ gb: decimal(m[1]) }),
+  },
+  {
+    pattern:
+      /^remove stage \([^)]*\) failed: Classic fill needs some unmasked pixels in the window\.$/,
+    key: 'backend.detail.removeWholePhoto',
+    params: () => ({}),
   },
   {
     pattern: /^Needs ([\d.]+) GB GPU\.$/,
@@ -626,7 +745,7 @@ const patterns: readonly DetailPattern[] = [
     params: (m) => ({ gb: decimal(m[1]) }),
   },
   {
-    pattern: /^(Edit|Mage-Flow) needs about ([\d.]+) GB of free RAM\.$/,
+    pattern: /^(Edit|Mage-Flow|FLUX\.2 klein 4B) needs about ([\d.]+) GB of free RAM\.$/,
     key: 'backend.format.editHostMemory',
     params: (m, tr) => ({
       name: m[1] === 'Edit' ? tr('statusBar.action.edit') : m[1],
@@ -690,9 +809,27 @@ const patterns: readonly DetailPattern[] = [
     key: 'backend.format.routeTesting',
     params: (m) => ({ device: m[1] }),
   },
+  // The engine reads a model file before its step. Its own sentence names the file and the
+  // time limit from the first second; it reads as plain progress until it is slow (A2-08).
+  {
+    pattern: /^Reading (?:.+)\. (\d|1[0-4]) s so far; the job stops in \d+ s if it is not ready\.$/,
+    key: 'backend.format.readingModel',
+    params: () => ({}),
+  },
+  {
+    pattern: /^Reading (?:.+)\. (\d+) s so far; the job stops in (\d+) s if it is not ready\.$/,
+    key: 'backend.format.readingModelSlow',
+    params: (m) => ({ elapsed: decimal(m[1]), left: decimal(m[2]) }),
+  },
   {
     pattern: /^(\d+) s so far; the job stops in (\d+) s if the test is not finished\.$/,
     key: 'backend.format.routeTestingTime',
+    params: (m) => ({ elapsed: decimal(m[1]), left: decimal(m[2]) }),
+  },
+  {
+    pattern:
+      /^(\d+) s so far; LocalSR continues on the CPU in (\d+) s if the test is not finished\.$/,
+    key: 'backend.format.routeTestingTimeCpu',
     params: (m) => ({ elapsed: decimal(m[1]), left: decimal(m[2]) }),
   },
   {
@@ -756,6 +893,33 @@ function formatCudaUnavailableReason(
   return undefined;
 }
 
+/**
+ * "Editing · step 2 of 4", with the pass of a two-pass edit; an Expand job names its new size
+ * instead ("Expand to 5,333 × 3,000 · pass 1 of 2 · step 3 of 4").
+ */
+function editStepText(
+  step: { done: number; total: number; pass?: number; passes?: number },
+  tr: Translator,
+): string {
+  const counts = { done: formatNumber(step.done), total: formatNumber(step.total) };
+  const passes =
+    step.pass !== undefined && step.passes !== undefined
+      ? { pass: formatNumber(step.pass), passes: formatNumber(step.passes) }
+      : null;
+  const run = get(expandRun);
+  if (run) {
+    const size = { width: formatNumber(run.width), height: formatNumber(run.height) };
+    return passes
+      ? tr('backend.format.expandStepPass', { ...size, ...passes, ...counts })
+      : tr('backend.format.expandStep', { ...size, ...counts });
+  }
+  return passes
+    ? tr('backend.format.editStepPass', { ...passes, ...counts })
+    : tr('backend.format.editStep', counts);
+}
+
+const EDIT_STEP_RE = /^Editing · (?:pass (\d+) of (\d+) · )?step (\d+) of (\d+)$/;
+
 function backendDetailPart(raw: string, tr: Translator): string | undefined {
   const cudaReason = formatCudaUnavailableReason(raw, false, tr);
   if (cudaReason !== undefined) return cudaReason;
@@ -763,6 +927,17 @@ function backendDetailPart(raw: string, tr: Translator): string | undefined {
   if (stopped) return stoppedKeptText(stopped[1], tr) + (stopped[2] ?? '');
   const direct = lookup(detailKeys, raw, tr) ?? lookup(backendTitleKeys, raw, tr);
   if (direct !== undefined) return direct;
+  const edit = EDIT_STEP_RE.exec(raw);
+  if (edit) {
+    return editStepText(
+      {
+        done: Number(edit[3]),
+        total: Number(edit[4]),
+        ...(edit[1] ? { pass: Number(edit[1]), passes: Number(edit[2]) } : {}),
+      },
+      tr,
+    );
+  }
   for (const entry of patterns) {
     const match = entry.pattern.exec(raw);
     if (match) return tr(entry.key, entry.params(match, tr));
@@ -777,6 +952,28 @@ export function cudaUnavailableText(
 ): string {
   if (!raw) return '';
   return formatCudaUnavailableReason(raw, recommendedActive, tr) ?? backendDetail(raw, tr);
+}
+
+function sentenceForm(text: string): string {
+  const capitalized = text[0].toUpperCase() + text.slice(1);
+  return /[.!?…]$/.test(capitalized) ? capitalized : `${capitalized}.`;
+}
+
+/**
+ * A model download error from the host starts with the model's name (`with_model_name` in
+ * downloads.rs: "HAT-S ×4: not enough disk space to finish downloading"), so the exact
+ * sentence never matches. Splits off that name when the rest is a known sentence, and returns
+ * the rest translated; `undefined` when it is not such an error (bug hunt F3).
+ */
+export function splitModelNamePrefix(
+  raw: string | null | undefined,
+  tr: Translator = translate,
+): { name: string; detail: string } | undefined {
+  const match = /^([^:\n]{1,160}): (\S.*)$/s.exec(raw?.trim() ?? '');
+  if (!match) return undefined;
+  const rest = match[2].trim();
+  const detail = backendDetailPart(rest, tr) ?? backendDetailPart(sentenceForm(rest), tr);
+  return detail === undefined ? undefined : { name: match[1].trim(), detail };
 }
 
 export function backendDetail(raw: string | null | undefined, tr: Translator = translate): string {
@@ -826,8 +1023,18 @@ export function editProgressDetail(
       return tr('backend.detail.editReadingPhoto');
     case 'reading_instruction':
       return tr('backend.detail.editReadingPrompt');
-    case 'editing':
-      return total > 0 ? tr('backend.format.editStep', counts) : tr('native.tray.action.editing');
+    case 'editing': {
+      if (total <= 0) return tr('native.tray.action.editing');
+      const pass = /(?:^| · )pass (\d+) of (\d+)(?: · |$)/.exec(String(data.detail ?? ''));
+      return editStepText(
+        {
+          done,
+          total,
+          ...(pass ? { pass: Number(pass[1]), passes: Number(pass[2]) } : {}),
+        },
+        tr,
+      );
+    }
     case 'finishing_image':
       return total > 0 ? tr('backend.format.editPart', counts) : tr('backend.detail.editFinishing');
     case 'saving':

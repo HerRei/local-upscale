@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { afterUpdate } from 'svelte';
   import Icon from './Icon.svelte';
   import MoreMenu, { type MoreMenuItem } from './MoreMenu.svelte';
   import OpenerFeedback from './OpenerFeedback.svelte';
@@ -17,7 +18,13 @@
     type StatusBarActions,
     type StatusBarView,
   } from './lib/statusBar';
-  import { isCouldNotFinishTitle, isReadyTitle, translateRuntimeTitle } from './lib/statusText';
+  import {
+    isCompleteTitle,
+    isCouldNotFinishTitle,
+    isReadyTitle,
+    isStoppedKeptTitle,
+    translateRuntimeTitle,
+  } from './lib/statusText';
   import { timeText } from './lib/timeText';
   import { trashErrorMessage, type TrashErrorState } from './lib/trashOutputs';
 
@@ -35,8 +42,10 @@
       : view.settings.task === 'edit'
         ? 'edit'
         : 'upscale';
-  $: actionVerbTitle =
-    actionVerb === 'restore'
+  $: expanding = Boolean(view.expand || view.expandMode) && view.settings.task === 'edit';
+  $: actionVerbTitle = expanding
+    ? $t('statusBar.action.expand')
+    : actionVerb === 'restore'
       ? $t('statusBar.action.restore')
       : actionVerb === 'edit'
         ? $t('statusBar.action.edit')
@@ -47,12 +56,22 @@
       : actionVerb === 'edit'
         ? $t('statusBar.action.editThisOne')
         : $t('statusBar.action.upscaleThisOne');
-  $: downloadThenAction =
-    actionVerb === 'restore'
+  $: downloadThenAction = expanding
+    ? $t('statusBar.action.downloadThenExpand', { size: formatBytes(view.downloads.bytes) })
+    : actionVerb === 'restore'
       ? $t('statusBar.action.downloadThenRestore', { size: formatBytes(view.downloads.bytes) })
       : actionVerb === 'edit'
         ? $t('statusBar.action.downloadThenEdit', { size: formatBytes(view.downloads.bytes) })
         : $t('statusBar.action.downloadThenUpscale', { size: formatBytes(view.downloads.bytes) });
+  // With a download pending the one-item button names it like its neighbours: the same
+  // "Download {{size}}, then {{phrase}}" with the phrase "upscale this one".
+  $: thisOnePhrase = actionThisOne.charAt(0).toLowerCase() + actionThisOne.slice(1);
+  $: thisOneLabel = view.canPrepareOne
+    ? $t('statusBar.action.downloadThenAll', {
+        size: formatBytes(view.downloads.bytes),
+        phrase: thisOnePhrase,
+      })
+    : actionThisOne;
   $: askEllipsis = view.settings.output_location === 'ask' ? '…' : '';
 
   $: isRunning = Boolean(
@@ -102,8 +121,9 @@
                   (view.runtime.active_job_id
                     ? translateRuntimeTitle(view.runtime.status_title, $t)
                     : $t('statusBar.processing')),
+                // Rounded down: 99.6 % of a job whose last tiles still run is not 100 % (R1-06).
                 view.showProgressNumbers && !view.saving && view.runtime.progress > 0
-                  ? formatNumber(view.runtime.progress / 100, {
+                  ? formatNumber(Math.floor(Math.min(100, view.runtime.progress)) / 100, {
                       style: 'percent',
                       maximumFractionDigits: 0,
                     })
@@ -119,9 +139,13 @@
               ? `${view.downloadStatus.title} · ${view.downloadStatus.resuming ? $t('common.resumingEllipsis') : `${Math.round(view.downloadStatus.percent)}%`}`
               : !view.preparing && view.downloadFailureLine
                 ? view.downloadFailureLine.title
-                : showingQueueSummary
-                  ? (view.queueEndSummary ?? '')
-                  : view.effectiveStatusTitle;
+                : // While nothing runs, a refused start names itself, not an earlier job's
+                  // outcome (Complete); line 2 keeps its sentence (A2-12).
+                  view.actionError?.title === $t('app.error.start')
+                  ? view.actionError.title
+                  : showingQueueSummary
+                    ? (view.queueEndSummary ?? '')
+                    : view.effectiveStatusTitle;
 
   $: runningRouteTitle = view.runtime.active_job_id
     ? [
@@ -134,7 +158,7 @@
         .join(' · ')
     : line1Text;
 
-  // Line 2: single-line detail with ellipsis; highest-priority note wins so height stays 54 px (D78).
+  // Line 2: single-line detail with ellipsis; highest-priority note wins so the bar keeps its height (D78).
   type Line2 = {
     text: string;
     title?: string;
@@ -356,6 +380,9 @@
     if (view.skippedStartNote) {
       return { text: view.skippedStartNote, title: view.skippedStartNote, role: 'status' };
     }
+    // Under "11 done · 1 failed": which photo failed, and why (A2-14).
+    if (showingQueueSummary && view.queueEndFailure)
+      return { text: view.queueEndFailure, title: view.queueEndFailure, role: 'status' };
     if (view.addNote) return { text: view.addNote, title: view.addNote, role: 'status' };
     if (view.panelNote) return { text: view.panelNote, title: view.panelNote, role: 'status' };
     if (view.resumedQueueNote)
@@ -380,6 +407,18 @@
         .join(' · ');
       const title = [view.allBlockedNote, view.skippedUnreadableNote].filter(Boolean).join(' · ');
       return { text, title, role: 'status' };
+    }
+    // What a finished job reports (captions or sound it had to leave out) outranks the
+    // standing hardware hints, which come back with the next idle line (GUI test R2 B2-04).
+    const finishedNote =
+      (isCompleteTitle(view.effectiveStatusTitle, $t) ||
+        isStoppedKeptTitle(view.effectiveStatusTitle, $t)) &&
+      view.effectiveStatusDetail &&
+      view.effectiveStatusDetail !== $t('statusBar.status.saved')
+        ? view.effectiveStatusDetail
+        : '';
+    if (finishedNote && !view.runtime.active_job_id) {
+      return { text: finishedNote, title: finishedNote, role: 'status' };
     }
     if (view.hardwareNote) {
       const text = [
@@ -407,7 +446,17 @@
       view.runtime.worker === 'failed' ||
       isCouldNotFinishTitle(view.effectiveStatusTitle, $t),
     );
-    const rawBase = view.idleSummary || view.effectiveStatusDetail;
+    // An expansion is set: Ready says what the new size is.
+    const expandLine =
+      expanding && view.expand && isReadyTitle(view.effectiveStatusTitle, $t)
+        ? $t('statusBar.expand.sizeLine', {
+            width: formatNumber(view.expand.width),
+            height: formatNumber(view.expand.height),
+            newWidth: formatNumber(view.expand.newWidth),
+            newHeight: formatNumber(view.expand.newHeight),
+          })
+        : '';
+    const rawBase = expandLine || view.idleSummary || view.effectiveStatusDetail;
     const base = isFailureLine && rawBase ? plainError(rawBase, '', $t).message : rawBase;
     const includeSkipped = Boolean(
       view.skippedUnreadableNote &&
@@ -569,6 +618,48 @@
     }
     return items;
   })();
+
+  // A start or cancel swaps or disables the button that had the keyboard focus; the focus then
+  // moves to the bar's next action instead of falling to the page (GUI campaign A-21).
+  let actionsEl: HTMLElement | undefined;
+  let focusedAction: HTMLElement | null = null;
+  function rememberActionFocus(event: FocusEvent): void {
+    const target = event.target;
+    // Only the bar's own buttons: a menu item closes its menu on purpose, and the menu's own
+    // code decides where the focus goes then.
+    focusedAction =
+      target instanceof HTMLButtonElement && !target.closest('[role="menu"], [role="dialog"], .pop')
+        ? target
+        : null;
+  }
+  function forgetActionFocus(event: FocusEvent): void {
+    const target = event.target;
+    // The user moved on (Tab, a click elsewhere): the button is still there and enabled.
+    if (
+      target instanceof HTMLButtonElement &&
+      target.isConnected &&
+      !target.disabled &&
+      !(event.relatedTarget instanceof Node && actionsEl?.contains(event.relatedTarget))
+    ) {
+      focusedAction = null;
+    }
+  }
+  afterUpdate(() => {
+    const lost = focusedAction;
+    if (!lost || !actionsEl) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== lost) {
+      if (!actionsEl.contains(active)) focusedAction = null;
+      return;
+    }
+    const gone = !lost.isConnected || (lost as HTMLButtonElement).disabled;
+    if (!gone) return;
+    const next =
+      actionsEl.querySelector<HTMLElement>('button.danger:not(:disabled)') ??
+      actionsEl.querySelector<HTMLElement>('button.primary:not(:disabled)') ??
+      actionsEl.querySelector<HTMLElement>('button:not(:disabled)');
+    if (next && next !== lost) next.focus();
+  });
 </script>
 
 <div
@@ -629,7 +720,12 @@
         .filter(Boolean)
         .join(', ')}
     />{/if}
-  <div class="status-actions">
+  <div
+    class="status-actions"
+    bind:this={actionsEl}
+    on:focusin={rememberActionFocus}
+    on:focusout={forgetActionFocus}
+  >
     {#if showEngineRetryDirect}<button
         type="button"
         class="button"
@@ -787,12 +883,14 @@
             ? effectiveInflightCount > 1
               ? $t('statusBar.action.cancelAllSavingTitle')
               : $t('statusBar.action.cancelSelectedSavingTitle')
-            : undefined}
+            : view.cancelling && view.stoppingOne
+              ? $t('app.stop.oneOthersWait')
+              : undefined}
           on:click={actions.cancelWork}
         >
-          {view.cancelling && !view.savingShown
+          {view.cancelling && !view.savingShown && !view.stoppingOne
             ? $t('statusBar.stopping')
-            : effectiveInflightCount > 1
+            : effectiveInflightCount > 1 || view.stoppingOne
               ? $t('statusBar.action.cancelAll')
               : $t('statusBar.action.cancel')}
         </button>
@@ -830,7 +928,7 @@
             void actions.startScope(false);
           }}
         >
-          {actionThisOne}{askEllipsis}
+          {thisOneLabel}{askEllipsis}
         </button>
         <button
           id={view.offerEditRest ? undefined : 'action-start'}
@@ -920,6 +1018,26 @@
           {view.startAfterDownload
             ? $t('statusBar.action.startsWhenDownloaded')
             : `${$t('statusBar.action.whenDownloaded', { action: actionVerbTitle })}${askEllipsis}`}
+        </button>
+      {:else if expanding && view.expand?.tryAnotherSeed != null && actions.tryAnother}
+        <button
+          id="action-start"
+          type="button"
+          class="button primary start"
+          class:pressed={pressedButton === 'start'}
+          disabled={!view.canStart}
+          title={$t('statusBar.action.tryAnotherTitle', { seed: view.expand.tryAnotherSeed })}
+          on:pointerdown={() => pressStart('start')}
+          on:pointerup={clearPress}
+          on:pointerleave={clearPress}
+          on:pointercancel={clearPress}
+          on:blur={clearPress}
+          on:click={() => {
+            clearPress();
+            void actions.tryAnother?.();
+          }}
+        >
+          {$t('statusBar.action.tryAnother')}
         </button>
       {:else if !view.batchLabel || view.queueSelection.length}
         <button

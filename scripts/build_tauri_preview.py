@@ -124,6 +124,21 @@ LINUX_FORBIDDEN_HOST_MEDIA_LIBRARIES = (
     "libdca",
     "libde265",
 )
+# gdk-pixbuf loaders the AppImage drops. The web view decodes its images with WebKit's own
+# decoders, and GTK itself only loads PNG and SVG icons; the TIFF loader is what pulls
+# libtiff5 and libjbig0 (GPL-2+) into the AppDir. The engine reads TIFF through its own
+# Python stack, which this does not touch.
+LINUX_DROPPED_PIXBUF_LOADERS = ("libpixbufloader-tiff.so",)
+# Where scripts/build_webkitgtk.sh install puts the pinned WebKitGTK's licence files (its
+# notice_dir); the AppDir gets a copy at the same path under usr/share/doc.
+WEBKITGTK_NOTICE_DIR = Path("/usr/share/doc/webkitgtk-localsr")
+# The licence page of the Windows installers, also installed and put in the portable zips: LocalSR
+# is AGPL-3.0-only, third-party parts keep their licences, and the end-user terms Microsoft's
+# Visual C++ runtime licence requires (THIRD_PARTY_NOTICES.md, Microsoft Visual C++ runtime).
+WINDOWS_LICENCE_TERMS = ROOT / "packaging" / "windows" / "LICENSE-WINDOWS.txt"
+# GPL-only host libraries that must never be in an AppImage, whatever pulls them in (the dpkg
+# gate refuses their packages too: scripts/verify_shipped_binaries.py FORBIDDEN_DPKG_PACKAGES).
+LINUX_FORBIDDEN_APPDIR_LIBRARY = re.compile(r"^lib(?:jbig|slang|caca|gpm|aa)\.so(?:\.|$)")
 # Mesa is supplied by the host. Bundling older Wayland libraries alongside it
 # makes WebKit abort on newer desktops with EGL_BAD_PARAMETER. These must come
 # from the same host graphics stack (reproduced on Fedora / RX 9060 XT).
@@ -178,6 +193,11 @@ HOST_PROVIDED_LIBRARIES = (
     *LINUXDEPLOY_HOST_GRAPHICS_LIBRARIES,
     *LINUXDEPLOY_HOST_TERMINAL_LIBRARIES,
 )
+
+
+def external_payload_backend() -> str:
+    """The backend an external engine payload declares: CI's edition, else CUDA."""
+    return (os.environ.get("LOCALSR_UPDATE_BACKEND") or "cuda").upper()
 
 
 def windows_host() -> bool:
@@ -530,12 +550,14 @@ def prune_patent_encumbered_media(appdir: Path) -> list[Path]:
     by ``verify_codec_allowlist.py``.
     """
     removed: list[Path] = []
+    pruned_needs: set[str] = set()
     for plugin_dir in sorted(appdir.rglob("gstreamer-1.0")):
         if not plugin_dir.is_dir():
             continue
         for plugin in sorted(plugin_dir.glob("libgst*.so*")):
             name = plugin.name.removeprefix("libgst").split(".so", 1)[0]
             if name not in LINUX_GSTREAMER_PLUGIN_ALLOWLIST:
+                pruned_needs |= _safe_elf_needed(plugin)
                 plugin.unlink()
                 removed.append(plugin)
     for library_dir in (appdir / "usr" / "lib", appdir / "usr" / "lib" / "x86_64-linux-gnu"):
@@ -547,6 +569,178 @@ def prune_patent_encumbered_media(appdir: Path) -> list[Path]:
             ):
                 library.unlink()
                 removed.append(library)
+    removed.extend(remove_orphaned_plugin_libraries(appdir, pruned_needs))
+    return removed
+
+
+def _drop_pixbuf_cache_entries(text: str, names: set[str]) -> str:
+    """``loaders.cache`` without the blocks of the named loader modules."""
+    blocks = text.split("\n\n")
+    kept = []
+    for block in blocks:
+        first = next(
+            (line for line in block.splitlines() if line.strip() and not line.startswith("#")),
+            "",
+        )
+        module = first.strip().strip('"')
+        if module and Path(module).name in names:
+            continue
+        kept.append(block)
+    return "\n\n".join(kept)
+
+
+def prune_unused_pixbuf_loaders(appdir: Path) -> list[Path]:
+    """Remove the gdk-pixbuf loaders the app does not need, and the libraries only they used.
+
+    linuxdeploy's GTK plugin copies every host loader into the AppDir (flattened into usr/lib
+    and under the loader directory) and lists them in ``loaders.cache``. The dropped loaders
+    leave the cache too, so gdk-pixbuf never tries to open a missing module.
+    """
+    names = set(LINUX_DROPPED_PIXBUF_LOADERS)
+    loaders = sorted(
+        path
+        for path in appdir.rglob("libpixbufloader-*.so")
+        if path.name in names and (path.is_file() or path.is_symlink())
+    )
+    needs: set[str] = set()
+    for loader in loaders:
+        if loader.exists():
+            needs |= _safe_elf_needed(loader)
+    for loader in loaders:
+        loader.unlink(missing_ok=True)
+    for cache in sorted(appdir.rglob("loaders.cache")):
+        if not cache.is_file() or cache.is_symlink():
+            continue
+        text = cache.read_text(encoding="utf-8", errors="surrogateescape")
+        pruned = _drop_pixbuf_cache_entries(text, names)
+        if pruned != text:
+            cache.write_text(pruned, encoding="utf-8", errors="surrogateescape")
+    return loaders + remove_orphaned_plugin_libraries(appdir, needs)
+
+
+def verify_no_forbidden_appdir_libraries(appdir: Path) -> None:
+    """Fail when a GPL-only host library is still in the AppDir after pruning."""
+    found = sorted(
+        path.relative_to(appdir).as_posix()
+        for path in appdir.rglob("lib*.so*")
+        if LINUX_FORBIDDEN_APPDIR_LIBRARY.match(path.name)
+    )
+    if found:
+        raise SystemExit(
+            "The AppImage would ship GPL-only host libraries (find what still needs them): "
+            + ", ".join(found)
+        )
+
+
+def stage_host_package_notices(appdir: Path) -> list[str]:
+    """Put each bundled Ubuntu package's copyright file and the licences they cite in the AppDir.
+
+    The package list is the one the corresponding-source bundle uses
+    (``build_source_bundle.host_library_packages``), so every package whose source ships also
+    has its notice inside the AppImage; build_source_bundle.py --apt-sources checks it. The
+    pinned WebKitGTK, which no package owns, brings its licence files from
+    ``WEBKITGTK_NOTICE_DIR`` (build_webkitgtk.sh check-appdir checks them).
+    """
+    if WEBKITGTK_NOTICE_DIR.is_dir():
+        shutil.copytree(
+            WEBKITGTK_NOTICE_DIR,
+            appdir / "usr" / "share" / "doc" / WEBKITGTK_NOTICE_DIR.name,
+            dirs_exist_ok=True,
+        )
+    if shutil.which("dpkg") is None:
+        print(
+            "warning: no dpkg on this build host, so the AppImage gets no Ubuntu package "
+            "notices; build_source_bundle.py --apt-sources refuses such an AppImage.",
+            flush=True,
+        )
+        return []
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import build_source_bundle
+    finally:
+        sys.path.pop(0)
+    return build_source_bundle.stage_host_package_notices(appdir)
+
+
+def _safe_elf_needed(path: Path) -> set[str]:
+    """NEEDED entries of an ELF file; empty for non-ELF files or without readelf."""
+    try:
+        if not _is_elf(path):
+            return set()
+        return _elf_dynamic(path)[1]
+    except OSError:
+        return set()
+
+
+def remove_orphaned_plugin_libraries(appdir: Path, pruned_needs: set[str]) -> list[Path]:
+    """Remove shared libraries that only pruned GStreamer plugins needed.
+
+    linuxdeploy's GStreamer plugin deploys every host plugin with its dependencies
+    (libgstaasink.so -> libaa -> libgpm.so.2, GPL). Deleting the plugin leaves those
+    libraries behind in usr/lib. A library goes when the pruned plugins needed it,
+    directly or through another bundled library, and nothing that remains needs it.
+    The engine directory and the remaining plugins always count as remaining files.
+    """
+    if not pruned_needs:
+        return []
+    # One entry per real library file, with every name it answers to (symlinks, SONAME).
+    libraries: dict[Path, tuple[set[str], set[str]]] = {}
+    links: dict[Path, list[Path]] = {}
+    roots_needed: set[str] = set()
+    root_paths: list[Path] = []
+    app_root = appdir.resolve()
+    for path in sorted(appdir.rglob("*")):
+        if path.is_symlink():
+            target = path.resolve()
+            if target.is_file() and app_root in target.parents:
+                links.setdefault(target, []).append(path)
+            continue
+        if not path.is_file() or not _is_elf(path):
+            continue
+        relative_parents = {parent.name for parent in path.relative_to(appdir).parents}
+        if (
+            ".so" in path.name
+            and path.parent.name != "gstreamer-1.0"
+            and "engine" not in relative_parents
+        ):
+            soname, needed = None, set()
+            try:
+                soname, needed = _elf_dynamic(path)
+            except OSError:
+                pass
+            libraries[path.resolve()] = ({path.name} | ({soname} if soname else set()), needed)
+        else:
+            root_paths.append(path)
+    for target, aliases in links.items():
+        if target in libraries:
+            libraries[target][0].update(alias.name for alias in aliases)
+    for path in root_paths:
+        roots_needed |= _safe_elf_needed(path)
+
+    def closure(seed: set[str], allowed: set[Path]) -> set[Path]:
+        reached: set[Path] = set()
+        needed = set(seed)
+        while True:
+            more = {path for path in allowed if path not in reached and libraries[path][0] & needed}
+            if not more:
+                return reached
+            reached |= more
+            for path in more:
+                needed |= libraries[path][1]
+
+    candidates = closure(pruned_needs, set(libraries))
+    keep_seed = set(roots_needed)
+    for path in set(libraries) - candidates:
+        keep_seed |= libraries[path][1]
+    kept = closure(keep_seed, candidates)
+    removed: list[Path] = []
+    for path in sorted(candidates - kept):
+        for alias in links.get(path, []):
+            alias.unlink()
+            removed.append(alias)
+        path.unlink()
+        removed.append(path)
+        print(f"Removed orphaned library of pruned plugins: {path}", flush=True)
     return removed
 
 
@@ -1104,6 +1298,8 @@ def _repack_linux_appimages_with_system_mksquashfs(
             f"Removed {len(removed)} patent-encumbered media plugin/library files from the AppDir.",
             flush=True,
         )
+    for path in prune_unused_pixbuf_loaders(appdir):
+        print(f"Removed unused image loader file {path.relative_to(appdir)}.", flush=True)
     for helper in remove_unused_gstreamer_helpers(appdir):
         print(
             f"Removed unused GStreamer helper {helper.relative_to(appdir)} from the AppDir.",
@@ -1153,6 +1349,14 @@ def _repack_linux_appimages_with_system_mksquashfs(
             "AppImage contents violate packaging/ffmpeg/codec-policy.json:\n"
             + verify.stdout
             + verify.stderr
+        )
+    verify_no_forbidden_appdir_libraries(appdir)
+    notices = stage_host_package_notices(appdir)
+    if notices:
+        print(
+            f"Staged the Debian copyright files of {len(notices)} bundled Ubuntu packages "
+            "in usr/share/doc.",
+            flush=True,
         )
     updated_desktops = inject_appimage_desktop_metadata(
         appdir,
@@ -1332,6 +1536,16 @@ def supports_edit_runtime(platform_name: str | None = None, arch: str | None = N
     if resolved_platform == "darwin" and resolved_arch == "x86_64":
         return False
     return True
+
+
+def edit_runtime_backend(platform_name: str, hip: str | None, cuda: str | None) -> str:
+    """The editing runtime a worker build bundles, from the platform and its PyTorch: Metal on
+    a Mac, the edition's GPU runtime with CUDA or ROCm (Vulkan on Linux, build_edit_runtime),
+    and the CPU runtime for every other edition (CPU, DirectML, Intel XPU). On those FLUX.2
+    klein 4B edits on the CPU (edit_memory.on_device)."""
+    if platform_name == "darwin":
+        return "MPS"
+    return "ROCM" if hip else "CUDA" if cuda else "CPU"
 
 
 MLX_COMPONENT_SCHEMA = 1
@@ -1648,15 +1862,7 @@ def build_worker(
         import torch
         from build_edit_runtime import build as build_edit_runtime
 
-        editing_backend = (
-            "MPS"
-            if sys.platform == "darwin"
-            else "ROCM"
-            if torch.version.hip
-            else "CUDA"
-            if torch.version.cuda
-            else "CPU"
-        )
+        editing_backend = edit_runtime_backend(sys.platform, torch.version.hip, torch.version.cuda)
         build_edit_runtime(editing_backend, ROOT / ".cache/edit-runtime", arch=target_arch)
     else:
         environment["LOCALSR_OMIT_EDIT_RUNTIME"] = "1"
@@ -1883,9 +2089,16 @@ def write_bundle_overlay(
         (ROOT / "LICENSE-EXCEPTIONS").as_posix(): "LICENSE-EXCEPTIONS",
         (ROOT / "THIRD_PARTY_NOTICES.md").as_posix(): "THIRD_PARTY_NOTICES.md",
     }
+    if windows_host():
+        # The Windows engine carries Microsoft's Visual C++ runtime, whose licence asks that end
+        # users agree to terms protecting it: the installer shows this file as its licence page
+        # (Tauri's bundle > licenseFile; only NSIS is built on Windows), and it is installed too.
+        resources[WINDOWS_LICENCE_TERMS.as_posix()] = WINDOWS_LICENCE_TERMS.name
     if include_engine and payload is None:
         resources = {f"{ENGINE_DIR.as_posix()}/": "engine/", **resources}
     bundle: dict[str, object] = {"resources": resources}
+    if windows_host():
+        bundle["licenseFile"] = WINDOWS_LICENCE_TERMS.as_posix()
     if payload is not None:
         resources[payload.as_posix()] = "engine-payload.json"
         bundle["windows"] = {
@@ -1969,7 +2182,8 @@ def main() -> int:
     )
     parser.add_argument("--target", help="Native Rust target triple")
     parser.add_argument(
-        "--external-engine-prefix", help="Create adjacent CUDA engine payloads for NSIS"
+        "--external-engine-prefix",
+        help="Create adjacent engine payloads for NSIS (the CUDA and ROCm editions)",
     )
     parser.add_argument(
         "--separate-mlx",
@@ -2036,6 +2250,8 @@ def main() -> int:
         output = BUILD_ROOT / "engine-payload"
         if output.exists():
             shutil.rmtree(output)
+        # CI names the edition's engine (release_targets.py --update-env, for CUDA and ROCm);
+        # a local build without it is the CUDA edition.
         eid = os.environ.get("LOCALSR_ENGINE_ID") or compute_engine_id(
             release_target("windows-x86_64-cuda"),
             os.environ.get("GITHUB_SHA")
@@ -2048,6 +2264,7 @@ def main() -> int:
             version=release_version(),
             os_name="windows",
             arch="x86_64",
+            backend=external_payload_backend(),
             protocol_version=protocol_version(),
             engine_id=eid,
         )

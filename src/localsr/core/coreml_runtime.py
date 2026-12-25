@@ -28,6 +28,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -38,38 +39,27 @@ import torch.nn.functional as F
 from localsr.core.disk_space import available_bytes
 
 from .. import __version__ as APP_VERSION
-from .preparation import PreparationTimeout, bounded_preparation
+
+# The tables and the catalog rule live in coreml_units (standard library only), so the release
+# checks export the desktop catalog before the engine's dependencies are installed.
+from .coreml_units import (
+    COMPUTE_UNITS,
+    COMPUTE_UNITS_BY_CHECKPOINT,
+    CORE_ML_GPU,
+    NEURAL_ENGINE,
+)
+from .coreml_units import catalog_coreml_units as catalog_coreml_units
+from .coreml_units import engine_architecture as _engine_architecture
+from .preparation import (
+    PreparationTimeout,
+    bounded_preparation,
+    busy_slot,
+    start_in_background,
+    wait_for_background,
+)
 
 logger = logging.getLogger(__name__)
 
-NEURAL_ENGINE = "CPU_AND_NE"
-CORE_ML_GPU = "CPU_AND_GPU"
-
-# SPAN, RRDBNet, FBCNN and PULSE map to the Neural Engine. RealPLKSR's 17x17
-# partial convolutions fall back to the CPU on the Neural Engine, and the Neural
-# Engine's compiler did not finish loading the 400x400 program in over 10 minutes
-# (M1 Pro, macOS 27.2), so its Core ML route uses the GPU, which loads it in 3 s.
-# HAT, SwinIR and NAFNet produce broken fp16 output and SCUNet does not convert,
-# so every other architecture keeps PyTorch. The one RealPLKSR checkpoint that shares the
-# photo's group-norm statistics across tiles (CatalogModel.shared_tile_statistics, the 1x
-# denoiser) is the exception: a compiled program cannot take them, so it runs on PyTorch
-# (core/tile_statistics.py). The x4 RealPLKSR upscalers keep this route. NERVE and HEART
-# (own checkpoints, #154) were not verified on Core ML or the Neural Engine, so they run on
-# the Apple GPU through PyTorch too.
-COMPUTE_UNITS = {
-    "SPAN": (NEURAL_ENGINE, CORE_ML_GPU),
-    "ESRGAN": (NEURAL_ENGINE, CORE_ML_GPU),
-    "FBCNN": (NEURAL_ENGINE, CORE_ML_GPU),
-    "PULSE": (NEURAL_ENGINE, CORE_ML_GPU),
-    "PLKSR": (CORE_ML_GPU,),
-}
-# A per-checkpoint exception to the architecture table, keyed by catalog model id. NAFNet as an
-# architecture stays on PyTorch (community checkpoints break in fp16), but LocalSR's own face
-# model passed the gate (every aligned face, PSNR and largest difference against CPU FP32;
-# Notes/080-work/fc), so it may use Core ML.
-COMPUTE_UNITS_BY_CHECKPOINT: dict[str, tuple[str, ...]] = {
-    "localsr_faces_x1": (NEURAL_ENGINE, CORE_ML_GPU),
-}
 # The Neural Engine uses far less energy than the GPU, so keep it unless the
 # PyTorch path is clearly faster on this Mac (newer GPUs can be).
 NEURAL_ENGINE_SPEED_MARGIN = 1.3
@@ -118,8 +108,30 @@ SPEED_REJECTION_REASON = "slower than PyTorch"
 # compile cache, so the next job can use the program at once.
 CACHED_LOAD_SECONDS = 15.0
 COREML_SLOT = "coreml"
+# A photo does not wait for its model's first conversion: the program is converted on a helper
+# thread (the slot above) and the photo runs on PyTorch (lane 395). Another model is read only
+# after that conversion, or after this long: the two together crowd memory on a 16 GB Mac.
+BACKGROUND_WAIT_SECONDS = 60.0
+BACKGROUND_NOTE = (
+    "Running on the standard path: the faster one is being prepared in the background "
+    "for the next photos."
+)
+# That conversion runs in a child process of the engine, not on the helper thread itself:
+# coremltools holds the GIL while it converts, and beside it the next photo's PyTorch tiles
+# took 4x as long. The child runs at this nice value and is stopped after this long (stored
+# as a timeout, like a job's own budget), or when the engine ends (child_processes).
+CONVERTER_NICE = 10
+BACKGROUND_CONVERSION_SECONDS = 600.0
+CONVERT_ARGUMENT = "--coreml-convert"
+# The converter's last line on stderr when it fails: the reason stored for the program.
+CONVERT_ERROR_PREFIX = "LOCALSR-COREML-CONVERSION-ERROR: "
+# Its exit code for a failure from missing resources (memory, disk), which stores nothing.
+CONVERT_RESOURCE_EXIT = 3
 # Bump when the conversion recipe changes so stale programs are not reused.
 RECIPE_VERSION = 1
+# Architectures whose conversion recipe changed on its own: 2 = RealPLKSR converted from
+# the Neural Engine rewrite (plksr_neural_engine), so programs from the 17x17 recipe go.
+RECIPE_VERSION_BY_ARCHITECTURE = {"PLKSR": 2}
 GATE_VERSION = 2
 CACHE_ENV = "LOCALSR_COREML_CACHE"
 DISABLE_ENV = "LOCALSR_DISABLE_COREML"
@@ -135,6 +147,57 @@ COMPACT_AUTO_MIN_PIXELS = 1920 * 1080
 COMPACT_AUTO_MIN_FRAMES = 60
 
 UNIT_LABELS = {NEURAL_ENGINE: "the Neural Engine", CORE_ML_GPU: "the GPU (Core ML)"}
+
+
+@dataclass(frozen=True)
+class MeasuredWholeFrame:
+    """A PULSE checkpoint and program shape whose whole-frame Neural Engine route was measured.
+
+    Under ``LOCALSR_COREML_PULSE_WHOLE=auto`` (the default) only these pairs run whole frames;
+    every other PULSE checkpoint and shape keeps its tiles unless the variable is ``1``.
+    """
+
+    model_id: str
+    shape: tuple[int, int]
+    # The chip it was measured on, or None where the per-Mac gate (accuracy and speed against
+    # PyTorch) is enough: a program that small runs on the Neural Engine of every Apple chip.
+    chip: str | None
+    minimum_total_gb: int
+    minimum_available_gb: int
+    # Frames a job needs before a cold compile pays for itself; 1 once the program is loaded.
+    cold_frames: int
+    maximum_pixels: int
+
+    @property
+    def sha256(self) -> str:
+        from .model_catalog import CATALOG_BY_ID, VIDEO_CATALOG_BY_ID
+
+        if (image := CATALOG_BY_ID.get(self.model_id)) is not None:
+            return image.sha256
+        return VIDEO_CATALOG_BY_ID[self.model_id].files[0].sha256
+
+
+MEASURED_PULSE_WHOLE_FRAMES: tuple[MeasuredWholeFrame, ...] = (
+    # RC2 Photo S at 640x360: 154.85 -> 90.14 ms/frame, byte-identical. Four to five seconds
+    # to compile, so allow at least 100 frames cold.
+    MeasuredWholeFrame(
+        "localsr_quick_x4_v1", (432, 704), "Apple M1 Pro", 16, 4, 100, MAXIMUM_PIXELS
+    ),
+    # Live x2 (PULSE 32x4) at 1280x720 on an M1 Pro: 24/24 ops on the Neural Engine, 34 ms
+    # per frame, 63 dB against PyTorch (moonshot realtime-ane-video, 2026-12-22). The live
+    # video mode needs the whole frame, so it starts at once; portrait is the same program
+    # turned on its side.
+    MeasuredWholeFrame("localsr_live_x2_v1", (720, 1280), None, 8, 2, 1, 1_100_000),
+    MeasuredWholeFrame("localsr_live_x2_v1", (1280, 720), None, 8, 2, 1, 1_100_000),
+)
+
+
+def measured_whole_frame(identity: str, shape: tuple[int, int]) -> MeasuredWholeFrame | None:
+    """The measured whole-frame rule for this checkpoint digest and program shape, if any."""
+    for rule in MEASURED_PULSE_WHOLE_FRAMES:
+        if rule.shape == tuple(shape) and rule.sha256 == identity:
+            return rule
+    return None
 
 
 @contextlib.contextmanager
@@ -252,6 +315,7 @@ def coreml_units_for(architecture: str) -> tuple[str, ...]:
     ):
         return (NEURAL_ENGINE, CORE_ML_GPU) if coreml_available() else ()
     units = COREML_UNITS_OVERRIDE if COREML_UNITS_OVERRIDE is not None else COMPUTE_UNITS
+    architecture = _engine_architecture(architecture)
     if not units.get(architecture) or not coreml_available():
         return ()
     return units[architecture]
@@ -276,13 +340,18 @@ def compact_sustained_auto_load_eligible(architecture: str, scale: int) -> bool:
 
 
 def coreml_units_for_checkpoint(
-    model_id: str | None, architecture: str | None = None
+    model_id: str | None,
+    architecture: str | None = None,
+    *,
+    shared_tile_statistics: bool = False,
 ) -> tuple[str, ...]:
     """Return the Core ML compute units for a catalog checkpoint, or its architecture's default.
 
     Used for per-checkpoint exceptions to ``COMPUTE_UNITS`` (see ``COMPUTE_UNITS_BY_CHECKPOINT``).
+    A checkpoint that shares the photo's group-norm statistics across tiles gets none: a
+    compiled program cannot take them, so it runs on PyTorch (core/tile_statistics.py).
     """
-    if _coreml_disabled():
+    if _coreml_disabled() or shared_tile_statistics:
         return ()
     if model_id and model_id in COMPUTE_UNITS_BY_CHECKPOINT:
         units = COMPUTE_UNITS_BY_CHECKPOINT[model_id]
@@ -467,6 +536,105 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+class _ConversionOverran(TimeoutError):
+    """A background conversion that was stopped after ``seconds``."""
+
+    def __init__(self, seconds: float):
+        super().__init__(f"The Core ML conversion did not finish in {seconds:.0f} s")
+        self.seconds = seconds
+
+
+def _converter_command(arguments: list[str]) -> list[str]:
+    from .gpu_guard import _child_command
+
+    return _child_command(CONVERT_ARGUMENT, *arguments)
+
+
+def _run_converter(traced: Path, staging: Path, shape: tuple[int, int], channels: int) -> None:
+    """Convert the traced graph in ``traced`` into ``staging/model.mlmodelc`` in a child
+    process (``convert_main``), at low priority, waiting without the GIL."""
+    from . import child_processes
+
+    arguments = [str(traced), str(staging), str(shape[0]), str(shape[1]), str(channels)]
+    log_path = staging / "converter.log"
+    with log_path.open("wb") as log:
+        process = child_processes.start(
+            _converter_command(arguments), stdout=log, stderr=subprocess.STDOUT
+        )
+    try:
+        with contextlib.suppress(AttributeError, OSError):
+            os.setpriority(os.PRIO_PROCESS, process.pid, CONVERTER_NICE)
+        try:
+            process.wait(timeout=BACKGROUND_CONVERSION_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise _ConversionOverran(BACKGROUND_CONVERSION_SECONDS) from None
+    finally:
+        child_processes.stop(process, grace=2.0)
+    code = process.returncode
+    if code == 0 and (staging / "model.mlmodelc" / "coremldata.bin").exists():
+        return
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    reasons = [
+        line[len(CONVERT_ERROR_PREFIX) :]
+        for line in text.splitlines()
+        if line.startswith(CONVERT_ERROR_PREFIX)
+    ]
+    if code is not None and code < 0:
+        raise RuntimeError(f"The Core ML converter was killed by signal {-code}")
+    reason = reasons[-1] if reasons else f"the converter ended with exit code {code}"
+    if code == CONVERT_RESOURCE_EXIT:
+        raise MemoryError(reason)
+    logger.debug("Core ML converter output:\n%s", text[-4000:])
+    raise RuntimeError(reason)
+
+
+def _convert_traced(traced, input_channels: int, shape: tuple[int, int], staging: Path) -> None:
+    """Convert a traced graph into the compiled program ``staging/model.mlmodelc``."""
+    import coremltools as ct
+    import tqdm
+
+    # coremltools reports progress through tqdm, whose default lock is a
+    # multiprocessing semaphore. Creating one starts multiprocessing's
+    # resource tracker, a child process that a frozen worker would launch
+    # as another copy of itself, over and over.
+    tqdm.tqdm.set_lock(threading.RLock())
+    program = ct.convert(
+        traced,
+        inputs=[ct.TensorType(name="image", shape=(1, input_channels, *shape))],
+        outputs=[ct.TensorType(name="restored")],
+        convert_to="mlprogram",
+        compute_precision=ct.precision.FLOAT16,
+        minimum_deployment_target=ct.target.macOS14,
+        # Without this, convert() loads the program on every compute unit
+        # to hand back a model that is only saved here, and that load
+        # compiles it for the Neural Engine with no bound.
+        skip_model_load=True,
+    )
+    package = staging / "model.mlpackage"
+    program.save(str(package))
+    del program
+    compiled = Path(ct.models.utils.compile_model(str(package)))
+    shutil.move(str(compiled), staging / "model.mlmodelc")
+    shutil.rmtree(package, ignore_errors=True)
+
+
+def convert_main(argv: list[str]) -> int:
+    """The converter child (``--coreml-convert``): traced graph, staging folder, height,
+    width and input channels in; the compiled program in the staging folder out."""
+    traced_path, staging, height, width, channels = argv
+    try:
+        traced = torch.jit.load(traced_path)
+        _convert_traced(traced, int(channels), (int(height), int(width)), Path(staging))
+    except Exception as error:  # noqa: BLE001 - reported through the exit code
+        import traceback
+
+        traceback.print_exc()
+        reason = " ".join(str(error).split()) or type(error).__name__
+        print(CONVERT_ERROR_PREFIX + reason, file=sys.stderr, flush=True)
+        return CONVERT_RESOURCE_EXIT if _is_resource_failure(error) else 1
+    return 0
+
+
 def timeout_verdict(seconds: float, now: datetime | None = None) -> dict:
     """The stored verdict for a program that did not finish preparing in time."""
     now = now or _now()
@@ -504,6 +672,52 @@ def _speed_rejection_holds(value: dict) -> bool:
     return _now() < recorded + timedelta(seconds=SPEED_REJECTION_RETRY_SECONDS)
 
 
+# The program, as (identity, shape), whose conversion or load holds the slot, and since when.
+_slot_lock = threading.Lock()
+_slot_program: tuple[str, tuple[int, int]] | None = None
+_slot_since = 0.0
+
+
+def _for_program(key: tuple[str, tuple[int, int]], work):
+    """``work`` that names its program as the slot's while it runs."""
+
+    def run():
+        global _slot_program, _slot_since
+        with _slot_lock:
+            _slot_program, _slot_since = key, time.monotonic()
+        try:
+            return work()
+        finally:
+            with _slot_lock:
+                if _slot_program == key:
+                    _slot_program = None
+
+    return run
+
+
+def _slot_busy_for(key: tuple[str, tuple[int, int]]) -> float | None:
+    """Seconds the slot's work for this program has run, or None when it is not this one's."""
+    with _slot_lock:
+        if _slot_program != key:
+            return None
+        since = _slot_since
+    return time.monotonic() - since if busy_slot(COREML_SLOT) else None
+
+
+def wait_for_background_compile(cancel_event: threading.Event | None = None) -> None:
+    """Before another model is read: let a photo's background conversion finish first."""
+    wait_for_background(COREML_SLOT, BACKGROUND_WAIT_SECONDS, cancel_event=cancel_event)
+
+
+def _may_try(verdict: dict | None) -> bool:
+    """Whether a unit with this stored verdict is still a candidate (as ``_next_runner``)."""
+    return (
+        verdict is None
+        or bool(verdict.get("accepted"))
+        or (_coreml_forced() and _is_speed_rejection(verdict))
+    )
+
+
 def _load_compiled(path: Path, unit: str):
     """Load a compiled program; the Neural Engine compiles it on first load.
 
@@ -532,14 +746,14 @@ class _Program:
         self.chip = _chip_name()
         self.macos = platform.mac_ver()[0]
         self.prefix = f"{architecture}-{identity[:16]}-{shape[0]}x{shape[1]}-"
+        recipe = RECIPE_VERSION_BY_ARCHITECTURE.get(architecture, RECIPE_VERSION)
         if os.environ.get("LOCALSR_COREML_STABLE_KEY", "1").strip() != "0":
             ct_parts = str(ct.__version__).split(".")
             ct_minor = ".".join(ct_parts[:2]) if len(ct_parts) >= 2 else str(ct.__version__)
-            name = f"{self.prefix}r{RECIPE_VERSION}-ct{ct_minor}"
+            name = f"{self.prefix}r{recipe}-ct{ct_minor}"
         else:
             name = (
-                f"{self.prefix}r{RECIPE_VERSION}"
-                f"-ct{ct.__version__}-torch{torch.__version__.split('+')[0]}"
+                f"{self.prefix}r{recipe}-ct{ct.__version__}-torch{torch.__version__.split('+')[0]}"
             )
         self.directory = root / name
         self.compiled = self.directory / "model.mlmodelc"
@@ -709,54 +923,63 @@ class _Program:
             for part in patched:
                 del part.forward
 
+    def _traced(self, source: torch.nn.Module, input_channels: int):
+        _move_tensor_attributes(source, torch.device("cpu"))
+        with torch.inference_mode(False), torch.no_grad():
+            trace_shape = self._trace_shape()
+            example = torch.rand(1, input_channels, *trace_shape)
+            with self._static_shuffle(source, trace_shape):
+                return torch.jit.trace(source, example, check_trace=False)
+
+    def _install(self, staging: Path) -> None:
+        if self.directory.exists():
+            # A previous attempt left a verdict file but no program.
+            shutil.move(str(staging / "model.mlmodelc"), self.compiled)
+        else:
+            os.replace(staging, self.directory)
+
     def ensure_compiled(self, source: torch.nn.Module, input_channels: int) -> None:
         if (self.compiled / "coremldata.bin").exists():
             return
-        import coremltools as ct
-
         self.directory.parent.mkdir(parents=True, exist_ok=True)
         self._prune()
-        import tqdm
-
-        # coremltools reports progress through tqdm, whose default lock is a
-        # multiprocessing semaphore. Creating one starts multiprocessing's
-        # resource tracker, a child process that a frozen worker would launch
-        # as another copy of itself, over and over.
-        tqdm.tqdm.set_lock(threading.RLock())
         staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.directory.parent))
         try:
             started = time.perf_counter()
-            _move_tensor_attributes(source, torch.device("cpu"))
-            with torch.inference_mode(False), torch.no_grad():
-                trace_shape = self._trace_shape()
-                example = torch.rand(1, input_channels, *trace_shape)
-                with self._static_shuffle(source, trace_shape):
-                    traced = torch.jit.trace(source, example, check_trace=False)
-            program = ct.convert(
-                traced,
-                inputs=[ct.TensorType(name="image", shape=(1, input_channels, *self.shape))],
-                outputs=[ct.TensorType(name="restored")],
-                convert_to="mlprogram",
-                compute_precision=ct.precision.FLOAT16,
-                minimum_deployment_target=ct.target.macOS14,
-                # Without this, convert() loads the program on every compute unit
-                # to hand back a model that is only saved here, and that load
-                # compiles it for the Neural Engine with no bound.
-                skip_model_load=True,
-            )
-            package = staging / "model.mlpackage"
-            program.save(str(package))
-            del program, traced
-            compiled = Path(ct.models.utils.compile_model(str(package)))
-            shutil.move(str(compiled), staging / "model.mlmodelc")
-            shutil.rmtree(package, ignore_errors=True)
-            if self.directory.exists():
-                # A previous attempt left a verdict file but no program.
-                shutil.move(str(staging / "model.mlmodelc"), self.compiled)
-            else:
-                os.replace(staging, self.directory)
+            traced = self._traced(source, input_channels)
+            _convert_traced(traced, input_channels, self.shape, staging)
+            del traced
+            self._install(staging)
             logger.info(
                 "Converted %s for Core ML at %sx%s px in %.1f s",
+                self.architecture,
+                *self.shape,
+                time.perf_counter() - started,
+            )
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    def compile_in_child(self, source: torch.nn.Module, input_channels: int) -> None:
+        """As ``ensure_compiled``, but only the trace runs here: the conversion runs in a child
+        process (``_run_converter``), so it neither holds this process's GIL nor its memory,
+        and can be stopped. The program lands at the same path, moved into place at once."""
+        if (self.compiled / "coremldata.bin").exists():
+            return
+        self.directory.parent.mkdir(parents=True, exist_ok=True)
+        self._prune()
+        staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.directory.parent))
+        try:
+            started = time.perf_counter()
+            traced_path = staging / "traced.pt"
+            traced = self._traced(source, input_channels)
+            torch.jit.save(traced, str(traced_path))
+            del traced
+            _run_converter(traced_path, staging, self.shape, input_channels)
+            for name in ("traced.pt", "converter.log"):
+                (staging / name).unlink(missing_ok=True)
+            self._install(staging)
+            logger.info(
+                "Converted %s for Core ML at %sx%s px in a separate process in %.1f s",
                 self.architecture,
                 *self.shape,
                 time.perf_counter() - started,
@@ -860,9 +1083,19 @@ class _CoreMLImage(torch.nn.Module):
     def prepare(self, tile_size: int, halo: int, frame: tuple[int, int] | None = None) -> None:
         """Choose the input shape: a square tile, or a whole (height, width) frame."""
         if self.architecture == "PULSE":
+            rule = (
+                measured_whole_frame(
+                    self.identity, self._shape_for(frame[0] + 2 * halo, frame[1] + 2 * halo)
+                )
+                if frame is not None
+                else None
+            )
             self.maximum_pixels = (
                 1_100_000
                 if frame is not None and os.environ.get("LOCALSR_COREML_PULSE_WHOLE") == "1"
+                else rule.maximum_pixels
+                if rule is not None
+                and os.environ.get("LOCALSR_COREML_PULSE_WHOLE", "auto") == "auto"
                 else MAXIMUM_PIXELS_BY_ARCHITECTURE.get(self.architecture, MAXIMUM_PIXELS)
             )
         if frame is not None:
@@ -939,6 +1172,17 @@ class _CoreMLImage(torch.nn.Module):
         state = self._state(shape)
         if state["runner"] is None and state["remaining"]:
             try:
+                # The conversion runs on the background helper, as for a photo, so a photo
+                # that stops this prepare (worker/prepare.py) leaves it running.
+                program = state["program"]
+                self._check_cancelled()
+                if not (program.compiled / "coremldata.bin").exists() and (
+                    self._compile_aside(program, shape, state["remaining"])
+                    or _slot_busy_for((self.identity, shape)) is not None
+                ):
+                    wait_for_background(
+                        COREML_SLOT, PREPARE_BUDGET_SECONDS, cancel_event=self.cancel_event
+                    )
                 self._next_runner(state, count_use=False)
             except InterruptedError:
                 # The prepare was stopped: the job tries the units again (prepare()).
@@ -954,6 +1198,111 @@ class _CoreMLImage(torch.nn.Module):
         # The job's own budget starts with the job.
         self.deadline = None
 
+    def defer_compile(self) -> None:
+        """For a photo: when the program for the prepared shape is not converted yet, run this
+        photo on PyTorch instead of waiting for it, and convert the program in the background
+        once the photo's tiles are done (``compile_deferred``; lane 395). Converting beside the
+        tiles would slow them: coremltools holds the GIL. A conversion a prepare left running
+        goes on. The next photo finds the program; a video still waits for its own."""
+        if not self._scoped_active:
+            return
+        shape = self.shape
+        if shape is None or shape[0] * shape[1] > self.maximum_pixels:
+            return
+        state = self._state(shape)
+        program = state["program"]
+        if program is None or state["runner"] is not None or not state["remaining"]:
+            return
+        if (program.compiled / "coremldata.bin").exists():
+            return
+        candidates = [unit for unit in state["remaining"] if _may_try(program.verdict(unit))]
+        if not candidates:
+            return
+        running = _slot_busy_for((self.identity, shape))
+        if running is not None:
+            if running >= PREPARE_BUDGET_SECONDS:
+                # As a job's own wait would have: later jobs skip it until it ends (which lifts
+                # this) or a week passes.
+                for unit in candidates:
+                    program.store_verdict(unit, timeout_verdict(running))
+                return
+        elif busy_slot(COREML_SLOT):
+            return  # Another program's: the normal path says so and does not wait either.
+        else:
+            state["compile_after"] = candidates
+        # prepare() offers the units again to the next job.
+        state["remaining"].clear()
+        state["retry"] = True
+        self._note(BACKGROUND_NOTE)
+
+    def compile_deferred(self) -> None:
+        """Start the conversions ``defer_compile`` put off, once the photo's tiles are done."""
+        for shape, state in list(self.states.items()):
+            units = state.pop("compile_after", None)
+            if units and state["program"] is not None:
+                self._compile_aside(state["program"], shape, units)
+
+    def _export_copy(self) -> torch.nn.Module:
+        from .onnx_runtime import _RawImage
+
+        with _without_runtime_patches(self.source_descriptor.model):
+            raw = _RawImage(self.source_descriptor).eval()
+        if self.architecture == "PLKSR":
+            from .plksr_neural_engine import prepare_for_neural_engine
+
+            prepare_for_neural_engine(raw.model)
+        return raw
+
+    def _compile_aside(self, program: _Program, shape: tuple[int, int], units) -> bool:
+        """Convert the program on the background helper, then load it there once so the system
+        compiles it for its first unit. False, starting nothing, when it is converted already,
+        no unit is left to try or the helper is busy."""
+        candidates = [unit for unit in units if _may_try(program.verdict(unit))]
+        if (
+            not candidates
+            or (program.compiled / "coremldata.bin").exists()
+            or busy_slot(COREML_SLOT)
+        ):
+            return False
+        key = (self.identity, shape)
+        # The copy is made on the caller's thread: the model must not change under a tile
+        # while the helper traces.
+        raw = self._export_copy()
+        architecture, channels, all_units = self.architecture, self.input_channels, self.units
+
+        def work() -> None:
+            try:
+                program.compile_in_child(raw, channels)
+            except _ConversionOverran as error:
+                logger.warning("Core ML conversion of %s stopped: %s", architecture, error)
+                for unit in candidates:
+                    program.store_verdict(unit, timeout_verdict(error.seconds))
+                raise
+            except Exception as error:
+                logger.warning("Core ML conversion of %s failed: %s", architecture, error)
+                if not _is_resource_failure(error):
+                    for unit in candidates:
+                        program.store_verdict(
+                            unit, {"accepted": False, "reason": f"conversion: {error}"[:500]}
+                        )
+                raise
+            program.clear_timeouts(all_units)
+            started = time.perf_counter()
+            try:
+                runner = _load_compiled(program.compiled, candidates[0])
+                del runner
+            except Exception:  # noqa: BLE001 - the next job's load meets and handles it
+                logger.debug("Core ML background load failed", exc_info=True)
+                return
+            logger.info(
+                "Loaded %s on %s in the background in %.1f s",
+                architecture,
+                candidates[0],
+                time.perf_counter() - started,
+            )
+
+        return start_in_background(COREML_SLOT, _for_program(key, work))
+
     def whole_frame_shape(
         self, height: int, width: int, halo: int, *, expected_frames: int | None = None
     ) -> tuple[int, int] | None:
@@ -966,34 +1315,34 @@ class _CoreMLImage(torch.nn.Module):
             import psutil
 
             memory = psutil.virtual_memory()
-            if memory.available < 4 * 1024**3:
-                return None
             if setting == "1":
+                if memory.available < 4 * 1024**3:
+                    return None
                 return (
                     shape
                     if self._usable(shape, 1_100_000) and self._room_to_compile(shape)
                     else None
                 )
 
-            from .model_catalog import CATALOG_BY_ID
-
-            # RC2 Photo S at 640x360: 154.85 -> 90.14ms/frame, byte-identical.
-            # Four to five seconds to compile, so allow at least 100 frames cold.
+            # Only the measured (checkpoint, shape) pairs are automatic (MEASURED_PULSE_WHOLE_FRAMES).
+            rule = measured_whole_frame(self.identity, shape)
             if (
-                self.identity != CATALOG_BY_ID["localsr_quick_x4_v1"].sha256
+                rule is None
                 or os.environ.get("LOCALSR_COREML_FP16_IO") == "1"
-                or self._pulse_whole_chip != "Apple M1 Pro"
-                or memory.total < 16 * 1024**3
+                or (rule.chip is not None and self._pulse_whole_chip != rule.chip)
+                or memory.total < rule.minimum_total_gb * 1024**3
+                or memory.available < rule.minimum_available_gb * 1024**3
                 or self.fallback_device.type != "mps"
                 or NEURAL_ENGINE not in self.units
-                or shape != (432, 704)
             ):
                 return None
             state = self._state(shape)
             program = state["program"]
             if program is None or state["unit"] not in (None, NEURAL_ENGINE):
                 return None
-            minimum = 1 if state["runner"] is not None and not state["pending"] else 100
+            minimum = (
+                1 if state["runner"] is not None and not state["pending"] else rule.cold_frames
+            )
             if expected_frames is None or expected_frames < minimum:
                 return None
             # Only the measured Neural Engine route is automatic for this program.
@@ -1001,6 +1350,12 @@ class _CoreMLImage(torch.nn.Module):
                 state["remaining"] = [NEURAL_ENGINE]
             else:
                 state["remaining"] = [unit for unit in state["remaining"] if unit == NEURAL_ENGINE]
+            return (
+                shape
+                if self._usable(shape, max(self.maximum_pixels, rule.maximum_pixels))
+                and self._room_to_compile(shape)
+                else None
+            )
         elif self.architecture not in WHOLE_FRAME_ARCHITECTURES:
             return None
         return shape if self._usable(shape) and self._room_to_compile(shape) else None
@@ -1026,7 +1381,7 @@ class _CoreMLImage(torch.nn.Module):
             state["low_space"] = True
             self._status(
                 f"Not enough free disk space to prepare {self.architecture} for "
-                f"{shape[1]}x{shape[0]} px frames ({needed / 1024**3:.1f} GB needed, "
+                f"{shape[1]} × {shape[0]} px frames ({needed / 1024**3:.1f} GB needed, "
                 f"{free / 1024**3:.1f} GB free). Using smaller tiles instead."
             )
         return False
@@ -1352,22 +1707,23 @@ class _CoreMLImage(torch.nn.Module):
             if time.perf_counter() - started <= CACHED_LOAD_SECONDS:
                 program.clear_timeouts((unit,))
 
-        return self._bounded(unit, lambda: _load_compiled(program.compiled, unit), finished_late)
+        key = (self.identity, program.shape)
+        return self._bounded(
+            unit, _for_program(key, lambda: _load_compiled(program.compiled, unit)), finished_late
+        )
 
     def _convert(self, state: dict, unit: str) -> None:
         program: _Program = state["program"]
-        from .onnx_runtime import _RawImage
 
         def convert() -> None:
-            with _without_runtime_patches(self.source_descriptor.model):
-                raw = _RawImage(self.source_descriptor).eval()
+            raw = self._export_copy()
             program.ensure_compiled(raw, self.input_channels)
 
         def finished_late(kind: str, _value) -> None:
             if kind == "ok":
                 program.clear_timeouts(self.units)
 
-        self._bounded(unit, convert, finished_late)
+        self._bounded(unit, _for_program((self.identity, program.shape), convert), finished_late)
 
     def _give_up(self, state: dict, error: PreparationTimeout, units: list[str]) -> None:
         """Continue this job on PyTorch because Core ML was not ready within the budget."""
@@ -1386,6 +1742,9 @@ class _CoreMLImage(torch.nn.Module):
             else "the faster one was not ready in time"
         )
         logger.warning("Core ML: %s, for %s: %s", reason, self.architecture, error)
+        if error.busy and _slot_busy_for((self.identity, program.shape)) is not None:
+            self._note(BACKGROUND_NOTE)
+            return
         self._note(f"Running on the standard path: {reason}.")
 
     def _next_runner(self, state: dict, *, count_use: bool = True) -> None:
@@ -1485,6 +1844,9 @@ class _CoreMLImage(torch.nn.Module):
         program = self._state(shape)["program"]
         if program is None:
             return []
+        if not (program.compiled / "coremldata.bin").exists():
+            # The photos run the normal path, which does not wait for it either.
+            return []
         lanes = []
         for unit in (NEURAL_ENGINE, CORE_ML_GPU) if gpu else (NEURAL_ENGINE,):
             self._check_cancelled()
@@ -1579,7 +1941,8 @@ class _CoreMLImage(torch.nn.Module):
         )
         coreml_ms = torch_ms = None
         if accepted and floor is None and not forced:
-            coreml_ms = self._time(lambda: self._predict(runner, padded))
+            # The bounded prediction above ran this program on this tile: it is warm.
+            coreml_ms = self._time(lambda: self._predict(runner, padded), warm=True)
             torch_ms = self._time_torch_path(padded)
             margin = NEURAL_ENGINE_SPEED_MARGIN if unit == NEURAL_ENGINE else 1.0
             accepted = coreml_ms <= torch_ms * margin
@@ -1626,7 +1989,10 @@ class _CoreMLImage(torch.nn.Module):
         return None
 
     def _time_torch_path(self, padded: torch.Tensor) -> float:
-        """Time the PyTorch path production would run for this tile shape."""
+        """Time the PyTorch path production would run for this tile shape.
+
+        When that path is the gate's reference call (same function, same tile), the reference
+        just ran it and it is warm; a fast-precision copy is new and is run once first."""
         large = padded.shape[-2] * padded.shape[-1] > MAXIMUM_PIXELS
         if self.fallback_fast_dtype == self.fallback_dtype or self.fallback_device.type == "cpu":
             if large:
@@ -1634,8 +2000,11 @@ class _CoreMLImage(torch.nn.Module):
                     lambda: self._run_fallback_tiled(padded),
                     synchronize=self.fallback_device,
                     repeats=1,
+                    warm=True,
                 )
-            return self._time(lambda: self._run_fallback(padded), synchronize=self.fallback_device)
+            return self._time(
+                lambda: self._run_fallback(padded), synchronize=self.fallback_device, warm=True
+            )
         self._unpark_fallback()
         with _without_runtime_patches(self.fallback):
             fast_model = copy.deepcopy(self.fallback)
@@ -1663,13 +2032,23 @@ class _CoreMLImage(torch.nn.Module):
                 torch.cuda.empty_cache()
 
     @staticmethod
-    def _time(function, *, synchronize: torch.device | None = None, repeats: int = 3) -> float:
+    def _time(
+        function,
+        *,
+        synchronize: torch.device | None = None,
+        repeats: int = 3,
+        warm: bool = False,
+    ) -> float:
+        """Median milliseconds of ``repeats`` runs, after one untimed run unless ``warm`` says
+        the caller has just run the same call (lazy set-up, kernel compiles, caches)."""
+
         def run():
             function()
             if synchronize is not None and synchronize.type == "mps":
                 torch.mps.synchronize()
 
-        run()
+        if not warm:
+            run()
         samples = []
         for _ in range(repeats):
             started = time.perf_counter()
@@ -1789,6 +2168,12 @@ class CoreMLImageDescriptor:
 
     def load_program(self) -> None:
         self.model.load_program()
+
+    def defer_compile(self) -> None:
+        self.model.defer_compile()
+
+    def compile_deferred(self) -> None:
+        self.model.compile_deferred()
 
     def whole_frame_shape(
         self, height: int, width: int, halo: int, *, expected_frames: int | None = None

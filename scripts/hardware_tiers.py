@@ -33,7 +33,14 @@ SRC_DIR = ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from localsr.core import dereflect, edit_memory, kandinsky_sr, lowlight, vosr_sr  # noqa: E402
+from localsr.core import (  # noqa: E402
+    dereflect,
+    edit_memory,
+    kandinsky_sr,
+    lowlight,
+    seedvr2_photo,
+    vosr_sr,
+)
 from localsr.core.coreml_runtime import coreml_units_for_checkpoint  # noqa: E402
 from localsr.core.hardware import _recommended_tiles  # noqa: E402
 from localsr.core.image_edit import (  # noqa: E402
@@ -77,6 +84,8 @@ from localsr.video_models.rife.engine import torch_device_for as rife_device_for
 
 GIB = 1024**3
 MIB = 1024**2
+# Mirror of modelTime.ts LIVE_SECONDS_PER_FRAME (Live ×2 per 720p frame, M1 Pro, encoder included).
+LIVE_SECONDS_PER_FRAME = 0.05
 
 # Measured runs the gates and estimates are held against (shared with the desktop drift test),
 # and the simulated Python admissions the desktop test compares its own gates with.
@@ -88,6 +97,9 @@ DISCRETE_VRAM_TIERS_GB = (2, 3, 4, 6, 8, 10, 11, 12, 16, 20, 22, 24)
 DISCRETE_RAM_TIERS_GB = (8, 16, 32)
 APPLE_UNIFIED_TIERS_GB = (8, 16, 18, 24, 32, 36, 48, 64)
 CPU_RAM_TIERS_GB = (8, 16, 32, 64)
+# Intel Macs on macOS 14+: 8 GB (2018-2020 MacBook Air, base Mac mini), 16 and 32 GB.
+INTEL_MAC_RAM_TIERS_GB = (8, 16, 32)
+INTEL_MAC_NO_EDIT = "Not in the Intel Mac edition"
 
 # Desktop UI mirrors (desktop/src/lib/modelTime.ts, editing.ts, fixRows.ts, neuralEngine.ts).
 M1_PRO_MPS_S_PER_OUTPUT_MP = 0.8337
@@ -127,6 +139,8 @@ class MachineProfile:
     has_mlx: bool = False
     has_torch_25: bool = True
     has_diffusers_42: bool = True
+    # The build bundles the native editing runtime (sd-cli); the Intel Mac edition leaves it out.
+    edit_runtime: bool = True
 
     @property
     def total_memory_bytes(self) -> int:
@@ -411,6 +425,28 @@ def build_machine_profiles() -> list[MachineProfile]:
             )
         )
 
+    # Intel Mac edition (macos-x86_64-cpu, Labs): the CPU with PyTorch 2.2.2, the last torch
+    # with Intel Mac wheels; no Metal, Neural Engine or MLX, and no editing runtime.
+    for ram in INTEL_MAC_RAM_TIERS_GB:
+        avail = _idle_free_ram(ram)
+        profiles.append(
+            MachineProfile(
+                machine_id=f"intel-mac-ram{ram}g",
+                backend="cpu",
+                device_id="cpu",
+                device_name="Intel Core i7 (CPU, Intel Mac edition)",
+                vram_gb=float(ram),
+                free_vram_gb=avail,
+                ram_gb=ram,
+                free_ram_gb=avail,
+                unified=False,
+                is_integrated=False,
+                has_torch_25=False,
+                has_diffusers_42=False,
+                edit_runtime=False,
+            )
+        )
+
     return profiles
 
 
@@ -553,8 +589,12 @@ def estimate_bundle_time(
     if kind == "video":
         if mid == "kandinsky_vsr_2_q8":
             return None, ""
+        if mid == "localsr_live_x2_v1":
+            # Neural Engine, measured with the hardware encoder: no GPU multiplier, no floor.
+            secs = LIVE_SECONDS_PER_FRAME
+            return secs, f"~{secs:g} s/frame (720p)"
         if "flashvsr_plus_turbo" in mid:
-            base = 13.0
+            base = 18.0 if profile.backend == "rocm" else 13.0
         elif "flashvsr_plus_base" in mid:
             base = 20.0
         elif "flashvsr" in mid:
@@ -570,6 +610,17 @@ def estimate_bundle_time(
     if kind == "interpolation":
         secs = round(max(0.05, 0.38 * mult), 2)
         return secs, f"~{secs:g} s/frame (1080p)"
+    if kind == "photo_bundle" and mid == seedvr2_photo.PHOTO_MODEL_ID:
+        # Recover: 25 s model load + 16 MP at 10.5 s/MP (T4 class), 22 s/MP (ROCm, Radeon VII)
+        # or 50 s/MP (Macs: M1 Pro 16 GB, lane 441, 12 MP in 601 s, 1 MP in ~64 s).
+        if profile.backend == "rocm":
+            per_mp = 22.0
+        elif profile.backend == "cuda":
+            per_mp = 10.5 * mult / 0.38
+        else:
+            per_mp = 50.0 * mult
+        secs = round(max(5.0, 25.0 + 16 * per_mp), 1)
+        return secs, f"~{secs:g} s (1 MP->16 MP)"
     if kind == "photo_bundle":
         base = 25 * 3.65 if "vosr" in mid else 900.0 if "bf16" in mid else 650.0
         if "vosr" not in mid and profile.device_id.startswith("cuda"):
@@ -583,7 +634,10 @@ def estimate_bundle_time(
         secs = round(max(5.0, base * mult), 1)
         return secs, f"~{secs:g} s (12 MP)"
     if kind == "edit":
-        if cpu_only or "mage_flow" in mid:
+        if cpu_only and "flux2_klein" in mid:
+            # FLUX.2 klein 4B on the CPU route, before a measured run (modelTime.ts).
+            base = 210.0 if "q8" in mid else 180.0
+        elif cpu_only or "mage_flow" in mid:
             base = 90.0
         elif "flux2_klein" in mid:
             base = (95.0 if "q8" in mid else 65.0) * mult
@@ -777,6 +831,12 @@ def _photo_previews(profile: MachineProfile) -> dict[str, dict]:
             return_value=None if profile.has_torch_25 else "missing runtime",
         ),
         patch.object(vosr_sr, "backend_for", return_value=profile.backend),
+        patch.object(
+            seedvr2_photo,
+            "runtime_issue",
+            return_value=None if profile.has_torch_25 else "missing runtime",
+        ),
+        patch.object(seedvr2_photo, "backend_for", return_value=profile.backend),
         patch.object(kandinsky_sr, "_apple_silicon", return_value=profile.unified),
         patch.object(kandinsky_sr, "_mlx_available", return_value=profile.has_mlx),
         patch("torch.cuda.is_available", return_value=False),
@@ -828,7 +888,12 @@ def _video_preview(model: CatalogVideoModel, profile: MachineProfile):
 
 def _desktop_bundle_picks(profile: MachineProfile, photos: dict[str, dict]) -> dict[str, str]:
     picks = {}
-    avail_photo = [m for m in PHOTO_MODEL_CATALOG if photos[m.model_id]["admitted"]]
+    # Recover (Labs) is chosen by hand only (hardwarePreset.ts::choosePhotoBundleForPreset).
+    avail_photo = [
+        m
+        for m in PHOTO_MODEL_CATALOG
+        if photos[m.model_id]["admitted"] and m.engine_kind != seedvr2_photo.ENGINE_KIND
+    ]
     for quality in ("quick", "best"):
         prefer_bf16 = quality == "best" and (
             (profile.unified and profile.ram_gb >= 30)
@@ -1082,8 +1147,12 @@ def _eval_classic_model(
             and profile.free_memory_bytes >= max(4 * GIB, model.vram_estimate_mb * MIB * 4)
         )
         coreml_units = (
-            coreml_units_for_checkpoint(model.model_id, model.architecture)
-            if profile.backend == "mps" and not model.shared_tile_statistics
+            coreml_units_for_checkpoint(
+                model.model_id,
+                model.architecture,
+                shared_tile_statistics=model.shared_tile_statistics,
+            )
+            if profile.backend == "mps"
             else ()
         )
         route = (
@@ -1174,10 +1243,31 @@ def _eval_photo_bundle(
                 cuda_bf16=True,
                 ram_free=profile.free_ram_bytes,
                 mps_free=budget,
+                # The preview's reference result (preview_photo_plans' default); Flash's need
+                # grows with the result, the 4B's tiles do not.
+                output_shape=(4096, 4096),
             )
             admitted = True
         except kandinsky_sr.KandinskyRefused as exc:
             refusal = str(exc)
+    elif model.engine_kind == seedvr2_photo.ENGINE_KIND:
+        # Recover's gate, for the 1 MP -> 16 MP reference (seedvr2_photo.admit).
+        if profile.device_id.startswith("cuda") and profile.vram_gb < model.min_vram_gb:
+            refusal = "installed_gpu_too_small"
+        else:
+            try:
+                plan = seedvr2_photo.admit(
+                    profile.backend,
+                    total_bytes=profile.total_ram_bytes
+                    if profile.unified
+                    else profile.total_memory_bytes,
+                    free_bytes=budget,
+                    output_pixels=16_000_000,
+                )
+                admitted = True
+                admitted_plan = plan.sentence(16_000_000)
+            except seedvr2_photo.RecoverRefused as exc:
+                refusal = str(exc)
     elif model.engine_kind == "vosr":
         # VOSR's published minimum is enforced before the load planner.
         if profile.device_id.startswith("cuda") and profile.vram_gb < model.min_vram_gb:
@@ -1439,10 +1529,12 @@ def _eval_edit_model(
     default_edit_id: str,
     preview: dict,
 ) -> AuditRow:
-    model: dict = entry.raw
+    # FLUX.2 klein 4B on a computer with no GPU that can edit runs on the CPU, as the host
+    # lists it (editing.rs::on_this_computer) and the engine plans it (edit_memory.on_device).
+    model: dict = edit_memory.on_device(entry.raw, profile.device_id)
     addon = speed_addon(model["family"], "lightning")
     quick = addon is not None
-    offered = preview["plan"] is not None
+    offered = preview["plan"] is not None and profile.edit_runtime
     fit_label = "Fits this computer" if offered else preview["reason"]
     notes = []
     admitted = False
@@ -1450,7 +1542,10 @@ def _eval_edit_model(
     plan_need = None
     host_need = None
     refusal = preview["message"]
-    if _can_edit_device(profile) or model.get("cpu_only"):
+    if not profile.edit_runtime:
+        # The engine lists no edit feature, so the app offers no Edit task at all.
+        fit_label = refusal = INTEL_MAC_NO_EDIT
+    elif _can_edit_device(profile) or model.get("cpu_only"):
         memory = _make_edit_memory(profile)
         if model.get("cpu_only"):
             from dataclasses import replace
@@ -1633,6 +1728,8 @@ def _audit_profile(profile: MachineProfile, entries: list[CatalogEntry]) -> list
         (entry["model_id"] for entry in edits.values() if entry["automatic"] and entry["plan"]),
         "",
     )
+    if not profile.edit_runtime:
+        default_edit = ""
     default_dereflect = _dereflect_default_ui(profile)
 
     for entry in entries:
@@ -1863,6 +1960,8 @@ def _missing_gate_reason(row: AuditRow, model: Any) -> str:
     """
     if row.category not in HEAVY_CATEGORIES:
         return ""
+    if row.category == "edit" and isinstance(model, dict):
+        model = edit_memory.on_device(model, row.device_id)
 
     def field(name: str) -> Any:
         return model.get(name) if isinstance(model, dict) else getattr(model, name, None)
@@ -2194,9 +2293,10 @@ def build_fixture(rows: list[AuditRow] | None = None) -> dict[str, Any]:
             cell["seconds"] = row.estimated_time_s
         model = catalog[row.model_id]
         if row.category == "edit":
-            if model.get("cpu_only"):
+            effective = edit_memory.on_device(model, row.device_id)
+            if effective.get("cpu_only"):
                 cell["cpuOnly"] = True
-            if speed_addon(model["family"], "lightning") is not None:
+            if speed_addon(effective["family"], "lightning") is not None:
                 cell["speed"] = "lightning"
         models.setdefault(row.machine_id, {})[row.model_id] = cell
     kinds = {

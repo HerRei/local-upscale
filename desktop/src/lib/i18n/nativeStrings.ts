@@ -126,6 +126,12 @@ const PLAIN_NATIVE_KEYS: readonly MessageKey[] = [
   'native.dialog.saveCopyTitle',
   'native.dialog.sequenceFirstFrameTitle',
   'native.dialog.sequenceFolderTitle',
+  // The window's web content process crashed (webview_recovery.rs); gaveUp is Linux's,
+  // gaveUpReopen macOS's and Windows's, browserExited Windows's (WebView2).
+  'native.webviewCrash.browserExited',
+  'native.webviewCrash.gaveUp',
+  'native.webviewCrash.gaveUpReopen',
+  'native.webviewCrash.reloaded',
 ];
 
 const TEMPLATE_NATIVE_KEYS: readonly MessageKey[] = [
@@ -133,7 +139,6 @@ const TEMPLATE_NATIVE_KEYS: readonly MessageKey[] = [
   'native.notification.doneSkippedMany',
   'native.notification.doneSkippedOne',
   'native.notification.fileReady',
-  'native.notification.skippedSuffix',
 ];
 
 /** Build the localized native-chrome string table sent to the Rust host via `set_native_strings`. */

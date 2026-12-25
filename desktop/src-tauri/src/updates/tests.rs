@@ -1031,12 +1031,17 @@ fn a_planted_partial_link_never_redirects_a_download_or_a_join() {
 #[test]
 fn a_second_appimage_install_waits_for_the_first() {
     use fs2::FileExt;
-    let _immediate = update_storage::fault::immediate_lock_check();
     let swap = SwapFixture::new();
     let held = fs::File::open(&swap.applications).unwrap();
     held.lock_exclusive().unwrap();
-    let result = swap.replace(|_| panic!("the swap must not start while another runs"));
-    assert!(result.unwrap_err().to_string().contains("Another"));
+    {
+        // Only while this test holds the rival lock: the refused swap took the journal
+        // folder's lock for a moment, and a child another test thread forked then keeps it
+        // until its exec, so the swap below must keep the usual wait for that.
+        let _immediate = update_storage::fault::immediate_lock_check();
+        let result = swap.replace(|_| panic!("the swap must not start while another runs"));
+        assert!(result.unwrap_err().to_string().contains("Another"));
+    }
     assert_eq!(fs::read(&swap.appimage).unwrap(), OLD_IMAGE);
     assert!(swap.leftovers().is_empty(), "{:?}", swap.leftovers());
     assert!(!swap.journal.exists());
@@ -4043,6 +4048,79 @@ fn older_nvidia_skips_installed_and_bundled_cuda_and_runs_a_verified_fallback() 
 }
 
 #[test]
+fn the_cuda_12_legacy_host_runs_its_engine_on_pascal_and_volta_and_falls_back_below() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let legacy = HostEngine {
+        compiled_id: "linux-x86_64-cuda12-legacy-080",
+        backend: "cuda12",
+        os: "linux",
+        arch: "x86_64",
+        store: false,
+        cuda_fallback: None,
+    };
+    let bundled = engine_beside_the_app(root.path(), Some(legacy.compiled_id));
+    let launch = |host: &HostEngine<'_>| {
+        verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), host)
+    };
+    // Pascal or Volta: the main CUDA engine is ruled out, the CUDA 12 one is the one to use.
+    let pascal = HostEngine {
+        cuda_fallback: Some("cuda12"),
+        ..legacy
+    };
+    for host in [&legacy, &pascal] {
+        assert!(host.allows_backend("cuda12"));
+        assert_eq!(launch(host).choice, Some((bundled.clone(), None)));
+        assert_eq!(chosen_backend_for_host(&paths, host), "cuda12");
+    }
+    assert!(!pascal.allows_backend("cuda") && legacy.allows_backend("cuda"));
+    assert!(engine_id_allows_start(
+        &paths,
+        &pascal,
+        "linux-x86_64-cuda12-legacy-079"
+    ));
+    assert!(!engine_id_allows_start(
+        &paths,
+        &pascal,
+        "linux-x86_64-cuda-080"
+    ));
+
+    // Kepler or Maxwell, or a driver before 525: the CPU engine, never the bundled CUDA 12 one.
+    let kepler = HostEngine {
+        cuda_fallback: Some("cpu"),
+        ..legacy
+    };
+    assert!(!kepler.allows_backend("cuda12"));
+    assert!(!engine_id_allows_start(
+        &paths,
+        &kepler,
+        "linux-x86_64-cuda12-legacy-079"
+    ));
+    assert_eq!(launch(&kepler).choice, None);
+    assert_eq!(chosen_backend_for_host(&paths, &kepler), "cpu");
+    let cpu_id = "linux-x86_64-cpu-080";
+    engine_from_a_0_6_update(&paths.next_root, cpu_id, "cpu", "linux");
+    crate::engine_files::test_signing::write_list_on(
+        &paths.next_root,
+        cpu_id,
+        &test_engine_files(&paths.next_root, cpu_id),
+        "linux",
+        "x86_64",
+    );
+    assert_eq!(launch(&kepler).choice.unwrap().1.as_deref(), Some(cpu_id));
+
+    // The main CUDA host on Pascal keeps its CPU fallback and never starts a CUDA 12 engine.
+    let main = HostEngine {
+        compiled_id: "linux-x86_64-cuda-080",
+        backend: "cuda",
+        cuda_fallback: Some("cpu"),
+        ..legacy
+    };
+    assert!(!main.allows_backend("cuda") && !main.allows_backend("cuda12"));
+    assert!(main.allows_backend("cpu") && main.allows_backend("rocm"));
+}
+
+#[test]
 fn a_windows_cuda_host_runs_the_engine_its_own_installer_put_beside_it() {
     // A manual reinstall of 0.7.0 over a copy whose active engine is an older list-less
     // download: the installer's engine is this host's, and it runs.
@@ -5760,6 +5838,41 @@ fn macos_fallback_install_refuses_when_bundle_parent_is_not_writable() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn macos_fallback_install_sees_through_a_linked_install_folder() {
+    // The running app's path is resolved first, so an install folder reached through a
+    // symlink is judged by the real folder: a read-only one is still refused, never handed
+    // to the plugin's administrator prompt as "not replaceable".
+    use crate::macos_bundle_installer::{check_delta_swap_bundle, BundleSwapEligibility};
+    use crate::native_strings::NativeStrings;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real-apps");
+    let exe = real.join("LocalSR.app/Contents/MacOS/localsr-next");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"#!/bin/sh\n").unwrap();
+    let linked = dir.path().join("linked-apps");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let through_link = linked.join("LocalSR.app/Contents/MacOS/localsr-next");
+
+    assert!(matches!(
+        check_delta_swap_bundle(&through_link),
+        BundleSwapEligibility::Eligible(_)
+    ));
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o555)).unwrap();
+    let eligibility = check_delta_swap_bundle(&through_link);
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+    if unsafe { libc::geteuid() } != 0 {
+        assert_eq!(eligibility, BundleSwapEligibility::ParentNotWritable);
+        assert!(matches!(
+            macos_fallback_install_decision(&eligibility, &NativeStrings::default()),
+            MacosFallbackInstallDecision::RefuseAdminRequired(_)
+        ));
+    }
+}
+
 #[test]
 fn l3_intel_mac_feed_key_isolation_edition_not_ready_and_app_archive_engine_source() {
     assert_eq!(
@@ -5842,4 +5955,34 @@ fn l3_intel_mac_feed_key_isolation_edition_not_ready_and_app_archive_engine_sour
             panic!("expected EditionNotReady, got error: {error}");
         }
     }
+}
+
+#[test]
+fn a_chosen_channel_is_saved_without_a_check() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+    assert_eq!(channel(&state), "beta");
+    set_update_channel_checked(&state, "stable").unwrap();
+    assert_eq!(channel(&state), "stable");
+    // A second state over the same folder is the next launch.
+    let next_launch = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+    assert_eq!(channel(&next_launch), "stable");
+    set_update_channel_checked(&state, "beta").unwrap();
+    assert_eq!(channel(&state), "beta");
+
+    assert!(set_update_channel_checked(&state, "nightly").is_err());
+    assert_eq!(channel(&state), "beta");
+
+    *lock(&state.updates.staged).unwrap() = Some(StagedUpdate {
+        directory: root.path().join("downloads"),
+        version: "0.9.0".into(),
+        target: "test".into(),
+        artifact: StagedArtifact::FullArchive,
+    });
+    let refused = set_update_channel_checked(&state, "stable").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "Discard the downloaded update before changing channels"
+    );
+    assert_eq!(channel(&state), "beta");
 }

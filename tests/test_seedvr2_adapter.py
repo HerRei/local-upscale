@@ -219,7 +219,7 @@ def test_worker_memory_error_offers_resolution_recovery_without_disabling_limits
     source = make_vfr(tmp_path / "input.mp4")
     output = tmp_path / "output.mp4"
     worker = SimpleNamespace(cancel_event=threading.Event(), _emit_live_preview=lambda _: None)
-    with pytest.raises(RuntimeError, match="Choose a smaller Output resolution") as failure:
+    with pytest.raises(RuntimeError, match="Choose a smaller Size or Target") as failure:
         WorkerServer._run_temporal_video_job(
             worker,
             "oom",
@@ -407,4 +407,46 @@ def test_seedvr2_refuses_tight_gpu_before_loading_weights(tmp_path, monkeypatch)
     with pytest.raises(RuntimeError, match="free GPU memory"):
         adapter.SeedVR2Engine(
             str(tmp_path), "cuda:0", "auto", model_id=model_id, output_size=(1280, 720)
+        )
+
+
+@pytest.mark.parametrize("obtainable_gib, admitted", [(7.0, True), (None, False), (4.6, False)])
+def test_seedvr2_mac_gate_reads_what_macos_can_free(
+    tmp_path, monkeypatch, obtainable_gib, admitted
+):
+    """Lane 447: on a 16 GB Mac with a browser open psutil's "available" (4.6 GiB) left out the
+    memory macOS compresses on demand, so a 0.5 MP Recover pass was refused."""
+    import psutil
+
+    from localsr.core import hardware
+
+    # A 16 GB Mac, whatever computer runs the test (the CI runner has 7 GB).
+    measured = psutil.virtual_memory()
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: measured._replace(total=16 * 2**30))
+
+    model_id = "seedvr2_3b_q4"
+    model = adapter.VIDEO_CATALOG_BY_ID[model_id]
+    checkpoint = next(file.filename for file in model.files if file.role == "dit")
+    (tmp_path / checkpoint).write_bytes(b"fixture")
+    monkeypatch.setattr(
+        adapter, "read_memory", lambda device: {"system_ram_available": int(4.6 * 2**30)}
+    )
+    monkeypatch.setattr(
+        hardware,
+        "macos_obtainable_memory",
+        lambda: None if obtainable_gib is None else int(obtainable_gib * 2**30),
+    )
+
+    class Loaded(Exception):
+        pass
+
+    def load(**kwargs):
+        raise Loaded
+
+    monkeypatch.setattr(adapter, "setup_generation_context", load)
+    # Refused for the free memory, not for the size of the Mac.
+    expected = (Loaded, None) if admitted else (RuntimeError, "needs about .* of free memory")
+    with pytest.raises(expected[0], match=expected[1]):
+        adapter.SeedVR2Engine(
+            str(tmp_path), "mps", "auto", model_id=model_id, output_size=(704, 704), total_frames=1
         )

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_sparse::SparseLen;
 use base64::Engine;
 
 #[test]
@@ -2189,7 +2190,7 @@ fn a_queued_quick_edit_loads_the_lightning_file_installed_when_it_is_sent() {
         let path = folder.join(&addon.files[0].filename);
         std::fs::File::create(&path)
             .unwrap()
-            .set_len(addon.files[0].size_bytes)
+            .set_sparse_len(addon.files[0].size_bytes)
             .unwrap();
         path
     };
@@ -3160,6 +3161,33 @@ fn a_job_whose_scratch_folder_cannot_be_made_fails_and_the_queue_goes_on() {
 }
 
 #[test]
+fn a_last_job_whose_output_folder_cannot_be_used_says_could_not_finish_with_why() {
+    // A2-04: the only job fails before the engine gets it; the status line kept the earlier
+    // job's "Complete" and the reason was only in the row's tooltip.
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    {
+        let db = lock(&state.database).unwrap();
+        db.cancel_queued_jobs().unwrap();
+        db.insert_media("bad", &fixture("/in/bad.png"), "bad", "image")
+            .unwrap();
+        let mut job = photo_job("bad");
+        job["data"]["output_path"] = json!(directory.path().join("gone").join("bad.png"));
+        db.insert_job("bad", "bad", &job.to_string()).unwrap();
+    }
+    ready_for_batches(&state);
+    lock(&state.runtime).unwrap().status_title = "Complete".into();
+    let (sender, _receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    assert_eq!(status(&state, "bad"), "failed");
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.status_title, "Could not finish");
+    assert_eq!(runtime.status_detail, failure(&state, "bad"));
+    assert!(!runtime.status_detail.is_empty());
+}
+
+#[test]
 fn a_benchmark_result_that_cannot_be_read_fails_the_benchmark_and_not_the_engine() {
     let directory = tempfile::tempdir().unwrap();
     let state =
@@ -3245,9 +3273,15 @@ fn finished_notice_names_the_completed_file_and_respects_the_notification_settin
         finished_notice(&state, &done).as_deref(),
         Some("a is ready.")
     );
+    // Notes alone are information (a target size's resize, the route taken); a skipped fix
+    // comes in the job's skipped list.
     assert_eq!(
-        finished_notice(&state, &json!({"job_id": "a", "notes": "Blur fix skipped"})).as_deref(),
-        Some("a is ready. A fix was skipped; open LocalSR for details.")
+        finished_notice(
+            &state,
+            &json!({"job_id": "a", "notes": "Upscaled 4×, then resized to 3000 × 2000."})
+        )
+        .as_deref(),
+        Some("a is ready.")
     );
     // An edit's notes only say where it ran; that is not a skipped fix.
     assert_eq!(
@@ -3283,10 +3317,6 @@ fn finished_notice_uses_localized_native_strings_when_set() {
                 "{{name}} ist fertig.".into(),
             ),
             (
-                "native.notification.skippedSuffix".into(),
-                "{{base}} Eine Korrektur wurde übersprungen.".into(),
-            ),
-            (
                 "native.notification.doneSkippedOne".into(),
                 "{{subject}}: fertig. {{step}} übersprungen: {{reason}}".into(),
             ),
@@ -3297,7 +3327,7 @@ fn finished_notice_uses_localized_native_strings_when_set() {
     );
     assert_eq!(
         finished_notice(&state, &json!({"job_id": "a", "notes": "Blur skipped"})).as_deref(),
-        Some("a ist fertig. Eine Korrektur wurde übersprungen.")
+        Some("a ist fertig.")
     );
     assert_eq!(
         finished_notice(
@@ -5152,6 +5182,25 @@ fn auto_video_codec_keep_partial_follows_resolved_platform_route() {
     assert!(job_can_keep_partial(
         &state,
         &request(json!({"model_kind": "flashvsr", "video_codec": "av1"}))
+    ));
+    // Live ×2 streams to the system encoder and can keep its finished part (bug hunt V9),
+    // also from an odd-sized source, since its output is always twice the size.
+    for codec in ["auto", "h264", "hevc", "prores"] {
+        assert!(
+            job_can_keep_partial(
+                &state,
+                &request(json!({"model_kind": "live_ane", "video_codec": codec}))
+            ),
+            "{codec}"
+        );
+    }
+    assert!(job_can_keep_partial(
+        &state,
+        &request(json!({"model_kind": "live_ane", "video_path": "/odd.mp4"}))
+    ));
+    assert!(!job_can_keep_partial(
+        &state,
+        &request(json!({"model_kind": "live_ane", "video_codec": "hevc", "start_frame": 10}))
     ));
     assert!(!job_can_keep_partial(
         &state,
@@ -8084,6 +8133,7 @@ fn a_waiting_edit_of_your_own_model_runs_after_its_files_were_changed_mid_run() 
             edit_allow_over_minimum: None,
             speed: "full".into(),
             reference_ids: Vec::new(),
+            expand: None,
         },
     )
     .unwrap();
@@ -8246,8 +8296,8 @@ fn a_portable_copy_without_any_engine_waits_for_one_instead_of_failing() {
     assert_eq!((worker, title), ("unavailable", "No engine yet"));
     assert_eq!(
         detail,
-        "This portable copy carries no engine: the NVIDIA CUDA engine is larger than one \
-         download may be. Download it, or import its files under Settings › Performance › \
+        "This portable copy carries no engine: the NVIDIA CUDA engine is too large for a \
+         single download. Download it, or import its files under Settings › Performance › \
          Engine."
     );
     assert!(!detail.contains("missing its bundled inference engine"));
@@ -9891,6 +9941,77 @@ fn lifecycle_sigkill_and_gpu_deaths_have_plain_reasons() {
         assert_eq!(reports[0].report.message, expected);
         crate::crash_reports::delete_all(&state.paths).unwrap();
     }
+}
+
+/// One stderr sample per GPU runtime: each failing exit with it is a GPU failure, so the
+/// window says "Try CPU or a smaller tile." and the next launch repeats it.
+#[test]
+fn lifecycle_gpu_errors_of_every_runtime_are_gpu_failures() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+
+    // An ordinary failing exit, and abort() (SIGABRT on Unix, exit code 3 on Windows).
+    #[cfg(unix)]
+    let (failed, aborted) = (1 << 8, 6);
+    #[cfg(windows)]
+    let (failed, aborted) = (1, 3);
+
+    let samples = [
+        // CUDA (Windows and Linux CUDA editions).
+        (failed, "torch.AcceleratorError: CUDA error: an illegal memory access was encountered"),
+        (failed, "RuntimeError: CUDA error: device-side assert triggered"),
+        (failed, "RuntimeError: cudaErrorLaunchFailure: unspecified launch failure"),
+        (failed, "RuntimeError: CUBLAS_STATUS_EXECUTION_FAILED when calling `cublasSgemm`"),
+        (failed, "RuntimeError: cuDNN error: CUDNN_STATUS_INTERNAL_ERROR"),
+        (failed, "RuntimeError: an illegal memory access was encountered"),
+        (failed, "RuntimeError: CUDA error: invalid device function"),
+        // DirectML: the device was removed (TDR) or hung.
+        (
+            failed,
+            "onnxruntime ... DmlCommittedResourceAllocator: DXGI_ERROR_DEVICE_REMOVED",
+        ),
+        (failed, "Status Message: ... failed with error code 887A0005"),
+        (failed, "HRESULT 0x887A0006: The GPU will not respond to more commands"),
+        // Intel XPU (Level Zero and the unified runtime).
+        (failed, "RuntimeError: level_zero backend failed with error: 20 (UR_RESULT_ERROR_DEVICE_LOST)"),
+        (failed, "ZE_RESULT_ERROR_DEVICE_LOST"),
+        // The ROCm engine's rocBLAS abort on a GPU it has no kernels for (gfx906).
+        (
+            aborted,
+            "rocBLAS error: Cannot read /tmp/.mount_x/torch/lib/rocblas/library/TensileLibrary.dat: Illegal seek for GPU arch : gfx906",
+        ),
+        (aborted, "rocBLAS error: Cannot find Tensile library for gfx906"),
+        // HIP, as before.
+        (failed, "HIP error: invalid device function"),
+    ];
+    for (raw, stderr) in samples {
+        let status = Ok(std::process::ExitStatus::from_raw(raw));
+        assert!(
+            classify_engine_exit(&status, stderr) == Some(EngineCrash::Gpu),
+            "not a GPU failure: {stderr}"
+        );
+        // A clean exit that printed the same line is not a crash.
+        assert!(classify_engine_exit(&Ok(std::process::ExitStatus::from_raw(0)), stderr).is_none());
+    }
+    // An ordinary failure stays unclassified.
+    let status = Ok(std::process::ExitStatus::from_raw(failed));
+    assert!(classify_engine_exit(&status, "ValueError: unsupported tile size").is_none());
+    assert!(classify_engine_exit(&status, "Traceback: torch.cuda is not available").is_none());
+
+    // The window's message and the crash report both carry the GPU reason.
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    lock(&state.settings).unwrap().crash_reports = true;
+    record_engine_exit_report(
+        &state,
+        &Ok(std::process::ExitStatus::from_raw(failed)),
+        false,
+        "DXGI_ERROR_DEVICE_REMOVED",
+    );
+    let reports = crate::crash_reports::list(&state.paths);
+    assert_eq!(reports[0].report.message, "GPU failed");
 }
 
 #[test]

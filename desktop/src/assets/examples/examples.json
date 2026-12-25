@@ -981,15 +981,15 @@
       "licence": "CC0-1.0"
     },
     "made": {
-      "app": "0.7.4",
+      "app": "0.8.0",
       "settings": "Video 4\u00d7 \u00b7 FlashVSR+ Turbo",
       "notes": [
         "reduced to 480 \u00d7 270 px by us",
         "frame 260, the middle of the 13 frames run",
         "before enlarged 4\u00d7 with bicubic for display"
       ],
-      "device": "NVIDIA GeForce RTX 4060 Ti (cuda:0)",
-      "seconds": 35.5
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 71.6
     }
   },
   {
@@ -1016,15 +1016,15 @@
       "licence": "CC0-1.0"
     },
     "made": {
-      "app": "0.7.4",
+      "app": "0.8.0",
       "settings": "Video 4\u00d7 \u00b7 FlashVSR+ Base",
       "notes": [
         "reduced to 480 \u00d7 270 px by us",
         "frame 260, the middle of the 13 frames run",
         "before enlarged 4\u00d7 with bicubic for display"
       ],
-      "device": "NVIDIA GeForce RTX 4060 Ti (cuda:0)",
-      "seconds": 99.3
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 88.9
     }
   },
   {

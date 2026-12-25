@@ -67,7 +67,7 @@ def test_windows_arm64_qnn_target_metadata_and_labs_marker(tmp_path: Path, monke
             "backend": "QNN",
             "index": "cpu",
             "suffix": "Windows-QNN-arm64.exe",
-            "signing": "authenticode-valid",
+            "signing": "unsigned-direct-installer",
             "scratch_peak_gib": 20,
             "update": {"backend": "qnn", "kind": "native"},
         }
@@ -865,6 +865,7 @@ def test_macos_x86_64_cpu_registry_entry_labs_env_and_engine_id_lock(tmp_path: P
         "scripts/thin_macho_binaries.py",
         "scripts/collapse_engine_links.py",
         "scripts/collect_xpu_runtime.py",
+        "scripts/collect_win_rocm_runtime.py",
         "scripts/filter_macho_architecture.py",
         "uv.lock",
         str(lock_rel),
@@ -884,3 +885,32 @@ def test_macos_x86_64_cpu_registry_entry_labs_env_and_engine_id_lock(tmp_path: P
     )
     id_after_lock = release_targets.engine_id(entry, COMMIT, root=tmp_path)
     assert id_after_lock != id_before
+
+
+def test_signing_field_matches_what_the_release_tooling_does(tmp_path: Path, monkeypatch) -> None:
+    # The Windows installers are built without --require-signing and no Authenticode
+    # certificate, so the registry must not claim a valid Authenticode signature for them.
+    windows = (ROOT / ".github" / "workflows" / "windows-installers.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "--require-signing" not in windows
+    assert "WINDOWS_CERTIFICATE_THUMBPRINT" not in windows
+    for entry in release_targets.targets():
+        assert entry["signing"] == release_targets.SIGNING_BY_PLATFORM[entry["platform"]]
+    assert release_targets.SIGNING_BY_PLATFORM["windows"] == "unsigned-direct-installer"
+
+    # The public beta register names the same claim for the same packages.
+    public = json.loads((ROOT / "ci" / "public-beta-release.json").read_text(encoding="utf-8"))
+    for entry in public["targets"]:
+        if entry["platform"] == "windows":
+            assert entry["signing"] == "unsigned-direct-installer", entry["id"]
+
+    # A registry entry that claims more than the tooling does is refused.
+    registry = json.loads((ROOT / "ci" / "tauri-targets.json").read_text(encoding="utf-8"))
+    windows_entry = next(t for t in registry["targets"] if t["platform"] == "windows")
+    windows_entry["signing"] = "authenticode-valid"
+    bad = tmp_path / "targets.json"
+    bad.write_text(json.dumps(registry), encoding="utf-8")
+    monkeypatch.setattr(release_targets, "REGISTRY", bad)
+    with pytest.raises(ValueError, match="signing must be 'unsigned-direct-installer'"):
+        release_targets.targets()

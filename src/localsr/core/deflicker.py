@@ -7,8 +7,9 @@ zone), permanent lighting steps, and short camera flash spikes.
 
 Stage B runs a source-gated recursive blend in output space (computed in torch
 on the job's accelerator when available, else CPU) to suppress per-frame
-synthesis shimmer in static regions without ghosting moving objects or crossing
-scene cuts.
+synthesis shimmer without ghosting moving objects or crossing scene cuts. The
+previous output follows the source's optical flow, so pans and camera shake are
+steadied too instead of being blended with where the picture was a frame ago.
 """
 
 from __future__ import annotations
@@ -49,6 +50,10 @@ STAGE_A_STEP_SIGMA = 4.0
 
 STAGE_B_A = 0.8
 STAGE_B_K = 2.0
+# Stage B follows the source's optical flow, so a pan or a shaky camera is blended with the
+# previous output where it now is, not where it was. Flow below the dead zone (analysis px)
+# counts as still: resampling a still shot every frame would soften it.
+STAGE_B_FLOW_DEADZONE = 0.15
 _EPS = 1.0
 _LUMA_VALID_LOW = 16.0
 _LUMA_VALID_HIGH = 240.0
@@ -238,6 +243,13 @@ class _DeflickerProcessor:
         self._prev_out: torch.Tensor | None = None
         self._vbar: np.ndarray | None = None
         self._prev_v_src: np.ndarray | None = None
+        self._prev_gray: np.ndarray | None = None
+        # Stage B needs one flow per frame at up to 640 px; the ultrafast preset scored the
+        # same on the lane 399 clips for about a third of the time.
+        self._dis_motion = _optical_flow(getattr(cv2, "DISOPTICAL_FLOW_PRESET_ULTRAFAST", None))
+        self._b_grid_shape: tuple[int, int] | None = None
+        self._b_grid: tuple[np.ndarray, np.ndarray] | None = None
+        self._out_base: torch.Tensor | None = None
         self._sigmas: deque[float] = deque(maxlen=10)
 
     def _warp_grid(self, height: int, width: int) -> tuple[np.ndarray, np.ndarray]:
@@ -361,6 +373,75 @@ class _DeflickerProcessor:
         gain = np.clip(np.exp(shrunk), STAGE_A_GAIN_MIN, STAGE_A_GAIN_MAX).astype(np.float32)
         return gain, False
 
+    def _stage_b_grid(self, height: int, width: int) -> tuple[np.ndarray, np.ndarray]:
+        if self._b_grid_shape != (height, width) or self._b_grid is None:
+            gx, gy = np.meshgrid(
+                np.arange(width, dtype=np.float32), np.arange(height, dtype=np.float32)
+            )
+            self._b_grid = (gx, gy)
+            self._b_grid_shape = (height, width)
+        return self._b_grid
+
+    def _out_grid(self, out_h: int, out_w: int) -> torch.Tensor:
+        if self._out_base is None or self._out_base.shape[1:3] != (out_h, out_w):
+            ys = (torch.arange(out_h, dtype=torch.float32, device=self.device) + 0.5) * (
+                2.0 / out_h
+            ) - 1.0
+            xs = (torch.arange(out_w, dtype=torch.float32, device=self.device) + 0.5) * (
+                2.0 / out_w
+            ) - 1.0
+            gy, gx = torch.meshgrid(ys, xs, indexing="ij")
+            self._out_base = torch.stack((gx, gy), dim=-1).unsqueeze(0)
+        return self._out_base
+
+    def _motion_compensated_state(
+        self, gray: np.ndarray, out_h: int, out_w: int
+    ) -> tuple[torch.Tensor, np.ndarray, np.ndarray]:
+        """Previous output, smoothed luma and source luma, moved along the source flow."""
+        assert self._prev_out is not None
+        assert self._vbar is not None
+        assert self._prev_v_src is not None
+        unchanged = (self._prev_out, self._vbar, self._prev_v_src)
+        prev_gray = self._prev_gray
+        if (
+            self._dis_motion is None
+            or prev_gray is None
+            or prev_gray.shape != gray.shape
+            or min(gray.shape) < 12
+        ):
+            return unchanged
+        # flow[y, x] points from a pixel of the current frame to the same point in the previous one.
+        flow = self._dis_motion.calc(gray, prev_gray, None)
+        flow[np.hypot(flow[..., 0], flow[..., 1]) < STAGE_B_FLOW_DEADZONE] = 0.0
+        if not flow.any():
+            return unchanged
+        ah, aw = gray.shape
+        gx, gy = self._stage_b_grid(ah, aw)
+        map_x, map_y = gx + flow[..., 0], gy + flow[..., 1]
+        vbar = cv2.remap(
+            self._vbar, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
+        )
+        prev_v = cv2.remap(
+            self._prev_v_src, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
+        )
+        flow_t = torch.from_numpy(np.ascontiguousarray(flow)).to(self.device)
+        flow_t = flow_t.permute(2, 0, 1).unsqueeze(0)
+        if (ah, aw) != (out_h, out_w):
+            flow_t = F.interpolate(
+                flow_t, size=(out_h, out_w), mode="bilinear", align_corners=False
+            )
+        # Analysis pixels to normalised output coordinates: x_n = 2 * x / width.
+        scale = torch.tensor([2.0 / aw, 2.0 / ah], dtype=torch.float32, device=self.device)
+        grid = self._out_grid(out_h, out_w) + flow_t.permute(0, 2, 3, 1) * scale
+        prev_out = F.grid_sample(
+            self._prev_out,
+            grid,
+            mode="bilinear",
+            padding_mode="border",
+            align_corners=False,
+        )
+        return prev_out, vbar, prev_v
+
     def apply_frame(
         self,
         out_rgb: np.ndarray,
@@ -420,7 +501,10 @@ class _DeflickerProcessor:
                 assert self._prev_out is not None
                 assert self._vbar is not None
                 assert self._prev_v_src is not None
-                d0 = v_t - self._prev_v_src
+                prev_out, vbar_prev, prev_v_src = self._motion_compensated_state(
+                    analysis.gray, out_h, out_w
+                )
+                d0 = v_t - prev_v_src
                 d0 = d0 - float(np.median(d0))
                 s_t = max(1.0, 1.4826 * float(np.median(np.abs(d0))))
                 if self._sigmas:
@@ -428,17 +512,17 @@ class _DeflickerProcessor:
                 self._sigmas.append(s_t)
 
                 ok_px = (
-                    (self._vbar > _LUMA_VALID_LOW)
-                    & (self._vbar < _LUMA_VALID_HIGH)
+                    (vbar_prev > _LUMA_VALID_LOW)
+                    & (vbar_prev < _LUMA_VALID_HIGH)
                     & (v_t > _LUMA_VALID_LOW)
                     & (v_t < _LUMA_VALID_HIGH)
                 )
                 kk = (
-                    float(np.median((v_t[ok_px] + _EPS) / (self._vbar[ok_px] + _EPS)))
+                    float(np.median((v_t[ok_px] + _EPS) / (vbar_prev[ok_px] + _EPS)))
                     if ok_px.any()
                     else 1.0
                 )
-                prev_v = self._vbar * kk
+                prev_v = vbar_prev * kk
                 diff = cv2.blur(np.abs(v_t - prev_v), (3, 3))
                 conf = np.exp(-((diff / (STAGE_B_K * s_t)) ** 2)).astype(np.float32)
                 conf[diff > 4.0 * s_t] = 0.0
@@ -453,10 +537,11 @@ class _DeflickerProcessor:
                     if (ah, aw) != (out_h, out_w)
                     else conf_tensor
                 )
-                o_t = torch.lerp(p_t, self._prev_out * kk, cu)
+                o_t = torch.lerp(p_t, prev_out * kk, cu)
 
             self._prev_out = o_t
             self._prev_v_src = v_t
+            self._prev_gray = analysis.gray
 
             if reset and not has_gain:
                 return out_rgb
@@ -488,6 +573,8 @@ class _DeflickerProcessor:
         self._prev_out = None
         self._vbar = None
         self._prev_v_src = None
+        self._prev_gray = None
+        self._out_base = None
         self._sigmas.clear()
 
 

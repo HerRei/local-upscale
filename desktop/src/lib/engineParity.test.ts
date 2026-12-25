@@ -19,9 +19,9 @@ const catalog = JSON.parse(
 /** The engine reads the architecture from the checkpoint, where the catalog's two names for a design are one. */
 const aliases = Object.fromEntries(
   [
-    ...(/_GATE_ARCH_ALIASES = \{([^}]*)\}/.exec(engineSource('inference.py'))?.[1] ?? '').matchAll(
-      /"(\w+)": "(\w+)"/g,
-    ),
+    ...(
+      /^GATE_ARCH_ALIASES = \{([^}]*)\}/m.exec(engineSource('coreml_units.py'))?.[1] ?? ''
+    ).matchAll(/"(\w+)": "(\w+)"/g),
   ].map((match) => [match[1], match[2]]),
 );
 const engineName = (model: CatalogModel) => aliases[model.architecture] ?? model.architecture;
@@ -74,18 +74,37 @@ describe('architectures the engine treats alike', () => {
   } as CapabilityInfo;
 
   it('offers the Neural Engine for the models Core ML runs on it, as the engine lists them', () => {
+    // COMPUTE_UNITS (by architecture) and COMPUTE_UNITS_BY_CHECKPOINT (by model id) alike,
+    // from coreml_units.py, which coreml_runtime and inference import them from.
     const units = Object.fromEntries(
-      [...engineSource('coreml_runtime.py').matchAll(/^ {4}"(\w+)": \((\w+),/gm)].map((match) => [
+      [...engineSource('coreml_units.py').matchAll(/^ {4}"(\w+)": \((\w+),/gm)].map((match) => [
         match[1],
         match[2],
       ]),
     );
     expect(Object.keys(units).length).toBeGreaterThan(3);
+    // load_model asks with the catalog's statistics flag: a model that shares the photo's
+    // statistics across tiles gets no Core ML units.
+    expect(engineSource('inference.py')).toMatch(
+      /coreml_units_for_checkpoint\([\s\S]{0,200}?shared_tile_statistics=/,
+    );
     for (const model of catalog) {
-      const offered = hardwareChoices(capabilities, model.architecture).some(
+      const rule =
+        !model.shared_tile_statistics &&
+        (units[model.model_id] ?? units[engineName(model)]) === 'NEURAL_ENGINE';
+      // The catalog's exported units, which the host's estimates and Benchmark read too.
+      expect(model.core_ml_units?.[0] === 'CPU_AND_NE', model.model_id).toBe(rule);
+      const offered = hardwareChoices(capabilities, model).some(
         (entry) => entry.id === NEURAL_ENGINE_ID,
       );
-      expect(offered, model.model_id).toBe(units[engineName(model)] === 'NEURAL_ENGINE');
+      expect(offered, model.model_id).toBe(rule);
+      // A caller with only the architecture agrees, except for the per-checkpoint rules.
+      if (!model.shared_tile_statistics && !(model.model_id in units)) {
+        const byName = hardwareChoices(capabilities, model.architecture).some(
+          (entry) => entry.id === NEURAL_ENGINE_ID,
+        );
+        expect(byName, model.model_id).toBe(rule);
+      }
     }
     // Best illustration is an ESRGAN checkpoint.
     const hfa2k = catalog.find((model) => model.model_id === 'esrgan_hfa2k_x4')!;

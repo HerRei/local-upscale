@@ -8,10 +8,12 @@ import torch
 from PIL import Image
 from torch import nn
 
+from localsr.core.hardware import mps_usable
 from localsr.core.image_io import ImageManager
 from localsr.core.inference import (
     InferenceEngine,
     _apply_gpu_memory_limit,
+    _clear_gpu_memory_limit,
     _resolve_torch_device,
 )
 from localsr.core.model_adapter import NormalizedModelInfo
@@ -90,6 +92,27 @@ def test_hard_gpu_memory_limits(monkeypatch):
     mps_fraction = _apply_gpu_memory_limit(torch.device("mps"), safe_memory=True)
     assert mps_fraction == pytest.approx(0.52)
     assert calls[-1] == ("mps", pytest.approx(0.52))
+
+
+def test_gpu_memory_limit_accepts_a_cuda_device_without_an_index(monkeypatch):
+    # scripts/fp16_gate.py --device cuda (and any caller with a bare "cuda") loads models on
+    # torch.device("cuda"); torch's set_per_process_memory_fraction refuses a device without an index.
+    gib = 1024**3
+    calls = []
+
+    def strict_set(fraction, device):
+        if isinstance(device, torch.device) and device.index is None:
+            raise ValueError(f"Expected a torch.device with a specified index, but got:{device}")
+        calls.append((fraction, str(device)))
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _device=None: (4 * gib, 8 * gib))
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", strict_set)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+
+    assert _apply_gpu_memory_limit(torch.device("cuda"), safe_memory=False) == pytest.approx(0.45)
+    assert calls[-1] == (pytest.approx(0.45), "cuda:0")
+    _clear_gpu_memory_limit(torch.device("cuda"))
+    assert calls[-1] == (1.0, "cuda:0")
 
 
 def test_directml_device_ids_use_the_backend_factory(monkeypatch):
@@ -573,7 +596,7 @@ def test_models_on_the_cpu_have_nothing_to_park():
     assert engine.park_models() is False
 
 
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+@pytest.mark.skipif(not mps_usable(), reason="needs an Apple GPU")
 def test_parking_frees_gpu_memory_and_gives_the_same_frame():
     torch.manual_seed(0)
     adapter = _WeightedAdapter(_WeightedModel())
@@ -602,7 +625,7 @@ def test_the_cpu_runs_fp32_when_fp16_was_asked_for():
     assert adapter.model.conv.weight.dtype == torch.float32
 
 
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+@pytest.mark.skipif(not mps_usable(), reason="needs an Apple GPU")
 def test_a_gpu_keeps_fp16():
     adapter = _WeightedAdapter(_WeightedModel())
     adapter.model_info.half_supported = True
@@ -740,7 +763,10 @@ def test_committed_fp16_gate_lists_only_catalog_architectures():
 
     # The catalog names two Spandrel architectures differently (as in test_coreml_runtime.py).
     catalog_name = {"ESRGAN": "RealESRGAN", "PLKSR": "RealPLKSR"}
-    catalog_archs = {model.architecture for model in MODEL_CATALOG}
+    # Measured by the gate on a checkpoint a user imports (realesr-general-x4v3), not in
+    # the catalog: the engine names such an import's architecture the same way.
+    imported_archs = {"RealESRGAN Compact"}
+    catalog_archs = {model.architecture for model in MODEL_CATALOG} | imported_archs
     for backend, gate in table.items():
         assert isinstance(gate, dict) and gate, backend
         mapped = {catalog_name.get(arch, arch) for arch in gate}
@@ -770,7 +796,7 @@ def test_committed_table_is_keyed_by_backend_and_apple_decisions_are_unchanged()
     from localsr.core.inference import load_fp16_gate, resolve_precision
 
     table = load_fp16_gate()
-    assert set(table) == {"mps-apple", "rocm-gfx1200", "rocm-gfx906"}
+    assert set(table) == {"cuda-sm75", "mps-apple", "rocm-gfx1200", "rocm-gfx906"}
     for arch, fp16 in APPLE_DECISIONS.items():
         expected = (torch.float16, True) if fp16 else (torch.float32, False)
         assert resolve_precision("auto", "mps", arch, True) == expected, arch
@@ -787,6 +813,62 @@ def test_committed_table_is_keyed_by_backend_and_apple_decisions_are_unchanged()
             torch.float32,
             False,
         )
+
+
+# T4 (sm_75) run of scripts/fp16_gate.py --device cuda, lane 428 (2026-12-23).
+TURING_DECISIONS = {
+    "RealESRGAN Compact": True,
+    "SPAN": True,
+    # Passed the gate on the T4 (max error 11 over the checkpoints and the real photos): its
+    # own passed entry lets Balanced take FP16 here although RealESRGAN-style models stay FP32
+    # on every other non-Apple backend.
+    "ESRGAN": True,
+    "RealESRGAN": True,
+    "PLKSR": False,
+    "RealPLKSR": False,
+    "DAT": False,
+    "PULSE": False,
+    "FBCNN": False,
+}
+
+
+def test_turing_cards_take_fp16_where_the_t4_gate_passed_and_other_nvidia_cards_stay_fp32():
+    from localsr.core.inference import load_fp16_gate, resolve_precision
+
+    turing = load_fp16_gate()["cuda-sm75"]
+    assert {arch: entry["passed"] for arch, entry in turing.items()} == {
+        "DAT": False,
+        "ESRGAN": True,
+        "PLKSR": False,
+        "RealESRGAN Compact": True,
+        "SPAN": True,
+    }
+    assert {entry["measured_on"] for entry in turing.values()} == {"Tesla T4"}
+    for arch, fp16 in TURING_DECISIONS.items():
+        expected = (torch.float16, True) if fp16 else (torch.float32, False)
+        assert resolve_precision("auto", "cuda", arch, True, backend="cuda-sm75") == expected
+        assert resolve_precision("auto", "cuda", arch, False, backend="cuda-sm75") == (
+            torch.float32,
+            False,
+        )
+        # Finest keeps FP32 on Turing as everywhere.
+        assert resolve_precision(
+            "auto", "cuda", arch, True, backend="cuda-sm75", speed_mode="finest"
+        ) == (torch.float32, False)
+    # Faster also takes FP16 where the numbers meet its floor (PSNR, speed-up), as on Apple.
+    for arch, fp16 in {"ESRGAN": True, "PLKSR": True, "DAT": False}.items():
+        expected = (torch.float16, True) if fp16 else (torch.float32, False)
+        assert (
+            resolve_precision("auto", "cuda", arch, True, backend="cuda-sm75", speed_mode="faster")
+            == expected
+        ), arch
+    # Only the measured architecture: Pascal, Volta, Ampere, Ada, Hopper and Blackwell keep FP32.
+    for backend in ("cuda-sm61", "cuda-sm70", "cuda-sm80", "cuda-sm86", "cuda-sm89", "cuda-sm120"):
+        for arch in TURING_DECISIONS:
+            assert resolve_precision("auto", "cuda", arch, True, backend=backend) == (
+                torch.float32,
+                False,
+            ), (backend, arch)
 
 
 def _entry(**overrides):
@@ -862,18 +944,81 @@ def test_non_apple_entry_needs_the_measured_bar_not_just_passed():
     assert auto({}) == fp32
 
 
-def test_realesrgan_never_runs_fp16_off_apple():
+def test_realesrgan_runs_fp16_off_apple_only_where_its_own_backend_entry_passed():
     from localsr.core.inference import resolve_precision
 
+    fp16 = (torch.float16, True)
+    fp32 = (torch.float32, False)
     gate = {
-        "rocm-gfx1200": {"ESRGAN": _entry(), "RealESRGAN": _entry()},
-        "cuda-sm89": {"ESRGAN": _entry()},
+        "cuda-sm75": {"ESRGAN": _entry()},
+        # ROCm as measured: fails the strict bar (max error 24-25), Faster's floor still passes.
+        "rocm-gfx1200": {"ESRGAN": _entry(passed=False, min_psnr=46.06, max_abs_error=25)},
+        "rocm-gfx906": {"ESRGAN": _entry(passed=False, min_psnr=45.61, max_abs_error=24)},
+        # A bare "passed" without the numbers is not a pass.
+        "cuda-sm89": {"ESRGAN": {"passed": True}},
+        # An entry for another architecture says nothing about ESRGAN.
+        "cuda-sm86": {"SPAN": _entry()},
     }
-    for backend in gate:
-        for arch in ("ESRGAN", "RealESRGAN"):
-            assert resolve_precision("auto", "cuda", arch, True, gate=gate, backend=backend) == (
-                torch.float32,
-                False,
+
+    def auto(arch, backend, device="cuda", speed_mode="balanced"):
+        return resolve_precision(
+            "auto", device, arch, True, gate=gate, backend=backend, speed_mode=speed_mode
+        )
+
+    for arch in ("ESRGAN", "RealESRGAN"):
+        assert auto(arch, "cuda-sm75") == fp16, arch
+        for backend in ("rocm-gfx1200", "rocm-gfx906", "cuda-sm89", "cuda-sm86", "cuda-sm61"):
+            assert auto(arch, backend) == fp32, (arch, backend)
+        # DirectML, XPU and the CPU have no backend key: FP32 whatever the table holds.
+        for device in ("privateuseone", "xpu", "cpu"):
+            assert auto(arch, None, device=device) == fp32, (arch, device)
+            assert auto(arch, "cuda-sm75", device=device) == fp32, (arch, device)
+        # Faster is unchanged: its floor checks PSNR and speed-up, so ROCm takes FP16 there.
+        assert auto(arch, "cuda-sm75", speed_mode="faster") == fp16
+        assert auto(arch, "rocm-gfx1200", speed_mode="faster") == fp16
+        assert auto(arch, "rocm-gfx906", speed_mode="faster") == fp16
+        assert auto(arch, "cuda-sm89", speed_mode="faster") == fp32
+        assert auto(arch, "cuda-sm75", speed_mode="finest") == fp32
+        assert (
+            resolve_precision("auto", "cuda", arch, False, gate=gate, backend="cuda-sm75") == fp32
+        )
+
+
+def test_committed_gate_turns_on_esrgan_fp16_only_on_turing():
+    from localsr.core.inference import load_fp16_gate, resolve_precision
+
+    fp16 = (torch.float16, True)
+    fp32 = (torch.float32, False)
+    table = load_fp16_gate()
+    passed_off_apple = {
+        backend
+        for backend, entries in table.items()
+        if backend != "mps-apple" and entries.get("ESRGAN", {}).get("passed") is True
+    }
+    assert passed_off_apple == {"cuda-sm75"}
+    for arch in ("ESRGAN", "RealESRGAN"):
+        assert resolve_precision("auto", "cuda", arch, True, backend="cuda-sm75") == fp16
+        for backend in (
+            "cuda-sm61",
+            "cuda-sm70",
+            "cuda-sm80",
+            "cuda-sm86",
+            "cuda-sm89",
+            "cuda-sm90",
+            "cuda-sm120",
+            "rocm-gfx1200",
+            "rocm-gfx906",
+            "rocm-gfx1100",
+        ):
+            assert resolve_precision("auto", "cuda", arch, True, backend=backend) == fp32, backend
+        for device in ("privateuseone", "xpu", "cpu"):
+            assert resolve_precision("auto", device, arch, True) == fp32, device
+        # Apple keeps its own decision, and Faster on ROCm is as before.
+        assert resolve_precision("auto", "mps", arch, True) == fp16
+        for backend in ("rocm-gfx1200", "rocm-gfx906"):
+            assert (
+                resolve_precision("auto", "cuda", arch, True, backend=backend, speed_mode="faster")
+                == fp16
             )
 
 
@@ -1270,7 +1415,8 @@ def test_tiled_frame_bytes_match_the_model_output_after_the_tile_write(float_out
     assert np.ascontiguousarray(result).tobytes() == np.ascontiguousarray(expected).tobytes()
 
 
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs a GPU device (MPS)")
+# mps_usable(): the Intel Mac edition (PyTorch 2.2) never runs on MPS, even under Rosetta.
+@pytest.mark.skipif(not mps_usable(), reason="needs a GPU device (MPS)")
 def test_gpu_tiles_without_the_metal_hwc_kernel_come_back_interleaved_with_cpu_bytes(
     monkeypatch,
 ):
