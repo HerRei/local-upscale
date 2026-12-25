@@ -643,7 +643,7 @@ def _symlink_depends_on(candidate: Path, target: Path) -> bool:
             raw = os.readlink(current)
         except OSError:
             return False
-        nxt = Path(raw)
+        nxt = Path(raw if os.name == "nt" else raw.replace("\\", "/"))
         if not nxt.is_absolute():
             nxt = current.parent / nxt
         if nxt.name in {"", ".", ".."}:

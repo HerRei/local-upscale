@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -630,7 +631,7 @@ def test_prune_appdir_dev_artifacts_keeps_so_referenced_by_versioned_sibling(
     bar_so = usr_lib / "libbar.so"
     bar_so.symlink_to("libbar.so.1.2.3")
     bar_soname = usr_lib / "libbar.so.1"
-    bar_soname.symlink_to("./libbar.so")
+    bar_soname.symlink_to(f".{os.sep}libbar.so")
 
     # Case 3: broken versioned sibling must not crash resolution.
     broken_so = _write(usr_lib / "libbroken.so", elf)

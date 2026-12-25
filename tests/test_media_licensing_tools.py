@@ -1976,15 +1976,22 @@ def test_build_source_bundle_main_stdout_is_valid_json_when_apt_get_prints_to_st
         if sys.platform == "win32":
             py_file = fake_bin / f"{tool_name}.py"
             py_file.write_text(body, encoding="utf-8")
-            (fake_bin / f"{tool_name}.cmd").write_text(
-                f'@"{sys.executable}" "{py_file}" %*\r\n', encoding="utf-8"
-            )
         else:
             script = fake_bin / tool_name
             script.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
             script.chmod(0o755)
 
-    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+    if sys.platform == "win32":
+        real_popen = build_source_bundle.subprocess.Popen
+
+        def rewrite_popen(args, *pargs, **kwargs):
+            if isinstance(args, (list, tuple)) and args and args[0] in ("dpkg", "apt-get"):
+                args = [sys.executable, str(fake_bin / f"{args[0]}.py"), *args[1:]]
+            return real_popen(args, *pargs, **kwargs)
+
+        monkeypatch.setattr(build_source_bundle.subprocess, "Popen", rewrite_popen)
+    else:
+        monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setattr(
         build_source_bundle,
         "git_archive",

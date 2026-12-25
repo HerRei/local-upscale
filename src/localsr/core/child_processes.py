@@ -232,6 +232,16 @@ def _windows_kernel32():
     return kernel
 
 
+def _process_handle(process: subprocess.Popen) -> int | None:
+    raw_handle = getattr(process, "_handle", None)
+    if raw_handle is None:
+        return None
+    try:
+        return int(raw_handle)
+    except (TypeError, ValueError):
+        return None
+
+
 class _WindowsJob:
     def __init__(self, kernel, handle):
         self.kernel = kernel
@@ -240,12 +250,8 @@ class _WindowsJob:
 
     @classmethod
     def attach(cls, process: subprocess.Popen) -> _WindowsJob | None:
-        raw_handle = getattr(process, "_handle", None)
-        if raw_handle is None:
-            return None
-        try:
-            proc_handle = int(raw_handle)
-        except (TypeError, ValueError):
+        proc_handle = _process_handle(process)
+        if proc_handle is None:
             return None
         kernel = _windows_kernel32()
         handle = kernel.CreateJobObjectW(None, None)
@@ -344,7 +350,7 @@ class _Child:
         self.stopped = False
         self.job = None
         self.assignment_failed = False
-        if os.name == "nt" and process.poll() is None:
+        if os.name == "nt" and process.poll() is None and _process_handle(process) is not None:
             # A host job can forbid nested jobs. Keep the process usable in that case.
             with suppress(OSError):
                 self.job = _WindowsJob.attach(process)

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+import weakref
 from contextlib import suppress
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -277,7 +278,7 @@ def test_windows_job_closes_when_the_process_is_forgotten(windows):
 
 
 def test_windows_track_accepts_fake_popen_without_handle(windows):
-    kernel, _, _, _ = windows
+    kernel, _, taskkill, _ = windows
 
     class _FakeChild:
         def __init__(self):
@@ -298,6 +299,7 @@ def test_windows_track_accepts_fake_popen_without_handle(windows):
     kernel.CreateJobObjectW.assert_not_called()
     children.stop(fake)
     assert fake.terminated is True
+    taskkill.assert_not_called()
 
 
 def test_windows_job_waits_for_member_handles_and_retries_more_data(windows, monkeypatch):
@@ -355,6 +357,8 @@ def test_windows_job_waits_for_member_handles_and_retries_more_data(windows, mon
 
 
 def test_stop_and_stop_all_skip_descendants_for_exited_process(monkeypatch):
+    monkeypatch.setattr(children, "_running", weakref.WeakKeyDictionary())
+    monkeypatch.setattr(children, "_snapshot", ())
     unrelated_child = Mock(pid=88888)
     unrelated_parent = Mock()
     unrelated_parent.children.return_value = [unrelated_child]
