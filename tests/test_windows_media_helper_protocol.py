@@ -951,23 +951,20 @@ def test_a_trimmed_windows_export_with_sound_skips_the_master_and_matches_it(
     assert list(actual) == ["video", "audio"]
     assert actual == expected
 
-    # Counted from the packets (priming samples included), not decoded: the release's
-    # licensing-clean media runtime has no AAC decoder (Media Foundation decodes it on
-    # Windows), so decoding fails in windows-installers.yml's "Verify Windows system media
-    # codecs". Both files are counted the same way.
+    # The packets' summed lengths (priming included, in the track's time base: its sample
+    # rate in MP4), not decoded samples: the release's licensing-clean media runtime has no
+    # AAC decoder (Media Foundation decodes it on Windows), and without one PyAV's stream
+    # has no codec context, so windows-installers.yml's "Verify Windows system media
+    # codecs" could neither decode nor read the rate. Both files are counted the same way.
     def sound(path):
         with av.open(str(path)) as container:
             audio = container.streams.audio[0]
-            samples = sum(
-                packet.duration * packet.time_base * audio.sample_rate
-                for packet in container.demux(audio)
-                if packet.size
-            )
-            return samples, float(audio.duration * audio.time_base)
+            length = sum(packet.duration for packet in container.demux(audio) if packet.size)
+            return length, float(audio.duration * audio.time_base)
 
-    samples, seconds = sound(stream)
-    assert samples > 0
-    assert (samples, seconds) == sound(master)
+    length, seconds = sound(stream)
+    assert length > 0
+    assert (length, seconds) == sound(master)
     # 12 frames (0.48 s) from 0.16 s; the sound (from 0.24 s) is padded to the picture's
     # start. Media Foundation's AAC adds its encoder delay and end padding (about 0.1 s).
     assert 0.46 <= seconds <= 0.62, seconds
