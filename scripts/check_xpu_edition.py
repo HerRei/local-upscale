@@ -37,6 +37,8 @@ def check_probe(probe: dict, where: str) -> list[str]:
         problems.append(f"{where}: not an XPU Torch build")
     if probe.get("xpu_runtime_files_verified") is not True:
         problems.append(f"{where}: bundled Intel runtime was not verified")
+    if probe.get("xpu_runtime_hashes_verified") is not True:
+        problems.append(f"{where}: bundled Intel runtime hashes were not verified")
     if probe.get("xpu_runtime_platform") != "windows":
         problems.append(f"{where}: Intel runtime manifest is not the Windows one")
     if "DmlExecutionProvider" not in (probe.get("onnx_providers") or []):

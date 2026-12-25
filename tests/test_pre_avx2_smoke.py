@@ -180,3 +180,28 @@ def test_an_sd_cli_failure_shows_its_output_and_where_it_failed(tmp_path):
         "sd-cli --list-devices failed under QEMU (exit 1) with no output; its last system calls:"
         "\n1 openat(...)\n2 exit_group(1)\n"
     ]
+
+
+@pytest.mark.parametrize(
+    "processor",
+    [
+        None,
+        {},
+        {"torch_cpu_capability": None, "numpy_avx2": False},
+        {"torch_cpu_capability": "", "numpy_avx2": False},
+        {"torch_cpu_capability": "DEFAULT"},
+        {"torch_cpu_capability": "DEFAULT", "numpy_avx2": 0},
+    ],
+)
+def test_rejects_missing_processor_evidence(tmp_path, processor):
+    path = report(tmp_path)
+    data = json.loads(path.read_text())
+    del data["processor"]
+    if processor is not None:
+        data["processor"] = processor
+    path.write_text(json.dumps(data))
+    problems = smoke.check_engine(finished(0), path)
+    if not processor or not processor.get("torch_cpu_capability"):
+        assert "no PyTorch CPU capability in the report" in problems
+    if not processor or not isinstance(processor.get("numpy_avx2"), bool):
+        assert "no NumPy AVX2 check in the report" in problems

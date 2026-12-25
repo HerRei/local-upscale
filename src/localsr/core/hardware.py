@@ -69,7 +69,9 @@ def cpu_memory_format() -> torch.memory_format:
 # OpenVINO's name for a GPU ends in "(iGPU)" or "(dGPU)"; the DirectML adapter name of the
 # same GPU does not.
 _OPENVINO_KIND = re.compile(r"\s*\((?:iGPU|dGPU)\)\s*$")
-_ROUTE_SUFFIX = re.compile(r"\s*\((?:DirectML|OpenVINO|QNN|NPU)\)\s*$")
+_ROUTE_SUFFIX = re.compile(
+    r"\s*\((?:DirectML|OpenVINO|QNN|NPU|Intel XPU(?:,\s*(?:integrated|discrete))?)\)\s*$"
+)
 _TRADEMARKS = re.compile(r"\((?:R|TM|C)\)|[®™©]")
 
 
@@ -763,14 +765,26 @@ def get_capability_report() -> dict:
             mps_device["chip"] = chip
         devices.append(mps_device)
 
-    # Windows XPU and ROCm editions: a GPU their own route cannot run on, or a runtime that
-    # did not start, leaves the work to DirectML on the same GPU (core/gpu_fallback.py).
+    # Windows XPU and ROCm editions report native route losses alongside Automatic's choice.
     route_losses: list[gpu_fallback.RouteLoss] = []
     # The Windows ROCm edition has kernels for a few AMD targets only (core/windows_rocm.py).
     windows_rocm = sys.platform == "win32" and bool(getattr(torch.version, "hip", None))
-    if windows_rocm and not torch.cuda.is_available():
-        route_losses.append(gpu_fallback.start_failure("rocm", "HIP did not start"))
-    elif torch.cuda.is_available():
+    if windows_rocm:
+        count = 0
+        try:
+            if not torch.cuda.is_available():
+                route_losses.append(gpu_fallback.start_failure("rocm", "HIP did not start"))
+            else:
+                count = torch.cuda.device_count()
+                if count == 0:
+                    route_losses.append(
+                        gpu_fallback.start_failure("rocm", "torch.cuda found no HIP device")
+                    )
+        except Exception as error:
+            route_losses.append(gpu_fallback.start_failure("rocm", error))
+    else:
+        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    if count:
         is_rocm = bool(getattr(torch.version, "hip", None))
         backend_type = "rocm" if is_rocm else "cuda"
         backend_name = "ROCm" if is_rocm else "CUDA"
@@ -779,69 +793,90 @@ def get_capability_report() -> dict:
             rocm_env.active_rocblas_library_dir() if is_rocm and not windows_rocm else None
         )
         cuda_arch_list = None if is_rocm else arch_list
-        for index in range(torch.cuda.device_count()):
-            if windows_rocm:
-                from .rocm_env import normalize_rocm_arch
-                from .windows_rocm import arch_supported
+        for index in range(count):
+            properties = None
+            try:
+                if windows_rocm:
+                    from .rocm_env import normalize_rocm_arch
+                    from .windows_rocm import arch_supported
 
-                properties = torch.cuda.get_device_properties(index)
-                raw_arch = str(getattr(properties, "gcnArchName", "") or "")
-                if not arch_supported(raw_arch):
-                    # Checked before any memory query: HIP has no kernels for this card.
-                    logger.info(
-                        "Skipping %s (%s): no ROCm kernels in this engine",
-                        properties.name,
-                        raw_arch,
-                    )
-                    route_losses.append(
-                        gpu_fallback.RouteLoss(
-                            "rocm",
-                            "unsupported",
-                            f"cuda:{index}",
-                            str(properties.name),
-                            f"no ROCm kernels for {normalize_rocm_arch(raw_arch) or raw_arch}",
+                    properties = torch.cuda.get_device_properties(index)
+                    raw_arch = str(getattr(properties, "gcnArchName", "") or "")
+                    if not arch_supported(raw_arch):
+                        # Checked before any memory query: HIP has no kernels for this card.
+                        logger.info(
+                            "Skipping %s (%s): no ROCm kernels in this engine",
+                            properties.name,
+                            raw_arch,
                         )
-                    )
-                    continue
-            elif is_rocm:
-                # Asked before any memory query: a card the build has no code for may fail
-                # there already, and one rocBLAS has no GEMM library for aborts the engine
-                # at the first matrix product (PA-01, PA-02).
-                properties = torch.cuda.get_device_properties(index)
-                arch = rocm_env.normalize_rocm_arch(getattr(properties, "gcnArchName", ""))
-                reason = rocm_env.rocm_device_unsupported_reason(arch, arch_list, rocblas_dir)
-                if reason is not None:
+                        route_losses.append(
+                            gpu_fallback.RouteLoss(
+                                "rocm",
+                                "unsupported",
+                                f"cuda:{index}",
+                                str(properties.name),
+                                f"no ROCm kernels for {normalize_rocm_arch(raw_arch) or raw_arch}",
+                            )
+                        )
+                        continue
+                elif is_rocm:
+                    # Asked before any memory query: a card the build has no code for may fail
+                    # there already, and one rocBLAS has no GEMM library for aborts the engine
+                    # at the first matrix product (PA-01, PA-02).
+                    properties = torch.cuda.get_device_properties(index)
+                    arch = rocm_env.normalize_rocm_arch(getattr(properties, "gcnArchName", ""))
+                    reason = rocm_env.rocm_device_unsupported_reason(arch, arch_list, rocblas_dir)
+                    if reason is not None:
+                        logger.info(
+                            "Skipping %s (%s): no %s code for it in this engine",
+                            properties.name,
+                            arch,
+                            "rocBLAS GEMM" if reason == "rocblas" else "GPU",
+                        )
+                        _ROCM_SKIPPED.append({"arch": arch or "", "reason": reason})
+                        continue
+                with torch.cuda.device(index):
+                    free, total = torch.cuda.mem_get_info(index)
+                    properties = torch.cuda.get_device_properties(index)
+                major, minor = properties.major, properties.minor
+                if cuda_arch_list is not None and not _cuda_arch_supported(
+                    (major, minor), cuda_arch_list
+                ):
+                    # This build has no code for the card (the CUDA 13 engine starts at 7.5),
+                    # so a job on it would fail. Skipping it keeps `cuda:0` and the first-run
+                    # and automatic choices on a card that works; the ids keep torch's indices.
                     logger.info(
-                        "Skipping %s (%s): no %s code for it in this engine",
+                        "Skipping %s (compute capability %d.%d): not in %s",
                         properties.name,
-                        arch,
-                        "rocBLAS GEMM" if reason == "rocblas" else "GPU",
+                        major,
+                        minor,
+                        cuda_arch_list,
                     )
-                    _ROCM_SKIPPED.append({"arch": arch or "", "reason": reason})
                     continue
-            with torch.cuda.device(index):
-                free, total = torch.cuda.mem_get_info(index)
-                properties = torch.cuda.get_device_properties(index)
-            major, minor = properties.major, properties.minor
-            if cuda_arch_list is not None and not _cuda_arch_supported(
-                (major, minor), cuda_arch_list
-            ):
-                # This build has no code for the card (the CUDA 13 engine starts at 7.5),
-                # so a job on it would fail. Skipping it keeps `cuda:0` and the first-run
-                # and automatic choices on a card that works; the ids keep torch's indices.
-                logger.info(
-                    "Skipping %s (compute capability %d.%d): not in %s",
-                    properties.name,
-                    major,
-                    minor,
-                    cuda_arch_list,
+                integrated = bool(getattr(properties, "is_integrated", False))
+                if integrated:
+                    # The device reports its BIOS carve-out; it really uses shared memory.
+                    total, free = total_ram, max(int(free), available_ram // 2)
+                raw_name = _resolve_rocm_device_name(properties) if is_rocm else properties.name
+            except Exception as error:
+                if not windows_rocm:
+                    raise
+                prop_name = (
+                    str(getattr(properties, "name", "") or "").strip()
+                    if properties is not None
+                    else ""
+                )
+                known_name = prop_name or gpu_fallback.adapter_name("rocm")
+                route_losses.append(
+                    gpu_fallback.RouteLoss(
+                        "rocm",
+                        "init_failed",
+                        f"cuda:{index}",
+                        known_name,
+                        gpu_fallback.first_line(error),
+                    )
                 )
                 continue
-            integrated = bool(getattr(properties, "is_integrated", False))
-            if integrated:
-                # The device reports its BIOS carve-out; it really uses shared memory.
-                total, free = total_ram, max(int(free), available_ram // 2)
-            raw_name = _resolve_rocm_device_name(properties) if is_rocm else properties.name
             devices.append(
                 {
                     "id": f"cuda:{index}",
@@ -905,7 +940,9 @@ def get_capability_report() -> dict:
         "device_choice": _device_choice(devices),
     }
     report.update(_system_pressure_snapshot(total_ram, available_ram))
-    fallback = gpu_fallback.fallback_notice(route_losses, devices)
+    fallback = gpu_fallback.fallback_notice(
+        route_losses, devices, device_choice=report["device_choice"]
+    )
     if fallback is not None:
         report["gpu_fallback"] = fallback
     return report
@@ -1243,18 +1280,25 @@ def _read_verdicts() -> dict:
         return {}
 
 
-def _device_timings(device: dict, verdicts: dict) -> list[tuple[float, float]]:
-    """The (GPU, CPU) tile times recorded for this device by accepted speed checks: the
-    ONNX routes' first tiles, and an integrated XPU device's test tile (xpu_speed)."""
+def _matching_device_verdicts(device: dict, verdicts: dict):
+    """Yield accepted timings for this device and its current XPU environment."""
     if device["type"] not in {"directml", "openvino", "npu"} and not (
         device["type"] == "xpu" and device.get("is_integrated")
     ):
-        return []
+        return
     dev_id = device["id"]
     dev_label = display_name(device["name"])
     dev_raw = device["name"]
-    timings: list[tuple[float, float]] = []
-    for entry in verdicts.values():
+    is_xpu = device["type"] == "xpu"
+    if is_xpu:
+        from .gpu_guard import current_app_version
+
+        driver = device.get("driver")
+        if not isinstance(driver, str) or not driver:
+            driver = _xpu_driver_version(dev_id)
+        runtime = str(getattr(torch.version, "xpu", "") or "")
+        app = current_app_version()
+    for key, entry in verdicts.items():
         if not isinstance(entry, dict) or entry.get("accepted") is not True:
             continue
         entry_id = entry.get("device_id")
@@ -1263,17 +1307,57 @@ def _device_timings(device: dict, verdicts: dict) -> list[tuple[float, float]]:
             if entry_id != dev_id:
                 continue
         elif entry_label not in {dev_label, dev_raw}:
-            continue
+            if not is_xpu or not isinstance(entry_label, str) or not entry_label:
+                continue
+        if is_xpu:
+            if (
+                isinstance(entry_label, str)
+                and entry_label
+                and entry_label not in {dev_label, dev_raw, dev_id}
+                and clean_device_name(entry_label) != clean_device_name(dev_raw)
+            ):
+                continue
+            entry_app = entry.get("app_version")
+            entry_xpu = entry.get("xpu_runtime")
+            entry_driver = entry.get("driver")
+            if isinstance(key, str) and key.startswith("xpu-speed|"):
+                parts = key.split("|")
+                if len(parts) >= 7:
+                    if not entry_app:
+                        entry_app = parts[4]
+                    if entry_xpu is None:
+                        entry_xpu = parts[3]
+                    if entry_driver is None:
+                        entry_driver = parts[2]
+            if isinstance(entry_app, str) and entry_app and entry_app != app:
+                continue
+            if entry_xpu is not None and str(entry_xpu) != runtime:
+                continue
+            if driver and entry_driver is not None and str(entry_driver) != driver:
+                continue
         gpu_ms = entry.get("gpu_ms")
         cpu_ms = entry.get("cpu_ms")
+        if isinstance(gpu_ms, bool) or isinstance(cpu_ms, bool):
+            continue
         if isinstance(gpu_ms, (int, float)) and isinstance(cpu_ms, (int, float)) and cpu_ms > 0:
-            timings.append((float(gpu_ms), float(cpu_ms)))
-    return timings
+            yield entry
+
+
+def _device_timings(device: dict, verdicts: dict) -> list[tuple[float, float]]:
+    return [
+        (float(entry["gpu_ms"]), float(entry["cpu_ms"]))
+        for entry in _matching_device_verdicts(device, verdicts)
+    ]
 
 
 def _device_slower_than_cpu(device: dict, verdicts: dict) -> bool:
-    timings = _device_timings(device, verdicts)
-    return bool(timings) and all(gpu_ms > cpu_ms for gpu_ms, cpu_ms in timings)
+    entries = list(_matching_device_verdicts(device, verdicts))
+    return bool(entries) and all(
+        entry["slower_than_cpu"]
+        if isinstance(entry.get("slower_than_cpu"), bool)
+        else entry["gpu_ms"] > entry["cpu_ms"]
+        for entry in entries
+    )
 
 
 def _device_rank(device: dict) -> tuple[int, int, int]:

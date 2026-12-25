@@ -61,7 +61,7 @@ def test_an_integrated_xpu_timed_slower_than_the_cpu_leaves_the_cpu():
     assert choice == {
         "device_id": "cpu",
         "code": "cpu_faster",
-        "slower_name": "Intel Graphics (Intel XPU, integrated)",
+        "slower_name": "Intel Graphics",
     }
 
 
@@ -88,10 +88,16 @@ class Model(torch.nn.Module):
 class Adapter:
     def __init__(self):
         self.loads = []
+        self.parsed = self.parsed_path = None
 
     def load(self, path, device, precision, **_):
         self.loads.append(device.type)
-        return Model(), None
+        if self.parsed_path != path:
+            self.parsed = Model()
+            self.parsed_path = path
+        self.parsed.device = device
+        self.parsed.dtype = precision
+        return self.parsed, None
 
 
 INFO = SimpleNamespace(architecture="SPAN", scale=2, half_supported=False, safe_memory=True)
@@ -161,6 +167,8 @@ def test_a_faster_integrated_xpu_keeps_the_model(fake_xpu, monkeypatch):
 
     device, _ = built.load_model("span.safetensors", "xpu:0", "auto", INFO)
 
+    assert adapter.parsed is built.active_model
+    assert adapter.parsed.device == torch.device("xpu:0")
     assert device.type == "xpu" and statuses == [] and runs == ["xpu", "cpu"]
     assert [entry["slower_than_cpu"] for entry in stored().values()] == [False]
     built.load_model("other.safetensors", "xpu:0", "auto", INFO)
@@ -179,8 +187,10 @@ def test_a_hand_picked_or_discrete_xpu_is_not_timed(fake_xpu):
 
 
 def test_a_failed_timing_keeps_the_device_and_stores_nothing(fake_xpu, monkeypatch):
-    def broken(*_args, **_kwargs):
-        raise RuntimeError("UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY")
+    def broken(model, sample, device, dtype, **kwargs):
+        if device.type == "cpu":
+            raise RuntimeError("CPU timing unavailable")
+        return 60.0
 
     monkeypatch.setattr(xpu_speed, "time_run", broken)
     built, _, statuses = engine()
@@ -209,3 +219,162 @@ def test_time_run_warms_up_then_times_one_run():
     )
 
     assert calls == [torch.float32, torch.float32] and milliseconds >= 0
+
+
+@pytest.mark.parametrize("cpu_fails", [False, True])
+def test_real_adapter_preserves_live_xpu_weights(fake_xpu, monkeypatch, cpu_fails):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from localsr.core.model_adapter import ModelAdapter
+
+    class Network(torch.nn.Sequential):
+        def to(self, *, device, dtype):
+            self.target = device
+            return super().to(dtype=dtype)
+
+        def forward(self, tile):
+            assert tile.target == self.target
+            assert tile.dtype == self[0].weight.dtype
+            return super().forward(tile)
+
+    class NoNativeGroupNorm(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            assert func != torch.ops.aten.native_group_norm.default
+            return func(*args, **(kwargs or {}))
+
+    def read(self, path):
+        return None, Network(torch.nn.Conv2d(3, 4, 1), torch.nn.GroupNorm(2, 4))
+
+    def run(model, sample, device, dtype, **kwargs):
+        tile = sample.to(dtype)
+        tile.target = device
+        model(tile)
+        if device.type == "cpu" and cpu_fails:
+            raise RuntimeError("CPU probe failed")
+        return 60 if device.type == "xpu" else 150
+
+    monkeypatch.setenv("LOCALSR_MMAP_WEIGHTS", "1")
+    monkeypatch.setattr(ModelAdapter, "_read", read)
+    monkeypatch.setattr(xpu_speed, "time_run", run)
+    adapter = ModelAdapter()
+    built = InferenceEngine(adapter)
+    built.available_devices = [IGPU, CPU]
+    built.automatic_device = True
+    info = SimpleNamespace(**{**vars(INFO), "half_supported": True})
+    built.load_model("span.safetensors", "xpu:0", "fp16", info)
+    live = built.active_model
+    assert adapter.parsed is live
+    assert live.target == torch.device("xpu:0")
+    assert all(p.dtype == torch.float16 for p in live.parameters())
+    assert live[1]._xpu_group_norm
+    assert bool(stored()) is not cpu_fails
+    with NoNativeGroupNorm():
+        run(live, xpu_speed.probe_input(), torch.device("xpu:0"), torch.float16)
+
+
+@pytest.mark.parametrize(
+    ("message", "restart"),
+    [
+        ("ZE_RESULT_ERROR_MODULE_BUILD_FAILURE", True),
+        ("backend compiler failed build", True),
+        ("UR_RESULT_ERROR_DEVICE_LOST", True),
+        ("XPU out of memory. Tried to allocate 2.00 GiB", False),
+    ],
+)
+def test_gpu_probe_failure_reaches_worker(fake_xpu, monkeypatch, message, restart):
+    from localsr.core import gpu_guard
+    from localsr.worker import server
+
+    monkeypatch.setattr(hardware.sys, "platform", "win32")
+    monkeypatch.setattr(torch.version, "xpu", "20260102", raising=False)
+    monkeypatch.setattr(gpu_guard, "_CRASHED", {})
+    monkeypatch.setattr(gpu_guard, "_CRASHED_RECORDS", {})
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(xpu_speed, "time_run", fail)
+    built, _, _ = engine()
+    with pytest.raises(RuntimeError, match=message) as caught:
+        built.load_model("span.safetensors", "xpu:0", "auto", INFO)
+    assert not stored()
+    assert server._note_device_lost(caught.value, "xpu:0") is restart
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        InterruptedError(),
+        RuntimeError("UR_RESULT_ERROR_DEVICE_LOST"),
+        RuntimeError("XPU out of memory. Tried to allocate 2.00 GiB"),
+    ],
+)
+def test_fatal_cpu_probe_errors_propagate(fake_xpu, monkeypatch, error):
+    def run(model, sample, device, dtype, **kwargs):
+        if device.type == "cpu":
+            raise error
+        return 60
+
+    monkeypatch.setattr(xpu_speed, "time_run", run)
+    built, _, _ = engine()
+    with pytest.raises(type(error)) as caught:
+        built.load_model("span.safetensors", "xpu:0", "auto", INFO)
+    assert caught.value is error
+    assert not stored()
+
+
+def test_recorded_verdict_survives_rounding(fake_xpu):
+    built, _, _ = engine()
+    key = built._xpu_verdict_key(IGPU, "span.safetensors", "SPAN")
+    xpu_speed.record(built._xpu_verdicts(), key, IGPU, "SPAN", 10.04, 10.01)
+    entry = stored()[key]
+    assert xpu_speed.slower_than_cpu(entry) is True
+    assert hardware.select_automatic_device([IGPU, CPU], verdicts=stored())["code"] == "cpu_faster"
+
+
+@pytest.mark.parametrize("change", ["driver", "runtime", "app", "adapter"])
+@pytest.mark.parametrize("legacy", [True, False])
+def test_stale_xpu_verdict_is_retimed(fake_xpu, monkeypatch, change, legacy):
+    from localsr.core import gpu_guard
+
+    monkeypatch.setattr(torch.version, "xpu", "old", raising=False)
+    monkeypatch.setattr(gpu_guard, "current_app_version", lambda: "old")
+    built, _, _ = engine()
+    built.load_model("span.safetensors", "xpu:0", "auto", INFO)
+    verdicts = stored()
+    [entry] = verdicts.values()
+    if legacy:
+        for field in ("driver", "xpu_runtime", "app_version"):
+            entry.pop(field, None)
+    assert choose([IGPU, CPU], verdicts)["code"] == "cpu_faster"
+    device = IGPU.copy()
+    if change == "driver":
+        monkeypatch.setattr(hardware, "_xpu_driver_version", lambda _: "new")
+    elif change == "runtime":
+        monkeypatch.setattr(torch.version, "xpu", "new")
+    elif change == "app":
+        monkeypatch.setattr(gpu_guard, "current_app_version", lambda: "new")
+    else:
+        device["name"] = "Intel UHD Graphics 620 (Intel XPU, integrated)"
+    assert choose([device, CPU], verdicts)["device_id"] == "xpu:0"
+    if not legacy:
+        assert (entry["driver"], entry["xpu_runtime"], entry["app_version"]) == (
+            "1.6.32567",
+            "old",
+            "old",
+        )
+    times, runs = fake_xpu
+    times["xpu"] = 60
+    again, _, _ = engine()
+    again.available_devices = [device, CPU]
+    assert again.load_model("span.safetensors", "xpu:0", "auto", INFO)[0].type == "xpu"
+    assert runs == ["xpu", "cpu"] * 2
+
+
+def test_slow_xpu_leaves_directml_on_same_chip_eligible():
+    dml = {**IGPU, "id": "directml:0", "type": "directml", "name": "Intel(R) Graphics (DirectML)"}
+    devices = [IGPU, dml, CPU]
+    verdicts = {"xpu": timing(IGPU, 410, 150)}
+    assert choose(devices, verdicts)["device_id"] == "directml:0"
+    verdicts["dml"] = timing(dml, 260, 150)
+    assert choose(devices, verdicts)["device_id"] == "cpu"
