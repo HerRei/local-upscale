@@ -82,6 +82,21 @@ MACOSX_DEPLOYMENT_TARGET=14.0 uv pip install --python .venv/bin/python \
 minimum, in the venv before the build and in the app after it; `release_macos_beta.sh`
 stops when one needs a newer macOS.
 
+Both macOS release venvs (`.venv` on Apple silicon and `.venv-x86` for the Intel Mac
+edition) use uv's managed CPython 3.11 (`python-build-standalone`), not a framework
+Python. `uv` up to `0.13.14` installs `python-build-standalone` `20261201` (or earlier,
+such as `20260901`), which links the standard-library C extensions into
+`libpython3.11.dylib`; `uv` `0.13.16` and newer (including `0.14.0`) install
+`20261215`, which builds the non-bootstrap standard-library extensions as
+`python3.11/lib-dynload/*.cpython-311-darwin.so` while keeping `_ssl` and `_hashlib`
+built into `libpython3.11.dylib` with one static OpenSSL 3.5 copy. Both layouts pass
+`verify_shipped_binaries.py` (`cpython-stdlib-extensions-macos` in
+`packaging/third-party/binaries.json`); do not use `uv 0.13.15` (`20261211`, where
+`_ssl` and `_hashlib` were separate shared modules with duplicate OpenSSL state,
+refused by the gate). Update an existing release venv in place with `uv pip install
+--python .venv/bin/python` rather than `uv sync` or `uv pip sync`, which would replace
+the licensing-clean `build/lgpl-media` PyAV and OpenCV wheels with PyPI's wheels.
+
 ## macOS beta
 
 `scripts/release_macos_beta.sh` builds the app from a committed tree (the
