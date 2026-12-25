@@ -315,6 +315,29 @@ def stream_copy_supported(stream, container: str) -> bool:
     return True
 
 
+MP4_NATIVE_PLAYER_COPY_AUDIO = frozenset({"aac", "mp3", "mp3float", "alac", "ac3", "eac3"})
+MOV_NATIVE_PLAYER_FLOAT_PCM = frozenset({"pcm_f32le", "pcm_f32be", "pcm_f64le"})
+
+
+def native_player_audio_copy_supported(stream, container: str) -> bool:
+    """PA-19: a muxable track need not play in native players."""
+    if getattr(stream, "type", None) != "audio":
+        return False
+    container = normalize_container(container)
+    if container == "mkv":
+        return stream_copy_supported(stream, container)
+    if container not in {"mp4", "mov"}:
+        return False
+    if not stream_decodable(stream):
+        # Packaged AAC/E-AC-3 have no codec context. MOV alone accepts foreign WMA tags.
+        return stream_copy_supported(stream, "mp4") and stream_copy_supported(stream, container)
+    name = stream.codec_context.name
+    allowed = name in MP4_NATIVE_PLAYER_COPY_AUDIO or (
+        container == "mov" and (name.startswith("pcm_s") or name in MOV_NATIVE_PLAYER_FLOAT_PCM)
+    )
+    return allowed and stream_copy_supported(stream, container)
+
+
 def audio_stream_usable(stream, copy_container: str | None) -> bool:
     """Whether an export keeps this audio track without converting it first: a decodable
     track always, any other only by copying it unchanged into ``copy_container``, the file

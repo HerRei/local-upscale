@@ -696,7 +696,31 @@ def _container_hdr_setparams(source: str) -> str:
         return ""
 
 
-def _intermediate_arguments(source: str, destination: Path, *, video: bool, frames: int = 0):
+def _container_audio_copyable(path: Path, container: str, *, via_mkv: bool = False) -> bool:
+    import av
+
+    from .media_codecs import native_player_audio_copy_supported, stream_copy_supported
+
+    try:
+        if not path.is_file():
+            return False
+        with av.open(str(path), options={"protocol_whitelist": "file"}) as source:
+            return bool(source.streams.audio) and all(
+                (not via_mkv or stream_copy_supported(stream, "mkv"))
+                and native_player_audio_copy_supported(stream, container)
+                for stream in source.streams.audio
+            )
+    except (av.FFmpegError, OSError):
+        return False
+
+
+def _intermediate_audio_copyable(path: str, output_container: str) -> bool:
+    return _container_audio_copyable(Path(path), output_container, via_mkv=True)
+
+
+def _intermediate_arguments(
+    source: str, destination: Path, *, video: bool, frames: int = 0, copy_audio: bool = False
+):
     base = ["-i", _file(source), "-map_metadata", "0", "-map_chapters", "-1", "-dn"]
     if video:
         hdr_filter = _container_hdr_setparams(source)
@@ -719,34 +743,12 @@ def _intermediate_arguments(source: str, destination: Path, *, video: bool, fram
         base += ["-vn"]
     if frames:
         return [*base, "-frames:v", str(frames), "-an", "-sn", "-f", "matroska", _file(destination)]
-    with_subtitles = [
-        *base,
-        "-map",
-        "0:a?",
-        "-c:a",
-        "flac",
-        "-map",
-        "0:s?",
-        "-c:s",
-        "copy",
-        "-copyts",
-        "-f",
-        "matroska",
-        _file(destination),
+    tail = ["-copyts", "-f", "matroska", _file(destination)]
+    return [
+        [*base, "-map", "0:a?", "-c:a", codec, *subtitles, *tail]
+        for codec in (("copy", "flac") if copy_audio else ("flac",))
+        for subtitles in (["-map", "0:s?", "-c:s", "copy"], ["-sn"])
     ]
-    without_subtitles = [
-        *base,
-        "-map",
-        "0:a?",
-        "-c:a",
-        "flac",
-        "-sn",
-        "-copyts",
-        "-f",
-        "matroska",
-        _file(destination),
-    ]
-    return [with_subtitles, without_subtitles]
 
 
 def ensure_free_space(directory: str | Path, required_bytes: int, purpose: str) -> None:
@@ -780,7 +782,7 @@ def decodable_source(
     """Yield ``(frame_source, audio_source)`` paths that the bundled runtime can read.
 
     The original file is used whenever possible. Otherwise the user's FFmpeg
-    creates a lossless FFV1/FLAC intermediate that is deleted afterwards.
+    creates an FFV1 intermediate with copied or FLAC audio that is deleted afterwards.
     """
     plan = plan_source(path, output_container, decode_audio=decode_audio)
     if plan.video_decodable and not plan.audio_needs_conversion:
@@ -801,7 +803,14 @@ def decodable_source(
             # Undecodable streams expose no dimensions; FFmpeg itself reports
             # an exhausted disk. Refuse obviously insufficient space up front.
             ensure_free_space(directory, 2_000_000_000, "a lossless copy of the source video")
-        attempts = _intermediate_arguments(path, intermediate, video=not plan.video_decodable)
+        copy_audio = (
+            not decode_audio
+            and not plan.audio_needs_conversion
+            and _intermediate_audio_copyable(path, output_container)
+        )
+        attempts = _intermediate_arguments(
+            path, intermediate, video=not plan.video_decodable, copy_audio=copy_audio
+        )
         if time_window is not None:
             start, length = time_window
             # -seek_timestamp interprets the start as a source timestamp;
@@ -1233,6 +1242,7 @@ def stream_output(
     warning_callback=None,
     on_draining=None,
     hevc_tag="hvc1",
+    copy_audio: bool = False,
 ):
     """Encode the timestamped raw Matroska or high-depth NUT input. ``hevc_tag``
     ``hev1`` keeps the parameter sets in the MP4/MOV samples, as Matroska keeps them."""
@@ -1267,11 +1277,12 @@ def stream_output(
     if hdr_format:
         sdr_tags = (*_HDR_COLOR[hdr_format], "tv")
     quicktime = container in {"mp4", "mov"}
-    audio = (
-        ["-c:a", "aac", "-b:a", "192k"]
-        if container == "mp4" and "aac" in ffmpeg.encoders
-        else ["-c:a", "copy"]
-    )
+    audio = ["-c:a", "copy"]
+    if not copy_audio:
+        if container == "mp4" and "aac" in ffmpeg.encoders:
+            audio = ["-c:a", "aac", "-b:a", "192k"]
+        elif container == "mov":
+            audio = ["-c:a", "pcm_s16le"]
     subtitles = ["-c:s", "mov_text" if quicktime else "copy"]
     muxer = ["-f", container, "-movflags", "+faststart"] if quicktime else ["-f", "matroska"]
     try:
@@ -1396,6 +1407,7 @@ def mux_streamed_auxiliary(
     cancel_event,
     note_callback=None,
     warning_callback=None,
+    reencode_audio: bool = False,
 ):
     """Attach the Matroska soundtrack/captions to the already compressed NUT-fed video."""
     quicktime = container in {"mp4", "mov"}
@@ -1406,6 +1418,12 @@ def mux_streamed_auxiliary(
         preferred, fallback = ["-c:a", "pcm_s16le"], copy
     if container == "mp4" and "aac" not in ffmpeg.encoders:
         preferred, fallback = copy, aac
+    if (
+        container in {"mp4", "mov"}
+        and not reencode_audio
+        and _container_audio_copyable(Path(auxiliary), container)
+    ):
+        preferred, fallback = ["-c:a", "copy"], aac if container == "mp4" else ["-c:a", "pcm_s16le"]
     muxer = ["-f", container, "-movflags", "+faststart"] if quicktime else ["-f", "matroska"]
     head = [
         "-copyts",
@@ -1496,6 +1514,7 @@ def transcode_output(
     video_bit_depth: int = 8,
     note_callback: Callable[[str], None] | None = None,
     warning_callback: Callable[[str], None] | None = None,
+    reencode_audio: bool = False,
 ) -> None:
     """Encode a LocalSR FFV1 master into H.264/HEVC with the user's FFmpeg.
 
@@ -1604,6 +1623,12 @@ def transcode_output(
     if container == "mov":
         preferred, fallback = ["-c:a", "pcm_s16le"], ["-c:a", "copy"]
 
+    if (
+        container in {"mp4", "mov"}
+        and not reencode_audio
+        and _container_audio_copyable(Path(source), container)
+    ):
+        preferred, fallback = ["-c:a", "copy"], aac if container == "mp4" else ["-c:a", "pcm_s16le"]
     last_error: ExternalFFmpegError | None = None
     # Only a hardware encoder that failed while exporting is noted, not one the probe
     # ruled out: builds list nvenc, qsv, amf and mf whether or not the GPU exists.
