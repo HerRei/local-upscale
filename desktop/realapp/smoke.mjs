@@ -494,6 +494,53 @@ class WebDriverClient {
     return this.request('POST', `/session/${this.sessionId}/execute/sync`, { script, args });
   }
 
+  async getWindowHandles() {
+    return this.request('GET', `/session/${this.sessionId}/window/handles`);
+  }
+
+  async switchToWindow(handle) {
+    return this.request('POST', `/session/${this.sessionId}/window`, { handle });
+  }
+
+  async inspectPageState() {
+    return this.executeSync(`
+      const internals = window.__TAURI_INTERNALS__;
+      return {
+        href: String(window.location?.href ?? ''),
+        title: String(document.title ?? ''),
+        readyState: String(document.readyState ?? ''),
+        isTauri: Boolean(window.isTauri),
+        hasInvoke: Boolean(internals && typeof internals.invoke === 'function'),
+        internalsKeys: internals ? Object.keys(internals) : null,
+        bodyPreview: String(document.body?.innerText ?? '').trim().slice(0, 200),
+      };
+    `);
+  }
+
+  async waitForTauriWindow(timeoutMs = 90_000) {
+    let lastReport = 'no handles inspected';
+    return pollUntil(
+      'Tauri window with __TAURI_INTERNALS__.invoke',
+      async () => {
+        const handles = await this.getWindowHandles();
+        const states = [];
+        for (const handle of handles) {
+          await this.switchToWindow(handle);
+          const state = await this.inspectPageState();
+          states.push({ handle, ...state });
+          if (state.hasInvoke) {
+            return { handle, state, handleCount: handles.length };
+          }
+        }
+        lastReport = JSON.stringify(states);
+        return null;
+      },
+      { timeoutMs, intervalMs: 500 },
+    ).catch((error) => {
+      throw new Error(`${error.message}; page states: ${lastReport}`);
+    });
+  }
+
   async invokeTauri(command, payload = {}) {
     const res = await this.executeAsync(
       `
@@ -501,7 +548,10 @@ class WebDriverClient {
       (async () => {
         try {
           if (!window.__TAURI_INTERNALS__ || typeof window.__TAURI_INTERNALS__.invoke !== 'function') {
-            done({ ok: false, error: '__TAURI_INTERNALS__.invoke is unavailable' });
+            done({
+              ok: false,
+              error: '__TAURI_INTERNALS__.invoke is unavailable (href=' + String(window.location?.href ?? '') + ', title=' + String(document.title ?? '') + ', readyState=' + String(document.readyState ?? '') + ')',
+            });
             return;
           }
           const value = await window.__TAURI_INTERNALS__.invoke(cmd, args);
@@ -757,6 +807,7 @@ async function runRealAppSmoke(opts) {
     }
 
     await driver.newSession(appPath, [inputPng, cancelPng]);
+    await driver.waitForTauriWindow(Math.min(opts.timeoutMs, 90_000));
 
     // ---------------------------------------------------------------------
     // Flow 1: Import + preview

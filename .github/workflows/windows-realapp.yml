@@ -223,6 +223,12 @@ jobs:
               try { $answer = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/version" -TimeoutSec 3 } catch { }
             }
             "[$label] after $([int]((Get-Date) - $started).TotalSeconds) s: pid=$($app.Id) exited=$($app.HasExited) devtools=$($answer | ConvertTo-Json -Compress)"
+            if ($answer) {
+              try {
+                $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/list" -TimeoutSec 3
+                "[$label] devtools targets: $($targets | ConvertTo-Json -Compress)"
+              } catch { }
+            }
             "[$label] DevToolsActivePort in WEBVIEW2_USER_DATA_FOLDER: $(@(Get-ChildItem -LiteralPath $udf -Recurse -Force -Filter DevToolsActivePort -ErrorAction SilentlyContinue).Count)"
             Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'localsr|msedgewebview2' -and $_.CommandLine -notmatch '--type=' } |
               ForEach-Object { "[$label] $($_.ProcessId) parent=$($_.ParentProcessId) $($_.Name) $($_.CommandLine)" }
