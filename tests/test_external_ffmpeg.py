@@ -1696,10 +1696,27 @@ def test_streamed_depth_hdr_and_rate_match_master(
     assert [float(frame["pts_time"]) for frame in new_frames] == pytest.approx(
         expected_pts, abs=0.001
     )
+
+    # The master is Matroska at 1 ms. A frame whose length equals the track's
+    # DefaultDuration carries no BlockDuration, so the user's FFmpeg derives it from the
+    # nanosecond DefaultDuration: 9.1 rounds 41.708 ms to 42 ms (matroskadec.c
+    # av_rescale_q), 9.0.1 truncates it to 41 ms (`default_duration * laces /
+    # time_scale`). The streamed pipe states every length, so its frames may only be one
+    # master tick longer than the master's, never shorter or off by more.
+    def tick_apart(old_duration, new_duration):
+        if old_duration == new_duration:
+            return True
+        return 0 < float(new_duration) - float(old_duration) <= 0.001 + 1e-9
+
     for old, new in zip(old_frames, new_frames, strict=True):
         assert old["pts_time"] == new["pts_time"]
-        assert old.get("duration_time") == new.get("duration_time")
-    assert packet_timing(master) == packet_timing(streamed)
+        assert tick_apart(old.get("duration_time"), new.get("duration_time")), (old, new)
+    old_packets, new_packets = (packet_timing(path) for path in (master, streamed))
+    assert [packet["pts_time"] for packet in old_packets] == [
+        packet["pts_time"] for packet in new_packets
+    ]
+    for old, new in zip(old_packets, new_packets, strict=True):
+        assert tick_apart(old.get("duration_time"), new.get("duration_time")), (old, new)
     if hdr == "PQ":
         side_data = {item["side_data_type"]: item for item in new_frames[0]["side_data_list"]}
         assert side_data["Content light level metadata"]["max_content"] == 600
