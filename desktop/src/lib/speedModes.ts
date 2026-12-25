@@ -3,6 +3,19 @@ import type { CapabilityInfo, SpeedMode, SpeedModeEffects } from './types';
 const NONE: SpeedModeEffects = { faster: false, finest: false };
 const BOTH: SpeedModeEffects = { faster: true, finest: true };
 
+/** Whether a device route always runs at one speed (ONNX Runtime GPU routes and NPUs). */
+export function isFixedSpeedRoute(
+  deviceId: string,
+  capabilities?: Pick<CapabilityInfo, 'devices'>,
+): boolean {
+  return (
+    deviceId.startsWith('directml:') ||
+    deviceId.startsWith('openvino:') ||
+    deviceId.startsWith('qnn:') ||
+    Boolean(capabilities?.devices.some((device) => device.id === deviceId && device.type === 'npu'))
+  );
+}
+
 /**
  * What Faster and Finest change on the chosen device, as the engine reports it
  * (`inference.speed_mode_effects`). An engine that does not report it gets the earlier rule:
@@ -10,12 +23,12 @@ const BOTH: SpeedModeEffects = { faster: true, finest: true };
  * other device may change.
  */
 export function speedModeEffects(
-  capabilities: CapabilityInfo,
+  capabilities: Pick<CapabilityInfo, 'devices'> | undefined,
   deviceId: string,
-  fixedRoute: boolean,
+  fixedRoute = isFixedSpeedRoute(deviceId, capabilities),
 ): SpeedModeEffects {
   if (deviceId === 'cpu' || fixedRoute) return NONE;
-  const reported = capabilities.devices.find((device) => device.id === deviceId)?.speed_modes;
+  const reported = capabilities?.devices.find((device) => device.id === deviceId)?.speed_modes;
   return reported ? { faster: reported.faster, finest: reported.finest } : BOTH;
 }
 

@@ -54,16 +54,36 @@ export class QueueThroughput {
       this.done.clear();
       this.lastDone = null;
     }
+    const completed: JobRecord[] = [];
     for (const job of jobs) {
       if (job.status !== 'completed' || this.seen.has(job.id)) continue;
       this.seen.add(job.id);
-      if (!this.primed) continue;
-      // The first job of a run also loaded its model: it only starts the clock.
-      if (this.lastDone !== null && job.work_key && positive(job.work_units)) {
-        const list = this.done.get(job.work_key) ?? [];
-        list.push({ seconds: this.awake - this.lastDone, units: job.work_units });
-        if (list.length > THROUGHPUT_JOBS) list.shift();
-        this.done.set(job.work_key, list);
+      if (this.primed) completed.push(job);
+    }
+    if (completed.length > 0) {
+      // The first job of a run also loaded its model: it only starts the clock. When a hidden
+      // window misses the first completions together, none of that batch has a baseline before
+      // it, so the clock starts once after the whole batch.
+      if (this.lastDone !== null) {
+        const elapsed = this.awake - this.lastDone;
+        const measured = completed.filter(
+          (job): job is JobRecord & { work_key: string; work_units: number } =>
+            Boolean(job.work_key) && positive(job.work_units),
+        );
+        const keys = new Set(measured.map((job) => job.work_key));
+        if (measured.length === completed.length && keys.size === 1) {
+          const totalUnits = measured.reduce((sum, job) => sum + job.work_units, 0);
+          const key = measured[0].work_key;
+          const list = this.done.get(key) ?? [];
+          for (const job of [...measured].reverse()) {
+            list.push({
+              seconds: elapsed * (job.work_units / totalUnits),
+              units: job.work_units,
+            });
+            if (list.length > THROUGHPUT_JOBS) list.shift();
+          }
+          this.done.set(key, list);
+        }
       }
       this.lastDone = this.awake;
     }

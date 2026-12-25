@@ -9,6 +9,7 @@ import {
   slowMotionApplies,
 } from './plan';
 import { recipeMatches } from './recipes';
+import { speedChoice, speedModeEffects } from './speedModes';
 import { STEPS, type StepDefinition } from './steps';
 import { hidesVideoSteps, takesTuning } from './videoEngines';
 import type {
@@ -85,6 +86,10 @@ export function buildStartInput(
   const settings = options.capabilities
     ? withListedDevice(rawSettings, options.capabilities)
     : rawSettings;
+  const speedMode = speedChoice(
+    settings.speed_mode,
+    speedModeEffects(options.capabilities, settings.device_id),
+  );
   const { videoTask, usingTemporalVideo, imageFixes, noRestoreModel, audioDisabled } =
     deriveStartFlags(settings, options.hasAudio !== false);
   const videoModel = options.catalog?.video_models?.find(
@@ -162,9 +167,7 @@ export function buildStartInput(
     safe_memory: settings.safe_memory,
     neural_engine: settings.neural_engine ?? true,
     // Run settings › Speed; Balanced is left out, so its start input stays the same.
-    ...(settings.speed_mode === 'faster' || settings.speed_mode === 'finest'
-      ? { speed_mode: settings.speed_mode }
-      : {}),
+    ...(speedMode === 'faster' || speedMode === 'finest' ? { speed_mode: speedMode } : {}),
     deflicker: hidesSteps ? false : settings.deflicker,
     deflicker_window: settings.deflicker_window,
     video_container: settings.video_container,

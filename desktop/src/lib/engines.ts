@@ -183,10 +183,14 @@ export function recommendedEngineOffer(
   const backend = engines.recommendation.backend;
   if (!isGpuBackend(backend)) return null;
   if (engines.installed.some((item) => item.backend === backend)) return null;
-  // The Windows ROCm engine carries DirectML itself, for the AMD GPUs ROCm cannot serve.
+  // The Windows ROCm and Intel XPU engines carry DirectML themselves, for the GPUs their own
+  // route cannot serve.
   if (
     backend === 'directml' &&
-    (engines.bundled_backend === 'rocm' || engines.active_backend === 'rocm')
+    (engines.bundled_backend === 'rocm' ||
+      engines.active_backend === 'rocm' ||
+      engines.bundled_backend === 'xpu' ||
+      engines.active_backend === 'xpu')
   ) {
     return null;
   }

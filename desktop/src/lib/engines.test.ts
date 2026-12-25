@@ -149,6 +149,21 @@ describe('engine helpers', () => {
     ).toBeNull();
   });
 
+  it('offers no DirectML engine to the Windows Intel XPU edition, which carries DirectML', () => {
+    const snapshot = demoSnapshot();
+    const intel = {
+      ...snapshot.engines!,
+      recommendation: { backend: 'directml', adapter_name: 'Intel(R) Arc(TM) A770 Graphics' },
+    };
+    expect(recommendedEngineOffer(intel, snapshot.settings)?.backend).toBe('directml');
+    expect(
+      recommendedEngineOffer({ ...intel, bundled_backend: 'xpu' }, snapshot.settings),
+    ).toBeNull();
+    expect(
+      recommendedEngineOffer({ ...intel, active_backend: 'xpu' }, snapshot.settings),
+    ).toBeNull();
+  });
+
   it("offers a moved portable folder this version's engine of the kind it brought", () => {
     const snapshot = demoSnapshot();
     const oldCuda = {
