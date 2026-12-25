@@ -2198,17 +2198,43 @@ class InferenceEngine:
         if self.status_callback is not None:
             self.status_callback(message)
 
+    def _cpu_timing_adapter(self):
+        from .model_adapter import ModelAdapter
+
+        adapter = self.model_adapter
+        if isinstance(adapter, ModelAdapter):
+            cpu_adapter = ModelAdapter(
+                allow_unverified_checkpoints=adapter.allow_unverified_checkpoints
+            )
+            cpu_adapter.approved_checkpoint = adapter.approved_checkpoint
+            cpu_adapter.cancel_event = adapter.cancel_event
+            cpu_adapter.status_callback = adapter.status_callback
+            return cpu_adapter
+        try:
+            return type(adapter)()
+        except TypeError:
+            import copy
+
+            cpu_adapter = copy.copy(adapter)
+            cpu_adapter.parsed = None
+            cpu_adapter.parsed_path = None
+            return cpu_adapter
+
     def _time_xpu_against_cpu(
         self, model, model_path: str, model_info, device, precision, architecture: str
     ) -> tuple[float, float] | None:
-        """(XPU, CPU) milliseconds for the fixed test tile, or None when either failed."""
+        """Time the live XPU model and an independent CPU copy of the checkpoint."""
+        from . import gpu_fallback
+        from .memory_errors import is_device_out_of_memory
+
         sample = xpu_speed.probe_input()
-        cpu_model = None
+        gpu_ms = xpu_speed.time_run(
+            model, sample, device, precision, synchronize=xpu_speed.synchronize_xpu
+        )
+        cpu_adapter = cpu_model = None
         try:
-            gpu_ms = xpu_speed.time_run(
-                model, sample, device, precision, synchronize=xpu_speed.synchronize_xpu
-            )
-            cpu_model, _ = self.model_adapter.load(model_path, torch.device("cpu"), torch.float32)
+            cpu_adapter = self._cpu_timing_adapter()
+            cpu_model, _ = cpu_adapter.load(model_path, torch.device("cpu"), torch.float32)
             if architecture == "SPAN":
                 _fuse_span_once(cpu_model)
             else:
@@ -2220,12 +2246,23 @@ class InferenceEngine:
             if governor is not None:
                 governor.refresh()
             cpu_ms = xpu_speed.time_run(cpu_model, sample, torch.device("cpu"), torch.float32)
-        except Exception:  # noqa: BLE001 - the check must never stop the job itself
+        except Exception as error:
+            from localsr.worker.server import _sticky_gpu_error
+
+            if (
+                isinstance(error, InterruptedError)
+                or is_device_out_of_memory(error)
+                or gpu_fallback.is_native_route_failure(error, _sticky_gpu_error)
+            ):
+                raise
             logging.getLogger(__name__).warning(
                 "Could not time %s on %s against the CPU", architecture, device, exc_info=True
             )
             return None
         finally:
+            release = getattr(cpu_adapter, "release", None)
+            if callable(release):
+                release()
             del cpu_model
             gc.collect()
         logging.getLogger(__name__).info(
@@ -3283,7 +3320,8 @@ class InferenceEngine:
                 workload="video",
                 safe_memory=safe_memory,
             )
-            chosen = _cap_openvino_integrated_tile_size(model, chosen)
+            if not pinned_tile:
+                chosen = _cap_openvino_integrated_tile_size(model, chosen)
             # The bound is never under 64 px, so a smaller tile needs no probe.
             if device.type == "cpu" and self._torch_route and chosen > 64 and not pinned_tile:
                 bound = cpu_tile_bound(
@@ -3739,6 +3777,7 @@ class InferenceEngine:
         output_bit_depth: int = 8,
         expected_scratch_dir_identity: dict[str, int] | None = None,
         strip_precompressor: Any = None,
+        pinned_tile: bool = False,
     ) -> OutputWriter:
         """Run the model over the image in tiles.
 
@@ -3780,7 +3819,8 @@ class InferenceEngine:
             workload="photo",
             safe_memory=safe_memory,
         )
-        current_tile_size = _cap_openvino_integrated_tile_size(model, current_tile_size)
+        if not pinned_tile:
+            current_tile_size = _cap_openvino_integrated_tile_size(model, current_tile_size)
         min_tile_size = min(current_tile_size, 64) if safe_memory else 4
 
         if self._torch_route and getattr(model, "fixed_input_shape", None) is None:

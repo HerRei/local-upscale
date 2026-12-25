@@ -15,6 +15,7 @@ RUNNER_PROBE = {
     "backend": "Intel-XPU",
     "xpu_build": True,
     "xpu_runtime_files_verified": True,
+    "xpu_runtime_hashes_verified": True,
     "xpu_runtime_platform": "windows",
     "onnx_providers": ["DmlExecutionProvider", "CPUExecutionProvider"],
     "devices": ["cpu"],
@@ -100,3 +101,14 @@ def test_an_engine_that_finds_an_arc_gpu_needs_no_fallback_device(build) -> None
     arc = {**RUNNER_PROBE, "devices": ["xpu:0", "directml:0", "cpu"], "fallback_device": None}
 
     assert build(installed=arc, frozen=arc)["passed"] is True
+
+
+@pytest.mark.parametrize("where", ["installed", "frozen"])
+@pytest.mark.parametrize("missing", [True, False])
+def test_requires_verified_runtime_hashes(build, where, missing):
+    probe = {**RUNNER_PROBE, "xpu_runtime_hashes_verified": False}
+    if missing:
+        del probe["xpu_runtime_hashes_verified"]
+    result = build(**{where: probe})
+    assert not result["passed"]
+    assert f"{where} engine: bundled Intel runtime hashes were not verified" in result["problems"]
