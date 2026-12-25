@@ -1662,6 +1662,7 @@
   "hardware.cpuHint.linuxNpu": "当前在 CPU 上运行。安装 Intel NPU 驱动中的 intel-driver-compiler-npu 软件包后，NPU（{{device}}）即可运行模型。",
   "hardware.cpuHint.nvidiaGpu": "NVIDIA GPU",
   "hardware.cpuHint.rocmNoAccess": "当前在 CPU 上运行。LocalSR 无法访问 {{device}}：需要 /dev/kfd 的访问权限。请将你的用户加入 render 和 video 组，然后重新登录。",
+  "hardware.cpuHint.rocmUnsupported": "当前在 CPU 上运行。LocalSR 的 ROCm 引擎没有适用于 {{device}}（{{arch}}）的代码，因此无法使用这块显卡。",
   "hardware.cpuHint.windowsNpu": "当前在 CPU 上运行。安装最新版 Intel NPU 驱动程序后，NPU（{{device}}）即可运行模型。",
   "hardware.integratedGpu": "集成显卡",
   "hardware.neuralEngineOrGpu": "Neural Engine 或 GPU",

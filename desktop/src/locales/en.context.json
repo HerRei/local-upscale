@@ -1698,6 +1698,7 @@
   "hardware.cpuHint.linuxNpu": "Idle NPU compiler hint on Linux other than Fedora.",
   "hardware.cpuHint.nvidiaGpu": "Generic NVIDIA graphics card in the CPU-build hardware hint; includes the indefinite article.",
   "hardware.cpuHint.rocmNoAccess": "Status hint in the ROCm download of LocalSR on Linux when the AMD GPU cannot be opened because /dev/kfd is missing or not accessible to the user. {{device}} is 'an AMD GPU' (hardware.cpuHint.amdGpu). 'render' and 'video' are Linux group names; keep them untranslated.",
+  "hardware.cpuHint.rocmUnsupported": "Status hint on Linux when the AMD GPU's architecture is one ROCm 7.2 has no code for (RDNA1 such as the RX 5700, Polaris such as the RX 580, Vega 10, some APUs), in any download of LocalSR. {{device}} is 'an AMD GPU' (hardware.cpuHint.amdGpu); {{arch}} is the chip's code name such as 'gfx1010'; keep it unchanged.",
   "hardware.cpuHint.windowsNpu": "Idle NPU driver hint on Windows.",
   "hardware.integratedGpu": "Short fallback hardware tag for an integrated GPU with a long device name.",
   "hardware.neuralEngineOrGpu": "Hardware tag for a custom checkpoint on Apple Silicon when Neural Engine is selected.",

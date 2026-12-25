@@ -281,6 +281,12 @@ export function cpuHint(
             ? tr('hardware.cpuHint.intelGraphics')
             : name;
     // R1-01: the download the GPU needs is the one running, so the hint names what keeps it away.
+    // PA-02: ROCm has no code for this card, so no download helps.
+    if (gpu.unusable === 'arch')
+      return {
+        text: tr('hardware.cpuHint.rocmUnsupported', { device, arch: gpu.arch ?? '' }),
+        downloads: false,
+      };
     if (gpu.unusable === 'kfd')
       return { text: tr('hardware.cpuHint.rocmNoAccess', { device }), downloads: false };
     if (gpu.unusable)

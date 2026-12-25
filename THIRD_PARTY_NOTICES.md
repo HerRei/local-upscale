@@ -119,6 +119,19 @@ notice, not a replacement for their license texts.
   Illinois/NCSA licence, RCCL under BSD-3-Clause, the MAGMA library PyTorch's ROCm build links
   (`libmagma.so`) under BSD-3-Clause and the bundled `libtinfo.so.6` (ncurses) under the ncurses
   MIT-style licence; their texts are in "AMD ROCm package: NCSA, BSD and ncurses notices" below.
+  The Linux ROCm package also ships rocBLAS's Tensile GEMM library for gfx906 (Radeon VII,
+  Instinct MI50/MI60) in `rocblas-gfx906/library`, because the PyTorch wheel's rocBLAS has none for
+  that chip. These 211 files (47,019,271 bytes) are the gfx906 files and architecture-independent
+  fallback indexes of `/usr/lib64/rocblas/library` from Fedora 44's build of AMD's rocBLAS 7.1.1
+  sources, `rocblas-7.1.1-7.fc44.x86_64.rpm`
+  ([Fedora Koji](https://kojipkgs.fedoraproject.org/packages/rocblas/7.1.1/7.fc44/x86_64/rocblas-7.1.1-7.fc44.x86_64.rpm),
+  288,786,821 bytes, SHA-256 `6b16886d51af298be5bf0de6983ce2bd099ef5149fae9ae32b7f7a735a87832a`;
+  [source RPM](https://kojipkgs.fedoraproject.org/packages/rocblas/7.1.1/7.fc44/src/rocblas-7.1.1-7.fc44.src.rpm);
+  upstream [ROCm/rocm-libraries](https://github.com/ROCm/rocm-libraries)), unmodified. The package
+  states MIT AND BSD-3-Clause, Copyright (C) Advanced Micro Devices, Inc.; its `LICENSE.md`, which
+  ships beside the files, is word for word the rocBLAS licence in "ROCm 7.2 device code notices"
+  below. CI checks the RPM and every file against `packaging/linux/rocblas-gfx906.json`
+  (`scripts/fetch_rocblas_gfx906.py`).
 - **Windows DirectML engine** — ONNX and `ml_dtypes` are Apache-2.0. ONNX Runtime is MIT and
   ships its own third-party notices. The DirectML build uses ONNX 1.22.0, ONNX Runtime DirectML
   1.24.4 and Torch 2.15.0 CPU for loading and conversion. The provider DLLs
@@ -2542,7 +2555,9 @@ PyTorch 2.13.0+rocm7.2 distributes compiled device code for hipBLASLt, rocBLAS
 and hipSPARSELt, including Tensile-generated kernels. These projects use the
 MIT licence. The hipBLASLt, hipSPARSELt and Tensile 7.2.0 license files carry
 the AMD MIT notice above. The complete rocBLAS 7.2.0 license file, including
-its third-party notices, follows.
+its third-party notices, follows; the rocBLAS 7.1.1 license file of the gfx906
+Tensile library in the Linux ROCm package (Fedora 44's `rocblas-7.1.1-7.fc44`)
+is the same text.
 
 MIT License
 
