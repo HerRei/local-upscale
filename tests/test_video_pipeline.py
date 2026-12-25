@@ -2683,8 +2683,9 @@ def test_system_stream_export_keeps_subtitles_without_duplicating_audio_when_kee
         assert out.streams.subtitles[0].codec_context.name == "mov_text"
     assert [text for _, text in read_captions(out_cleaned)] == ["First caption", "Second caption"]
 
-    # 4. MOV container with keep_partial=False: keeps PCM system audio without duplication
-    #    and converts SRT subtitle to mov_text.
+    # 4. MOV container with keep_partial=False and native MOV PCM audio: copies PCM
+    #    losslessly via remux (without decoding/re-encoding through encode_frames) and
+    #    converts SRT subtitle to mov_text without duplicating audio.
     out_mov = tmp_path / "auto.mov"
     encode_video(
         iter(make_frames()),
@@ -2699,13 +2700,38 @@ def test_system_stream_export_keeps_subtitles_without_duplicating_audio_when_kee
         stream_to_system=True,
         keep_partial=False,
     )
-    assert received_audio_counts[-1] == 1
+    assert received_audio_counts[-1] == 0
     with av.open(str(out_mov)) as out:
         assert len(out.streams.video) == 1
         assert [s.codec_context.name for s in out.streams.audio] == ["pcm_s16le"]
         assert len(out.streams.subtitles) == 1
         assert out.streams.subtitles[0].codec_context.name == "mov_text"
     assert [text for _, text in read_captions(out_mov)] == ["First caption", "Second caption"]
+
+    # 5. MOV container with keep_partial=False and non-native FLAC audio: passes WAVs to
+    #    encode_frames without duplicating audio when remuxing subtitles.
+    out_mov_flac = tmp_path / "auto_flac.mov"
+    encode_video(
+        iter(make_frames()),
+        str(out_mov_flac),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="hevc",
+        container_format="mov",
+        audio_source=str(cleaned),
+        subtitle_source=str(source),
+        external_ffmpeg=bridge,
+        stream_to_system=True,
+        keep_partial=False,
+    )
+    assert received_audio_counts[-1] == 2
+    with av.open(str(out_mov_flac)) as out:
+        assert len(out.streams.video) == 1
+        assert [s.codec_context.name for s in out.streams.audio] == ["pcm_s16le", "pcm_s16le"]
+        assert len(out.streams.subtitles) == 1
+        assert out.streams.subtitles[0].codec_context.name == "mov_text"
+    assert [text for _, text in read_captions(out_mov_flac)] == ["First caption", "Second caption"]
 
 
 @pytest.mark.parametrize(

@@ -532,12 +532,14 @@ class _MuxRecordingSystem(SystemCodecs):
         items = list(frames)
         self.encode_calls.append({"audio": audio, "frames": len(items), "container": container})
         fmt = "mov" if container == "mov" else "mp4"
+        v_codec = "mpeg4" if container == "mov" else "libvpx-vp9"
         with av.open(str(destination), mode="w", format=fmt) as out:
-            stream = out.add_stream("libvpx-vp9", rate=10)
+            stream = out.add_stream(v_codec, rate=10)
             stream.width = items[0].rgb.shape[1]
             stream.height = items[0].rgb.shape[0]
             stream.pix_fmt = "yuv420p"
-            stream.options = {"deadline": "realtime", "cpu-used": "8", "lag-in-frames": "0"}
+            if v_codec == "libvpx-vp9":
+                stream.options = {"deadline": "realtime", "cpu-used": "8", "lag-in-frames": "0"}
             origin = items[0].timestamp
             for item in items:
                 vf = av.VideoFrame.from_ndarray(item.rgb, format="rgb24")
@@ -944,3 +946,332 @@ def test_discard_on_stop_wait_respects_keep_callback():
     # Discard stop returns True immediately.
     keep = False
     assert signal.wait(0.01) is True
+
+
+def _encoded_audio_container(
+    path: Path,
+    *,
+    fmt: str,
+    tracks: tuple[tuple[str, int, str, str | None, float, float], ...],
+) -> Path:
+    """Write an audio-only container with ``(codec, rate, layout, language, start_s, dur_s)``."""
+    from fractions import Fraction
+
+    with av.open(str(path), "w", format=fmt) as container:
+        specs = []
+        for codec, rate, layout, language, start_s, dur_s in tracks:
+            stream = container.add_stream(codec, rate=rate)
+            stream.codec_context.layout = layout
+            if language:
+                stream.metadata["language"] = language
+            specs.append((stream, codec, rate, layout, start_s, dur_s))
+        for stream, codec, rate, layout, start_s, dur_s in specs:
+            channels = len(av.AudioLayout(layout).channels)
+            total = int(round(rate * dur_s))
+            start_pts = int(round(rate * start_s))
+            t = np.arange(total, dtype=np.float32) / rate
+            tone_data = np.sin(2 * np.pi * 440.0 * t) * 0.25
+            if codec in {"aac", "ac3", "eac3"}:
+                arr = np.tile(tone_data.astype(np.float32), (channels, 1))
+                afmt = "fltp"
+                chunk = 1024 if codec == "aac" else 1536
+            elif codec == "pcm_s24le":
+                arr = (
+                    np.tile((tone_data * 32767).astype(np.int16), (channels, 1))
+                    .T.reshape(1, -1)
+                    .copy()
+                )
+                afmt = "s16"
+                chunk = 1024
+            else:
+                arr = np.tile((tone_data * 12000).astype(np.int16), (channels, 1))
+                afmt = "s16p"
+                chunk = 4096
+            for offset in range(0, total, chunk):
+                part = (
+                    arr[:, offset * channels : (offset + chunk) * channels]
+                    if afmt == "s16"
+                    else arr[:, offset : offset + chunk]
+                )
+                frame = av.AudioFrame.from_ndarray(part, format=afmt, layout=layout)
+                frame.sample_rate = rate
+                frame.pts = start_pts + offset
+                frame.time_base = Fraction(1, rate)
+                for pkt in stream.encode(frame):
+                    container.mux(pkt)
+            for pkt in stream.encode():
+                container.mux(pkt)
+    return path
+
+
+def _audio_packet_bytes(path: Path, index: int = 0) -> list[bytes]:
+    with av.open(str(path)) as container:
+        stream = container.streams.audio[index]
+        return [bytes(pkt) for pkt in container.demux(stream) if pkt.dts is not None]
+
+
+@pytest.mark.parametrize(
+    ("container", "codec", "label", "version", "keep_partial"),
+    [
+        ("mp4", "eac3", "Windows", 3, False),
+        ("mp4", "eac3", "Windows", 3, lambda: False),
+        ("mp4", "aac", "Windows", 3, False),
+        ("mov", "pcm_s24le", "macOS", 4, False),
+        ("mov", "pcm_s24le", "macOS", 4, lambda: False),
+    ],
+)
+def test_whole_clip_stream_copies_native_audio_consistently_with_and_without_keep_partial(
+    tmp_path, container, codec, label, version, keep_partial
+):
+    """W2-S15 & W2-S12: native-player-copyable tracks (including E-AC-3, stereo AAC, and
+    MOV PCM) travel unchanged via remux whether keep_partial is True or False, preserving
+    priming packets on untrimmed MP4/MOV exports."""
+    import threading
+
+    from localsr.core.video_io import encode_video
+
+    src_fmt = "mov" if container == "mov" else "mp4"
+    source = _encoded_audio_container(
+        tmp_path / f"native.{src_fmt}",
+        fmt=src_fmt,
+        tracks=((codec, 48000, "stereo", "eng", 0.0, 1.0),),
+    )
+    system = _MuxRecordingSystem(version=version, label=label, aac_channels={1, 2})
+    output = tmp_path / f"out.{container}"
+
+    encode_video(
+        iter(_timed_frames(10)),
+        str(output),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="hevc",
+        container_format=container,
+        audio_source=str(source),
+        external_ffmpeg=MediaBridge(system=system),
+        stream_to_system=True,
+        keep_partial=keep_partial,
+        cancel_event=threading.Event(),
+    )
+
+    assert system.encode_calls == [{"audio": None, "frames": 10, "container": container}]
+    assert system.mux_calls == []
+    with av.open(str(output)) as result:
+        assert [s.codec_context.name for s in result.streams.audio] == [codec]
+        assert [s.metadata.get("language") for s in result.streams.audio] == ["eng"]
+    if codec == "aac":
+        # Untrimmed AAC copy preserves priming packets at t < 0 (keep_priming=True).
+        assert _audio_packet_bytes(output) == _audio_packet_bytes(source)
+
+
+def test_helper_mux_keeps_surviving_track_language_when_earlier_track_has_no_samples(tmp_path):
+    """W2-S05: when an earlier decodable track produces 0 samples in [origin, origin+dur],
+    its language must not shift onto a later surviving track."""
+    import threading
+
+    from localsr.core.video_io import encode_video
+
+    source = _encoded_audio_container(
+        tmp_path / "offset_tracks.mkv",
+        fmt="matroska",
+        tracks=(
+            ("flac", 48000, "mono", "eng", 0.0, 0.3),
+            ("flac", 48000, "mono", "deu", 0.0, 1.5),
+        ),
+    )
+    system = _MuxRecordingSystem(version=3, label="Windows", aac_channels={1, 2})
+    output = tmp_path / "out.mp4"
+
+    encode_video(
+        iter(_timed_frames(5, fps=10, start_index=5)),
+        str(output),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="h264",
+        container_format="mp4",
+        audio_source=str(source),
+        external_ffmpeg=MediaBridge(system=system),
+        stream_to_system=True,
+        keep_partial=lambda: False,
+        cancel_event=threading.Event(),
+    )
+
+    assert len(system.mux_calls) == 1
+    assert len(system.mux_calls[0]["tracks"]) == 1
+    with av.open(str(output)) as result:
+        assert len(result.streams.audio) == 1
+        assert result.streams.audio[0].metadata.get("language") == "deu"
+
+
+def test_mixed_native_surround_and_flac_preserves_native_and_muxes_flac(tmp_path):
+    """W2-S04: mixed 5.1 AC-3 + stereo FLAC in MP4 preserves 5.1 AC-3 unchanged (without
+    downmixing or emitting a downmix note) while encoding only the FLAC track via helper."""
+    import threading
+
+    from localsr.core.media_codecs import encoder_available
+    from localsr.core.video_io import encode_video
+
+    source = _encoded_audio_container(
+        tmp_path / "mixed_ac3_flac.mkv",
+        fmt="matroska",
+        tracks=(
+            ("ac3", 48000, "5.1", "eng", 0.0, 1.0),
+            ("flac", 48000, "stereo", "deu", 0.0, 1.0),
+        ),
+    )
+    system = _MuxRecordingSystem(version=3, label="Windows", aac_channels={1, 2})
+    notes: list[str] = []
+    output = tmp_path / "mixed.mp4"
+
+    encode_video(
+        iter(_timed_frames(10)),
+        str(output),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="h264",
+        container_format="mp4",
+        audio_source=str(source),
+        external_ffmpeg=MediaBridge(system=system),
+        stream_to_system=True,
+        keep_partial=lambda: False,
+        cancel_event=threading.Event(),
+        note_callback=notes.append,
+    )
+
+    assert len(system.mux_calls) == 1
+    assert len(system.mux_calls[0]["tracks"]) == 1
+    assert notes == []
+    expected_helper_codec = "aac" if encoder_available("aac") else "opus"
+    with av.open(str(output)) as result:
+        assert [s.codec_context.name for s in result.streams.audio] == [
+            "ac3",
+            expected_helper_codec,
+        ]
+        assert result.streams.audio[0].codec_context.channels == 6
+        assert [s.metadata.get("language") for s in result.streams.audio] == ["eng", "deu"]
+    assert _audio_packet_bytes(output, 0) == _audio_packet_bytes(source, 0)
+
+
+def test_mixed_undecodable_aac_and_flac_in_mp4_keeps_aac_and_converts_flac(tmp_path, monkeypatch):
+    """W2-S13: on the shipped runtime (no AAC decoder), an undecodable AAC track alongside
+    decodable FLAC must preserve AAC bit-exact and encode FLAC via helper (never raw FLAC)."""
+    import threading
+
+    from localsr.core import media_codecs, video_audio, video_io
+    from localsr.core.video_io import encode_video
+
+    source = _encoded_audio_container(
+        tmp_path / "mixed_aac_flac.mkv",
+        fmt="matroska",
+        tracks=(
+            ("aac", 48000, "stereo", "eng", 0.0, 1.0),
+            ("flac", 48000, "stereo", "deu", 0.0, 1.0),
+        ),
+    )
+    original_aac_packets = _audio_packet_bytes(source, 0)
+
+    real_decodable = media_codecs.stream_decodable
+
+    def shipped_decodable(stream) -> bool:
+        return real_decodable(stream) and stream.codec_context.codec.canonical_name != "aac"
+
+    for module in (media_codecs, video_audio, video_io, system_codecs):
+        monkeypatch.setattr(module, "stream_decodable", shipped_decodable)
+
+    system = _MuxRecordingSystem(version=3, label="Windows", aac_channels={1, 2})
+    output = tmp_path / "mixed_shipped.mp4"
+
+    encode_video(
+        iter(_timed_frames(10)),
+        str(output),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="h264",
+        container_format="mp4",
+        audio_source=str(source),
+        external_ffmpeg=MediaBridge(system=system),
+        stream_to_system=True,
+        keep_partial=lambda: False,
+        cancel_event=threading.Event(),
+    )
+
+    assert len(system.mux_calls) == 1
+    assert len(system.mux_calls[0]["tracks"]) == 1
+    with av.open(str(output)) as result:
+        assert [s.codec_context.name for s in result.streams.audio] == ["aac", "aac"]
+        assert [s.metadata.get("language") for s in result.streams.audio] == ["eng", "deu"]
+    assert _audio_packet_bytes(output, 0) == original_aac_packets
+
+
+def test_mixed_native_and_flac_with_subtitles_and_empty_flac_window(tmp_path):
+    """Mixed native + FLAC keeps subtitles with keep_partial=False and omits a FLAC track
+    that produces zero samples in the clip window without leaking raw FLAC into MP4."""
+    import threading
+
+    from localsr.core.media_codecs import encoder_available
+    from localsr.core.video_io import encode_video
+
+    subs = _srt_mkv(tmp_path / "subs.mkv")
+    source = _encoded_audio_container(
+        tmp_path / "mixed_short_flac.mkv",
+        fmt="matroska",
+        tracks=(
+            ("ac3", 48000, "stereo", "eng", 0.0, 1.5),
+            ("flac", 48000, "mono", "deu", 0.0, 0.2),
+        ),
+    )
+    system = _MuxRecordingSystem(version=3, label="Windows", aac_channels={1, 2})
+
+    # Whole clip (0.0..1.0s) with keep_partial=False and separate SRT subtitles:
+    # copies AC-3, muxes FLAC via helper, and preserves mov_text captions.
+    out_full = tmp_path / "full.mp4"
+    encode_video(
+        iter(_timed_frames(10)),
+        str(out_full),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="h264",
+        container_format="mp4",
+        audio_source=str(source),
+        subtitle_source=str(subs),
+        external_ffmpeg=MediaBridge(system=system),
+        stream_to_system=True,
+        keep_partial=False,
+        cancel_event=threading.Event(),
+    )
+    expected_helper_codec = "aac" if encoder_available("aac") else "opus"
+    with av.open(str(out_full)) as result:
+        assert [s.codec_context.name for s in result.streams.audio] == [
+            "ac3",
+            expected_helper_codec,
+        ]
+        assert [s.metadata.get("language") for s in result.streams.audio] == ["eng", "deu"]
+        assert len(result.streams.subtitles) == 1
+        assert result.streams.subtitles[0].codec_context.name == "mov_text"
+
+    # Shifted clip (0.5..1.0s): Track 1 FLAC ends at 0.2s (0 samples in window), so only
+    # native Track 0 AC-3 survives and raw FLAC is never copied into MP4.
+    system.mux_calls.clear()
+    out_offset = tmp_path / "offset.mp4"
+    encode_video(
+        iter(_timed_frames(5, fps=10, start_index=5)),
+        str(out_offset),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="h264",
+        container_format="mp4",
+        audio_source=str(source),
+        external_ffmpeg=MediaBridge(system=system),
+        stream_to_system=True,
+        keep_partial=lambda: False,
+        cancel_event=threading.Event(),
+    )
+    assert system.mux_calls == []
+    with av.open(str(out_offset)) as result:
+        assert [s.codec_context.name for s in result.streams.audio] == ["ac3"]
+        assert [s.metadata.get("language") for s in result.streams.audio] == ["eng"]

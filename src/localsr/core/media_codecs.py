@@ -37,7 +37,7 @@ MOV_CODECS = ("hevc", "prores", "prores_hq")
 MUXER_FORMATS = {"mp4": "mp4", "mkv": "matroska", "webm": "webm", "mov": "mov"}
 
 # Audio that is carried unchanged (demux/mux only, never decoded or encoded).
-MP4_COPY_AUDIO = frozenset({"aac", "mp3", "mp3float", "opus", "flac", "alac", "ac3"})
+MP4_COPY_AUDIO = frozenset({"aac", "mp3", "mp3float", "opus", "flac", "alac", "ac3", "eac3"})
 WEBM_COPY_AUDIO = frozenset({"opus", "vorbis"})
 # QuickTime's muxer takes neither FLAC nor Opus; they become PCM there.
 MOV_COPY_AUDIO = MP4_COPY_AUDIO - {"flac", "opus"}
@@ -252,7 +252,11 @@ def audio_copy_allowed(codec_name: str | None, container: str) -> bool:
     if container == "webm":
         return codec_name in WEBM_COPY_AUDIO
     if container == "mov":
-        return codec_name in MOV_COPY_AUDIO
+        return (
+            codec_name in MOV_COPY_AUDIO
+            or codec_name in MOV_NATIVE_PLAYER_INT_PCM
+            or codec_name in MOV_NATIVE_PLAYER_FLOAT_PCM
+        )
     return codec_name in MP4_COPY_AUDIO
 
 
@@ -316,6 +320,9 @@ def stream_copy_supported(stream, container: str) -> bool:
 
 
 MP4_NATIVE_PLAYER_COPY_AUDIO = frozenset({"aac", "mp3", "mp3float", "alac", "ac3", "eac3"})
+MOV_NATIVE_PLAYER_INT_PCM = frozenset(
+    {"pcm_s8", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_s32be"}
+)
 MOV_NATIVE_PLAYER_FLOAT_PCM = frozenset({"pcm_f32le", "pcm_f32be", "pcm_f64le"})
 
 
