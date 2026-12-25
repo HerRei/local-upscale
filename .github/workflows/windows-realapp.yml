@@ -6,18 +6,17 @@ name: Windows real-app smoke (WebView2)
 # devdiag invariants. The other UI tests run Playwright against a fake host on Linux, and
 # platform-acceptance.yml runs only the host handshake on Windows.
 #
-# About 45 runner-minutes, so not per pull request (platform audit OD-17): nightly on the
-# release branch, on every release tag, and by hand. A workflow can be dispatched only from
+# About 45 runner-minutes, so not per pull request (platform audit OD-17): meant to run nightly
+# on the release branch, on every release tag, and by hand (the first two are off, see `on`). A workflow can be dispatched only from
 # the default branch, so platform-acceptance.yml (windows_realapp) starts this one on a branch.
 # The nightly run checks out the LOCALSR_NIGHTLY_REF repository variable when it is set (for
 # example the release candidate branch), else the newest release/v* branch; with neither it
 # does nothing.
 
+# OFF while the job is red at WebDriver session creation ("DevToolsActivePort file doesn't
+# exist", DEFERRED.md T50): by hand and through platform-acceptance.yml only. With the fix,
+# put back `schedule: - cron: "40 2 * * *"` and `push: tags: ["v*"]`.
 on:
-  schedule:
-    - cron: "40 2 * * *"
-  push:
-    tags: ["v*"]
   workflow_dispatch:
   workflow_call:
 
@@ -193,22 +192,50 @@ jobs:
               ForEach-Object { "$($_.LastWriteTime.ToString('HH:mm:ss')) $($_.FullName)" }
           }
           Get-ChildItem -LiteralPath desktop/src-tauri/target/debug -Force | Select-Object Mode, Name | Format-Table -AutoSize | Out-String -Width 200
-          # Then the app on its own, with the debugging port Edge WebDriver would ask for: does
-          # its WebView2 start at all, and how soon?
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
-          $app = Start-Process -FilePath desktop/src-tauri/target/debug/localsr-next.exe -PassThru
-          $started = Get-Date
-          $answer = $null
-          while (-not $answer -and ((Get-Date) - $started).TotalSeconds -lt 180 -and -not $app.HasExited) {
-            Start-Sleep -Seconds 5
-            try { $answer = Invoke-RestMethod -Uri http://127.0.0.1:9222/json/version -TimeoutSec 3 } catch { }
+          # Policies or registry overrides that could drop the debugging port, and whether the
+          # host runs elevated (WebView2 asks for a standard-user host).
+          foreach ($key in @(
+              'HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'HKCU:\SOFTWARE\Policies\Microsoft\Edge',
+              'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2', 'HKCU:\SOFTWARE\Policies\Microsoft\Edge\WebView2',
+              'HKLM:\SOFTWARE\Microsoft\Edge\WebView2', 'HKCU:\SOFTWARE\Microsoft\Edge\WebView2')) {
+            if (Test-Path -LiteralPath $key) {
+              "$key"
+              Get-ChildItem -LiteralPath $key -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.Name)" }
+              (Get-ItemProperty -LiteralPath $key | Out-String -Width 200).Trim()
+            }
           }
-          "After $([int]((Get-Date) - $started).TotalSeconds) s: exited=$($app.HasExited) devtools=$($answer | ConvertTo-Json -Compress)"
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          "Elevated: $($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+          # Then the app on its own, with the debugging port and the data folder Edge WebDriver
+          # would set: first as the portable copy the smoke runs, then as an ordinary copy.
+          # Does WebView2 take either variable, and does it write DevToolsActivePort?
+          function Test-DebugPort([string]$label, [int]$port) {
+            $udf = Join-Path $env:RUNNER_TEMP "wv2-udf-$port"
+            $env:WEBVIEW2_USER_DATA_FOLDER = $udf
+            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
+            $app = Start-Process -FilePath desktop/src-tauri/target/debug/localsr-next.exe -PassThru
+            Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER, Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+            $started = Get-Date
+            $answer = $null
+            while (-not $answer -and ((Get-Date) - $started).TotalSeconds -lt 120 -and -not $app.HasExited) {
+              Start-Sleep -Seconds 5
+              try { $answer = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/version" -TimeoutSec 3 } catch { }
+            }
+            "[$label] after $([int]((Get-Date) - $started).TotalSeconds) s: pid=$($app.Id) exited=$($app.HasExited) devtools=$($answer | ConvertTo-Json -Compress)"
+            "[$label] DevToolsActivePort in WEBVIEW2_USER_DATA_FOLDER: $(@(Get-ChildItem -LiteralPath $udf -Recurse -Force -Filter DevToolsActivePort -ErrorAction SilentlyContinue).Count)"
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'localsr|msedgewebview2' -and $_.CommandLine -notmatch '--type=' } |
+              ForEach-Object { "[$label] $($_.ProcessId) parent=$($_.ParentProcessId) $($_.Name) $($_.CommandLine)" }
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'localsr|msedgewebview2' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Seconds 3
+          }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'localsr|msedgewebview2' } |
-            ForEach-Object { "$($_.ProcessId) $($_.Name) $($_.CommandLine)" } | Select-Object -First 12
+            ForEach-Object { "Still running after the smoke: $($_.ProcessId) $($_.Name) $($_.CommandLine)" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'localsr|msedgewebview2' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          Test-DebugPort 'portable' 9222
           Get-ChildItem -LiteralPath desktop/src-tauri/target/debug/LocalSR-Data -Recurse -Force -Depth 3 -ErrorAction SilentlyContinue |
             ForEach-Object { $_.FullName } | Select-Object -First 40
-          if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+          Rename-Item -LiteralPath desktop/src-tauri/target/debug/LocalSR-portable.txt -NewName LocalSR-portable.off -ErrorAction SilentlyContinue
+          Test-DebugPort 'installed' 9223
       - name: Save reports in the job log and summary
         if: always()
         run: |
