@@ -226,7 +226,9 @@
       ></span><span class="live-setting-label">{$t('settings.performance.lowPriority.label')}</span>
     </span><HelpTip
       label={$t('settings.performance.lowPriority.label')}
-      text={$t('runSettings.lowPriority.tip')}
+      text={platform === 'linux'
+        ? $t('runSettings.lowPriority.tipLinux')
+        : $t('runSettings.lowPriority.tip')}
     />
   </div>
   {#if hardwareDiffers || priorityDiffers}

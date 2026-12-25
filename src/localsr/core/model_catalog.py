@@ -3145,14 +3145,13 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "prompt, at the same size with more detail or enlarged 2× or 4×. It adds fine detail "
             "of its own, which is made up to fit the photo and not recovered from it, and it can "
             "change faces and lettering. In LocalSR's own test on a 16 GB AMD graphics card it "
-            "was about 2.5 to 3.5 times as fast as the 4B model for results from 2 megapixels up, "
+            "was about 3 to 5 times as fast as the 4B model for results of 4 to 16 megapixels, "
             "with similar detail, but it invents more skin texture on faces. It works on the "
             "whole photo at once rather than in tiles, so the memory it needs grows with the "
             "result: about 6.5 GB of graphics memory for a small photo and about 10 GB for a "
-            "4096-pixel result, and about 4 GB more on cards without native BF16 (such as the "
-            "NVIDIA RTX 20 series or the AMD Radeon VII). Not on the CPU, DirectML, Intel or "
-            "OpenVINO devices, and not for video. Q8 weights, 2.4 GB with the VAE: it needs a Mac "
-            "with 24 GB of memory or a graphics card with 8 GB (12 GB without native BF16)."
+            "4096-pixel result. Not on the CPU, DirectML, Intel or OpenVINO devices, and not for "
+            "video. Q8 weights, 2.4 GB with the VAE: it needs a Mac with 24 GB of memory or a "
+            "graphics card with 8 GB."
         ),
         summary="Fast one-step diffusion for photos, 2B, Q8",
         family="kandinsky_imagesr_2_flash",
@@ -3174,10 +3173,10 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         author="Kandinsky Lab",
         source_url="https://github.com/kandinskylab/kandinsky-image-sr",
         # Cautious floors: a 24 GB Mac (no Mac run completed yet, lane 353), and an 8 GB card,
-        # which fits the smallest result's BF16 need of about 6.5 GiB; without native BF16 the
-        # FP32 need starts at about 10.6 GiB, so a 12 GB card (core/kandinsky_sr.
-        # _flash_resident_need, checked against LocalSR's Radeon VII run, lane 491). The need
-        # grows with the result, so the engine checks each job's size against free memory.
+        # which fits the smallest result's BF16 need of about 6.8 GiB; cards without native BF16
+        # compute in FP16 and are charged the same (core/kandinsky_sr._flash_resident_need,
+        # checked against LocalSR's Radeon VII and T4 runs, lane 491). The need grows with the
+        # result, so the engine checks each job's size against free memory.
         min_unified_memory_gb=24,
         min_vram_gb=8,
         temporal_window=0,

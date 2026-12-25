@@ -12,6 +12,10 @@ from release_targets import REGISTRY, ROOT, targets
 # AMD's stable TheRock wheel index (ROCm and HIP Torch for Windows).
 AMD_WINDOWS_ROCM_INDEX = "https://stable.repo.amd.com/rocm/whl-next/"
 
+# Editions whose PyTorch is not the one of their backend's default pins: the CUDA 12 (Legacy)
+# AppImage keeps PyTorch 2.14.1, the newest release with CUDA 12.6 wheels (Pascal and Volta).
+TORCH_PINS = {"linux-x86_64-cuda12-legacy": "backend-cuda12-legacy.in"}
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -95,8 +99,9 @@ def main() -> None:
             backend = "cpu"
             platform = "aarch64-pc-windows-msvc"
         else:
-            torch_pins = (
-                "backend-rocm.in" if target["backend"] == "AMD-ROCm" else "backend-modern.in"
+            torch_pins = TORCH_PINS.get(
+                target["id"],
+                "backend-rocm.in" if target["backend"] == "AMD-ROCm" else "backend-modern.in",
             )
             sources = [torch_pins]
             # Distributed x86 engines also support Intel GPUs and NPUs through OpenVINO.

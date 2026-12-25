@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build NVSHMEM's host library from NVIDIA's Apache-2.0 source for the Linux CUDA AppImage.
 
-    scripts/build_nvshmem.py version                 print the pinned version and tag
+    scripts/build_nvshmem.py [--pin PIN] version     print the pinned version and tag
     scripts/build_nvshmem.py fetch FILE              download the pinned source tarball to FILE, checked by SHA-256
     scripts/build_nvshmem.py build OUT               build it; OUT gets lib/libnvshmem_host.so.3, build.json and
                                                      source/ (the tarball, this script, the pin, BUILD-INFO.txt and
@@ -47,9 +47,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = ROOT / "packaging" / "linux" / "nvshmem.json"
-# The wheel whose metadata (with its CUDA Toolkit EULA licence file) the worker no longer ships.
-REPLACED_DISTRIBUTION = "nvidia-nvshmem-cu13"
 REPLACED_METADATA = re.compile(r"^nvidia_nvshmem_cu[0-9]+-[^/]*\.dist-info(/|$)")
+# The Linux CUDA 12 (Legacy) AppImage builds the same Apache-2.0 release with CUDA 12.6
+# (packaging/linux/nvshmem-cu12.json, chosen with --pin): PyTorch 2.14.1's CUDA 12.6 build
+# NEEDS the same libnvshmem_host.so.3, and the nvidia-nvshmem-cu12 wheel's copy is under the
+# same EULA. A build records the pin it was made from in source/nvshmem.json; the checks and
+# tauri_worker.spec read the pin from there.
+PINS = (PIN, ROOT / "packaging" / "linux" / "nvshmem-cu12.json")
 LIBRARY_NAME = re.compile(r"^libnvshmem_host\.so(\.[0-9.]+)?$")
 # Other NVSHMEM binaries: the wheel's transport and bootstrap plugins and device libraries.
 OTHER_NVSHMEM = re.compile(r"^(?:lib)?nvshmem_|^libnvshmem(?!_host\.so(\.[0-9.]+)?$)")
@@ -85,6 +89,26 @@ def load_pin(path: Path | None = None) -> dict:
     return json.loads((path or PIN).read_text(encoding="utf-8"))
 
 
+def stage_pin(out: Path) -> dict:
+    """The repository pin the build in ``out`` was made from, by its source/nvshmem.json.
+
+    A stage without that copy, or with one that is none of PINS, is checked against the
+    default pin, which then reports what differs."""
+    try:
+        built = json.loads((out / "source" / "nvshmem.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return load_pin()
+    for path in PINS:
+        if path.is_file() and load_pin(path) == built:
+            return built
+    return load_pin()
+
+
+def replaced_distribution(out: Path) -> str:
+    """The wheel whose libnvshmem_host the build in ``out`` replaces (its pin's replaces_wheel)."""
+    return stage_pin(out)["replaces_wheel"].split("==", 1)[0].lower()
+
+
 def tarball_name(pin: dict) -> str:
     return f"nvshmem-{pin['tag']}.tar.gz"
 
@@ -105,6 +129,8 @@ def validate_pin(pin: dict) -> list[str]:
         errors.append("bad commit")
     if not re.fullmatch(r"[0-9a-f]{64}", pin.get("wheel_library_sha256", "")):
         errors.append("bad wheel_library_sha256")
+    if not re.fullmatch(r"nvidia-nvshmem-cu[0-9]+==[0-9.]+", pin.get("replaces_wheel", "")):
+        errors.append("replaces_wheel must name the nvidia-nvshmem-cuNN wheel and its version")
     if pin.get("licence") != "Apache-2.0":
         errors.append("the source build is only for NVSHMEM's Apache-2.0 release")
     if pin.get("soname") != "libnvshmem_host.so.3":
@@ -305,8 +331,8 @@ def _notice_errors(directory: Path, names: list[str]) -> list[str]:
 
 
 def check_stage(out: Path, *, torch_lib: Path | None = None) -> list[str]:
-    """Why ``out`` is not a complete build of the pin, or []."""
-    pin = load_pin()
+    """Why ``out`` is not a complete build of the pin it names, or []."""
+    pin = stage_pin(out)
     errors = [f"pin: {e}" for e in validate_pin(pin)]
     lib = out / "lib" / pin["soname"]
     record_path = out / "build.json"
@@ -339,7 +365,7 @@ def _require_stage(out: Path) -> dict:
         raise BuildError(
             "the NVSHMEM build in " + str(out) + " is not usable:\n  " + "\n  ".join(errors)
         )
-    return load_pin()
+    return stage_pin(out)
 
 
 def rewrite_binaries(entries, out: Path) -> tuple[list[tuple[str, str, str]], int]:
@@ -385,7 +411,7 @@ def _is_elf(path: Path) -> bool:
 
 def check_tree(tree: Path, out: Path) -> list[str]:
     """Why ``tree`` does not ship exactly the build in ``out`` with its notices, or []."""
-    pin = load_pin()
+    pin = stage_pin(out)
     errors = check_stage(out)
     record = (
         json.loads((out / "build.json").read_text(encoding="utf-8"))
@@ -499,7 +525,7 @@ def install_cuda(pin: dict, work: Path) -> None:
             time.sleep(30)
 
 
-def build(out: Path) -> None:
+def build(out: Path, pin_path: Path = PIN) -> None:
     if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
         raise BuildError("builds only on Linux x86_64 (the ubuntu-22.04 runner)")
     libc = os.confstr("CS_GNU_LIBC_VERSION") if hasattr(os, "confstr") else ""
@@ -507,7 +533,7 @@ def build(out: Path) -> None:
         raise BuildError(
             f"build on glibc 2.35 (Ubuntu 22.04) so the AppImage's floor holds, not {libc}"
         )
-    pin = load_pin()
+    pin = load_pin(pin_path)
     errors = validate_pin(pin)
     if errors:
         raise BuildError("bad pin: " + "; ".join(errors))
@@ -552,7 +578,7 @@ def build(out: Path) -> None:
     for name in pin["notice_files"]:
         shutil.copy2(src / name, source_out / name)
     shutil.copy2(Path(__file__).resolve(), source_out / "build_nvshmem.py")
-    shutil.copy2(PIN, source_out / "nvshmem.json")
+    shutil.copy2(pin_path, source_out / "nvshmem.json")
     nvcc = (
         subprocess.run(
             [f"{cuda_home}/bin/nvcc", "--version"], capture_output=True, text=True, check=False
@@ -579,7 +605,7 @@ def build(out: Path) -> None:
                 "  (every -DNVSHMEM_* option is also set in the environment for the device sub-project)",
                 f"Build: cmake --build build --target nvshmem_host; shipped as {pin['soname']}, unchanged",
                 f"Build time: {minutes:.0f} min with -j{jobs}",
-                "It replaces the nvidia-nvshmem-cu13 wheel's copy in the frozen worker (tauri_worker.spec).",
+                f"It replaces the {pin['replaces_wheel']} wheel's copy in the frozen worker (tauri_worker.spec).",
                 "To rebuild or modify it: run scripts/build_nvshmem.py build OUT on Ubuntu 22.04 with this pin",
                 "and put OUT/lib/libnvshmem_host.so.3 in place of both copies in the extracted AppImage.",
                 "",
@@ -626,6 +652,13 @@ def _report(errors: list[str], ok: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--pin",
+        type=Path,
+        default=PIN,
+        help="the pin to fetch or build (default packaging/linux/nvshmem.json); the checks "
+        "read the pin a build names in its source/nvshmem.json",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("version")
     fetch = commands.add_parser("fetch")
@@ -639,7 +672,9 @@ def main(argv: list[str] | None = None) -> int:
     tree.add_argument("tree", type=Path)
     tree.add_argument("out", type=Path)
     arguments = parser.parse_args(argv)
-    pin = load_pin()
+    if arguments.pin.resolve() not in {path.resolve() for path in PINS}:
+        parser.error(f"--pin must be one of {', '.join(str(p.relative_to(ROOT)) for p in PINS)}")
+    pin = load_pin(arguments.pin)
 
     if arguments.command == "version":
         print(f"{pin['version']} ({pin['tag']})")
@@ -648,15 +683,17 @@ def main(argv: list[str] | None = None) -> int:
         download(pin["url"], arguments.file, pin["sha256"])
         return 0
     if arguments.command == "build":
-        build(arguments.out)
+        build(arguments.out, arguments.pin)
         return main(["check-stage", str(arguments.out)])
     if arguments.command == "check-stage":
+        pin = stage_pin(arguments.out)
         errors = check_stage(arguments.out, torch_lib=arguments.torch_lib)
         record = arguments.out / "build.json"
         detail = record.read_text(encoding="utf-8").strip() if record.is_file() else ""
         return _report(
             errors, f"{arguments.out} is NVSHMEM {pin['tag']} built from source: {detail}"
         )
+    pin = stage_pin(arguments.out)
     errors = check_tree(arguments.tree, arguments.out)
     return _report(
         errors, f"{arguments.tree} ships the source-built NVSHMEM {pin['tag']} and its notices"

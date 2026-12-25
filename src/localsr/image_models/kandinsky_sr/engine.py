@@ -187,6 +187,9 @@ class Q8Linear(nn.Module):
     # product of an int8 value and an FP16 scale is exact either way and rounded once, so the
     # weight is the same; only the two FP32 copies of the whole layer are gone.
     direct = False
+    # Tokens per matrix product when set (Flash in FP16 on ROCm, flash.py): the same rows, in
+    # pieces.
+    token_chunk: int | None = None
 
     def __init__(self, in_features: int, out_features: int, compute_dtype: torch.dtype) -> None:
         super().__init__()
@@ -224,7 +227,11 @@ class Q8Linear(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         weight = self.weight()
         bias = None if self.bias is None else self.bias.to(weight.dtype)
-        return F.linear(x.to(weight.dtype), weight, bias)
+        x = x.to(weight.dtype)
+        chunk = self.token_chunk
+        if chunk is None or x.dim() < 2 or x.shape[-2] <= chunk:
+            return F.linear(x, weight, bias)
+        return torch.cat([F.linear(part, weight, bias) for part in x.split(chunk, dim=-2)], -2)
 
 
 def q8_blocks_to_tensors(raw: Any, out_features: int, in_features: int):
@@ -813,6 +820,9 @@ class KandinskyImageSR(nn.Module):
         self.device = device
         self.compute_dtype = compute_dtype
         self.vae_dtype = vae_dtype
+        # The dtype the FLUX decoder takes: vae_dtype unless a pipeline lowers it (Flash in FP16
+        # with an FP32 encoder, flash.py).
+        self.decode_dtype = vae_dtype
         self.scaling_factor = scaling_factor
         self.tile_size = tile_size
         # Set once a whole-tile VAE pass ran out of memory: the VAE then works in its own tiles.
@@ -869,7 +879,7 @@ class KandinskyImageSR(nn.Module):
                 decoded = self.fast_autoencoder.decode(scaled).sample
             return self._finish_decode(decoded)
         with self._vae_on_device():
-            scaled = (latents / self.scaling_factor).to(dtype=self.vae_dtype)
+            scaled = (latents / self.scaling_factor).to(dtype=self.decode_dtype)
             with _autocast(self.device, self.vae_dtype):
                 decoded = self.vae.decode(scaled)
             if hasattr(decoded, "sample"):

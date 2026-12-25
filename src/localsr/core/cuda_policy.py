@@ -74,3 +74,14 @@ CUDA_POLICIES = {
 
 def cuda_policy(capability: Capability) -> CudaPolicy:
     return CUDA_POLICIES.get(capability, _FALLBACK)
+
+
+def fp16_is_fast(capability: Capability) -> bool:
+    """Whether FP16 arithmetic on this NVIDIA card is at least as fast as FP32.
+
+    Pascal GP10x (sm_61: GeForce GTX 10xx, Titan X/Xp, Quadro P, Tesla P4/P40) runs FP16 at
+    1/64 of its FP32 rate, and Maxwell before sm_53 has no FP16 arithmetic; those cards run
+    FP32. GP100 (sm_60, Tesla P100) runs FP16 at twice its FP32 rate and Volta (sm_70) on
+    tensor cores. NVIDIA CUDA C++ Programming Guide, "Arithmetic Instructions" throughput table.
+    """
+    return tuple(capability) >= (5, 3) and tuple(capability) != (6, 1)

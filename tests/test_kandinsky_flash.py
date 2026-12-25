@@ -236,6 +236,75 @@ def test_neighbourhood_attention_never_builds_a_whole_score_matrix(monkeypatch):
 # ----- the Flash transformer -------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("height", "width"), [(5, 7), (33, 47), (48, 40), (64, 18)])
+def test_fused_fp16_attention_matches_natten_windows(height, width):
+    flash = flash_module()
+    torch.manual_seed(height + width)
+    q, k, v = (torch.randn(1, height, width, 2, 8).half() for _ in range(3))
+    window = reference_window(height, width)
+    got = flash.blocked_neighbourhood_attention(q, k, v, window, fused=True)
+    assert got.shape == q.shape and got.dtype == torch.float16
+    expected = naive_neighbourhood(q.float(), k.float(), v.float(), window)
+    assert torch.allclose(got.float(), expected, atol=4e-3)
+
+
+def test_fused_fp16_attention_is_the_default_only_on_rocm(monkeypatch):
+    flash = flash_module()
+    q = torch.zeros(1, 4, 4, 1, 8, dtype=torch.float16)
+    assert not flash._fused_fp16(q)  # CPU
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(torch.version, "hip", "7.2.0")
+    assert flash._fused_fp16(q)
+    assert not flash._fused_fp16(q.float())
+    monkeypatch.setattr(torch.version, "hip", None)
+    assert not flash._fused_fp16(q)  # NVIDIA keeps SDPA's fused kernels
+
+
+def test_q8_linear_in_token_pieces_gives_the_same_rows():
+    torch.manual_seed(3)
+    layer = E.Q8Linear(64, 16, torch.float32)
+    layer.qweight = torch.randint(-127, 128, (16, 64), dtype=torch.int8)
+    layer.scales = (torch.rand(16, 2) * 0.01).half()
+    layer.bias = torch.nn.Parameter(torch.randn(16), requires_grad=False)
+    x = torch.randn(1, 37, 64)
+    whole = layer(x)
+    layer.token_chunk = 8
+    # Apple Accelerate SGEMM accumulates 8-row chunks in a different order from 37 rows
+    # (a few 1e-6 on outputs near ±10, matching exact FP64 within 6e-6 on both paths).
+    assert torch.allclose(layer(x), whole, rtol=1e-5, atol=1e-5)
+
+
+def test_fp16_flash_with_an_fp32_vae_lowers_only_the_decoder(monkeypatch):
+    # ROCm cards without native BF16 (kandinsky_sr._resolve_dtypes): FP16 compute, FP32 VAE.
+    flash = flash_module()
+    model = tiny_flash(1).half()
+    model.extra = E.Q8Linear(32, 8, torch.float16)
+    pipeline = flash.KandinskyImageSRFlash(
+        model, tiny_vae(), torch.device("cpu"), torch.float16, torch.float32, vae_side=64
+    )
+    assert pipeline.vae_dtype == torch.float32 and pipeline.decode_dtype == torch.float16
+    assert {p.dtype for p in pipeline.vae.decoder.parameters()} == {torch.float16}
+    assert {p.dtype for p in pipeline.vae.encoder.parameters()} == {torch.float32}
+    assert model.extra.token_chunk is None  # pieces only on ROCm
+    monkeypatch.setattr(torch.version, "hip", "7.2.0")
+    pipeline.device = torch.device("cuda", 0)
+    pipeline._fit_fp16()
+    assert model.extra.token_chunk == flash.FP16_LINEAR_TOKENS
+    # FP16 with an FP16 VAE (NVIDIA) and FP32 keep the dtypes they were given.
+    nvidia = flash.KandinskyImageSRFlash(
+        tiny_flash(1).half(),
+        tiny_vae().half(),
+        torch.device("cpu"),
+        torch.float16,
+        torch.float16,
+        vae_side=64,
+    )
+    assert nvidia.decode_dtype == torch.float16
+    plain = tiny_flash_pipeline()
+    assert plain.decode_dtype == torch.float32
+    assert {p.dtype for p in plain.vae.decoder.parameters()} == {torch.float32}
+
+
 def test_flash_blocks_have_their_own_widths_and_a_bridge():
     model = tiny_flash()
     shapes = model.state_dict()
@@ -526,9 +595,15 @@ def test_flash_need_follows_the_release_cards_bf16_peaks(side, card_gib):
 
 
 # LocalSR's real-weight run (lane 491; Radeon VII 16 GB, ROCm, x2/x4, Creativity 4): result
-# (height, width), PyTorch reserved peak and per-process KFD peak in GiB. FP32 is the app's own
-# dtype on that card; BF16 ran emulated. Notes/080-work/queue/491-kandinsky-flash/realweights.
+# (height, width), PyTorch reserved peak and per-process KFD peak in GiB. FP32 is the precision
+# setting's dtype there; BF16 ran emulated; FP16 (the default there, FP32 encoder, FP16 decoder) is
+# charged the BF16 line. Notes/080-work/queue/491-kandinsky-flash/realweights and optimise.
 FLASH_MEASURED_PEAKS = {
+    "fp16": [
+        ((1024, 1024), 6.10, 6.49),
+        ((2048, 2048), 4.54, 4.93),
+        ((4096, 4096), 8.72, 9.18),
+    ],
     "bf16": [
         ((1024, 1024), 6.00, 6.38),
         ((2048, 2048), 5.20, 5.62),
@@ -557,9 +632,12 @@ def test_flash_need_covers_localsrs_measured_peaks(dtype, shape, reserved_gib, k
     assert need >= kfd_gib
 
 
-def test_flash_fp32_4096_fits_a_16_gb_card_and_the_floor_needs_12_gb():
+def test_flash_fp32_4096_fits_a_16_gb_card_and_the_floor_needs_12_gb(monkeypatch):
     model = PHOTO_CATALOG_BY_ID[FLASH_ID]
     gib = 2**30
+    # FP32 is the precision setting's choice; by default cards without native BF16 run Flash
+    # in FP16 (test_kandinsky_flash_platforms.py).
+    monkeypatch.setattr(kandinsky_sr, "_is_rocm", lambda: True)
     # The forced 4096 px run peaked at 11.15 GiB; the old doubled line charged 18.3 GiB.
     choice = kandinsky_sr.choose_memory_plan(
         model, "cuda", 16 * gib, "test", compute_dtype="fp32", output_shape=(4096, 4096)
@@ -568,7 +646,7 @@ def test_flash_fp32_4096_fits_a_16_gb_card_and_the_floor_needs_12_gb():
     kandinsky_sr.admit(
         model,
         "cuda",
-        "auto",
+        "fp32",
         cuda_free=16 * gib,
         cuda_total=16 * gib,
         cuda_bf16=False,
@@ -581,7 +659,7 @@ def test_flash_fp32_4096_fits_a_16_gb_card_and_the_floor_needs_12_gb():
         kandinsky_sr.admit(
             model,
             "cuda",
-            "auto",
+            "fp32",
             cuda_free=int(7.5 * gib),
             cuda_total=8 * gib,
             cuda_bf16=False,
@@ -592,7 +670,7 @@ def test_flash_fp32_4096_fits_a_16_gb_card_and_the_floor_needs_12_gb():
     kandinsky_sr.admit(
         model,
         "cuda",
-        "auto",
+        "fp32",
         cuda_free=int(11.2 * gib),
         cuda_total=12 * gib,
         cuda_bf16=False,

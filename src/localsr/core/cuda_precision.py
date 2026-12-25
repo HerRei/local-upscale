@@ -279,6 +279,16 @@ def _native_bf16_on_current_device(mod: Any, dev: Any) -> bool:
     return _call_is_bf16_supported(mod, including_emulation=False)
 
 
+def _fp16_fast_on(mod: Any, dev: Any) -> bool:
+    """Whether FP16 is fast on ``dev``: always on ROCm, and per compute capability on NVIDIA."""
+    if _is_hip(mod):
+        return True
+    from localsr.core.cuda_policy import fp16_is_fast
+
+    cap = cuda_compute_capability(dev, torch_module=mod)
+    return cap is None or fp16_is_fast(cap)
+
+
 def cuda_supports_native_bf16(
     device: str | Any = "cuda",
     *,
@@ -382,7 +392,8 @@ def choose_cuda_bf16_dtype(
             return override
 
     if fp16_safe:
-        return mod.float16
+        # A GeForce GTX 10xx (Pascal sm_61) runs FP16 at 1/64 of its FP32 rate: FP32 there.
+        return mod.float16 if _fp16_fast_on(mod, dev) else mod.float32
     if allow_emulated_bf16 and not _is_gfx906(mod, dev):
         with _cuda_device_context(mod, dev):
             if _call_is_bf16_supported(mod, including_emulation=True):

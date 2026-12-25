@@ -169,7 +169,8 @@ pub(crate) fn recover_or_repaint_main_webview(app: &tauri::AppHandle) {
             let wk_webview = webview.inner().cast::<AnyObject>();
             if !wk_webview.is_null() {
                 let loading: Bool = msg_send![wk_webview, isLoading];
-                if !loading.as_bool() {
+                // After a crash loop the page stays empty on purpose (webview_recovery.rs).
+                if !loading.as_bool() && !crate::webview_recovery::main_window_gave_up() {
                     let url: *mut AnyObject = msg_send![wk_webview, URL];
                     let title: *const NSString = msg_send![wk_webview, title];
                     let title_empty = title.is_null() || (*title).is_empty();

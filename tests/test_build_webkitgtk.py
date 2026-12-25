@@ -82,6 +82,72 @@ def test_pin_names_an_upstream_release_by_sha256_with_the_ubuntu_layout() -> Non
     assert pin["compiler"] == "gcc-12"
 
 
+def _unified_diff_files(text: str) -> list[str]:
+    """The files a unified diff changes; fails unless every hunk's line counts add up."""
+    lines = text.splitlines()
+    files: list[str] = []
+    i = 0
+    while i < len(lines):
+        if not lines[i].startswith("--- a/"):
+            assert not lines[i].startswith(("+++", "@@")), f"line {i + 1} outside a file diff"
+            i += 1
+            continue
+        old = lines[i][len("--- a/") :].split("\t")[0]
+        assert lines[i + 1].startswith("+++ b/"), f"line {i + 2}: no +++ b/ header"
+        assert lines[i + 1][len("+++ b/") :].split("\t")[0] == old
+        files.append(old)
+        i += 2
+        hunks = 0
+        while i < len(lines) and lines[i].startswith("@@ "):
+            ranges = lines[i].split("@@")[1].split()
+            counts = [int((r[1:].split(",") + ["1"])[1]) for r in ranges]
+            want_old, want_new = counts
+            i += 1
+            got_old = got_new = 0
+            while i < len(lines) and (got_old < want_old or got_new < want_new):
+                tag = lines[i][:1]
+                assert tag in (" ", "-", "+", "\\"), f"line {i + 1}: {lines[i]!r} in a hunk"
+                got_old += tag in (" ", "-")
+                got_new += tag in (" ", "+")
+                i += 1
+            assert (got_old, got_new) == (want_old, want_new), f"hunk ending at line {i}"
+            hunks += 1
+        assert hunks, f"{old}: no hunk"
+    return files
+
+
+def test_every_pinned_patch_is_a_unified_diff_of_the_webkit_tree() -> None:
+    pin = json.loads(PIN.read_text(encoding="utf-8"))
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    on_disk = sorted(p.relative_to(ROOT).as_posix() for p in PIN.parent.glob("webkitgtk-*.patch"))
+    # The workflow's cache key hashes packaging/linux/webkitgtk-*.patch: every patch must match it,
+    # and a patch file nobody applies would still churn the cache.
+    assert sorted(pin["patches"]) == on_disk
+    for patch in pin["patches"]:
+        files = _unified_diff_files((ROOT / patch).read_text(encoding="utf-8"))
+        assert files and all(f.startswith("Source/") for f in files), (patch, files)
+        assert f"`{patch}`" in notices, f"THIRD_PARTY_NOTICES.md does not name {patch}"
+
+
+def test_skia_colrv1_patch_is_pinned_and_guards_the_freetype_abi() -> None:
+    patch = "packaging/linux/webkitgtk-skia-colrv1-freetype-abi.patch"
+    assert patch in json.loads(PIN.read_text(encoding="utf-8"))["patches"]
+    text = (ROOT / patch).read_text(encoding="utf-8")
+    assert _unified_diff_files(text) == [
+        "Source/ThirdParty/skia/src/ports/SkFontHost_FreeType_common.cpp"
+    ]
+    added = "\n".join(line[1:] for line in text.splitlines() if line.startswith("+"))
+    # Only builds against pre-2.13 headers translate, and only when the runtime is 2.13+.
+    assert "#if FREETYPE_MAJOR == 2 && FREETYPE_MINOR < 13" in added
+    assert "FT_Library_Version(" in added
+    # Every FT_Get_Paint goes through the shim, and a stop index past the line is refused.
+    assert added.count("colrv1_get_paint(face, ") == 3
+    assert "if (index >= colorStopCount) {" in added
+    # It changes Skia code: Skia's licence, whose text the AppImage carries.
+    assert "BSD-3-Clause" in text.split("\n--- a/")[0]
+    assert "Source/ThirdParty/skia/LICENSE" in SCRIPT.read_text(encoding="utf-8")
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the build script runs on Linux")
 def test_build_script_reads_the_pin_and_refuses_a_bad_one(tmp_path: Path) -> None:
     pin = json.loads(PIN.read_text(encoding="utf-8"))
@@ -218,7 +284,10 @@ def test_workflow_installs_the_pinned_build_before_bundling_and_restores_it_for_
     assert "scripts/build_webkitgtk.sh check-symbols" in tier_a
     # The tier-A job also waits for the source-built NVSHMEM (scripts/build_nvshmem.py).
     assert "needs: [webkitgtk, nvshmem]" in tier_a
-    assert "needs: [plan-labs, webkitgtk]" in labs
+    # The Labs job also waits for the CUDA 12 NVSHMEM build, but runs its other legs when that
+    # build fails (only the CUDA 12 (Legacy) leg uses it).
+    assert "needs: [plan-labs, webkitgtk, nvshmem-cu12]" in labs
+    assert "!cancelled()" in labs and "needs.webkitgtk.result == 'success'" in labs
     # No apt-get install between removing Ubuntu's packages and putting them back.
     between = tier_a[tier_a.index("scripts/build_webkitgtk.sh install") : restore]
     assert "apt-get install" not in between

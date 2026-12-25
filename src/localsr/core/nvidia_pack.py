@@ -89,6 +89,10 @@ _PINS = {
 def platform_wheels() -> tuple[Wheel, ...]:
     if sys.version_info[:2] != (3, 11) or platform.machine().lower() not in ("amd64", "x86_64"):
         return ()
+    # The Linux CUDA 12 (Legacy) worker's PyTorch is built for CUDA 12: these wheels are not.
+    torch = sys.modules.get("torch")
+    if str(getattr(getattr(torch, "version", None), "cuda", None) or "").startswith("12."):
+        return ()
     return tuple(
         Wheel(f"tensorrt-cu13-{part}", f"tensorrt_cu13_{part}-{VERSION}-{tag}.whl", digest, size)
         for part, tag, digest, size in _PINS.get(sys.platform, ())

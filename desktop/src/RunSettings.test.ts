@@ -480,3 +480,43 @@ describe('Speed', () => {
     expect(screen.queryByLabelText('Speed')).toBeNull();
   });
 });
+
+describe('Low priority tip', () => {
+  function tipOn(userAgent: string): string | undefined {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+    Object.defineProperty(navigator, 'userAgent', { value: userAgent, configurable: true });
+    try {
+      const { container } = render(RunSettings, {
+        settings: { ...demoSnapshot().settings, task: 'upscale' },
+        selectedModel: undefined,
+        capabilities: base,
+        usingTemporalVideo: false,
+        updateSettings: vi.fn(),
+        refreshCapabilities: vi.fn(async () => true),
+      });
+      return container.querySelector('#help-run-at-low-priority')?.textContent?.trim();
+    } finally {
+      if (original) Object.defineProperty(navigator, 'userAgent', original);
+      else delete (navigator as unknown as Record<string, unknown>).userAgent;
+    }
+  }
+
+  it('says on Linux that switching it off takes full effect at the next engine start', () => {
+    // Linux cannot raise an engine's priority again without the right to (nice 10 stays).
+    expect(tipOn('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15')).toBe(
+      'Keeps other apps responsive and makes jobs take longer. You can switch it on during a job; switching it off takes full effect the next time the engine starts.',
+    );
+  });
+
+  it('says elsewhere that it switches during a job', () => {
+    for (const userAgent of [
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    ]) {
+      expect(tipOn(userAgent)).toBe(
+        'Keeps other apps responsive and makes jobs take longer, about twice as long on a Mac. You can switch it during a job.',
+      );
+      cleanup();
+    }
+  });
+});

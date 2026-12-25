@@ -47,7 +47,8 @@ from release_targets import (
 
 PART_BYTES = 1900 * 1024**2
 # desktop/src-tauri/src/engine_payload.rs accepts the same backend names.
-BACKENDS = {"CUDA", "ROCM", "CPU", "MPS", "DIRECTML", "XPU", "QNN"}
+# CUDA12 is the Linux CUDA 12 (Legacy) edition's engine (Pascal and Volta).
+BACKENDS = {"CUDA", "CUDA12", "ROCM", "CPU", "MPS", "DIRECTML", "XPU", "QNN"}
 OS_VALUES = {"windows", "linux", "macos"}
 ARCH_VALUES = {"x86_64", "aarch64"}
 ENGINE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")

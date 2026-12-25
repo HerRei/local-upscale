@@ -2475,6 +2475,8 @@ dependencies = [
  "tower-http 0.7.1",
  "unicode-normalization",
  "uuid",
+ "webkit2gtk",
+ "webview2-com",
  "windows-sys 0.61.2",
  "zbus",
  "zstd",

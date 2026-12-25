@@ -8,8 +8,9 @@
 //! libraries that load into it. A system program that loads the image's libraries may also
 //! not start at all (#264). So these programs get the environment without any entry inside
 //! `$APPDIR`, the rule the engine applies to the user's FFmpeg
-//! (`child_processes.native_environment`). LocalSR's own children (the engine, WebKit's
-//! helpers) keep the AppImage's environment.
+//! (`child_processes.native_environment`); so do the system tools the host runs
+//! (`host_command`). LocalSR's own children (the engine, WebKit's helpers) keep the
+//! AppImage's environment.
 
 use std::{ffi::OsStr, io};
 
@@ -74,6 +75,33 @@ pub(crate) fn with_environment<'a>(
     command
         .env_clear()
         .envs(environment.iter().map(|(key, value)| (key, value)))
+}
+
+/// A system tool the host runs (gio, gsettings, journalctl, systemctl, lspci, …), with the
+/// system's environment inside an AppImage: with the image's library path first, a system
+/// program can load the image's older libraries and fail (#264, `gio trash`).
+pub(crate) fn host_command(program: impl AsRef<OsStr>) -> std::process::Command {
+    #[cfg(target_os = "linux")]
+    {
+        command_with(program, host_environment().as_deref())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::process::Command::new(program)
+    }
+}
+
+/// `program` with exactly `environment`, or with the inherited one when there is none.
+#[cfg(target_os = "linux")]
+fn command_with(
+    program: impl AsRef<OsStr>,
+    environment: Option<&[(OsString, OsString)]>,
+) -> Command {
+    let mut command = Command::new(program);
+    if let Some(environment) = environment {
+        with_environment(&mut command, environment);
+    }
+    command
 }
 
 /// `open::that`, with the system's environment inside an AppImage.
@@ -294,5 +322,74 @@ mod tests {
             }
         }
         assert!(offenders.is_empty(), "{offenders:#?}");
+    }
+
+    /// The system tools the host runs on Linux start through `host_command`, so none loads
+    /// the AppImage's libraries (BD-6, #264): `gio trash` would fail and leave the file.
+    #[test]
+    fn no_system_tool_bypasses_the_host_environment() {
+        const TOOLS: [&str; 9] = [
+            "gio",
+            "gsettings",
+            "update-desktop-database",
+            "systemd-inhibit",
+            "journalctl",
+            "systemctl",
+            "lspci",
+            "nvidia-smi",
+            "uname",
+        ];
+        // The sites that pass the tool's name or path in a variable.
+        const BY_VARIABLE: [&str; 2] = ["stay_awake.rs", "gpu_notice.rs"];
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut offenders = Vec::new();
+        let mut folders = vec![source];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs") || path.ends_with("host_open.rs")
+                {
+                    continue;
+                }
+                let by_variable = BY_VARIABLE.iter().any(|name| path.ends_with(name));
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (number, line) in text.lines().enumerate() {
+                    let direct = TOOLS
+                        .iter()
+                        .any(|tool| line.contains(&format!("Command::new(\"{tool}\")")));
+                    if direct || (by_variable && line.contains("Command::new(program)")) {
+                        offenders.push(format!("{}:{}", path.display(), number + 1));
+                    }
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "{offenders:#?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_host_command_inside_an_appimage_gets_the_system_environment() {
+        // Only the environment matters here; the program itself never starts.
+        let environment = without_bundle_entries(
+            pairs(&[
+                ("LD_LIBRARY_PATH", "/tmp/.mount_Ab12/usr/lib"),
+                ("PATH", "/tmp/.mount_Ab12/usr/bin:/usr/bin"),
+                ("HOME", "/home/user"),
+            ]),
+            Path::new("/tmp/.mount_Ab12"),
+        );
+        let command = command_with("gio", environment.as_deref());
+        let envs: Vec<_> = command
+            .get_envs()
+            .map(|(key, value)| (key.to_owned(), value.map(OsStr::to_owned)))
+            .collect();
+        assert!(envs.contains(&(OsString::from("PATH"), Some(OsString::from("/usr/bin")))));
+        assert!(!envs.iter().any(|(key, _)| key == "LD_LIBRARY_PATH"));
+        assert_eq!(command.get_program(), "gio");
+        assert_eq!(command_with("gio", None).get_envs().count(), 0);
     }
 }

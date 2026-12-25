@@ -18,6 +18,7 @@ fetched on demand.
 | Linux · x86-64 | NVIDIA CUDA | Published | GeForce RTX 5080 (#185) |
 | Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux Tier A download (CPU, CUDA and ROCm; not the Intel XPU Labs edition) | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
 | Linux · x86-64 | Intel XPU (Intel Arc and Core Ultra GPUs, Labs) | Labs (Tier B, untested) | — |
+| Linux · x86-64 | CUDA 12 (Legacy) for NVIDIA Pascal and Volta (GTX 10, P100, V100, Titan V; Labs) | Labs (Tier B) from v0.8.0-beta | — |
 | Windows · ARM64 | Qualcomm QNN (Snapdragon NPU, Labs) | Withheld | — |
 
 The issue numbers are reports on [GitHub Issues](https://github.com/HerRei/local-upscale/issues)
@@ -39,7 +40,8 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
 - **CUDA (Windows and Linux).** Runs on NVIDIA cards with compute capability 7.5 or
   higher (Turing, including the RTX 20 series) and driver 580 or newer; the RTX 50 series
   needs CUDA 13, which the engine uses since v0.5.2-beta (#149). Older cards such as the
-  GTX 1070 can use DirectML on Windows (#208). The CUDA engine contains only the NVIDIA
+  GTX 1070 can use DirectML on Windows (#208), and the Linux CUDA 12 (Legacy) Labs AppImage on
+  Linux. The CUDA engine contains only the NVIDIA
   libraries that NVIDIA's CUDA Toolkit EULA and cuDNN supplement identify as
   distributable (`packaging/nvidia/redistributables.json`, checked on every build);
   files the license does not list are left out. The Windows engine ships as verified parts next to
@@ -82,6 +84,19 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   bundles an allowlist of ROCm runtime files (`scripts/collect_win_rocm_runtime.py`), each
   checked against its wheel `RECORD` SHA-256 hash. Image editing uses upstream
   stable-diffusion.cpp's Vulkan build for Windows.
+- **CUDA 12 (Legacy) on Linux** is a Tier B (Labs) AppImage (`linux-x86_64-cuda12-legacy`) for
+  NVIDIA cards with compute capability 6.0 to 7.0 (Pascal: GTX 10 series, Tesla P100; Volta:
+  V100, Titan V), which the CUDA 13.2 engine leaves out. Its engine is PyTorch 2.14.1 and
+  TorchVision 0.29.1 for CUDA 12.6, the newest PyTorch with CUDA 12 kernels for `sm_60` and
+  `sm_70` (`sm_61` runs the `sm_60` code); it needs NVIDIA driver 525 or newer. GTX 10 cards
+  (`sm_61`) run FP16 at 1/64 of their FP32 rate, so models compute in FP32 there; the P100
+  (`sm_60`) and Volta use FP16 where a model allows it, and none of them has BF16. On Turing
+  and newer cards the Legacy edition recommends the main CUDA engine, and the main CUDA and CPU
+  AppImages name the Legacy edition when every NVIDIA card is Pascal or Volta. Its NVSHMEM host
+  library is LocalSR's build of NVIDIA's Apache-2.0 NVSHMEM 3.7.2 source with CUDA 12.6
+  (`packaging/linux/nvshmem-cu12.json`), and its NVIDIA files are listed in
+  [NVIDIA licensing](licensing-nvidia.md#cuda-12-legacy-edition). The optional TensorRT pack
+  is CUDA 13 only and is not offered there.
 - **Intel XPU on Linux** ships as a Tier B (Labs, untested) AppImage edition for Intel
   Arc and Core Ultra GPUs (`linux-x86_64-xpu`), built and attached independently so Labs
   failures never block Tier A releases or hotfixes (Labs builds may lag Tier A). It
@@ -245,7 +260,8 @@ Direct builds can also install and switch engines inside the app instead of
 downloading a separate edition:
 
 - **Windows (x86-64):** `cpu`, `directml` and `cuda`.
-- **Linux (x86-64):** `cpu`, `cuda`, `rocm` and `xpu` (Labs).
+- **Linux (x86-64):** `cpu`, `cuda`, `rocm`, `xpu` (Labs) and `cuda12` (the CUDA 12 Legacy
+  engine, Labs).
 - **macOS (Apple Silicon):** `mps` only (unchanged).
 - **macOS (Intel, Labs):** `cpu` only.
 

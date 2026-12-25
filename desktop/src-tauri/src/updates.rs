@@ -3290,7 +3290,7 @@ fn chosen_backend_for_host(paths: &crate::paths::AppPaths, host: &HostEngine) ->
     {
         return meta.backend;
     }
-    if host.backend == "cuda" {
+    if !host.allows_backend(host.backend) {
         if let Some(fallback) = host.cuda_fallback {
             return fallback.to_owned();
         }
@@ -3370,7 +3370,7 @@ fn engine_id_allows_start(paths: &crate::paths::AppPaths, host: &HostEngine, id:
     if id == host.compiled_id {
         return host.allows_backend(host.backend);
     }
-    !id.contains("-cuda-")
+    !id.contains("-cuda-") && (!id.contains("-cuda12-") || host.allows_backend("cuda12"))
 }
 
 fn worker_candidate_ids(
@@ -3381,7 +3381,7 @@ fn worker_candidate_ids(
     let (mut ids, active) = configured_engine_ids(paths, host);
     let Some(fallback) = host.cuda_fallback.filter(|_| {
         !host.store
-            && (host.backend == "cuda"
+            && (!host.allows_backend(host.backend)
                 || active
                     .as_deref()
                     .is_some_and(|id| !engine_id_allows_start(paths, host, id)))
@@ -3620,8 +3620,8 @@ pub(crate) struct HostEngine<'a> {
 }
 
 impl HostEngine<'_> {
-    fn allows_backend(&self, backend: &str) -> bool {
-        backend != "cuda" || self.cuda_fallback.is_none()
+    pub(crate) fn allows_backend(&self, backend: &str) -> bool {
+        !crate::types::nvidia_backend_blocked(backend, self.cuda_fallback)
     }
 
     fn compatible_bundle(&self, bundled: Option<PathBuf>) -> Option<PathBuf> {
@@ -6461,7 +6461,7 @@ fn restart_service() -> AppResult<bool> {
         {
             // A normal child relaunch is killed when a systemd service's main
             // process exits. Ask the user manager to restart this exact unit.
-            let status = std::process::Command::new("systemctl")
+            let status = crate::host_open::host_command("systemctl")
                 .args(["--user", "--no-block", "restart", unit])
                 .status()?;
             if status.success() {

@@ -31,6 +31,9 @@ name: Linux AppImages
 # built from NVIDIA's Apache-2.0 source (packaging/linux/nvshmem.json): the nvshmem job builds it
 # with CUDA 13.2 on 22.04 (cached by pin), and the CUDA job's worker uses it in place of the
 # nvidia-nvshmem-cu13 wheel's binary, which is under the CUDA Toolkit EULA and not distributable.
+# The CUDA 12 (Legacy) AppImage, a Labs edition for Pascal and Volta cards, does the same with the
+# same NVSHMEM source built with CUDA 12.6 (packaging/linux/nvshmem-cu12.json, the nvshmem-cu12
+# job) in place of the nvidia-nvshmem-cu12 wheel's binary.
 
 on:
   workflow_dispatch:
@@ -128,6 +131,44 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nvshmem-jammy
+          path: /mnt/lsr/nvshmem
+          if-no-files-found: error
+          retention-days: 14
+
+  # The same NVSHMEM source, built with CUDA 12.6 for the CUDA 12 (Legacy) Labs AppImage.
+  nvshmem-cu12:
+    name: Build NVSHMEM for CUDA 12 from its Apache-2.0 source on Ubuntu 22.04
+    if: ${{ inputs.labs != false }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the build on the large disk
+        run: |
+          sudo mkdir -p /mnt/lsr
+          sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          df -h / /mnt
+      - name: Restore the built NVSHMEM
+        id: cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/nvshmem
+          key: nvshmem-cu12-ubuntu-22.04-${{ hashFiles('packaging/linux/nvshmem-cu12.json') }}
+      - name: Build it (nvcc only, no GPU)
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LOCALSR_NVSHMEM_WORK: /mnt/lsr/nvshmem-work
+        run: python3 scripts/build_nvshmem.py --pin packaging/linux/nvshmem-cu12.json build /mnt/lsr/nvshmem
+      - name: Check it (pinned source, soname, marker, glibc 2.35 at most)
+        run: |
+          python3 scripts/build_nvshmem.py check-stage /mnt/lsr/nvshmem
+          python3 scripts/verify_appimage_libc.py /mnt/lsr/nvshmem/lib
+          cat /mnt/lsr/nvshmem/source/BUILD-INFO.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nvshmem-cu12-jammy
           path: /mnt/lsr/nvshmem
           if-no-files-found: error
           retention-days: 14
@@ -812,8 +853,10 @@ jobs:
 
   appimage-labs:
     name: Build Linux x86_64 ${{ matrix.backend }} (Labs) AppImage
-    needs: [plan-labs, webkitgtk]
-    if: ${{ inputs.labs != false && needs.plan-labs.outputs.has_targets == 'true' }}
+    needs: [plan-labs, webkitgtk, nvshmem-cu12]
+    # Only the CUDA 12 (Legacy) AppImage uses nvshmem-cu12: a failed nvshmem-cu12 job stops only
+    # that leg (its download of nvshmem-cu12-jammy fails).
+    if: ${{ !cancelled() && inputs.labs != false && needs.plan-labs.outputs.has_targets == 'true' && needs.webkitgtk.result == 'success' }}
     continue-on-error: true
     runs-on: ubuntu-22.04
     timeout-minutes: 360
@@ -902,6 +945,26 @@ jobs:
           python scripts/verify_opencv_api.py \
             --python-env /mnt/lsr/venv/bin/python --output /mnt/lsr/out/opencv-api.json
 
+      - name: Install the Vulkan SDK for the CUDA editing runtime
+        if: matrix.backend == 'CUDA'
+        env:
+          VULKAN_SDK_VERSION: "1.4.363.1"
+          VULKAN_SDK_SHA256: b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8
+        run: |
+          # As in the appimage job: stable-diffusion.cpp's Vulkan backend is built from source.
+          sudo apt-get install -y libvulkan-dev
+          ARCHIVE="/mnt/lsr/vulkansdk-linux-x86_64-${VULKAN_SDK_VERSION}.tar.xz"
+          curl -fsSL --retry 3 -o "$ARCHIVE" \
+            "https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/linux/vulkansdk-linux-x86_64-${VULKAN_SDK_VERSION}.tar.xz"
+          echo "${VULKAN_SDK_SHA256}  ${ARCHIVE}" | sha256sum --check
+          mkdir -p /mnt/lsr/vulkan-sdk
+          tar -C /mnt/lsr/vulkan-sdk -xJf "$ARCHIVE"
+          rm "$ARCHIVE"
+          SDK="/mnt/lsr/vulkan-sdk/${VULKAN_SDK_VERSION}/x86_64"
+          "$SDK/bin/glslc" --version
+          echo "VULKAN_SDK=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/bin" >> "$GITHUB_PATH"
+
       - name: Compute Ubuntu source package cache key
         id: apt-source-key
         run: |
@@ -928,10 +991,23 @@ jobs:
       - name: Install the pinned WebKitGTK over Ubuntu 22.04's
         run: scripts/build_webkitgtk.sh install /mnt/lsr/webkitgtk
 
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: matrix.backend == 'CUDA'
+        with:
+          name: nvshmem-cu12-jammy
+          path: /mnt/lsr/nvshmem
+
       - name: Build, verify and smoke-test the Labs AppImage
+        env:
+          # The CUDA 12 worker ships NVSHMEM built from source in place of the wheel's.
+          LOCALSR_NVSHMEM_BUILD: ${{ matrix.backend == 'CUDA' && '/mnt/lsr/nvshmem' || '' }}
         run: |
           set -o pipefail
           python scripts/build_tauri_preview.py --skip-checks --bundles appimage
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            # The kernels of the cards this edition is for: Pascal (sm_60, which sm_61 runs) and Volta.
+            build/tauri-preview/worker-dist/engine/localsr-worker --check-cuda-arch sm_60 sm_70
+          fi
           BUNDLE="$CARGO_TARGET_DIR/release/bundle/appimage"
           SOURCE=$(find "$BUNDLE" -maxdepth 1 -type f -name '*.AppImage')
           test "$(printf '%s\n' "$SOURCE" | sed '/^$/d' | wc -l | tr -d ' ')" = 1
@@ -975,6 +1051,9 @@ jobs:
           python scripts/verify_appimage_host_libraries.py /mnt/lsr/extract/squashfs-root
           # Every bundled WebKitGTK file is the pinned build's (GNU build-id), and the core four are there.
           scripts/build_webkitgtk.sh check-appdir /mnt/lsr/extract/squashfs-root /mnt/lsr/webkitgtk
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            python scripts/build_nvshmem.py check-tree /mnt/lsr/extract/squashfs-root /mnt/lsr/nvshmem
+          fi
           python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
             --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
             --report "/mnt/lsr/out/$NAME.offline-window.json"
@@ -1022,6 +1101,9 @@ jobs:
           python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           mapfile -t EXTRA < <(python scripts/fetch_extra_sources.py --platform "linux-${{ matrix.architecture }}" \
             --destination /mnt/lsr/extra-sources)
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            EXTRA+=(--extra-source nvshmem=/mnt/lsr/nvshmem/source)
+          fi
           STEM="${NAME%.AppImage}"
           SOURCE_NAME="${STEM}-source-and-notices.tar.gz"
           python scripts/build_source_bundle.py --inventory /mnt/lsr/extract/squashfs-root \

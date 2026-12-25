@@ -1,3 +1,4 @@
+use crate::test_sparse::SparseLen;
 use std::sync::mpsc;
 
 use base64::Engine;
@@ -1444,7 +1445,7 @@ fn dereflect_harness() -> Harness {
     for file in &q2.files {
         std::fs::File::create(folder.join(&file.filename))
             .unwrap()
-            .set_len(file.size_bytes)
+            .set_sparse_len(file.size_bytes)
             .unwrap();
     }
     harness

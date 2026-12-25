@@ -34,9 +34,15 @@ def main():
     if sys.argv[1:2] == ["--check-cuda-arch"]:
         import torch
 
+        # The main CUDA edition needs Blackwell's sm_120; the CUDA 12 (Legacy) edition names
+        # what it is built for (sm_60 sm_70: Pascal and Volta).
+        required = sys.argv[2:] or ["sm_120"]
         architectures = torch.cuda.get_arch_list()
         print("CUDA architectures:", ", ".join(architectures))
-        raise SystemExit(0 if "sm_120" in architectures else 1)
+        missing = [arch for arch in required if arch not in architectures]
+        if missing:
+            print("Missing:", ", ".join(missing))
+        raise SystemExit(1 if missing else 0)
     if sys.argv[1:2] == ["--check-windows-rocm"]:
         from localsr.core.windows_rocm import check_main
 

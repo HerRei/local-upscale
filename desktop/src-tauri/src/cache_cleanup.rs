@@ -374,6 +374,7 @@ pub fn clear_cache(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_sparse::SparseLen;
     use std::fs;
     use std::time::{Duration, SystemTime};
 
@@ -431,7 +432,7 @@ mod tests {
         let checkpoint = models.join("my_model.pth");
         fs::File::create(&checkpoint)
             .unwrap()
-            .set_len(MAX_SECTION_SIZE + 1)
+            .set_sparse_len(MAX_SECTION_SIZE + 1)
             .unwrap();
         let old = paths.sections_root.join("old_video_4x_section.mp4");
         fs::write(&old, b"cache clip").unwrap();

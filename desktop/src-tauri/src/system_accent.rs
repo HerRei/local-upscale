@@ -149,7 +149,7 @@ fn parse_kde_accent(contents: &str) -> Option<SystemAccent> {
 #[cfg(target_os = "linux")]
 async fn read_linux_accent() -> Option<SystemAccent> {
     tokio::task::spawn_blocking(|| {
-        if let Ok(out) = std::process::Command::new("gsettings")
+        if let Ok(out) = crate::host_open::host_command("gsettings")
             .args(["get", "org.gnome.desktop.interface", "accent-color"])
             .output()
         {

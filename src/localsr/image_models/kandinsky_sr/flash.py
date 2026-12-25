@@ -22,14 +22,15 @@ import importlib
 import logging
 import math
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .engine import FinishedRows, KandinskyImageSR, TileDone, timestep_for
+from .engine import FinishedRows, KandinskyImageSR, Q8Linear, TileDone, timestep_for
 from .tiling import edge_window
 from .transformer import BAKED_TIMESTEPS, baked_timestep_index
 
@@ -107,12 +108,27 @@ def _axis(n: int, window: int, block: int, device: torch.device):
     return queries, first[:, None] + offsets, mask
 
 
+def _fused_fp16(q: torch.Tensor) -> bool:
+    """Whether ``blocked_neighbourhood_attention`` takes its FP16 score path by default: FP16 on
+    ROCm, where SDPA with a mask falls back to the math kernel on the cards that compute Flash
+    in FP16 (gfx906, RDNA1/2), and that kernel upcasts FP16 to FP32."""
+    return q.dtype == torch.float16 and q.is_cuda and bool(torch.version.hip)
+
+
 def blocked_neighbourhood_attention(
-    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, window: int
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, window: int, *, fused: bool | None = None
 ) -> torch.Tensor:
     """Exact neighbourhood attention without a whole score matrix: 16 x 16 query blocks read
     the (at most) 46 x 46 keys their windows cover, under a mask of each query's own window.
-    q, k, v: (1, H, W, heads, d); returns q's shape and dtype."""
+    q, k, v: (1, H, W, heads, d); returns q's shape and dtype.
+
+    ``fused`` (default: FP16 on ROCm, ``_fused_fp16``) skips SDPA: the window mask is copied into
+    the FP16 score buffer, ``baddbmm_`` adds the scaled q k^T to it, softmax runs FP16 in and
+    out, then the probabilities meet v. Three passes over the scores instead of SDPA's FP32
+    copies, mask, scale and NaN guard (Radeon VII, 24 Dec 2026: transformer 10.3 s -> 9.1 s for
+    a 2048 px result, output within 61 dB)."""
+    if fused is None:
+        fused = _fused_fp16(q)
     _, height, width, heads, dim = q.shape
     block = QUERY_BLOCK
     rows_q, rows_k, rows_mask = _axis(height, window, block, q.device)
@@ -122,6 +138,12 @@ def blocked_neighbourhood_attention(
     per_block = heads * block * block * span_h * span_w
     group = max(1, min(column_blocks, SCORE_BUDGET // per_block))
     out = torch.empty_like(q)
+    if fused:
+        scale = 1.0 / math.sqrt(dim)
+        dtype = torch.float16
+        q, k, v = (t.to(dtype) for t in (q, k, v))
+        zero = torch.zeros((), dtype=dtype, device=q.device)
+        hidden = torch.full((), float("-inf"), dtype=dtype, device=q.device)
     for row in range(rows_q.shape[0]):
         top = row * block
         count = min(block, height - top)
@@ -150,9 +172,22 @@ def blocked_neighbourhood_attention(
             mask = (
                 rows_mask[row][None, :, None, :, None] & cols_mask[first:last][:, None, :, None, :]
             ).reshape(n, 1, block * block, span_h * span_w)
-            result = F.scaled_dot_product_attention(
-                query, gather(k_band), gather(v_band), attn_mask=mask
-            )
+            if fused:
+                keys = span_h * span_w
+                scores = torch.empty((n, heads, block * block, keys), dtype=dtype, device=q.device)
+                scores.copy_(torch.where(mask, zero, hidden).expand_as(scores))
+                scores = scores.view(n * heads, block * block, keys)
+                key = gather(k_band).view(n * heads, keys, dim)
+                scores.baddbmm_(query.reshape(n * heads, -1, dim), key.transpose(1, 2), alpha=scale)
+                del key
+                probs = torch.softmax(scores, dim=-1)
+                del scores
+                result = torch.bmm(probs, gather(v_band).view(n * heads, keys, dim))
+                del probs
+            else:
+                result = F.scaled_dot_product_attention(
+                    query, gather(k_band), gather(v_band), attn_mask=mask
+                )
             result = result.view(n, heads, block, block, dim).permute(2, 0, 3, 1, 4)
             left = first * block
             columns = min(n * block, width - left)
@@ -510,6 +545,12 @@ def plan_flash(
     return FlashPlan(factor, height, width, padded_h, padded_w, tuple(tops), tuple(lefts), th, tw)
 
 
+# Tokens per FP16 matrix product on ROCm: on the Radeon VII rocBLAS picks slower FP16 kernels
+# for the 65536 tokens of a 4096 px result than for 16384 (transformer 44.1 s -> 36.1 s in
+# 16384-token pieces, 24 Dec 2026).
+FP16_LINEAR_TOKENS = 16384
+
+
 class KandinskyImageSRFlash(KandinskyImageSR):
     """A loaded Flash bundle: the whole photo is one latent (fast.run_flash)."""
 
@@ -519,9 +560,65 @@ class KandinskyImageSRFlash(KandinskyImageSR):
         super().__init__(*args, **kwargs)
         self.vae_side = vae_side
         self.overlap = overlap
+        if self.compute_dtype == torch.float16:
+            self._fit_fp16()
+
+    def _fit_fp16(self) -> None:
+        """FP16 compute with an FP32 VAE (ROCm cards without native BF16,
+        kandinsky_sr._resolve_dtypes): the FLUX decoder runs in FP16 too, the encoder stays
+        FP32. On ROCm the Q8 layers multiply in ``FP16_LINEAR_TOKENS`` pieces."""
+        if self.vae is not None and self.vae_dtype == torch.float32:
+            self.vae.decoder.half()
+            self.decode_dtype = torch.float16
+        if self.device.type == "cuda" and torch.version.hip and self.transformer is not None:
+            for layer in self.transformer.modules():
+                if isinstance(layer, Q8Linear):
+                    layer.token_chunk = FP16_LINEAR_TOKENS
 
     def plan(self, height: int, width: int, factor: int) -> FlashPlan:
         return plan_flash(height, width, factor, side=self.vae_side, overlap=self.overlap)
+
+    @contextmanager
+    def in_fp32(self) -> Iterator[None]:
+        """Run in FP32 for the duration: every floating tensor of the transformer and the
+        autoencoders, and the Q8 layers' expansion. The dtypes are put back afterwards (an FP16
+        or BF16 value survives FP32 exactly), so the cached bundle stays what the engine holds."""
+        modules = [
+            m
+            for m in (self.transformer, self.vae, self.fast_autoencoder)
+            if isinstance(m, nn.Module)
+        ]
+        tensors = {
+            id(tensor): (tensor, tensor.dtype)
+            for module in modules
+            for tensor in (*module.parameters(), *module.buffers())
+            if tensor.is_floating_point() and tensor.dtype != torch.float32
+        }
+        layers = [
+            (layer, layer.compute_dtype, layer.token_chunk)
+            for module in modules
+            for layer in module.modules()
+            if isinstance(layer, Q8Linear)
+        ]
+        dtypes = self.compute_dtype, self.vae_dtype, self.decode_dtype
+        for tensor, _ in tensors.values():
+            tensor.data = tensor.data.float()
+        for layer, _, _ in layers:
+            layer.compute_dtype = torch.float32
+            layer.token_chunk = None
+        self.compute_dtype = self.vae_dtype = self.decode_dtype = torch.float32
+        try:
+            yield
+        finally:
+            for tensor, dtype in tensors.values():
+                tensor.data = tensor.data.to(dtype)
+            for layer, dtype, chunk in layers:
+                layer.compute_dtype = dtype
+                layer.token_chunk = chunk
+            self.compute_dtype, self.vae_dtype, self.decode_dtype = dtypes
+            from .engine import _release_cached
+
+            _release_cached(self.device)
 
     @torch.no_grad()
     def run(
@@ -536,7 +633,39 @@ class KandinskyImageSRFlash(KandinskyImageSR):
         cancel_event: threading.Event | None = None,
     ) -> FlashPlan:
         """Super-resolve ``image`` (3, H, W) float 0..1 at ``factor`` (1, 2 or 4). Rows come
-        once the wavelet correction is done; ``tile_done`` reports each decoded VAE patch."""
+        once the wavelet correction is done; ``tile_done`` reports each decoded VAE patch.
+
+        In FP16 (cards without native BF16, kandinsky_sr._resolve_dtypes) a photo that
+        overflows (a non-finite or constant result; no rows have been handed over then) is run
+        again in FP32."""
+        kwargs = dict(rows=rows, tile_done=tile_done, tile_started=tile_started)
+        try:
+            return self._run(image, factor, creativity, cancel_event=cancel_event, **kwargs)
+        except RuntimeError as error:
+            if torch.float16 not in (self.compute_dtype, self.vae_dtype) or (
+                "numerical overflow" not in str(error)
+            ):
+                raise
+            logger.warning(
+                "Kandinsky ImageSR Flash overflowed in FP16 (%s); running the photo in FP32.", error
+            )
+        from .engine import _release_cached
+
+        _release_cached(self.device)
+        with self.in_fp32():
+            return self._run(image, factor, creativity, cancel_event=cancel_event, **kwargs)
+
+    def _run(
+        self,
+        image: torch.Tensor,
+        factor: int,
+        creativity: int,
+        *,
+        rows: Callable[[FinishedRows], None],
+        tile_done: Callable[[TileDone], None] | None,
+        tile_started: Callable[[int, int], None] | None,
+        cancel_event: threading.Event | None,
+    ) -> FlashPlan:
         timestep = timestep_for(factor, creativity)
         index_value = (
             self.transformer.timestep_index(timestep)

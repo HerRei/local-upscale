@@ -1,7 +1,8 @@
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::process::Command;
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use directories::BaseDirs;
@@ -422,7 +423,7 @@ fn install_platform(executable: &Path) -> AppResult<()> {
 
 #[cfg(target_os = "linux")]
 fn refresh_desktop_database(data: &Path) {
-    let _ = Command::new("update-desktop-database")
+    let _ = crate::host_open::host_command("update-desktop-database")
         .arg(data.join("applications"))
         .status();
 }
