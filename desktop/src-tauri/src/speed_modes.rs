@@ -19,6 +19,56 @@ pub fn job_mode(mode: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Whether a device route always runs at one speed (ONNX Runtime GPU routes and NPUs),
+/// mirroring `isFixedSpeedRoute` in `desktop/src/lib/speedModes.ts`.
+pub fn is_fixed_speed_route(device_id: &str, capabilities: &crate::types::CapabilityInfo) -> bool {
+    device_id.starts_with("directml:")
+        || device_id.starts_with("openvino:")
+        || device_id.starts_with("qnn:")
+        || capabilities
+            .devices
+            .iter()
+            .any(|device| device.id == device_id && device.device_type == "npu")
+}
+
+/// What Faster and Finest change on `device_id`, mirroring `speedModeEffects` in
+/// `desktop/src/lib/speedModes.ts`.
+pub fn effects_for_device(
+    device_id: &str,
+    capabilities: &crate::types::CapabilityInfo,
+) -> crate::types::SpeedModeEffects {
+    if device_id == "cpu" || is_fixed_speed_route(device_id, capabilities) {
+        return crate::types::SpeedModeEffects {
+            faster: false,
+            finest: false,
+        };
+    }
+    capabilities
+        .devices
+        .iter()
+        .find(|device| device.id == device_id)
+        .and_then(|device| device.speed_modes)
+        .unwrap_or(crate::types::SpeedModeEffects {
+            faster: true,
+            finest: true,
+        })
+}
+
+/// The speed a job carries on `device_id`: Faster or Finest only when that route supports it,
+/// else None (Balanced).
+pub fn job_mode_for_device(
+    mode: Option<&str>,
+    device_id: &str,
+    capabilities: &crate::types::CapabilityInfo,
+) -> Option<String> {
+    let effects = effects_for_device(device_id, capabilities);
+    match mode {
+        Some("faster") if effects.faster => Some("faster".into()),
+        Some("finest") if effects.finest => Some("finest".into()),
+        _ => None,
+    }
+}
+
 /// Whether the engine can run this speed (Balanced runs on every engine).
 pub fn engine_runs(mode: Option<&str>, engine: Option<&crate::types::EngineInfo>) -> bool {
     job_mode(mode).is_none()

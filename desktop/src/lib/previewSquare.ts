@@ -24,6 +24,7 @@ import type {
   AppSnapshot,
   AutopilotChange,
   AutopilotPlan,
+  CapabilityInfo,
   CatalogModel,
   CatalogVideoModel,
   EditModel,
@@ -399,6 +400,7 @@ export function patchInputFor(input: {
   draftSettings: UiSettings;
   task: TaskKind;
   audioHasSource: boolean;
+  capabilities?: CapabilityInfo | null;
 }): StartBatchInput | null {
   return input.patchActive && input.patchMedia
     ? buildStartInput(input.draftSettings, {
@@ -406,6 +408,7 @@ export function patchInputFor(input: {
         task: input.task,
         batchMode: false,
         hasAudio: input.audioHasSource,
+        ...(input.capabilities ? { capabilities: input.capabilities } : {}),
       })
     : null;
 }

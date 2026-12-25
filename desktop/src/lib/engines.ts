@@ -153,8 +153,16 @@ export function recommendedEngineOffer(
     );
   }
   if (settings.gpu_download_notice_dismissed) return null;
+  const carriesDirectml =
+    engines.bundled_backend === 'rocm' ||
+    engines.active_backend === 'rocm' ||
+    engines.bundled_backend === 'xpu' ||
+    engines.active_backend === 'xpu';
   if (unavailableReason) {
     const backend = engines.recommendation.backend;
+    // The Windows ROCm and Intel XPU engines carry DirectML themselves, for the GPUs their own
+    // route cannot serve.
+    if (backend === 'directml' && carriesDirectml) return null;
     // The CUDA 12 (Legacy) edition recommends the engine it comes with.
     const installed =
       engines.bundled_backend === backend ||
@@ -185,13 +193,7 @@ export function recommendedEngineOffer(
   if (engines.installed.some((item) => item.backend === backend)) return null;
   // The Windows ROCm and Intel XPU engines carry DirectML themselves, for the GPUs their own
   // route cannot serve.
-  if (
-    backend === 'directml' &&
-    (engines.bundled_backend === 'rocm' ||
-      engines.active_backend === 'rocm' ||
-      engines.bundled_backend === 'xpu' ||
-      engines.active_backend === 'xpu')
-  ) {
+  if (backend === 'directml' && carriesDirectml) {
     return null;
   }
   return engineOffer(

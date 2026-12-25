@@ -10315,6 +10315,36 @@ pub(crate) fn preview_batch_input(
         && !using_temporal_video
         && settings.video_slow_motion
         && matches!(settings.video_interpolation.as_str(), "x2" | "x4");
+    let speed_mode = {
+        let capabilities = lock(&state.capabilities)?;
+        let allows_mps = crate::types::BuildInfo::current().allows_mps();
+        let listed = |id: &str| {
+            (id != "mps" || allows_mps) && capabilities.devices.iter().any(|d| d.id == id)
+        };
+        let effective_device = if settings.automatic_device {
+            capabilities
+                .device_choice
+                .as_ref()
+                .map(|choice| choice.device_id.as_str())
+                .filter(|id| listed(id))
+        } else {
+            None
+        }
+        .unwrap_or_else(|| {
+            if capabilities.devices.is_empty() || listed(&settings.device_id) {
+                settings.device_id.as_str()
+            } else if listed("cpu") {
+                "cpu"
+            } else {
+                capabilities.devices[0].id.as_str()
+            }
+        });
+        crate::speed_modes::job_mode_for_device(
+            settings.speed_mode.as_deref(),
+            effective_device,
+            &capabilities,
+        )
+    };
     let mut input = StartBatchInput {
         append: false,
         name_by_model: false,
@@ -10366,7 +10396,7 @@ pub(crate) fn preview_batch_input(
         video_low_memory: settings.video_low_memory,
         video_crf: settings.video_crf,
         neural_engine: settings.neural_engine,
-        speed_mode: crate::speed_modes::job_mode(settings.speed_mode.as_deref()),
+        speed_mode,
         enable_live_preview: settings.enable_live_preview,
         allow_unsafe_pickle_model: settings.allow_unsafe_pickle_model,
         video_interpolation: settings.video_interpolation.clone(),

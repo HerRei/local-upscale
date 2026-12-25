@@ -188,6 +188,7 @@
   );
   $: if ((combined?.video_url ?? '') !== lastCombinedUrl) {
     // The next window replaces this one in place: start again from the pane's start time.
+    clearPendingSeeks();
     if (lastCombinedUrl && windowLoading) {
       started = false;
       originalMeta = false;
@@ -928,6 +929,7 @@
     if (!enhanced.paused || wantedPlay) {
       wantedPlay = false;
       wantedPlaySilent = false;
+      clearPendingSeeks();
       enhanced.pause();
       original?.pause();
       combinedAudio?.pause();
@@ -937,13 +939,13 @@
       if (useCombined) paintCombined(true);
       return;
     }
-    clearPendingSeeks();
     // Playing from outside the section, or from its end, starts at its start.
     if (section) {
       if (currentTime < section.start || currentTime >= section.end - 0.02) {
         seek(section.start);
       }
     } else if (windowed && currentTime >= windowEnd - 0.02 && continuesIntoNextWindow) {
+      clearPendingSeeks();
       continueWindow();
       return;
     } else if (windowed && (currentTime < localStart || currentTime >= windowEnd - 0.02)) {
@@ -953,7 +955,11 @@
     }
     wantedPlay = true;
     wantedPlaySilent = false;
-    if (enhanced.seeking || original?.seeking) return;
+    if (enhanced.seeking || original?.seeking) {
+      ensureSeekWatchdog('enhanced', enhanced, currentTime - localStart);
+      ensureSeekWatchdog('original', original, currentTime + effectiveOriginalOffset);
+      return;
+    }
     await commitPlay();
   }
 
@@ -987,6 +993,22 @@
     clearSideSeek('enhanced');
   }
 
+  function ensureSeekWatchdog(
+    which: 'original' | 'enhanced',
+    video: HTMLVideoElement | undefined,
+    fallbackTarget: number,
+  ): void {
+    if (!video || !video.seeking || seekWatchdogs[which] !== undefined) return;
+    if (!pendingSeek[which]) {
+      const cap = finiteDuration(video);
+      const target =
+        cap > 0 ? Math.min(Math.max(0, fallbackTarget), cap) : Math.max(0, fallbackTarget);
+      pendingSeek[which] = { target, retries: 0, nudges: 0 };
+      video.dataset.seekTarget = String(target);
+    }
+    armSeekWatchdog(which, video);
+  }
+
   function armSeekWatchdog(which: 'original' | 'enhanced', video: HTMLVideoElement): void {
     clearSeekWatchdog(which);
     seekWatchdogs[which] = setTimeout(() => {
@@ -998,7 +1020,10 @@
         ensureSeekLanded(which);
         return;
       }
-      if (pending.nudges >= MAX_SEEK_NUDGES) return;
+      if (pending.nudges >= MAX_SEEK_NUDGES) {
+        clearSideSeek(which);
+        return;
+      }
       pending.nudges += 1;
       // WebKit can leave `seeking` true indefinitely under load; re-seeking to the intended
       // target (never the stale `video.currentTime`) nudges the decoder without snapping back.

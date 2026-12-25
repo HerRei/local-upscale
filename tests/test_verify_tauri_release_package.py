@@ -104,3 +104,72 @@ def test_verify_macos_records_deflate_extension_and_checks_its_macho_slice(
     with pytest.raises(ValueError, match="Mach-O verification failed"):
         verify_package.verify(bad_dmg, "macos", "x86_64")
     assert bad_detached == [["hdiutil", "detach", "/dev/disk99"]]
+
+
+def test_verify_macos_rejects_directory_or_windows_pyd_or_non_macho_deflate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A Windows .pyd in a macOS DMG must not satisfy the macOS deflate check.
+    pyd_dmg, pyd_detached = _stage_macos_dmg_fixture(
+        tmp_path / "pyd", monkeypatch, arch="x86_64", deflate_arch=None
+    )
+    pyd_path = (
+        tmp_path
+        / "pyd"
+        / "mnt"
+        / "LocalSR.app"
+        / "Contents"
+        / "Resources"
+        / "engine"
+        / "_internal"
+        / "deflate"
+        / "_deflate.pyd"
+    )
+    pyd_path.parent.mkdir(parents=True, exist_ok=True)
+    pyd_path.write_bytes(b"MZ" + bytes(64))
+    with pytest.raises(ValueError, match="without the deflate wheel"):
+        verify_package.verify(pyd_dmg, "macos", "x86_64")
+    assert pyd_detached == [["hdiutil", "detach", "/dev/disk99"]]
+
+    # A directory named _deflate.abi3.so must not satisfy the deflate check.
+    dir_dmg, dir_detached = _stage_macos_dmg_fixture(
+        tmp_path / "dir", monkeypatch, arch="x86_64", deflate_arch=None
+    )
+    dir_path = (
+        tmp_path
+        / "dir"
+        / "mnt"
+        / "LocalSR.app"
+        / "Contents"
+        / "Resources"
+        / "engine"
+        / "_internal"
+        / "deflate"
+        / "_deflate.abi3.so"
+    )
+    dir_path.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(ValueError, match="without the deflate wheel"):
+        verify_package.verify(dir_dmg, "macos", "x86_64")
+    assert dir_detached == [["hdiutil", "detach", "/dev/disk99"]]
+
+    # A non-Mach-O regular file named _deflate.abi3.so must also fail verification.
+    fake_dmg, fake_detached = _stage_macos_dmg_fixture(
+        tmp_path / "non-macho", monkeypatch, arch="x86_64", deflate_arch=None
+    )
+    fake_path = (
+        tmp_path
+        / "non-macho"
+        / "mnt"
+        / "LocalSR.app"
+        / "Contents"
+        / "Resources"
+        / "engine"
+        / "_internal"
+        / "deflate"
+        / "_deflate.abi3.so"
+    )
+    fake_path.parent.mkdir(parents=True, exist_ok=True)
+    fake_path.write_bytes(b"not a macho binary")
+    with pytest.raises(ValueError, match="Mach-O"):
+        verify_package.verify(fake_dmg, "macos", "x86_64")
+    assert fake_detached == [["hdiutil", "detach", "/dev/disk99"]]
