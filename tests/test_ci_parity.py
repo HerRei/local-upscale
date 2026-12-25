@@ -227,3 +227,37 @@ def test_the_real_app_smoke_seeds_the_settings_document_the_host_reads():
     seeded = re.search(r"^export const SETTINGS_SCHEMA_VERSION = (\d+);", smoke, re.M)
     assert host and seeded and host.group(1) == seeded.group(1)
     assert "schema_version: SETTINGS_SCHEMA_VERSION, ui: settings, recipes: []" in smoke
+
+
+def test_production_webview2_config_never_enables_remote_debugging():
+    """Production builds must never pass --remote-debugging-port to WebView2; forwarding
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS for elevated CI runners stays strictly behind the
+    Windows devdiag feature and LOCALSR_DEVDIAG=1."""
+    import json
+
+    tauri_conf = json.loads(
+        (ROOT / "desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8")
+    )
+    for window in tauri_conf["app"]["windows"]:
+        args = str(window.get("additionalBrowserArgs") or "")
+        assert "remote-debugging" not in args.lower()
+        assert not args
+
+    lib_rs = (ROOT / "desktop/src-tauri/src/lib.rs").read_text(encoding="utf-8")
+    assert "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" in lib_rs
+    assert 'cfg(all(target_os = "windows", feature = "devdiag"))' in lib_rs
+    assert "LOCALSR_DEVDIAG" in lib_rs
+    assert "msWebOOUI,msPdfOOUI,msSmartScreenProtection" in lib_rs
+
+
+def test_real_app_smoke_cancels_a_large_job_mid_flight():
+    """T46(i): the cancel flow must use a large enough input and assert 'cancelled' so it
+    proves mid-run cancellation rather than letting the job finish before cancel lands."""
+    import re
+
+    smoke = (ROOT / "desktop/realapp/smoke.mjs").read_text(encoding="utf-8")
+    size = re.search(r"^export const CANCEL_INPUT_SIZE = (\d+);", smoke, re.M)
+    assert size and int(size.group(1)) >= 1024
+    assert "settledAfterCancel.job.status" in smoke
+    assert "'cancelled'" in smoke
+    assert "assert.equal(\n      settledAfterCancel.job.status,\n      'cancelled'," in smoke

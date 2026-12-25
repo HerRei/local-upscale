@@ -43,6 +43,9 @@ import zlib from 'node:zlib';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const DEVDIAG_MARKER = '__LOCALSR_DEVDIAG__';
 const TERMINAL_JOB_STATUSES = new Set(['completed', 'cancelled', 'failed', 'interrupted']);
+// Large enough (1024 tiles at tile_size=64) that the cancel command lands mid-flight
+// even on fast CPU runners rather than after the job finishes (T46(i)).
+export const CANCEL_INPUT_SIZE = 2048;
 
 // Precompute IEEE 802.3 CRC32 table for stdlib-only PNG encoding.
 const CRC32_TABLE = (() => {
@@ -676,6 +679,7 @@ function runSelfTest() {
     assert.throws(() => seedPortableProfile({ appPath, modelPath, outputDir }), /already exists/);
     portable.cleanup();
     assert.deepEqual(fs.readdirSync(appDir), ['localsr-next.exe']);
+    assert.ok(CANCEL_INPUT_SIZE >= 1024, 'cancel fixture must be large enough to cancel mid-flight');
     console.log('PASS: desktop/realapp/smoke.mjs --self-test (fixtures, PNG verifier, devdiag invariants, portable profile)');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -705,8 +709,8 @@ async function runRealAppSmoke(opts) {
     height: 32,
   });
   const cancelPng = writeSyntheticPng(path.join(inputDir, 'smoke-cancel.png'), {
-    width: 256,
-    height: 256,
+    width: CANCEL_INPUT_SIZE,
+    height: CANCEL_INPUT_SIZE,
   });
   const profile = opts.portable
     ? seedPortableProfile({ appPath, modelPath, outputDir })
@@ -881,7 +885,7 @@ async function runRealAppSmoke(opts) {
     }
     assert.equal(rejectedBadMedia, true, 'add_media with nonexistent/ungranted path must fail cleanly');
 
-    // 3b. Cancel mid-flight on the larger 256x256 PNG and confirm clean recovery.
+    // 3b. Cancel mid-flight on the larger cancel PNG and confirm clean recovery.
     await selectMediaInWindow(driver, readySnapshot.large.id);
     const startedCancelFlow = await driver.executeSync(`
       const btn =
@@ -894,8 +898,17 @@ async function runRealAppSmoke(opts) {
     `);
     assert.equal(startedCancelFlow, true, 'Start button must be enabled for cancel flow');
 
-    // Issue cancel right away (either via cancel button or cancel_jobs command).
-    await sleep(100);
+    // Wait until the job is actually running in the worker, then cancel mid-flight.
+    await pollUntil(
+      'cancel job to start running',
+      async () => {
+        const snap = await driver.invokeTauri('get_snapshot');
+        const job = (snap.jobs ?? []).find((j) => j.media_id === readySnapshot.large.id);
+        if (!job) return null;
+        return job.status === 'running' || TERMINAL_JOB_STATUSES.has(job.status) ? job : null;
+      },
+      { timeoutMs: 30_000, intervalMs: 50 },
+    );
     await driver.invokeTauri('cancel_jobs', { keepPartial: false });
 
     let lastCancelSnap = null;
@@ -915,6 +928,19 @@ async function runRealAppSmoke(opts) {
     ).catch((error) => {
       throw new Error(`${error.message}; last snapshot: ${describeJobs(lastCancelSnap)}`);
     });
+    assert.equal(
+      settledAfterCancel.job.status,
+      'cancelled',
+      `cancel flow must cancel mid-flight rather than completing (${describeJobs(settledAfterCancel.snap)})`,
+    );
+    const strayTempsAfterCancel = fs
+      .readdirSync(outputDir)
+      .filter((name) => name.startsWith('.localsr-') && name.endsWith('.tmp'));
+    assert.deepEqual(
+      strayTempsAfterCancel,
+      [],
+      `leftover temporary files after cancel: ${strayTempsAfterCancel.join(', ')}`,
+    );
     assert.equal(
       settledAfterCancel.snap.runtime.worker,
       'ready',

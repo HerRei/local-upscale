@@ -211,13 +211,14 @@ jobs:
           # Does WebView2 take either variable, and does it write DevToolsActivePort?
           function Test-DebugPort([string]$label, [int]$port) {
             $udf = Join-Path $env:RUNNER_TEMP "wv2-udf-$port"
+            $env:LOCALSR_DEVDIAG = "1"
             $env:WEBVIEW2_USER_DATA_FOLDER = $udf
             $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
             $app = Start-Process -FilePath desktop/src-tauri/target/debug/localsr-next.exe -PassThru
-            Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER, Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+            Remove-Item Env:LOCALSR_DEVDIAG, Env:WEBVIEW2_USER_DATA_FOLDER, Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
             $started = Get-Date
             $answer = $null
-            while (-not $answer -and ((Get-Date) - $started).TotalSeconds -lt 120 -and -not $app.HasExited) {
+            while (-not $answer -and ((Get-Date) - $started).TotalSeconds -lt 45 -and -not $app.HasExited) {
               Start-Sleep -Seconds 5
               try { $answer = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/version" -TimeoutSec 3 } catch { }
             }
