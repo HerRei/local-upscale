@@ -91,6 +91,11 @@ def test_windows_job_layouts():
     assert children._ExtendedLimits.IoInfo.offset == (64 if wide else 48)
     assert ctypes.sizeof(children._BasicAccounting) == 48
     assert children._BasicAccounting.ActiveProcesses.offset == 40
+    pid_list = type(children._process_id_list(1))
+    assert pid_list.NumberOfAssignedProcesses.offset == 0
+    assert pid_list.NumberOfProcessIdsInList.offset == 4
+    assert pid_list.ProcessIdList.offset == 8
+    assert ctypes.sizeof(pid_list) == (16 if wide else 12)
 
 
 @pytest.fixture
@@ -116,6 +121,7 @@ def test_windows_job_drains_even_after_the_shim_exits(windows, returncode, count
     kernel, process, taskkill, parent = windows
     handle = kernel.CreateJobObjectW.return_value
     active = iter(counts)
+    accounting_queries = 0
 
     def configure(job, kind, data, size):
         assert (job, kind, size) == (handle, 9, ctypes.sizeof(children._ExtendedLimits))
@@ -124,13 +130,25 @@ def test_windows_job_drains_even_after_the_shim_exits(windows, returncode, count
         return 1
 
     def query(job, kind, data, size, length):
-        assert (job, kind, size, length) == (handle, 1, 48, None)
-        info = ctypes.cast(data, ctypes.POINTER(children._BasicAccounting)).contents
-        info.ActiveProcesses = next(active)
+        nonlocal accounting_queries
+        assert (job, length) == (handle, None)
+        if kind == 1:
+            assert size == 48
+            accounting_queries += 1
+            info = ctypes.cast(data, ctypes.POINTER(children._BasicAccounting)).contents
+            info.ActiveProcesses = next(active)
+            return 1
+        assert kind == 3
+        pid_list = ctypes.cast(data, ctypes.POINTER(type(children._process_id_list(16)))).contents
+        pid_list.NumberOfAssignedProcesses = 1
+        pid_list.NumberOfProcessIdsInList = 1
+        pid_list.ProcessIdList[0] = 456
         return 1
 
     kernel.SetInformationJobObject.side_effect = configure
     kernel.QueryInformationJobObject.side_effect = query
+    kernel.OpenProcess.return_value = 0x555
+    kernel.WaitForSingleObject.return_value = 0
     children.start(["shim"])
     children.track(process)
     process.poll.return_value = returncode
@@ -140,12 +158,18 @@ def test_windows_job_drains_even_after_the_shim_exits(windows, returncode, count
     kernel.CreateJobObjectW.assert_called_once_with(None, None)
     kernel.SetInformationJobObject.assert_called_once()
     kernel.AssignProcessToJobObject.assert_called_once_with(handle, process._handle)
-    assert kernel.QueryInformationJobObject.call_count == len(counts)
+    assert accounting_queries == len(counts)
     if counts[0]:
+        kernel.OpenProcess.assert_called_once_with(0x00100000, False, 456)
         kernel.TerminateJobObject.assert_called_once_with(handle, 1)
+        kernel.WaitForSingleObject.assert_called_once()
+        assert kernel.WaitForSingleObject.call_args.args[0] == 0x555
+        assert kernel.CloseHandle.call_args_list == [call(0x555), call(handle)]
     else:
+        kernel.OpenProcess.assert_not_called()
         kernel.TerminateJobObject.assert_not_called()
-    kernel.CloseHandle.assert_called_once_with(handle)
+        kernel.WaitForSingleObject.assert_not_called()
+        kernel.CloseHandle.assert_called_once_with(handle)
     assert kernel.method_calls[-1] == call.CloseHandle(handle)
     for name, *_ in kernel.method_calls:
         function = getattr(kernel, name)
@@ -195,8 +219,13 @@ def test_windows_job_refusal_stops_the_captured_tree(windows, monkeypatch, failu
 
 def test_windows_job_drain_is_bounded(windows, monkeypatch):
     kernel, process, taskkill, _ = windows
+    accounting_queries = 0
 
-    def still_active(_job, _kind, data, _size, _length):
+    def still_active(_job, kind, data, _size, _length):
+        nonlocal accounting_queries
+        if kind == 3:
+            return 0
+        accounting_queries += 1
         info = ctypes.cast(data, ctypes.POINTER(children._BasicAccounting)).contents
         info.ActiveProcesses = 1
         return 1
@@ -207,7 +236,7 @@ def test_windows_job_drain_is_bounded(windows, monkeypatch):
     children.track(process)
     children.stop(process, grace=1)
     kernel.TerminateJobObject.assert_called_once()
-    assert kernel.QueryInformationJobObject.call_count == 2
+    assert accounting_queries == 2
     kernel.CloseHandle.assert_called_once()
     taskkill.assert_called_once()
     process.terminate.assert_called_once()
@@ -245,6 +274,84 @@ def test_windows_job_closes_when_the_process_is_forgotten(windows):
     gc.collect()
     kernel.CloseHandle.assert_called_once_with(kernel.CreateJobObjectW.return_value)
     children.stop(process)
+
+
+def test_windows_track_accepts_fake_popen_without_handle(windows):
+    kernel, _, _, _ = windows
+
+    class _FakeChild:
+        def __init__(self):
+            self.pid = 424242
+            self.terminated = False
+
+        def poll(self):
+            return 0 if self.terminated else None
+
+        def terminate(self):
+            self.terminated = True
+
+        def wait(self, timeout=None):
+            return 0
+
+    fake = _FakeChild()
+    children.track(fake)
+    kernel.CreateJobObjectW.assert_not_called()
+    children.stop(fake)
+    assert fake.terminated is True
+
+
+def test_windows_job_waits_for_member_handles_and_retries_more_data(windows, monkeypatch):
+    kernel, process, _, _ = windows
+    handle = kernel.CreateJobObjectW.return_value
+    active = iter([2, 0])
+    pid_list_calls = 0
+    last_error = [0]
+
+    monkeypatch.setattr(
+        ctypes, "set_last_error", lambda code: last_error.__setitem__(0, code), raising=False
+    )
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: last_error[0], raising=False)
+
+    def query(job, kind, data, size, length):
+        nonlocal pid_list_calls
+        assert (job, length) == (handle, None)
+        if kind == 1:
+            info = ctypes.cast(data, ctypes.POINTER(children._BasicAccounting)).contents
+            info.ActiveProcesses = next(active)
+            return 1
+        assert kind == 3
+        pid_list_calls += 1
+        if pid_list_calls == 1:
+            small = ctypes.cast(data, ctypes.POINTER(type(children._process_id_list(16)))).contents
+            small.NumberOfAssignedProcesses = 20
+            small.NumberOfProcessIdsInList = 16
+            last_error[0] = 234  # ERROR_MORE_DATA
+            return 0
+        assert size >= ctypes.sizeof(children._process_id_list(24))
+        large = ctypes.cast(data, ctypes.POINTER(type(children._process_id_list(24)))).contents
+        large.NumberOfAssignedProcesses = 2
+        large.NumberOfProcessIdsInList = 2
+        large.ProcessIdList[0] = 456
+        large.ProcessIdList[1] = 789
+        return 1
+
+    kernel.QueryInformationJobObject.side_effect = query
+    kernel.OpenProcess.side_effect = [0xA1, 0xA2]
+    kernel.WaitForSingleObject.return_value = 0
+
+    children.track(process)
+    children.stop(process, grace=1.0)
+
+    assert pid_list_calls == 2
+    assert kernel.OpenProcess.call_args_list == [
+        call(0x00100000, False, 456),
+        call(0x00100000, False, 789),
+    ]
+    names = [name for name, *_ in kernel.method_calls]
+    term_idx = names.index("TerminateJobObject")
+    wait_indices = [i for i, name in enumerate(names) if name == "WaitForSingleObject"]
+    assert len(wait_indices) == 2 and all(i > term_idx for i in wait_indices)
+    assert kernel.CloseHandle.call_args_list == [call(0xA1), call(0xA2), call(handle)]
 
 
 def test_stop_and_stop_all_skip_descendants_for_exited_process(monkeypatch):

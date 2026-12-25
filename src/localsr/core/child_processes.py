@@ -185,6 +185,22 @@ class _BasicAccounting(ctypes.Structure):
     ]
 
 
+_SYNCHRONIZE = 0x00100000
+_ERROR_MORE_DATA = 234
+_WAIT_OBJECT_0 = 0
+
+
+def _process_id_list(capacity: int):
+    class _ProcessIdList(ctypes.Structure):
+        _fields_ = [
+            ("NumberOfAssignedProcesses", ctypes.c_uint32),
+            ("NumberOfProcessIdsInList", ctypes.c_uint32),
+            ("ProcessIdList", ctypes.c_size_t * capacity),
+        ]
+
+    return _ProcessIdList()
+
+
 def _windows_kernel32():
     from ctypes import wintypes
 
@@ -207,6 +223,10 @@ def _windows_kernel32():
     kernel.AssignProcessToJobObject.restype = wintypes.BOOL
     kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
     kernel.TerminateJobObject.restype = wintypes.BOOL
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel.CloseHandle.restype = wintypes.BOOL
     return kernel
@@ -220,6 +240,13 @@ class _WindowsJob:
 
     @classmethod
     def attach(cls, process: subprocess.Popen) -> _WindowsJob | None:
+        raw_handle = getattr(process, "_handle", None)
+        if raw_handle is None:
+            return None
+        try:
+            proc_handle = int(raw_handle)
+        except (TypeError, ValueError):
+            return None
         kernel = _windows_kernel32()
         handle = kernel.CreateJobObjectW(None, None)
         if not handle:
@@ -230,7 +257,7 @@ class _WindowsJob:
         try:
             if kernel.SetInformationJobObject(
                 handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)
-            ) and kernel.AssignProcessToJobObject(handle, int(process._handle)):
+            ) and kernel.AssignProcessToJobObject(handle, proc_handle):
                 return job
         except OSError:
             job.close()
@@ -246,18 +273,68 @@ class _WindowsJob:
             raise OSError("Could not query job accounting")
         return info.ActiveProcesses
 
+    def _member_pids(self) -> list[int]:
+        set_err = getattr(ctypes, "set_last_error", None)
+        get_err = getattr(ctypes, "get_last_error", None)
+        capacity = 16
+        for attempt in range(8):
+            buf = _process_id_list(capacity)
+            if set_err is not None:
+                set_err(0)
+            ok = self.kernel.QueryInformationJobObject(
+                self.handle, 3, ctypes.byref(buf), ctypes.sizeof(buf), None
+            )
+            assigned = buf.NumberOfAssignedProcesses
+            count = buf.NumberOfProcessIdsInList
+            if ok:
+                if isinstance(assigned, int) and assigned > capacity and attempt < 7:
+                    capacity = max(capacity * 2, assigned + 4)
+                    continue
+                if not isinstance(count, int) or count <= 0:
+                    return []
+                return [
+                    int(buf.ProcessIdList[i])
+                    for i in range(min(count, capacity))
+                    if int(buf.ProcessIdList[i]) > 0
+                ]
+            if get_err is not None and get_err() == _ERROR_MORE_DATA:
+                capacity = max(
+                    capacity * 2,
+                    assigned + 4
+                    if isinstance(assigned, int) and assigned > capacity
+                    else capacity * 2,
+                )
+                continue
+            return []
+        return []
+
     def stop(self, grace: float) -> bool:
         """Wait for the last member to release its files, even if the shim has exited."""
         if not self._active():
             return True
-        if not self.kernel.TerminateJobObject(self.handle, 1):
-            return False
-        deadline = time.monotonic() + max(grace, 5.0)
-        while self._active():
-            if time.monotonic() >= deadline:
+        # ActiveProcesses drops to 0 before ObKillProcess finishes closing open file
+        # handles; waiting on SYNCHRONIZE process handles waits until handles are closed.
+        handles: list[int] = []
+        for pid in self._member_pids():
+            proc_handle = self.kernel.OpenProcess(_SYNCHRONIZE, False, pid)
+            if proc_handle:
+                handles.append(proc_handle)
+        try:
+            if not self.kernel.TerminateJobObject(self.handle, 1):
                 return False
-            time.sleep(0.01)
-        return True
+            deadline = time.monotonic() + max(grace, 5.0)
+            for proc_handle in handles:
+                remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+                if self.kernel.WaitForSingleObject(proc_handle, remaining_ms) != _WAIT_OBJECT_0:
+                    return False
+            while self._active():
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.01)
+            return True
+        finally:
+            for proc_handle in handles:
+                self.kernel.CloseHandle(proc_handle)
 
 
 class _Child:
