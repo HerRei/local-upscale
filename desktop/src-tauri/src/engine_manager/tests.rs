@@ -4541,8 +4541,10 @@ fn linux_xpu_backend_is_supported_parsed_normalized_and_inferred() {
     assert!(graphics_backend("xpu"));
     assert!(backend_sort_rank("xpu") < backend_sort_rank("cpu"));
     // The Linux CUDA 12 (Legacy) edition's engine (Pascal and Volta).
-    assert!(backend_supported_on_os("linux", "cuda12"));
-    assert!(!backend_supported_on_os("windows", "cuda12"));
+    assert!(backend_supported_on_os("linux", "x86_64", "cuda12"));
+    assert!(!backend_supported_on_os("windows", "x86_64", "cuda12"));
+    assert!(!backend_supported_on_os("macos", "aarch64", "cuda12"));
+    assert!(!backend_supported_on_os("macos", "x86_64", "cuda12"));
     assert_eq!(normalized_manifest_backend("CUDA12").unwrap(), "cuda12");
     assert_eq!(
         infer_backend_from_id("linux-x86_64-cuda12-legacy-0123456789ab").as_deref(),

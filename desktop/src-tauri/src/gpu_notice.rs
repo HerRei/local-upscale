@@ -680,7 +680,7 @@ fn kfd_gpu_arches(properties: &[String], hsa_override: Option<&str>) -> Option<V
     Some(arches)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn read_kfd_gpu_arches() -> Option<Vec<String>> {
     let nodes = std::fs::read_dir("/sys/class/kfd/kfd/topology/nodes").ok()?;
     let properties: Vec<String> = nodes
