@@ -377,6 +377,40 @@ describe('VOSR 2.0', () => {
     expect(photoModelUnavailable(q8, engine, pc8, 'cuda:0')?.reason).toContain('free RAM');
     expect(photoModelUnavailable(q8, engine, pc8, 'cuda:1')).toBeUndefined();
 
+    // On ROCm, MIOpen's 4.50 GiB im2col workspace raises the Kandinsky 4B resident floor to
+    // 13.5 GiB (Q8) and 16.93 GiB (BF16). A 16 GB ROCm card with 14.4 GiB free runs Q8 resident
+    // on 8 GB RAM, while BF16 on the same card (and Q8 on a 12 GB ROCm card) must stream and
+    // is blocked on 8 GB RAM.
+    const rocm12 = {
+      ...device('cuda:0', 12),
+      type: 'rocm',
+      free_memory: Math.floor(10.8 * GIB),
+    };
+    const rocm16 = {
+      ...device('cuda:1', 16),
+      type: 'rocm',
+      free_memory: Math.floor(14.4 * GIB),
+    };
+    const cuda16 = {
+      ...device('cuda:2', 16),
+      free_memory: Math.floor(14.4 * GIB),
+    };
+    const rocmPc8 = {
+      system_ram_total: 8 * GIB,
+      system_ram_available: Math.floor(5.6 * GIB),
+      devices: [rocm12, rocm16, cuda16],
+    };
+    const rocmPc16 = {
+      system_ram_total: 16 * GIB,
+      system_ram_available: Math.floor(11.2 * GIB),
+      devices: [rocm12, rocm16, cuda16],
+    };
+    expect(photoModelUnavailable(q8, engine, rocmPc8, 'cuda:0')?.tag).toBe('Needs more RAM');
+    expect(photoModelUnavailable(q8, engine, rocmPc8, 'cuda:1')).toBeUndefined();
+    expect(photoModelUnavailable(bf16, engine, rocmPc8, 'cuda:1')?.tag).toBe('Needs more RAM');
+    expect(photoModelUnavailable(bf16, engine, rocmPc16, 'cuda:1')).toBeUndefined();
+    expect(photoModelUnavailable(bf16, engine, rocmPc8, 'cuda:2')).toBeUndefined();
+
     // With an authoritative worker preview, UI formats the worker's exact verdict and numbers.
     const busyMac = photoModelUnavailable(
       q8,
