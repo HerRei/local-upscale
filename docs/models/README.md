@@ -100,12 +100,13 @@ so moving the square or changing the strength does not run the model again. Phot
 **Kandinsky ImageSR 2.0** by Kandinsky Lab is a one-step diffusion model for photos, chosen in
 **Upscale** like an upscaler. One model enhances a photo at its own size (1×) or upscales it
 2× and 4× (3× runs 4× and is resized when saved), and **Creativity** (0 to 8, 4 at first) says
-how far it may move from the photo. All variants share their Apache-2.0 FLUX.1-schnell VAE (and
-an optional 9.8 MB MIT `TAEF1` fast preview decoder): **Q8** (4.4 GB, 4B Q8_0 weights), **BF16**
-(8.1 GB, 4B release weights), **INT8** on AMD ROCm (4.2 GB, 4B INT8 ConvRot), and **Flash**
-(2.0 GB, 2B whole-photo Q8_0 behind **Settings › Labs › Fast generative upscaling (Flash)**). The
-transformers are MIT. The 4B variants work in fixed 1024-pixel output tiles, whereas Flash
-processes the whole photo up to 2816 px per side in one step; see
+how far it may move from the photo. All four variants share their Apache-2.0 FLUX.1-schnell VAE;
+Q8, BF16 and Flash also offer an optional 9.8 MB MIT `TAEF1` fast preview decoder (preview patch
+only; full exports use the original FLUX.1-schnell VAE): **Q8** (4.4 GB, 4B Q8_0 weights),
+**BF16** (8.1 GB, 4B release weights), **INT8** on AMD ROCm (4.2 GB, 4B INT8 ConvRot), and
+**Flash** (about 2.4 GB with the VAE, 2B whole-photo Q8_0 behind **Settings › Labs › Fast
+generative upscaling (Flash)**). The transformers are MIT. The 4B variants work in fixed
+1024-pixel output tiles, whereas Flash processes the whole photo in one step; see
 [Kandinsky ImageSR 2.0](kandinsky-imagesr.md) for how LocalSR runs them, where they run and what
 they were measured to take. None of them takes a text prompt.
 

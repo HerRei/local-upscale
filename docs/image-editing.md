@@ -230,11 +230,11 @@ fails until it has been run, and the Rust (`editing.rs`) and TypeScript
 | Mage-Flow-Edit-Turbo | Q6_K | 6.2 GiB | 3.2 GiB | 16 GiB | 8 GiB |
 
 Automatic Edit starts at 512 px on discrete GPUs. On Macs it starts at 512 px below
-36 GB, 768 px from 36 GB, and 1024 px from 48 GB. On PCs, CPU-only Mage-Flow starts
-at the largest size whose estimate and reserve fit within two thirds of installed RAM.
-The worker checks the current free memory at that size and can step down automatically.
-A typical 16 GB CPU-only PC uses Mage-Flow at 512 px. A 32 GB machine can use 1024 px
-with enough free RAM. Edit leaves at least 4 GB or 10% of installed system RAM on PCs,
+36 GB, 768 px from 36 GB, and 1024 px from 48 GB. On a CPU-only PC with sufficient free
+memory, LocalSR offers FLUX.2 klein 4B Q4_0 at 512 px (a 32 GB machine can also run Q8_0,
+and the worker checks current free memory and steps down as needed). Mage-Flow-Edit-Turbo is
+available separately in Labs and must be selected manually. Edit leaves at least 4 GB or 10%
+of installed system RAM on PCs,
 and at least 2 GB or 10% of unified memory on Macs, whichever is greater. When no
 editor fits, the app leaves Edit unselected and keeps Fix available.
 

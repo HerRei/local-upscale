@@ -143,7 +143,7 @@ describe('AutoSkippedDeviceNotice', () => {
     const caps = skippedCaps();
     setLocalePreference('de');
     expect(autoSkippedCrashedNote(caps, true, translate)).toBe(
-      '„Automatisch“ hat Intel UHD Graphics 620 (OpenVINO) übersprungen, weil es beim letzten Mal abgestürzt ist.',
+      'Nach einem Absturz hat „Automatisch“ dieses Gerät übersprungen (Intel UHD Graphics 620 (OpenVINO)).',
     );
     setLocalePreference('zh-CN');
     expect(autoSkippedCrashedNote(caps, true, translate)).toBe(

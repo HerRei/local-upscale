@@ -24,7 +24,7 @@ Only for a computer without internet access, or to install the GPU edition in on
 | Linux, AMD | all `LocalSR-v0.7.4-beta-Linux-ROCm-x86_64.AppImage.part-*` files, joined |
 | Linux, NVIDIA | all `LocalSR-v0.7.4-beta-Linux-CUDA-x86_64.AppImage.part-*` files, joined |
 
-To import an engine offline, download the `*.engine-payload.json` manifest, its `*.engine-files.json` file list, its `.engine.tar.gz.part-*` files and their `.sig` signature files into one folder, then open **Advanced -> Engine -> Change… -> Import engine from file…** and choose the `*.engine-payload.json` file.
+To import an engine offline, put the matching `*.engine-payload.json` manifest, its `*.engine-files.json` file list, all `.engine.tar.gz.part-*` files and their `.sig` signature files in one folder. Open **Settings › Performance**, choose **Change…** beside **Engine**, then choose **Import engine from file…** and select `*.engine-payload.json`.
 
 ## Portable version
 
@@ -34,7 +34,7 @@ A zip that runs from its own folder, also from a USB stick (exFAT or NTFS). Loca
 |---|---|---|
 | Windows | `LocalSR-v0.7.4-beta-Windows-CPU-x86_64-portable.zip` | downloads the engine for your graphics card |
 | Windows, AMD or Intel graphics, or NVIDIA older than GTX 16 / RTX 20 | `LocalSR-v0.7.4-beta-Windows-DirectML-x86_64-portable.zip` | the engine is inside |
-| Windows, NVIDIA | `LocalSR-v0.7.4-beta-Windows-CUDA-x86_64-portable.zip` | downloads the CUDA engine, or imports the `.engine.tar.gz.part-*` files above |
+| Windows, NVIDIA | `LocalSR-v0.7.4-beta-Windows-CUDA-x86_64-portable.zip` | downloads the CUDA engine, or imports a complete offline engine package |
 | Linux | `LocalSR-v0.7.4-beta-Linux-CPU-x86_64-portable.zip` | downloads the CUDA or ROCm engine |
 | Mac (M1 or newer) | `LocalSR-v0.7.4-beta-macOS-arm64-portable.zip` | the engine is inside |
 

@@ -213,7 +213,7 @@ describe('hardware routes', () => {
     }
     const deTip = hardwareHelpText(cpuOnly, 'macos', appleSilicon, (k, p) => translate(k, p, 'de'));
     expect(deTip).not.toContain('GPUs sind deutlich schneller als die CPU');
-    expect(deTip).toContain('ältere integrierte Grafik');
+    expect(deTip).toMatch(/ältere integrierte Grafik/i);
     const zhTip = hardwareHelpText(cpuOnly, 'macos', appleSilicon, (k, p) =>
       translate(k, p, 'zh-CN'),
     );
@@ -267,10 +267,10 @@ describe('hardware routes', () => {
       fallback_name: 'Intel UHD Graphics 620 (DirectML)',
     };
     expect(gpuFallbackNote({ gpu_fallback: { ...fallback, reason: 'unsupported' } })).toBe(
-      'Intel XPU cannot run on the Intel UHD Graphics 620. Automatic uses Intel UHD Graphics 620 (DirectML) instead.',
+      'Intel XPU does not support this GPU (Intel UHD Graphics 620). Available alternative: Intel UHD Graphics 620 (DirectML).',
     );
     expect(gpuFallbackNote({ gpu_fallback: { ...fallback, reason: 'init_failed' } })).toBe(
-      'Intel XPU did not start on the Intel UHD Graphics 620. Automatic uses Intel UHD Graphics 620 (DirectML) instead.',
+      'Intel XPU could not start on Intel UHD Graphics 620. Available alternative: Intel UHD Graphics 620 (DirectML).',
     );
     expect(
       gpuFallbackNote({
@@ -281,7 +281,9 @@ describe('hardware routes', () => {
           fallback_name: 'CPU',
         },
       }),
-    ).toBe('Intel XPU cannot run on the Intel UHD Graphics 620. Automatic uses CPU instead.');
+    ).toBe(
+      'Intel XPU does not support this GPU (Intel UHD Graphics 620). Available alternative: CPU.',
+    );
     expect(gpuFallbackNote({ gpu_fallback: null })).toBe('');
     expect(gpuFallbackNote({})).toBe('');
   });
@@ -302,7 +304,7 @@ describe('gpuFallbackNote in the Windows ROCm edition', () => {
         },
       }),
     ).toBe(
-      'AMD ROCm cannot run on the AMD Radeon RX 5700 XT. Automatic uses AMD Radeon RX 5700 XT (DirectML) instead.',
+      'AMD ROCm does not support this GPU (AMD Radeon RX 5700 XT). Available alternative: AMD Radeon RX 5700 XT (DirectML).',
     );
     expect(
       gpuFallbackNote({
@@ -316,6 +318,6 @@ describe('gpuFallbackNote in the Windows ROCm edition', () => {
           detail: 'HIP did not start',
         },
       }),
-    ).toBe('AMD ROCm did not start on the AMD Radeon RX 9070 XT. Automatic uses CPU instead.');
+    ).toBe('AMD ROCm could not start on AMD Radeon RX 9070 XT. Available alternative: CPU.');
   });
 });

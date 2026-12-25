@@ -182,7 +182,7 @@ it.each(['cpu', 'xpu:0', 'directml:0'])(
     });
     const text = screen.getByLabelText('SeedVR2 memory').textContent ?? '';
     expect(text).toMatch(
-      /Redraw needs an NVIDIA graphics card with the CUDA engine, an AMD card with the ROCm engine on Linux, or an Apple silicon Mac\./,
+      /Redraw needs an NVIDIA graphics card with the CUDA engine, a supported AMD card with the ROCm engine, or an Apple silicon Mac\./,
     );
     expect(text).not.toMatch(/Up to 5 frames per clip/);
   },

@@ -141,7 +141,7 @@ describe('ArmNotice', () => {
 
     expect(
       screen.getByText(
-        'This is the Intel Mac edition of LocalSR, a Labs build. It runs on the processor and leaves out some features, so it is not the full LocalSR experience.',
+        'This Intel Mac Labs edition runs on the CPU. Image editing, Apple GPU acceleration and the Neural Engine are unavailable.',
       ),
     ).toBeTruthy();
 
@@ -179,7 +179,7 @@ describe('ArmNotice', () => {
 
     expect(
       screen.getByText(
-        'This is the Intel Mac edition, running under Rosetta. The Apple silicon edition is much faster and has every feature.',
+        'You are running the Intel Mac edition through Rosetta. Download the Apple silicon edition to use the GPU and Neural Engine.',
       ),
     ).toBeTruthy();
 

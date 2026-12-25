@@ -5667,7 +5667,7 @@ describe('LocalSR desktop interface', () => {
         for (const button of [one, all]) {
           expect(button.disabled).toBe(true);
           expect(button.getAttribute('title')).toBe(
-            'Editing needs Apple Silicon or a CUDA/ROCm GPU; none was detected.',
+            'No compatible device is available for this editing model. Choose another model.',
           );
         }
       });
@@ -13274,7 +13274,7 @@ describe('Engine manager UI and recommendation card', () => {
     ).toBeTruthy();
     await user.click(within(dialog).getByRole('button', { name: 'About Engine' }));
     expect(within(dialog).getByRole('tooltip').textContent).toBe(
-      'NVIDIA CUDA is fastest on NVIDIA cards. DirectML runs on AMD, Intel, and NVIDIA cards on Windows. On Linux, AMD ROCm runs on AMD cards and Intel XPU on Intel Arc. CPU runs everywhere at the slowest speed.',
+      'Choose an engine that supports your graphics card. CUDA is for NVIDIA cards. Windows also offers DirectML. AMD ROCm and Intel XPU are available on supported systems. The CPU can be faster than older integrated graphics.',
     );
   });
 
