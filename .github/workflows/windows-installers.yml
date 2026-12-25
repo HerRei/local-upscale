@@ -2,13 +2,13 @@ name: Windows installers
 
 # Builds the Windows x86_64 (CPU, DirectML, NVIDIA CUDA) NSIS installers on GitHub-hosted
 # runners with the licensing-clean media runtime, and the Labs editions of the registry's Tier B
-# Windows targets (the AMD ROCm edition; the Windows ARM64 QNN Labs job below is
+# Windows targets (the AMD ROCm and Intel XPU editions; the Windows ARM64 QNN Labs job below is
 # withheld in 0.8.0; see ci/tauri-targets.json and docs/licensing-media.md):
 # packaging/ffmpeg/build_lgpl_media.py builds FFmpeg and its royalty-free codec libraries
 # with MSYS2's UCRT64 (x64) toolchain (CLANGARM64 for the withheld ARM64 job) and PyAV with MSVC,
 # OpenCV is built without FFmpeg, and build_tauri_preview.py refuses anything outside
 # packaging/ffmpeg/codec-policy.json; this workflow never passes --private-preview-media.
-# The CUDA and ROCm engines are too large for one installer, so they ship as verified parts
+# The CUDA, ROCm and Intel XPU engines are too large for one installer, so they ship as verified parts
 # that sit next to it, and the CUDA engine must pass the NVIDIA redistribution policy. DirectML and CUDA have
 # not been tested on physical hardware (docs/platforms.md).
 # Each installer gets its corresponding source bundle. The installers are not
