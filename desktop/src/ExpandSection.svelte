@@ -152,7 +152,7 @@
     </select>
   </div>
 </div>
-<div class="panel-row expand-row">
+<div class="panel-row expand-row expand-size-row">
   <div class="panel-key">
     <span class="panel-label" id="expand-size-label">{$t('expand.panel.newSize')}</span>
   </div>
@@ -221,22 +221,33 @@
 <style>
   .expand-control {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-2);
+    gap: var(--space-1) var(--space-2);
     min-width: 0;
+  }
+  .expand-size-row {
+    align-items: start;
+  }
+  .expand-size-row .panel-key {
+    min-height: 34px;
   }
   .expand-shape {
     flex: 1;
     min-width: 0;
   }
   .expand-field {
-    /* Five digits and the spin buttons (a 20,000 px panorama read "2000", GUI R2 C2-08). */
-    width: 6.5em;
+    /* Five digits and the spin buttons (a 20,000 px panorama read "2000", GUI R2 C2-08);
+       do not shrink under long Clear labels like German "Zurücksetzen". */
+    flex: 0 0 auto;
+    width: 6.8em;
     min-width: 0;
+    padding: 0 var(--space-3);
     font-variant-numeric: tabular-nums;
   }
   .expand-clear {
     margin-left: auto;
+    white-space: nowrap;
   }
   .expand-row + .expand-prompt,
   .expand-note + .expand-prompt {

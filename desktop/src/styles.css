@@ -5859,7 +5859,7 @@ select {
     .video-error
   ),
 .video-comparison:has(.video-hud) :is(.viewer-banner, .viewer-inline-message, .video-error) {
-  bottom: 58px;
+  bottom: var(--video-hud-room, 58px);
 }
 /* Without a video bar (an image sequence shown by its first frame) the banner sits above the
    Original / Split / Result switch instead of on it. */
