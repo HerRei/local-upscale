@@ -19,6 +19,7 @@ import argparse
 import csv
 import io
 import json
+import os
 import re
 import sys
 from collections.abc import Iterator
@@ -1709,10 +1710,15 @@ def run_audit(profiles: list[MachineProfile] | None = None) -> list[AuditRow]:
 @contextmanager
 def _simulated_runtime(profile: MachineProfile) -> Iterator[None]:
     """Run ``profile`` with the PyTorch build it would have: AMD cards run a ROCm (HIP)
-    PyTorch, which the engines read from ``torch.version.hip``."""
+    PyTorch, which the engines read from ``torch.version.hip``, without inheriting host
+    ``MIOPEN_DEBUG_CONV_GEMM`` overrides."""
     import torch
 
-    with patch.object(torch.version, "hip", "7.2.0" if profile.backend == "rocm" else None):
+    with (
+        patch.dict(os.environ),
+        patch.object(torch.version, "hip", "7.2.0" if profile.backend == "rocm" else None),
+    ):
+        os.environ.pop("MIOPEN_DEBUG_CONV_GEMM", None)
         yield
 
 

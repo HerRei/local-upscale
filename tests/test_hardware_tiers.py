@@ -250,6 +250,16 @@ def test_rocm_profiles_run_the_rocm_runtime() -> None:
     assert not by_key[("rocm-8g-ram16g", "kandinsky_imagesr_2_int8")].offered
 
 
+def test_rocm_profiles_ignore_host_miopen_gemm_env(monkeypatch) -> None:
+    """Simulated ROCm profiles must not inherit a host/worker MIOPEN_DEBUG_CONV_GEMM=0."""
+    ht = _import_audit()
+    monkeypatch.setenv("MIOPEN_DEBUG_CONV_GEMM", "0")
+    profiles = [p for p in ht.build_machine_profiles() if p.machine_id == "rocm-16g-ram8g"]
+    by_key = _rows_by_key(ht.run_audit(profiles))
+    bf16 = by_key[("rocm-16g-ram8g", "kandinsky_imagesr_2_bf16")]
+    assert not bf16.offered and not bf16.admitted
+
+
 def test_default_refused_at_start_is_its_own_critical_finding() -> None:
     from dataclasses import replace
 
