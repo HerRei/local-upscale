@@ -277,11 +277,12 @@ mod tests {
     #[cfg(unix)]
     fn reads_the_end_of_a_large_sparse_video_and_closes_its_listener() {
         tauri::async_runtime::block_on(async {
+            use crate::test_sparse::SparseLen;
             use std::io::{Seek, Write};
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("large.mp4");
             let mut file = std::fs::File::create(&path).unwrap();
-            file.set_len(5 * 1024 * 1024 * 1024).unwrap();
+            file.set_sparse_len(5 * 1024 * 1024 * 1024).unwrap();
             file.seek(std::io::SeekFrom::End(-4)).unwrap();
             file.write_all(b"last").unwrap();
             drop(file);

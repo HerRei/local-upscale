@@ -41,6 +41,8 @@ jobs:
     env:
       CARGO_BUILD_JOBS: '2'
       PYTHONUTF8: '1'
+      # Some hosted Windows runners report AMX without a tile palette; see ci.yml.
+      ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
     defaults:
       run:
         shell: pwsh

@@ -97,6 +97,8 @@ mod steps;
 mod system_accent;
 mod system_dir;
 mod target_size;
+#[cfg(test)]
+mod test_sparse;
 mod text_detect;
 mod thumbnail;
 mod trash;

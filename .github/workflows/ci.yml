@@ -17,6 +17,10 @@ concurrency:
 env:
   PIP_BREAK_SYSTEM_PACKAGES: "1"
   PIP_NO_CACHE_DIR: "1"
+  # Some hosted Windows runners (Azure Xeon 8573C) report AMX in CPUID with no tile palette, and
+  # oneDNN's AMX bf16 kernels then crash with 0xC000001D (oneDNN #5689, runner-images #14483).
+  # No consumer CPU has AMX, so the cap is set here for CI only, not in the app.
+  ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
 
 jobs:
   lint:

@@ -1696,6 +1696,7 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
 
 #[cfg(test)]
 mod tests {
+    use crate::test_sparse::SparseLen;
     #[test]
     fn desktop_preserves_worker_edit_plans_and_refusals() {
         let cases: serde_json::Value = serde_json::from_str(include_str!(
@@ -1845,7 +1846,7 @@ mod tests {
         std::fs::create_dir_all(&directory).unwrap();
         for file in &model.files {
             let handle = std::fs::File::create(directory.join(&file.filename)).unwrap();
-            handle.set_len(file.size_bytes).unwrap();
+            handle.set_sparse_len(file.size_bytes).unwrap();
         }
     }
 
@@ -2036,7 +2037,7 @@ mod tests {
             .join("qwen16-M-imat.gguf");
         std::fs::File::create(&own)
             .unwrap()
-            .set_len(6_861_712_576)
+            .set_sparse_len(6_861_712_576)
             .unwrap();
         assert!(find("qwen_edit_2511_small").installed);
         // Removing Small keeps what Q2_K uses; removing Q2_K then keeps nothing of Small's.
@@ -2544,7 +2545,7 @@ mod tests {
             (&vis, GIB),
             (&vae, 256 * 1024 * 1024),
         ] {
-            File::create(path).unwrap().set_len(size).unwrap();
+            File::create(path).unwrap().set_sparse_len(size).unwrap();
         }
         let custom = CustomEditModel {
             family: "qwen-image-2.1".into(),
@@ -2595,9 +2596,15 @@ mod tests {
         assert_eq!(mage.cfg_scale, 1.0);
 
         // Small cards get 4 GB and 6 GB minimums from the 0.87 diffusion rule.
-        File::create(&diff).unwrap().set_len(3 * GIB).unwrap();
+        File::create(&diff)
+            .unwrap()
+            .set_sparse_len(3 * GIB)
+            .unwrap();
         assert_eq!(custom_edit_model(&custom).unwrap().min_vram_gb, 4);
-        File::create(&diff).unwrap().set_len(4 * GIB).unwrap();
+        File::create(&diff)
+            .unwrap()
+            .set_sparse_len(4 * GIB)
+            .unwrap();
         assert_eq!(custom_edit_model(&custom).unwrap().min_vram_gb, 6);
     }
 
@@ -2865,7 +2872,7 @@ mod tests {
             // Sparse files: the sizes are what matters.
             let handle = std::fs::File::create(&path).unwrap();
             handle
-                .set_len(file["size_bytes"].as_u64().unwrap())
+                .set_sparse_len(file["size_bytes"].as_u64().unwrap())
                 .unwrap();
             paths.insert(role.to_string(), path.to_string_lossy().to_string());
         }

@@ -13,6 +13,7 @@ import warnings
 from types import SimpleNamespace
 
 import numpy as np
+import numpy.testing  # noqa: F401  (load now: on x86 Linux its first import runs lscpu via subprocess.run, which the sips fakes replace)
 import pytest
 from PIL import Image, ImageCms, JpegImagePlugin
 from test_image_io import _grey_profile

@@ -1074,6 +1074,7 @@ fn same_volume(_left: &Path, _right: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_sparse::SparseLen;
     use crate::{
         catalog::bundled_catalog,
         paths::AppPaths,
@@ -1736,7 +1737,7 @@ mod tests {
             let model = bundled_catalog().unwrap().models[0].clone();
             fs::File::create(recovered.join(&model.filename))
                 .unwrap()
-                .set_len(model.size_bytes)
+                .set_sparse_len(model.size_bytes)
                 .unwrap();
             state.grants.grant_model_folder(&recovered);
             change_model_directory_with_env::<tauri::Wry>(
