@@ -183,7 +183,7 @@ describe('coded backend errors and localization', () => {
         detail: 'This file type is not opened from LocalSR; use Show in Finder instead.',
       });
       expect(mac.message).toBe(
-        'This file type is not opened from LocalSR; use Show in Finder instead.',
+        'LocalSR cannot open this file type directly. Choose “Show in Finder”.',
       );
       expect(mac.message).not.toContain('Show in folder');
 
@@ -193,7 +193,7 @@ describe('coded backend errors and localization', () => {
         detail: 'This file type is not opened from LocalSR; use Show in folder instead.',
       });
       expect(win.message).toBe(
-        'This file type is not opened from LocalSR; use Show in folder instead.',
+        'LocalSR cannot open this file type directly. Choose “Show in folder”.',
       );
       expect(win.message).not.toContain('Finder');
 
@@ -202,7 +202,7 @@ describe('coded backend errors and localization', () => {
         plainError(
           'This file type is not opened from LocalSR; use Show in Finder or Show in folder instead.',
         ).message,
-      ).toBe('This file type is not opened from LocalSR; use Show in folder instead.');
+      ).toBe('LocalSR cannot open this file type directly. Choose “Show in folder”.');
 
       setPlatform('Linux x86_64');
       setLocalePreference('de');
@@ -211,9 +211,7 @@ describe('coded backend errors and localization', () => {
           code: 'errors.host.fileTypeNotOpened',
           detail: 'This file type is not opened from LocalSR; use Show in folder instead.',
         }).message,
-      ).toBe(
-        'Dieser Dateityp wird nicht direkt aus LocalSR geöffnet; stattdessen „Im Ordner zeigen“ verwenden.',
-      );
+      ).toBe('LocalSR kann diesen Dateityp nicht direkt öffnen. Wähle „Im Ordner zeigen“.');
 
       setPlatform('MacIntel');
       setLocalePreference('zh-CN');
@@ -222,7 +220,7 @@ describe('coded backend errors and localization', () => {
           code: 'errors.host.fileTypeNotOpened',
           detail: 'This file type is not opened from LocalSR; use Show in Finder instead.',
         }).message,
-      ).toBe('此文件类型无法从 LocalSR 直接打开，请改用“在 Finder 中显示”。');
+      ).toBe('LocalSR 无法直接打开此类文件。请选择“在 Finder 中显示”。');
     } finally {
       if (original) Object.defineProperty(navigator, 'platform', original);
       else delete (navigator as unknown as Record<string, unknown>).platform;

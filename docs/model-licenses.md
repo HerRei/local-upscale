@@ -532,7 +532,7 @@ LocalSR runs them on ONNX Runtime's CPU provider. The downloads are saved as
   29,172 bytes, SHA-256 `f72576fed4d05af863aa91ae14290848c02b753da9ec3f200910512863455cea`.
   File size is from the Hugging Face API and the SHA-256 is computed from the pinned wheel.
   The MLX cache is derived locally from the verified GGUF.
-- The optional TAEF1 preview decoder (MIT, Ollin Boer Bohan) works with both ImageSR models.
+- The optional TAEF1 preview decoder (MIT, Ollin Boer Bohan) works with Q8, BF16 and Flash (not INT8).
   [Pinned release](https://huggingface.co/madebyollin/taef1/tree/b1b2d00e9e440cfbf3dedb34266864da86016ceb),
   `diffusion_pytorch_model.safetensors`, saved as `taef1.safetensors`,
   9,848,636 bytes, SHA-256

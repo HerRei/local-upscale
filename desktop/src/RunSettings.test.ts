@@ -436,7 +436,7 @@ describe('Speed', () => {
     expect(update).toHaveBeenLastCalledWith({ speed_mode: 'finest' });
     expect(screen.getByRole('button', { name: 'About Speed' })).toBeTruthy();
     expect(document.getElementById('help-speed')?.textContent).toContain(
-      'Balanced suits most runs.',
+      'Balanced suits most jobs.',
     );
   });
 

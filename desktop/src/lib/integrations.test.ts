@@ -20,7 +20,7 @@ describe('integrationSummary', () => {
   it('follows the window language instead of the host English', () => {
     const german = (key: Parameters<typeof translate>[0]) => translate(key, undefined, 'de');
     expect(integrationSummary({ installed: true, platform: 'windows' }, german)).toBe(
-      'Die Explorer-Aktionen „Schnell“, „Beste“, aktuelle Einstellungen und Rezeptauswahl sind für dieses Benutzerkonto installiert.',
+      'Klicke im Explorer mit der rechten Maustaste auf eine Datei, um „Schnell“, „Beste“ oder deine aktuellen Einstellungen zu verwenden oder ein Rezept auszuwählen.',
     );
     const chinese = (key: Parameters<typeof translate>[0]) => translate(key, undefined, 'zh-CN');
     expect(integrationSummary({ installed: true, platform: 'windows' }, chinese)).toContain(

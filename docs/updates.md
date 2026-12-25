@@ -3,7 +3,7 @@
 ## In the app
 
 From 0.3.7, every direct download updates itself: the macOS apps (Apple Silicon and
-Intel Labs), the Windows CPU, DirectML, CUDA and ROCm Labs installers, and the Linux
+Intel Labs), the Windows CPU, DirectML, CUDA, ROCm Labs and XPU Labs installers, and the Linux
 CPU, CUDA, ROCm, Intel XPU Labs and CUDA 12 (Legacy) Labs AppImages. The Microsoft Store
 edition receives application and engine updates from the Store; its in-app updater
 is disabled.
@@ -207,10 +207,10 @@ The platform key in a feed is `<os>-<architecture>-<backend>-<kind>`:
 | macOS, Intel (Labs) | `darwin-x86_64-cpu-native` |
 | Windows CUDA, CPU, DirectML | `windows-x86_64-cuda-native`, `windows-x86_64-cpu-native`, `windows-x86_64-directml-native` |
 | Windows AMD ROCm (Labs) | `windows-x86_64-rocm-native` |
+| Windows Intel XPU installer (Labs) | `windows-x86_64-xpu-native` |
 | Linux CPU, CUDA, ROCm AppImage | `linux-x86_64-cpu-native`, `linux-x86_64-cuda-native`, `linux-x86_64-rocm-native` |
 | Linux Intel XPU AppImage (Labs) | `linux-x86_64-xpu-native` |
 | Linux CUDA 12 (Legacy) AppImage for Pascal and Volta (Labs) | `linux-x86_64-cuda12-native` |
-| Windows Intel XPU installer (Labs) | `windows-x86_64-xpu-native` |
 | Unpacked Linux host | `linux-x86_64-<backend>-portable` |
 | Linux CPU .deb | `linux-x86_64-cpu-deb` (no feed entry; reads `linux-x86_64-cpu-native`) |
 
@@ -739,4 +739,4 @@ or AppImage:
   GPU engine is not installed, LocalSR offers one dismissable card to download it
   (remembered via `gpu_download_notice_dismissed`). The same engines, progress,
   removal and offline `.engine-payload.json` import remain reachable under
-  **Advanced -> Engine -> Change…** on direct Windows and Linux builds.
+  **Settings › Performance › Engine › Change…** on direct Windows and Linux builds.

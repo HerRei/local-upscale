@@ -228,11 +228,12 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   matches, stops with a message to use the CPU. The result is stored per model, tile
   shape, device, driver and version, so the check repeats only after an update. A GPU
   the driver resets fails that job, and the engine restarts with a fresh device.
-- **OpenVINO (Intel GPUs and NPUs).** Intel GPUs appear as `(OpenVINO)` devices and
-  Intel Core Ultra "AI Boost" NPUs appear as `(NPU)` devices in every x86-64 download
-  except `linux-x86_64-xpu` (Windows CPU, DirectML, CUDA and ROCm; Linux CPU, CUDA,
-  ROCm and CUDA 12 Legacy), through ONNX Runtime's OpenVINO plugin
-  (`onnxruntime-ep-openvino` 1.8.1). Intel GPUs need Intel's graphics compute driver
+- **OpenVINO (Intel GPUs and NPUs).** OpenVINO is included in the Windows CPU,
+  DirectML, CUDA and AMD ROCm editions and the Linux CPU, CUDA, AMD ROCm and CUDA 12
+  (Legacy) editions, through ONNX Runtime's OpenVINO plugin (`onnxruntime-ep-openvino`
+  1.8.1). Neither Intel XPU edition includes OpenVINO or uses the Intel NPU. Intel GPUs
+  appear as `(OpenVINO)` devices and Intel Core Ultra "AI Boost" NPUs appear as `(NPU)`
+  devices. Intel GPUs need Intel's graphics compute driver
   (Linux: `intel-opencl-icd`); without it the GPU device does not appear. Intel NPUs
   run `SPAN`, `PULSE`, `ESRGAN`, `FBCNN` and `NAFNet` in FP16 with a 45 dB PSNR check
   against the CPU (`src/localsr/core/onnx_runtime.py`), compile each fixed tile shape
@@ -279,7 +280,7 @@ it. apt installs the system's WebKitGTK 4.1 and GTK 3 with it. The package adds
 its own applications menu entry, so it never shows the AppImage's menu offer.
 LocalSR reports a new version and opens the download page; install the new .deb
 with apt the same way, because the app never replaces files that apt manages. The
-CUDA and ROCm engines download inside the app (Advanced -> Engine), into
+CUDA and ROCm engines download inside the app (**Settings › Performance › Engine**), into
 `${XDG_DATA_HOME:-~/.local/share}/LocalSR`, which `apt remove` keeps.
 
 ## In-app engine switching (Windows and Linux)
@@ -287,7 +288,7 @@ CUDA and ROCm engines download inside the app (Advanced -> Engine), into
 Direct builds can also install and switch engines inside the app instead of
 downloading a separate edition:
 
-- **Windows (x86-64):** `cpu`, `directml`, `cuda` and `rocm` (Labs).
+- **Windows (x86-64):** `cpu`, `directml`, `cuda`, `rocm` (Labs) and `xpu` (Labs).
 - **Linux (x86-64):** `cpu`, `cuda`, `rocm`, `xpu` (Labs) and `cuda12` (the CUDA 12 Legacy
   engine, Labs).
 - **macOS (Apple Silicon):** `mps` only (unchanged).
@@ -327,10 +328,9 @@ ARM64 QNN engine (kept in source) uses Torch 2.13 and TorchVision 0.28 because t
 TorchVision 0.29.2 CPU index has no native Windows ARM64 wheel. [PyTorch release matrix](https://github.com/pytorch/pytorch/blob/v2.15.0/RELEASE.md) [TorchVision CPU wheel index](https://download.pytorch.org/whl/cpu/torchvision/)
 
 A portable copy (the `-portable.zip` downloads; [Updates](updates.md#portable-copies))
-keeps its engines in `LocalSR-Data`. The Windows CUDA and Windows ROCm zips carry no
-engine: they offer their GPU engine on the first start (or DirectML / CPU when the
-detected card needs a fallback), or you can import the release's compatible engine
-files. After `LocalSR-Data` moves into a newer zip, the copy offers that version's form of the graphics engine it
+keeps its engines in `LocalSR-Data`. The Windows CUDA, ROCm and XPU portable zips carry no
+engine: they download their engines on first use (or offer DirectML / CPU when the detected
+card needs a fallback), or accept a complete matching offline engine package. After `LocalSR-Data` moves into a newer zip, the copy offers that version's form of the graphics engine it
 had when that engine can run on the detected hardware.
 
 ## Memory guidance

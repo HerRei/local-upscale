@@ -23,8 +23,8 @@ LocalSR runs on:
   cards on Linux can use the CUDA 12 (Legacy) AppImage (Labs, driver 525 or newer).
 - AMD graphics cards with ROCm on Linux, DirectML on Windows, or the Windows 11 AMD ROCm edition
   (Labs, Radeon RX 6800 / 6900, RX 7000 and RX 9000); Intel graphics with DirectML or OpenVINO,
-  or the Linux Intel XPU AppImage (Labs) for Intel Arc and Core Ultra GPUs; and Intel Core Ultra
-  NPUs through OpenVINO.
+  or an Intel XPU Labs edition for supported Intel Arc and Core Ultra GPUs on Windows 11 and Linux;
+  and Intel Core Ultra NPUs through OpenVINO (in editions other than Intel XPU).
 - The processor on every system.
 
 What to expect:
@@ -43,8 +43,8 @@ Details: [Platforms and hardware](docs/platforms.md).
 
 - The Windows installers are not code-signed, so SmartScreen warns first: choose **More info**,
   then **Run anyway**.
-- The offline CUDA and ROCm editions come in parts that go into one folder. The standard download
-  fetches the right engine by itself.
+- The offline CUDA, ROCm and XPU editions come in parts that go into one folder. The standard
+  download fetches the right engine by itself.
 - An AppImage updates itself only from a folder you can write to; one under `/opt` owned by root
   is updated by hand.
 - The Windows installer cannot roll back an update that fails halfway, for example on a full
@@ -103,8 +103,9 @@ Details: [Models](docs/models/README.md), [Dust and scratches](docs/dust-detecti
 
 - An edit comes out at 512, 768 or 1024 px on the long side, as a new PNG. With **Paint mask…**
   only the painted area changes, and the photo keeps its size.
-- The edit models are downloads of 5 to 28 GB. On a 16 GB Mac, Qwen Image Edit 2511 needs most of
-  the memory; its larger sizes need 24 GB or more.
+- Download sizes vary by model and quantisation. The Model library shows the files you still need.
+  On a 16 GB Mac, Qwen Image Edit 2511 needs most of the memory; its larger sizes need 24 GB or
+  more.
 - Windows and Linux PCs without a supported editing GPU can run FLUX.2 klein 4B at 512 px on the
   processor when enough system memory is free (about 16 GB+ PCs for Q4_0), which takes longer
   than a GPU edit. Mage-Flow-Edit-Turbo is a Labs model (with Microsoft's research-only notice)
@@ -134,7 +135,8 @@ Labs features work, but each has a known gap:
 - **HDR preservation**: the models were trained on SDR, so judge the HDR result by eye.
 - **Kandinsky ImageSR 2.0** (photos) redraws the photo and invents detail, faces included. It
   needs a graphics card and took 13 minutes for a 1 MP photo at 4× on an M1 Pro.
-- **Reflections** (photos) runs on Mac and Linux for now, with 8 to 16 GB of graphics memory.
+- **Reflections** (photos) requires an Apple silicon GPU or a supported discrete CUDA or ROCm GPU,
+  with 8 to 16 GB of graphics memory.
 - **Low light** (photos) needs about 7.8 GB of graphics memory, or a Mac with 16 GB.
 - **Faces** can change how a face looks on a poor source; turn the strength down if it does.
 - **Suggestions** (Settings → Labs) rarely suggests a noise fix for real camera noise yet.

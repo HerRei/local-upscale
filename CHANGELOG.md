@@ -83,20 +83,21 @@
 - **FlashVSR+ Turbo and Base (Labs).** Adds the FlashVSR+ video models (Apache-2.0, 7.0 GB) for
   NVIDIA CUDA and AMD ROCm graphics cards. They are not available on a Mac.
 - **Kandinsky ImageSR 2.0 INT8 on AMD (Labs).** Adds an INT8 variant of Kandinsky ImageSR 2.0,
-  offered on AMD graphics cards only. The Linux ROCm package leaves Triton out, so INT8 runs there
-  without LocalSR's INT8 kernels: on an RX 9060 XT it is 2.5 to 4.4 % faster per tile than Q8 and
-  keeps 0.2 GiB less on the card. With the kernels (a source install, which has Triton) it is
-  12.5 % faster than Q8, within 0.4 dB of it.
+  offered on AMD graphics cards only. The packaged Linux ROCm AppImage omits Triton, so INT8 runs
+  there through the dequantised fallback rather than LocalSR's INT8 Triton kernels: in an RX 9060
+  XT local test the dequantised path was 2.5 to 4.4 % faster per tile than Q8 and kept 0.2 GiB
+  less on the card. The dedicated INT8 kernels require a source installation with Triton (12.5 %
+  faster than Q8 in that test, within 0.4 dB).
 - **Kandinsky ImageSR 2.0 Flash and TAEF1 fast preview decoder (Labs).** Turn on **Fast generative
   upscaling (Flash)** in Settings › Labs to list Kandinsky ImageSR 2.0 Flash, a smaller 2B
-  one-step whole-photo diffusion upscaler (MIT transformer, 2.04 GB Q8_0 download, shared
-  Apache-2.0 FLUX.1-schnell VAE). Unlike the tiled 4B model it processes the whole photo in one
-  step at a working size up to 2816 px per side, needs a 24 GB Mac or an 8 GB BF16 / 12 GB
-  non-BF16 GPU, and ran 2.5 to 3.5× as fast as 4B on a 16 GB AMD card for outputs from 2 MP up.
-  All Kandinsky ImageSR 2.0 variants (Q8, BF16, INT8 and Flash) can also use madebyollin's TAEF1
-  (9.8 MB, MIT) as an optional preview decoder, and non-BF16 AMD cards (`gfx103x`, `gfx906`) now
-  compute Kandinsky ImageSR 2.0 in FP16 with an FP32 encoder and FP16 decoder (1.39–1.41× over
-  FP32 at 60 dB+ PSNR).
+  one-step whole-photo diffusion upscaler (MIT transformer, about 2.4 GB first download including
+  the shared Apache-2.0 FLUX.1-schnell VAE). Unlike the tiled 4B model, Flash processes the whole
+  photo in one step and needs an Apple silicon Mac with at least 24 GB of memory or a supported
+  GPU with at least 8 GB of graphics memory, with larger results needing more free memory.
+  Q8, BF16 and Flash offer madebyollin's TAEF1 (9.8 MB, MIT) as an optional fast preview decoder
+  (preview patch only; full exports use the original FLUX.1-schnell VAE), and non-BF16 AMD cards
+  (`gfx103x`, `gfx906`) now compute Kandinsky ImageSR 2.0 in FP16 with an FP32 encoder and FP16
+  decoder (1.39–1.41× over FP32 at 60 dB+ PSNR).
 - **Speed setting: Faster, Balanced or Finest.** Balanced is the default and behaves as before.
   Faster lets Automatic use FP16 for a few more models on Apple graphics, NVIDIA Turing cards
   (GTX 16, RTX 20, T4) and the AMD RX 9060 series and Radeon VII, and some pixels may change
@@ -135,7 +136,7 @@
 - **Benchmark v4 and model-type speeds.** Benchmark v4 times deterministic generated
   stand-ins of LocalSR Quick x4 (PULSE 64x8), RealPLKSR NomosWebPhoto x4, and the clean-up step
   with fixed score rules (`docs/benchmark.md`). Every run then times each image model type that
-  fits in memory so every catalog model gets a local time estimate without downloading it.
+  fits in memory so every catalogue model gets a local time estimate without downloading it.
 - **Public Benchmark leaderboard and transparent sharing.** Choose to submit Benchmark v4 runs to
   the new public leaderboard server. The share dialog lists every field that will be sent, asks
   once per run, and the board ranks submitted results by server-recomputed scores with ties.
@@ -179,10 +180,9 @@
   photos while a job is running, and skips panel model preloads while another job is waiting.
   The window uses revisioned state deltas, lazy-loaded dialog chunks, faster job history queries,
   and a windowed queue list.
-- **The first photo with a new model on a Mac starts at once.** It runs on PyTorch while a helper
-  process prepares the Core ML program for the next photos, instead of waiting for it. With
-  Real-ESRGAN the first result arrived after about 12 s instead of 33 s on an M1 Pro, with the
-  same output as with Core ML off.
+- **First photo with a new model on a Mac.** On Apple silicon, the first photo with a new model
+  can run through PyTorch while a helper process prepares the Core ML program for later photos,
+  instead of waiting for it.
 - **Best runs on the Neural Engine.** On Apple silicon, RealPLKSR upscalers such as the Best
   preset use the Neural Engine through an exact rewrite of their 17×17 kernels instead of the GPU.
   The RealPLKSR denoiser stays on the GPU.
@@ -191,11 +191,10 @@
   save -35 %, 192 MP TIFF -16 %, PNG -8 %). PNG, TIFF, HEIC and WebP
   exports are further accelerated, and macOS uses Accelerate vImage for 8-bit photo and video
   Lanczos resizing.
-- **Faster, smaller PNG export on Linux and Windows.** Large 8-bit and 16-bit PNG results are now
-  compressed with zlib-ng (the `zlib-ng` package), as on macOS. On 12-48 MP results (4 cores),
-  8-bit files are 3.5-4.6 % smaller and save about a third faster, and 16-bit files save about a
-  quarter faster. Decoded pixels are unchanged; macOS is unchanged. Set `LOCALSR_PNG_FAST=0` to
-  restore the old compression level.
+- **Faster image export on Windows and Linux.** Large PNG files use zlib-ng compression (the
+  `zlib-ng` package). TIFF exports can use libdeflate for strip compression. Decoded pixels are
+  unchanged; macOS is unchanged. Set `LOCALSR_PNG_FAST=0` to restore the previous PNG compression
+  level.
 - **FP16 on NVIDIA Turing cards (GTX 16, RTX 20, T4).** Automatic precision now uses FP16 on
   Turing for Real-ESRGAN Compact and SPAN (up to 1.9× per tile on a T4), and for Real-ESRGAN
   models where the FP16 accuracy gate passed on that GPU family (T4: largest pixel difference 11,
@@ -218,7 +217,7 @@
   and supports running the faces checkpoint on the Neural Engine.
 - **8 GB Mac tiers, FLUX.2 klein 4B on the CPU and larger compact FlashVSR outputs.** Adds 8 GB
   Mac memory plans for Kandinsky ImageSR Q8 and VOSR 2.0, an 8 GB Mac tier for FLUX.2 klein 4B
-  Q4_0, and 8 GB Mac catalog support for FlashVSR, while compact FlashVSR supports verified
+  Q4_0, and 8 GB Mac catalogue support for FlashVSR, while compact FlashVSR supports verified
   outputs up to 2160p from 720p. Windows and Linux x86-64 PCs without an editing GPU now offer
   FLUX.2 klein 4B at 512 px on the CPU once enough system RAM is free (about 16 GB+ PCs for Q4_0
   and 32 GB+ for Q8_0), while Mage-Flow-Edit-Turbo moves to Labs with Microsoft's research-only
@@ -479,7 +478,8 @@
 ### Platforms and packaging
 
 - **PyTorch 2.15 desktop engines.** Desktop engines move to PyTorch 2.15, using CUDA 13.2 for the
-  NVIDIA edition. AMD retains PyTorch 2.13 with ROCm 7.2.
+  NVIDIA edition. Linux ROCm uses PyTorch 2.13 with ROCm 7.2. Windows ROCm Labs uses PyTorch 2.15
+  with ROCm 10.2.0.
 - **Intel Mac and Linux Intel XPU Labs editions.** Two Tier B (Labs) packages join the release and
   never block it: an Intel Mac DMG (`macOS-x86_64-Labs.dmg`, macOS 14 or later) that runs on the
   processor with PyTorch 2.2.2, without the Neural Engine, the Apple GPU, MLX or the editing
@@ -494,10 +494,10 @@
 - **Windows Intel XPU Labs edition.** A Tier B (Labs) Windows 11 package
   (`Windows-XPU-x86_64.exe` with its engine parts, and a portable zip) runs PyTorch 2.15 on
   Intel XPU for Intel Arc and Core Ultra GPUs. It shares the ROCm edition's DirectML fallback:
-  a GPU XPU has no kernels for (such as a Gen9 UHD 620) and a Level Zero runtime that does not
-  start use DirectML on the same GPU, and so does a GPU that crashed under XPU. Image editing
-  runs on the CPU.
-- **Linux CUDA 12 (Legacy) Labs edition for Pascal and Volta.** A third Tier B AppImage
+  if XPU does not support the GPU or Level Zero fails to start, Automatic can use DirectML on the
+  same GPU or fall back to the CPU. After an XPU crash, Automatic skips that route on subsequent
+  runs. Image editing runs on the CPU, and OpenVINO is not included.
+- **Linux CUDA 12 (Legacy) Labs edition for Pascal and Volta.** The CUDA 12 (Legacy) AppImage
   (`Linux-CUDA12-Legacy-x86_64.AppImage`) runs on NVIDIA GTX 10 series, Tesla P100, V100 and
   Titan V cards (`sm_60`–`sm_70`), which CUDA 13.2 no longer covers, with PyTorch 2.14.1 and
   TorchVision 0.29.1 for CUDA 12.6 and NVIDIA driver 525 or newer. The main CUDA and CPU AppImages
@@ -524,10 +524,10 @@
   ended the engine there. The engine now ships rocBLAS's `gfx906` library from Fedora 44 (rocBLAS
   7.1.1, MIT) and uses it when every visible GPU is a `gfx906`. Beside another AMD card the
   Radeon VII is left out of the GPU list; pin LocalSR to it with `ROCR_VISIBLE_DEVICES`.
-- **SDR to HDR (HLG) and Remove background on the Radeon VII.** Both ended the ROCm engine on a
-  Radeon VII. HLG export computed the luminance as a matrix-vector product, which the ROCm
-  rocBLAS cannot run on `gfx906`; it is now a weighted sum. Remove background (BiRefNet) now runs
-  with MIOpen's GEMM convolutions off on that card, like the other models.
+- **SDR to HDR (HLG) and Remove background on the Radeon VII.** Fixed two Radeon VII crashes.
+  HLG export now calculates luminance as a weighted sum instead of a matrix-vector product that
+  rocBLAS cannot run on `gfx906`. Remove background (BiRefNet) disables MIOpen GEMM convolutions
+  on this GPU.
 - **AMD cards ROCm cannot run on Linux.** The ROCm engine leaves out cards its PyTorch has no code
   for, or whose rocBLAS has no GEMM library (RDNA 1 RX 5000, Polaris RX 400/500, Vega 10,
   `gfx1031`/`1032` without `HSA_OVERRIDE_GFX_VERSION`, the Radeon 780M), and runs on the CPU with a
@@ -563,12 +563,12 @@
   (including Flash and INT8), Kandinsky VSR 2.0, Kandinsky 5.0 I2I Lite (INT8), Mage-Flow-Edit-Turbo,
   Recover, Expand, Live ×2, FlashVSR+, de-flicker, hardware AV1 encoding and hardware video
   decoding, the anime upscaler `RealPLKSR HFA2k` (known softening and colour shifts, #97, #122),
-  and the four Tier B Labs editions (Intel Mac, Windows AMD ROCm, Linux Intel XPU and Linux CUDA
-  12 Legacy) stay marked Labs.
+  and the five Tier B Labs editions (Intel Mac, Windows AMD ROCm, Windows Intel XPU, Linux Intel
+  XPU and Linux CUDA 12 Legacy) stay marked Labs.
 - **Recover and Expand are limited.** Recover is slow on a Mac and may refuse or stop on low
   memory. Expand handles one photo at a time and is capped at half the photo per side; peak memory
   on a 16 GB Mac has not been measured.
-- **Coming-soon models and Astro mode are stand-ins.** Catalog entries marked Coming soon and the
+- **Coming-soon models and Astro mode are stand-ins.** Catalogue entries marked Coming soon and the
   Astro content option are placeholders and cannot be downloaded or run yet.
 - **Hardware and size gates on generative models.** SeedVR2 is gated by device, memory minimums
   and Apple GPU FP8 support, and Generative fill enforces a size limit.

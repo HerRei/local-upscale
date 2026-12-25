@@ -468,11 +468,11 @@ def download_table(release_version: str) -> str:
         + "go. Everyone else can skip this.\n\n"
         + "| Computer | Download |\n|---|---|\n"
         + "".join(f"| {computer} | {download} |\n" for computer, download in offline_rows)
-        + "\nTo import an engine offline, download the `*.engine-payload.json` manifest, "
+        + "\nTo import an engine offline, put the matching `*.engine-payload.json` manifest, "
         + file_list
-        + "its `.engine.tar.gz.part-*` files and their `.sig` signature files into one folder, "
-        + "then open **Advanced -> Engine -> Change… -> Import engine from file…** "
-        + "and choose the `*.engine-payload.json` file.\n"
+        + "all `.engine.tar.gz.part-*` files and their `.sig` signature files in one folder. "
+        + "Open **Settings › Performance**, choose **Change…** beside **Engine**, then choose "
+        + "**Import engine from file…** and select `*.engine-payload.json`.\n"
         + portable_section(entries, release_version)
         + "\n### What are all the other files?\n\n"
         + engine_files
@@ -501,19 +501,19 @@ def portable_section(entries: dict[str, dict], release_version: str) -> str:
         (
             "Windows, NVIDIA",
             "windows-x86_64-cuda",
-            "downloads the CUDA engine, or imports the `.engine.tar.gz.part-*` files above",
+            "downloads the CUDA engine, or imports a complete offline engine package",
         ),
         *(
             [
                 (
                     f"Windows, {WINDOWS_ROCM_CARDS} (Labs)",
                     "windows-x86_64-rocm",
-                    "downloads the ROCm engine, or imports the `.engine.tar.gz.part-*` files above",
+                    "downloads the ROCm engine, or imports a complete offline engine package",
                 ),
                 (
                     "Windows, Intel Arc or Core Ultra (Labs)",
                     "windows-x86_64-xpu",
-                    "downloads the Intel XPU engine, or imports the `.engine.tar.gz.part-*` files above",
+                    "downloads the Intel XPU engine, or imports a complete offline engine package",
                 ),
                 ("Windows on ARM (Snapdragon, Labs)", "windows-arm64-qnn", "the engine is inside"),
             ]
