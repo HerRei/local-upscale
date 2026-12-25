@@ -154,8 +154,18 @@ DirectML, Intel XPU and OpenVINO devices cannot run it. The engine uses the memo
 available and logs its plan. When the resident plan fits, it keeps the release pipeline.
 Otherwise the transformer can stream its blocks from system memory and process attention in
 chunks. If the whole-tile VAE still needs too much memory, its encoder and decoder can run in
-horizontal bands. The Q8 resident cutoff on native-BF16 CUDA and ROCm is the catalog's 8.0 GiB and the streamed
-whole-tile estimate is 3.31 GiB (smallest banded plan 1.85 GiB). On NVIDIA GPUs without native
+horizontal bands. For Q8 on native BF16 the resident cutoff is 8.8 GiB and the streamed
+whole-tile estimate is 3.31 GiB (smallest banded plan 1.85 GiB). With MIOpen GEMM active on
+ROCm the 1024 px VAE decode can need a 4.50 GiB workspace. The Q8 cutoffs there are 13.5 GiB
+resident, 8.6 GiB streamed with the whole VAE, then 3.0 and 2.5 GiB with 128- and 64-row bands.
+The resident-only INT8 variant uses the same 13.5 GiB floor there.
+
+Flash Q8 keeps one latent for the whole photo. With MIOpen GEMM active it encodes and decodes
+overlapping patches up to 512 px, which can change the result slightly where they meet. The
+estimated BF16 minimum is 9.75 GiB free and the need grows with the result. With
+`MIOPEN_DEBUG_CONV_GEMM=0` Flash uses its usual 1024 px patches and 6.79 GiB minimum in BF16.
+
+On NVIDIA GPUs without native
 BF16 (FP32 default, calibrated on Kaggle T4 `sm_75`), the Q8 plan estimates include measured
 VAE-decode allocator headroom: 11.67 GiB resident, 6.90 GiB streamed whole-tile, 4.80 GiB with
 128-row VAE bands, and 4.40 GiB with 64-row VAE bands, so 4 GB FP32 cards are refused up front
