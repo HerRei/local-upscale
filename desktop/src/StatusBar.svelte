@@ -196,7 +196,7 @@
         role: 'alert',
         isError: true,
         action: {
-          label: resultActionLabels(err.path, fileManagerName(platform), $t).reveal,
+          label: resultActionLabels(err.path, fileManagerName(platform, $t), $t).reveal,
           onClick: () => void actions.revealTrashError?.(),
         },
       };
@@ -250,7 +250,7 @@
           action: {
             label: $t('outputs.row.showPrefix'),
             title: $t('statusBar.action.showSavedCopyTitle', {
-              fileManager: fileManagerName(systemPlatform()),
+              fileManager: fileManagerName(systemPlatform(), $t),
             }),
             onClick: () => void actions.revealSavedCopy(),
           },
@@ -371,7 +371,7 @@
         action: {
           label: $t('outputs.row.showPrefix'),
           title: $t('statusBar.action.showSavedCopyTitle', {
-            fileManager: fileManagerName(systemPlatform()),
+            fileManager: fileManagerName(systemPlatform(), $t),
           }),
           onClick: () => void actions.revealSavedCopy(),
         },

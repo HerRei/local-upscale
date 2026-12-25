@@ -7,6 +7,7 @@ import { engineDisplayName, engineShortName, recommendedEngineOffer } from './en
 import { INSTALL_COMMANDS, exportNeedsExternalFFmpeg, externalCodecsAvailable } from './ffmpeg';
 import { planHardwareDetails } from './hardwarePreset';
 import { cpuHint, deviceLabel, groupedHardware } from './hardwareRoutes';
+import { translate } from './i18n';
 import {
   NEURAL_ENGINE_ID,
   acceleratorFor,
@@ -26,6 +27,7 @@ import {
   resultActionLabels,
 } from './outputFormats';
 import { fileManagerName, type FfmpegPlatform } from './platform';
+import { plainError } from './plainError';
 import { photoModelNeeds, photoModelRequirement, photoModelUnavailable } from './photoBundles';
 import { resolvePlan } from './plan';
 import { hardwareHint } from './startReasons';
@@ -169,7 +171,7 @@ const PLATFORM_PROFILES: PlatformProfile[] = [
     }),
     selectedDeviceId: 'cuda:0',
     videoEngines: ['seedvr2', 'flashvsr', 'kandinsky_vsr'],
-    expectedFileManager: 'Explorer',
+    expectedFileManager: 'File Explorer',
     expectedInstallCommand: 'winget install Gyan.FFmpeg',
     expectsNeuralEngine: false,
     expectsNpu: false,
@@ -232,7 +234,7 @@ const PLATFORM_PROFILES: PlatformProfile[] = [
     }),
     selectedDeviceId: 'directml:0',
     videoEngines: [],
-    expectedFileManager: 'Explorer',
+    expectedFileManager: 'File Explorer',
     expectedInstallCommand: 'winget install Gyan.FFmpeg',
     expectsNeuralEngine: false,
     expectsNpu: false,
@@ -284,7 +286,7 @@ const PLATFORM_PROFILES: PlatformProfile[] = [
     }),
     selectedDeviceId: 'qnn:0',
     videoEngines: [],
-    expectedFileManager: 'Explorer',
+    expectedFileManager: 'File Explorer',
     expectedInstallCommand: 'winget install Gyan.FFmpeg',
     expectsNeuralEngine: false,
     expectsNpu: true,
@@ -324,7 +326,7 @@ const PLATFORM_PROFILES: PlatformProfile[] = [
     }),
     selectedDeviceId: 'cpu',
     videoEngines: [],
-    expectedFileManager: 'Explorer',
+    expectedFileManager: 'File Explorer',
     expectedInstallCommand: 'winget install Gyan.FFmpeg',
     expectsNeuralEngine: false,
     expectsNpu: false,
@@ -606,6 +608,15 @@ function collectMachineClaims(profile: PlatformProfile): ClaimEntry[] {
   const seqActions = resultActionLabels('/out/clip.frames', fm);
   push('resultActionLabels.open', seqActions.open);
   push('resultActionLabels.reveal', seqActions.reveal);
+  push(
+    'plainError(fileTypeNotOpened)',
+    plainError(
+      { code: 'errors.host.fileTypeNotOpened', detail: '' },
+      undefined,
+      translate,
+      profile.platform,
+    ).message,
+  );
   push('INSTALL_COMMANDS', INSTALL_COMMANDS[profile.platform]);
 
   // 2. Hardware routes and CPU hints
@@ -785,6 +796,14 @@ describe('F4: claims match the machine (platform & hardware truth table)', () =>
 
       // Exact platform/capability expectations.
       expect(fileManagerName(profile.platform)).toBe(profile.expectedFileManager);
+      if (profile.platform === 'windows') {
+        expect(fileManagerName('windows', (key, params) => translate(key, params, 'de'))).toBe(
+          'Explorer',
+        );
+        expect(fileManagerName('windows', (key, params) => translate(key, params, 'zh-CN'))).toBe(
+          '文件资源管理器',
+        );
+      }
       expect(INSTALL_COMMANDS[profile.platform]).toBe(profile.expectedInstallCommand);
       expect(neuralEngineAvailable(profile.capabilities)).toBe(profile.expectsNeuralEngine);
 

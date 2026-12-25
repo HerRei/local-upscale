@@ -9364,13 +9364,20 @@ fn open_detached_coded(
         .map_err(|error| open_target_error(&error, path_or_url, fallback_prefix))
 }
 
+#[cfg(target_os = "macos")]
+const FILE_TYPE_NOT_OPENED_DETAIL: &str =
+    "This file type is not opened from LocalSR; use Show in Finder instead.";
+#[cfg(not(target_os = "macos"))]
+const FILE_TYPE_NOT_OPENED_DETAIL: &str =
+    "This file type is not opened from LocalSR; use Show in folder instead.";
+
 #[tauri::command]
 pub fn open_result(state: State<'_, Arc<AppState>>, path: String) -> AppResult<()> {
     let authorized = authorized_result(&state, &path)?;
     if !is_openable_output(&authorized) && !crate::results::is_sequence_result(&authorized) {
         return Err(AppError::coded(
             "errors.host.fileTypeNotOpened",
-            "This file type is not opened from LocalSR; use Show in Finder or Show in folder instead.",
+            FILE_TYPE_NOT_OPENED_DETAIL,
         ));
     }
     let display = authorized.to_string_lossy().into_owned();

@@ -20,6 +20,6 @@ export function fileManagerName(platform: FfmpegPlatform, tr: Translator = trans
   return platform === 'macos'
     ? 'Finder'
     : platform === 'windows'
-      ? 'Explorer'
+      ? tr('common.fileManager.windows')
       : tr('common.fileManager.linux');
 }

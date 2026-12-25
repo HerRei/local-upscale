@@ -90,10 +90,10 @@
   Faster lets Automatic use FP16 for a few more models on Apple graphics, NVIDIA Turing cards
   (GTX 16, RTX 20, T4) and the AMD RX 9060 series and Radeon VII, and some pixels may change
   slightly. Finest keeps FP32 on every graphics card, skips the TensorRT pack for PULSE and, on a
-  Mac, skips the Neural Engine, which computes in FP16. On the CPU, DirectML, OpenVINO and NPU
-  routes all three give the same result, and the row says so. Other graphics cards (NVIDIA apart
-  from Turing, other AMD cards and Intel XPU) also give the same result in all three, apart from
-  Finest skipping the TensorRT pack, but the row stays selectable there.
+  Mac, skips the Neural Engine, which computes in FP16. On devices where neither Faster nor Finest
+  changes anything (CPU, DirectML, OpenVINO, NPU, Intel XPU, AMD cards without FP16 gate entries,
+  and NVIDIA past Turing without the TensorRT pack), the row is fixed at Balanced and says so;
+  where only one mode changes anything, the other is disabled.
 - **Optional NVIDIA TensorRT pack.** Settings › Performance can install TensorRT FP16 acceleration
   for PULSE models on Windows and Linux PCs with an NVIDIA Turing or newer graphics card. LocalSR
   downloads it from NVIDIA only after you accept NVIDIA's licence agreements, and it works offline

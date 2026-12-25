@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { translate } from './i18n';
 import {
   cleanDeviceName,
   cpuHint,
@@ -201,6 +202,23 @@ describe('hardware routes', () => {
     expect(hardwareHelpText(cpuOnly, 'macos', intel)).not.toContain('Neural Engine');
     expect(hardwareHelpText(cpuOnly, 'macos', appleSilicon)).toContain('Neural Engine');
     expect(hardwareHelpText(cpuOnly, 'windows', arm)).toContain('Snapdragon');
+
+    // Dedicated GPUs and Apple silicon are usually faster, while older integrated graphics can be slower.
+    for (const tip of [
+      hardwareHelpText(cpuOnly, 'macos', appleSilicon),
+      hardwareHelpText(cpuOnly, 'windows', arm),
+    ]) {
+      expect(tip).not.toContain('GPUs are much faster than the CPU');
+      expect(tip).toMatch(/older integrated graphics can be slower/i);
+    }
+    const deTip = hardwareHelpText(cpuOnly, 'macos', appleSilicon, (k, p) => translate(k, p, 'de'));
+    expect(deTip).not.toContain('GPUs sind deutlich schneller als die CPU');
+    expect(deTip).toContain('ältere integrierte Grafik');
+    const zhTip = hardwareHelpText(cpuOnly, 'macos', appleSilicon, (k, p) =>
+      translate(k, p, 'zh-CN'),
+    );
+    expect(zhTip).not.toContain('GPU 通常比 CPU 快得多');
+    expect(zhTip).toContain('较旧的集成显卡');
   });
 
   it('a QNN device is labelled without its route', () => {
