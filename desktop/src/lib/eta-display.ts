@@ -1,3 +1,4 @@
+import { localTimeUnits } from './format';
 import { queueTiming } from './queue-timing';
 import type { AppSnapshot } from './types';
 
@@ -130,14 +131,15 @@ export function etaStep(seconds: number): number {
 
 /** A time that is on its step, as text. */
 function stepText(seconds: number): string {
-  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 60) return localTimeUnits(`${seconds} s`);
   if (seconds < 600)
     return `${Math.floor(seconds / 60)}:${(seconds % 60).toString().padStart(2, '0')}`;
   const minutes = seconds / 60;
-  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 60) return localTimeUnits(`${minutes} min`);
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
-  return `${Math.floor(hours / 24)} d ${hours % 24} h`;
+  if (hours < 24)
+    return localTimeUnits(minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`);
+  return localTimeUnits(`${Math.floor(hours / 24)} d ${hours % 24} h`);
 }
 
 /** How far from the shown value a time may drift before the text changes, in steps. */

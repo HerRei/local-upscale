@@ -1531,3 +1531,28 @@ test.describe('Run settings Speed row fits the sheet', () => {
           expect(lastBox.y + lastBox.height).toBeLessThanOrEqual(sheetBox.y + sheetBox.height);
         });
 });
+
+test.describe('status bar in the smallest window (D2-14)', () => {
+  // The window's minimum is 880 x 640 (tauri.conf.json minWidth/minHeight). Windows and Linux
+  // draw their menu bar inside it, so the page gets about 613 px of height. Both status lines
+  // must stay inside the bar, and the bar inside the window, at 100 % and at 150 % text.
+  for (const scale of [100, 150] as const) {
+    test(`keeps both status lines inside the window at ${scale} %`, async ({ page }) => {
+      await page.setViewportSize({ width: 880, height: 613 });
+      await openApp(page, { ...ready, settings: { ...ready.settings, interface_scale: scale } });
+      await expect(page.locator('.status-line-2 .status-detail')).not.toBeEmpty();
+      const bar = await box(page.locator('.status-bar'));
+      expect(bar.y + bar.height).toBeLessThanOrEqual(613.5);
+      for (const line of [
+        page.locator('.status-copy strong'),
+        page.locator('.status-line-2 .status-detail'),
+      ]) {
+        const text = await textEdges(line);
+        const top = (await box(line)).y;
+        expect(top).toBeGreaterThanOrEqual(bar.y - 0.5);
+        expect(text.bottom).toBeLessThanOrEqual(bar.y + bar.height + 0.5);
+        expect(text.bottom).toBeLessThanOrEqual(613.5);
+      }
+    });
+  }
+});

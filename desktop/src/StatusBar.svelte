@@ -153,7 +153,7 @@
         .join(' · ')
     : line1Text;
 
-  // Line 2: single-line detail with ellipsis; highest-priority note wins so height stays 54 px (D78).
+  // Line 2: single-line detail with ellipsis; highest-priority note wins so the bar keeps its height (D78).
   type Line2 = {
     text: string;
     title?: string;
@@ -375,6 +375,9 @@
     if (view.skippedStartNote) {
       return { text: view.skippedStartNote, title: view.skippedStartNote, role: 'status' };
     }
+    // Under "11 done · 1 failed": which photo failed, and why (A2-14).
+    if (showingQueueSummary && view.queueEndFailure)
+      return { text: view.queueEndFailure, title: view.queueEndFailure, role: 'status' };
     if (view.addNote) return { text: view.addNote, title: view.addNote, role: 'status' };
     if (view.panelNote) return { text: view.panelNote, title: view.panelNote, role: 'status' };
     if (view.resumedQueueNote)

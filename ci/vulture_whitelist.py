@@ -394,3 +394,6 @@ REPLACED_DISTRIBUTION
 is_replaced_metadata
 licence_datas
 rewrite_binaries
+
+# torch_import's loader wrapper hands a module its own loader back; the import system reads it.
+__loader__

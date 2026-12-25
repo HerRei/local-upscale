@@ -23,7 +23,7 @@
   import { createModelDownloads, visibleDownloadFailures } from './lib/modelDownloads';
   import { findDownloadModel, modelDisplayName, modelDownloadSize } from './lib/modelNames';
   import { backendDetail } from './lib/backendText';
-  import { isIntelMacEdition } from './lib/buildEdition';
+  import { isIntelMacEdition, isWindowsArmLabsEdition } from './lib/buildEdition';
   import { createAccentController } from './lib/accent';
   import { layoutFor } from './lib/layoutMode';
   import {
@@ -151,6 +151,7 @@
     jobCountText,
     mediaInRun,
     photoJobLabel,
+    queueFailureNote,
     queueMatch,
     queueRunSince,
     queueSummary,
@@ -2177,6 +2178,7 @@
   $: chosenPhotoModel =
     settings.task === 'upscale' ? photoModel(snapshot, settings.selected_model_id) : undefined;
   $: intelMacEdition = isIntelMacEdition(snapshot.build);
+  $: windowsArmEdition = isWindowsArmLabsEdition(snapshot.build);
   $: photoModelReason = chosenPhotoModel
     ? (photoModelUnavailable(
         chosenPhotoModel,
@@ -2683,6 +2685,9 @@
   // (waiting, running, finished, failed or cancelled) is not offered again.
   let runSince: number | null = null;
   $: runSince = queueRunSince(snapshot.jobs, runSince, cancelling);
+  // When the last run began: kept after it ends, for the failed photo under its summary (A2-14).
+  let lastRunSince: number | null = null;
+  $: if (runSince !== null) lastRunSince = runSince;
   $: runMedia = mediaInRun(snapshot.jobs, runSince);
   $: newMedia = runnableMedia.filter((media) => !runMedia.has(media.id));
   // What the status bar adds to the engine's phase text while a picture is processed: the model,
@@ -4297,6 +4302,10 @@
   $: queueEndSummary =
     queueSummarySig && queueSummarySig !== dismissedQueueSummarySig
       ? queueSummary(snapshot.runtime.queue_summary, $t)
+      : '';
+  $: queueEndFailure =
+    queueEndSummary && snapshot.runtime.queue_summary?.failed
+      ? queueFailureNote(snapshot.jobs, lastRunSince, $t)
       : '';
   $: holdFootEstimateCleared = Boolean(queueEndSummary);
   function dismissQueueEndSummary(): void {
@@ -11852,6 +11861,7 @@
     canTryOthers,
     customModelNeedsOptIn,
     intelMacEdition,
+    windowsArmEdition,
     licenseReviewModel,
     preparing,
     hasNothingToRun,
@@ -11946,6 +11956,7 @@
     downloadFailureLine,
     effectiveStatusTitle,
     queueEndSummary,
+    queueEndFailure,
     queuedCount,
     activityDetail: panelNoteDuringRun && panelNote ? panelNote : activityDetail,
     downloadedNote,

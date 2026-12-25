@@ -1954,4 +1954,12 @@ describe('Edit task in the Intel Mac edition', () => {
     const appleSilicon = screen.getByRole('radio', { name: 'Edit' }) as HTMLButtonElement;
     expect(appleSilicon.disabled).toBe(false);
   });
+
+  it('is disabled in the Windows on ARM edition too, which has no editing runtime (T21)', () => {
+    const { view } = makeView();
+    render(EnhancePanel, panelProps({ ...view, windowsArmEdition: true }));
+    const arm = screen.getByRole('radio', { name: 'Edit' }) as HTMLButtonElement;
+    expect(arm.disabled).toBe(true);
+    expect(arm.title).toBe('Not in the Windows on ARM edition');
+  });
 });

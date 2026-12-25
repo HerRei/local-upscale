@@ -151,6 +151,8 @@
   --col-media: calc(clamp(232px, 21.6vw, 276px) * var(--col-scale));
   --col-enhance: calc(clamp(312px, 26.6vw, 340px) * var(--col-scale));
   --col-drawer: calc(360px * var(--col-scale));
+  /* Two status lines plus padding: 54 px at 100 %, taller with larger interface text (D2-14). */
+  --status-bar-height: max(54px, calc(30px * var(--ui-scale) + 24px));
 }
 
 [data-font='legible'] {
@@ -1154,9 +1156,11 @@ select:focus-visible {
   --inspector-width: calc(var(--col-enhance) + var(--scrollbar-width, 0px));
   height: 100%;
   min-width: 820px;
-  min-height: 620px;
+  /* Below the window's 640 px minimum: Windows and Linux draw the menu bar inside the window,
+     which leaves the page about 613 px, and the status bar must stay in view (D2-14). */
+  min-height: 560px;
   display: grid;
-  grid-template-rows: auto 1fr 54px;
+  grid-template-rows: auto 1fr var(--status-bar-height);
   background: var(--base);
 }
 .app-shell.booting {
@@ -4684,7 +4688,7 @@ select {
 }
 .status-bar {
   position: relative;
-  height: 54px;
+  height: var(--status-bar-height);
   /* The status copy shrinks (and ellipsises) instead of widening the window's grid column:
      a long error line or the section command must not push the panes off-screen. */
   min-width: 0;
@@ -5882,7 +5886,7 @@ select {
 
 :root[data-layout='drawer'] .app-shell,
 :root[data-layout='single'] .app-shell {
-  grid-template-rows: 52px auto 1fr 54px;
+  grid-template-rows: 52px auto 1fr var(--status-bar-height);
 }
 :root[data-layout='drawer'] .toolbar,
 :root[data-layout='single'] .toolbar {

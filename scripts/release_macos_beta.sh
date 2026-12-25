@@ -66,17 +66,12 @@ python scripts/check_beta_readiness.py --require-beta-ready
 python scripts/check_desktop_architecture.py
 python scripts/export_desktop_catalog.py --check
 python scripts/export_desktop_steps.py --check
-python - <<'PYTHON'
-import tomllib
-from importlib.metadata import version
-from pathlib import Path
-
-lock = tomllib.loads(Path("uv.lock").read_text())
-for package in lock["package"]:
-    name = package["name"]
-    if name in {"torch", "torchvision"} and version(name) != package["version"]:
-        raise SystemExit(f"{name} {version(name)} is installed, uv.lock requires {package['version']}")
-PYTHON
+# Every package of the venv must be the locked release: uv.lock for the release extras
+# (docs/releasing.md installs the venv with these), resolved for this Mac by the markers.
+# Same names, same versions, nothing missing and nothing extra; localsr is this checkout.
+LOCK_FILE="$OUT/macos-arm64-lock.txt"
+uv export --frozen --no-hashes --no-emit-project --no-header --no-annotate --extra video --extra face --extra package --extra macos-release --output-file "$LOCK_FILE" >/dev/null
+python scripts/check_locked_environment.py --lock "$LOCK_FILE" --allow localsr
 thin_snapshots
 if [[ "${LOCALSR_PLATFORM_SIGNING:-0}" == "1" ]]; then
   require_free_gb 48 "macOS release and platform signing"
@@ -119,6 +114,8 @@ python scripts/verify_macos_deployment.py --minimum 14.0 \
   --tree "$(python -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')" > "$OUT/venv-deployment.json"
 # Record the exact environment; the release PR carries its diff against the last release.
 uv pip freeze --python "$(command -v python)" > "$OUT/mac-environment.txt"
+# The recorded environment ships in the source bundle: it must be the lock too.
+python scripts/check_locked_environment.py --lock "$LOCK_FILE" --freeze "$OUT/mac-environment.txt" --allow localsr
 
 step "build worker and app"
 python scripts/build_tauri_preview.py --skip-checks --bundles app > "$OUT/build.log" 2>&1

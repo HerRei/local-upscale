@@ -5,7 +5,12 @@ Every locked package must be installed at its locked version, and nothing else m
 installed except the names passed with ``--allow`` (build tools that are not shipped,
 and this project itself). Without ``--freeze`` it reads the running interpreter's
 installed distributions; with it, the output of ``uv pip freeze`` from a file.
-Standard library only, so any Python can run it.
+
+The lock is a per-platform requirements lock (requirements/locks/) or, for Apple silicon,
+``uv export`` of uv.lock. The export covers every platform, so its lines carry PEP 508
+markers; a line counts only when its marker holds for the running interpreter. Standard
+library only for a lock without markers, so any Python can run it on those; markers are
+evaluated with ``packaging``, which uv.lock itself locks.
 """
 
 from __future__ import annotations
@@ -26,15 +31,30 @@ def canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def locked_versions(text: str) -> dict[str, str]:
-    """``name==version`` for every requirement in a (hashed) lock file."""
+def _marker_holds(marker: str, environment: dict[str, str] | None) -> bool:
+    from packaging.markers import Marker
+
+    return Marker(marker).evaluate(environment)
+
+
+def locked_versions(text: str, environment: dict[str, str] | None = None) -> dict[str, str]:
+    """``name==version`` for every requirement in a (hashed) lock file whose marker, if it
+    has one, holds in ``environment`` (marker variables; the running interpreter's by
+    default). Two pins of one package that both hold are an error."""
     locked: dict[str, str] = {}
     for line in text.splitlines():
         if line.strip().startswith(";"):
             continue
         match = _REQUIREMENT.match(line)
-        if match:
-            locked[canonical(match.group(1))] = match.group(2)
+        if not match:
+            continue
+        rest = line[match.end() :].split("\\", 1)[0].strip()
+        if rest.startswith(";") and not _marker_holds(rest[1:].strip(), environment):
+            continue
+        name, version = canonical(match.group(1)), match.group(2)
+        if locked.get(name, version) != version:
+            raise ValueError(f"the lock pins {name} to both {locked[name]} and {version} here")
+        locked[name] = version
     if not locked:
         raise ValueError("the lock file names no package")
     return locked
@@ -48,10 +68,27 @@ def _editable_path(spec: str) -> Path | None:
     return Path(url2pathname(parsed.path))
 
 
+# packaging/ffmpeg/install_media_runtime.py builds the licensing-clean PyAV and OpenCV
+# wheels here and installs them; `uv pip freeze` then lists them as file URLs.
+MEDIA_WHEELS = Path("build/lgpl-media")
+
+
+def _media_wheel_version(name: str, path: Path, root: Path) -> str | None:
+    """The version of a media runtime wheel of this checkout, from its file name."""
+    if path.suffix != ".whl" or not path.resolve().is_relative_to(root / MEDIA_WHEELS):
+        return None
+    parts = path.name.split("-")
+    if len(parts) < 5 or canonical(parts[0]) != canonical(name):
+        return None
+    return parts[1]
+
+
 def frozen_versions(text: str, project_root: Path = ROOT) -> tuple[dict[str, str], list[str]]:
     """Versions from ``uv pip freeze``, and the lines that are not a plain pinned release.
 
-    An install of ``project_root`` (editable or not) is the project itself and is left out."""
+    An install of ``project_root`` (editable or not) is the project itself and is left out.
+    A wheel from the checkout's ``build/lgpl-media`` (the licensing-clean media runtime)
+    counts at the version its file name gives, which the lock then has to match."""
     installed: dict[str, str] = {}
     refused: list[str] = []
     root = project_root.resolve()
@@ -69,6 +106,10 @@ def frozen_versions(text: str, project_root: Path = ROOT) -> tuple[dict[str, str
         if at:
             path = _editable_path(url.strip())
             if path is not None and path.resolve() == root:
+                continue
+            media = None if path is None else _media_wheel_version(name.strip(), path, root)
+            if media is not None:
+                installed[canonical(name.strip())] = media
                 continue
         match = _REQUIREMENT.match(line)
         if match is None:
@@ -138,7 +179,9 @@ def main(argv: list[str] | None = None) -> int:
         print(
             "Rebuild it from the lock with hashes, for example:\n"
             f"  uv pip sync --python <venv python> --require-hashes {args.lock}\n"
-            "then add only the allowed build tools and `uv pip install --no-deps -e .`.",
+            "then add only the allowed build tools and `uv pip install --no-deps -e .`.\n"
+            "The Apple silicon release venv follows uv.lock instead: docs/releasing.md, "
+            "Release venv.",
             file=sys.stderr,
         )
         return 1
