@@ -123,6 +123,11 @@
     onSectionStep?.(handle, direction, event.shiftKey ? 'second' : 'frame');
   }
   $: shownTime = scrubbing ? scrubTime : currentTime;
+  // The last frame reads as the end time, not one second short of it (GUI test R2 B2-20).
+  $: shownClock =
+    duration > 0 && shownTime >= duration - Math.min(0.05, duration / 2)
+      ? formatTimelineEnd(duration, fractional)
+      : formatMediaTime(shownTime, fractional);
   $: shownFrame = scrubbing ? scrubFrame : frame;
   $: played = counted
     ? frames > 1
@@ -214,13 +219,13 @@
       {$t('unfinished.frameCount', { count: frames, formatted: fmtInt(frames) })}
     </span>
   {:else}
-    <span class="transport-time">{formatMediaTime(shownTime, fractional)}</span>
+    <span class="transport-time">{shownClock}</span>
     <div class="transport-track" bind:this={track}>
       <input
         class="transport-scrubber"
         aria-label={$t('viewer.video.positionScrubberAria')}
         aria-valuetext={$t('viewer.video.positionOf', {
-          time: formatMediaTime(shownTime, fractional),
+          time: shownClock,
           total: formatTimelineEnd(duration, fractional),
         })}
         type="range"

@@ -16,6 +16,28 @@ describe('backend text in German', () => {
   afterEach(resetLocaleForTests);
 
   it.each([
+    [
+      'Subtitles incompatible with MP4 were omitted.',
+      'Untertitel, die MP4 nicht speichern kann, wurden weggelassen.',
+    ],
+    [
+      'The disk ran out of room while the sound and captions were added, so the video was saved without them. Adding them needs about 1.2 GB more free space.',
+      'Beim Hinzufügen von Ton und Untertiteln war der Datenträger voll, daher wurde das Video ohne sie gespeichert. Dafür werden etwa 1.2 GB mehr freier Speicher benötigt.',
+    ],
+    [
+      'No space was left on the disk to write in "/out" (12 MB free).',
+      'Auf dem Datenträger war kein Platz mehr, um in „/out“ zu schreiben. Jetzt sind 12 MB frei.',
+    ],
+    [
+      'Not enough free disk space in "/out": about 3 GB is needed, but only 1 GB is free, and 2 GB must stay free so the computer keeps working.',
+      'Nicht genug freier Speicher in „/out“: Nötig sind etwa 3 GB, frei sind nur 1 GB, und 2 GB müssen frei bleiben, damit der Computer weiter funktioniert.',
+    ],
+  ])(
+    'translates the video export and disk sentence %s (GUI test R2 B2-04, B2-06)',
+    (raw, expected) => expect(backendDetail(raw)).toBe(expected),
+  );
+
+  it.each([
     ['Editing', 'Bearbeiten'],
     ['Moving models', 'Modelle werden verschoben'],
     ['Loading video model', 'Videomodell wird geladen'],

@@ -5500,6 +5500,10 @@ select {
   min-height: 0;
   overflow: hidden;
 }
+/* Room for the switch and notes that PreviewPane places above the video bar (B2-08). */
+.canvas-well .video-viewport {
+  margin-bottom: var(--video-overlay-room, 0px);
+}
 .video-stage.pannable {
   cursor: grab;
 }

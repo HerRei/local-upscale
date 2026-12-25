@@ -46,6 +46,9 @@
   /** What a stopped job kept, as the host measured it in the file: frames and seconds. */
   export let keptFrames = 0;
   export let keptSeconds = 0;
+  /** The source's own frame count, for a source shown alone: a sub-second clip whose
+   *  container runs longer than its frames is counted by them (GUI test R2 B2-10). */
+  export let sourceFrames = 0;
   export let viewerBackground: ViewerBackground = 'checker';
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
   export let peeking = false;
@@ -225,9 +228,11 @@
       ? keptFrames
       : sequence && sequenceFrames > 0
         ? sequenceFrames
-        : frameRate > 0 && duration > 0
-          ? Math.max(1, Math.ceil(duration * frameRate - 1e-6))
-          : 0;
+        : sourceFrames > 0 && duration > 0 && duration < 1
+          ? sourceFrames
+          : frameRate > 0 && duration > 0
+            ? Math.max(1, Math.ceil(duration * frameRate - 1e-6))
+            : 0;
   $: sequenceDuration =
     sequence && sequenceFrames > 0 && frameRate > 0 ? sequenceFrames / frameRate : 0;
   $: sequenceRateScale = sequenceDuration > 0 && duration > 0 ? duration / sequenceDuration : 1;

@@ -25904,6 +25904,89 @@ describe('video3 regressions', () => {
       api.saveSettings.mock.calls.some(([saved]) => (saved as UiSettings).content === 'old_video'),
     ).toBe(false);
   });
+
+  it('B2-01: a Content pick for All videos is not overwritten by selecting another video', async () => {
+    window.localStorage?.removeItem('localsr.manualContentByMedia.v1');
+    onTestFinished(() => {
+      window.localStorage?.removeItem('localsr.manualContentByMedia.v1');
+    });
+    // The second clip guesses Old video (interlaced SD); its settings are the shared ones.
+    const first = { ...video('first-clip', true), width: 1920, height: 1080 };
+    const old = {
+      ...video('old-clip'),
+      name: 'interlaced_tff.mp4',
+      width: 720,
+      height: 576,
+      fps: 25,
+      field_order: 'tff' as const,
+    };
+    const snap = readySnapshot([first, old]);
+    snap.settings.task = 'video';
+    snap.settings.content = 'photo';
+    snap.settings.auto_detect_content = true;
+    const user = await mountWith(snap);
+    keepSavedSettings(snap);
+    const live = structuredClone(snap);
+    api.saveSettings.mockImplementation(async (settings: UiSettings) => {
+      live.settings = structuredClone(settings);
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      live.media = live.media.map((item) => ({ ...item, selected: item.id === id }));
+    });
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(live));
+
+    await user.click(await screen.findByRole('button', { name: /^Content,/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: /^Film/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Content, Film' })).toBeTruthy());
+    api.saveSettings.mockClear();
+
+    await user.click(screen.getAllByRole('button', { name: /interlaced_tff\.mp4/i })[0]);
+    await waitFor(() =>
+      expect(document.querySelector('.preview-header')?.textContent).toContain(
+        'interlaced_tff.mp4',
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.getByRole('button', { name: 'Content, Film' })).toBeTruthy();
+    expect(
+      api.saveSettings.mock.calls.some(([saved]) => (saved as UiSettings).content === 'old_video'),
+    ).toBe(false);
+  });
+
+  it('B2-04: a finished video keeps its export note on the status line over the GPU hint', async () => {
+    const clip = video('captions', true);
+    const snap = readySnapshot([clip]);
+    snap.settings.task = 'video';
+    snap.settings.device_id = 'cpu';
+    snap.capabilities.gpu_suggestion = { name: 'an AMD GPU', download: 'ROCm' };
+    snap.runtime.status_title = 'Complete';
+    snap.runtime.status_detail = 'Subtitles incompatible with MP4 were omitted.';
+    snap.runtime.last_output_path = '/out/captions_2x.mp4';
+    snap.jobs = [
+      {
+        id: 'job-1',
+        media_id: 'captions',
+        media_name: 'captions.mp4',
+        media_kind: 'video',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/captions_2x.mp4',
+        error: 'Subtitles incompatible with MP4 were omitted.',
+        created_at: 1,
+      },
+    ];
+    api.bootstrap.mockResolvedValue(structuredClone(snap));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(snap));
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Complete'),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('.status-detail')?.textContent?.trim()).toBe(
+        'Subtitles incompatible with MP4 were omitted.',
+      ),
+    );
+  });
 });
 
 describe('Status line and row state after stops and damaged batches', () => {

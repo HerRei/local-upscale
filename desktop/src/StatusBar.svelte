@@ -18,7 +18,13 @@
     type StatusBarActions,
     type StatusBarView,
   } from './lib/statusBar';
-  import { isCouldNotFinishTitle, isReadyTitle, translateRuntimeTitle } from './lib/statusText';
+  import {
+    isCompleteTitle,
+    isCouldNotFinishTitle,
+    isReadyTitle,
+    isStoppedKeptTitle,
+    translateRuntimeTitle,
+  } from './lib/statusText';
   import { timeText } from './lib/timeText';
   import { trashErrorMessage, type TrashErrorState } from './lib/trashOutputs';
 
@@ -393,6 +399,18 @@
         .join(' · ');
       const title = [view.allBlockedNote, view.skippedUnreadableNote].filter(Boolean).join(' · ');
       return { text, title, role: 'status' };
+    }
+    // What a finished job reports (captions or sound it had to leave out) outranks the
+    // standing hardware hints, which come back with the next idle line (GUI test R2 B2-04).
+    const finishedNote =
+      (isCompleteTitle(view.effectiveStatusTitle, $t) ||
+        isStoppedKeptTitle(view.effectiveStatusTitle, $t)) &&
+      view.effectiveStatusDetail &&
+      view.effectiveStatusDetail !== $t('statusBar.status.saved')
+        ? view.effectiveStatusDetail
+        : '';
+    if (finishedNote && !view.runtime.active_job_id) {
+      return { text: finishedNote, title: finishedNote, role: 'status' };
     }
     if (view.hardwareNote) {
       const text = [

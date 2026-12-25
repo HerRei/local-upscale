@@ -1333,3 +1333,88 @@ def test_downmix_note_is_quiet_for_stereo_and_mono(tmp_path):
     _write_flac_audio_mkv(audio, tracks=2)
     assert downmix_note(audio) is None
     assert downmix_note(tmp_path / "missing.mkv") is None
+
+
+@pytest.mark.parametrize("container", ["mkv", "mp4"])
+def test_export_keeps_stream_language_tags(tmp_path, container):
+    # GUI test R2 B2-05: the caption track lost "eng" (none in MKV, "und" in MP4) and MP4
+    # audio and video became "und", so players could no longer pick the track themselves.
+    from test_video_timing import ffmpeg
+
+    captions = tmp_path / "captions.srt"
+    captions.write_text("1\n00:00:00,200 --> 00:00:00,800\nHello\n", encoding="utf-8")
+    source = tmp_path / "source.mkv"
+    ffmpeg(
+        "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=1",
+        "-f", "lavfi", "-i", "sine=duration=1",
+        "-i", captions,
+        "-map", "0", "-map", "1", "-map", "2",
+        "-c:v", "libvpx-vp9", "-c:a", "libopus", "-c:s", "srt",
+        "-metadata:s:v:0", "language=deu",
+        "-metadata:s:a:0", "language=fra",
+        "-metadata:s:s:0", "language=eng",
+        source,
+    )  # fmt: skip
+    frames = list(decode_timed_frames(str(source)))
+    output = tmp_path / f"out.{container}"
+    encode_video(
+        iter(frames),
+        str(output),
+        fps=25,
+        width=64,
+        height=48,
+        video_codec="av1",
+        container_format=container,
+        audio_source=str(source),
+    )
+    with av.open(str(output)) as result:
+        languages = {stream.type: stream.metadata.get("language") for stream in result.streams}
+    assert languages == {"video": "deu", "audio": "fra", "subtitle": "eng"}
+
+
+def test_full_disk_at_the_final_mux_keeps_the_encoded_video(tmp_path, monkeypatch):
+    # GUI test R2 B2-06: 240 FFV1 frames were encoded, then the mux that adds the sound and
+    # captions ran out of room and the whole job was thrown away. The encoded video is kept
+    # now, and the note says what is missing and how much room adding it takes.
+    import errno
+
+    from test_video_timing import ffmpeg
+
+    from localsr.core import video_io
+
+    source = tmp_path / "source.mkv"
+    ffmpeg(
+        "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=0.4",
+        "-f", "lavfi", "-i", "sine=duration=0.4",
+        "-c:v", "libvpx-vp9", "-c:a", "libopus", source,
+    )  # fmt: skip
+    frames = list(decode_timed_frames(str(source)))
+
+    def full_disk(*_args, **_kwargs):
+        try:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        except OSError as error:
+            raise video_io.VideoStageError("audio/subtitle remux", str(error)) from error
+
+    monkeypatch.setattr(video_io, "_remux_source_streams", full_disk)
+    notes = []
+    output = tmp_path / "out.mkv"
+    written = encode_video(
+        iter(frames),
+        str(output),
+        fps=25,
+        width=64,
+        height=48,
+        video_codec="ffv1",
+        container_format="mkv",
+        audio_source=str(source),
+        note_callback=notes.append,
+    )
+    assert written == str(output) and output.is_file()
+    with av.open(str(output)) as result:
+        assert len(result.streams.video) == 1 and not result.streams.audio
+        assert sum(1 for _ in result.demux(result.streams.video[0])) >= len(frames)
+    assert len(notes) == 1
+    assert notes[0].startswith("The disk ran out of room while the sound and captions were added")
+    assert "more free space" in notes[0]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["out.mkv", "source.mkv"]

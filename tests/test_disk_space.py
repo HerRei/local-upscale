@@ -889,3 +889,26 @@ def test_streamed_prores_hq_reserves_two_high_bitrate_outputs(tmp_path, monkeypa
     )
     # At around 220 Mbit/s for 1080p30, reserve half a byte per pixel for each copy.
     assert claims == [(tmp_path, pixels + 2 * (1 << 20))]
+
+
+@pytest.mark.parametrize("bit_depth,per_copy", [(8, 0.9), (10, 1.125)])
+def test_ffv1_reserves_two_lossless_copies(tmp_path, monkeypatch, bit_depth, per_copy):
+    # GUI test R2 B2-06: a 3x FFV1 export of 240 frames at 960x540 was let through with
+    # "about 15 MB" and ran out of room at the final mux: the file reached 19 MB before the
+    # mux needed a second copy. FFV1 is lossless, so the lossy 1/20 byte per pixel is no
+    # bound; reserve what a lossless master takes, twice.
+    claims = []
+    monkeypatch.setattr(disk_space, "require_room", claims.extend)
+    disk_space.require_video_room(
+        {
+            "output_video_path": str(tmp_path / "result.mkv"),
+            "video_codec": "ffv1",
+            "video_bit_depth": bit_depth,
+        },
+        960,
+        540,
+        240,
+    )
+    pixels = 960 * 540 * 240
+    assert claims == [(tmp_path, 2 * int(pixels * per_copy) + 2 * (1 << 20))]
+    assert claims[0][1] > 2 * 19_000_000

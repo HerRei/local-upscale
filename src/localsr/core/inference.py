@@ -1077,6 +1077,80 @@ def _network_config(model, architecture: str, scale: int) -> tuple | None:
     return architecture, int(channels), blocks, int(scale)
 
 
+# CPU video tiles (GUI test R2 B2-02). A CPU convolution unfolds its input (im2col): a 3x3
+# layer with 64 channels holds 9 x 64 floats per output pixel at once. A network that
+# convolves at the output size (ESRGAN's nearest-neighbour upsampling) then needs about
+# 2 GB for one 256 px tile at 4x, where one that shuffles pixels at the end (SPAN, PULSE)
+# needs a few hundred MB. Unlike a GPU, a CPU that runs out is not told: the system kills
+# the engine, so the tile is sized before the first frame instead.
+_CPU_TILE_PROBE = 32
+_CPU_TILE_BUDGET_SHARE = 0.3
+_CPU_TILE_BUDGET_MIN = 256 * 1024**2
+_CPU_TILE_BUDGET_MAX = 1536 * 1024**2
+
+
+def conv_bytes_per_input_pixel(network, in_channels: int, element_size: int = 4) -> float | None:
+    """The most bytes one convolution layer of ``network`` holds per input pixel on the
+    CPU: its input, its output and the unfolded input of a kernel larger than 1x1. Measured
+    with one small probe; None when ``network`` is no PyTorch module or the probe fails."""
+    network = getattr(network, "model", network)
+    if not isinstance(network, torch.nn.Module):
+        return None
+    worst = 0.0
+    probe_pixels = _CPU_TILE_PROBE * _CPU_TILE_PROBE
+
+    def measure(module, inputs, output):
+        nonlocal worst
+        if not inputs or not isinstance(output, torch.Tensor) or output.dim() != 4:
+            return
+        source = inputs[0]
+        if not isinstance(source, torch.Tensor) or source.dim() != 4:
+            return
+        out_pixels = output.shape[-1] * output.shape[-2]
+        in_pixels = source.shape[-1] * source.shape[-2]
+        kernel = module.kernel_size[0] * module.kernel_size[1]
+        unfolded = (module.in_channels // module.groups) * kernel * out_pixels if kernel > 1 else 0
+        held = module.in_channels * in_pixels + module.out_channels * out_pixels + unfolded
+        worst = max(worst, held * element_size / probe_pixels)
+
+    hooks = [
+        module.register_forward_hook(measure)
+        for module in network.modules()
+        if isinstance(module, torch.nn.Conv2d)
+    ]
+    if not hooks:
+        return None
+    try:
+        parameter = next(network.parameters(), None)
+        dtype = parameter.dtype if parameter is not None else torch.float32
+        with torch.inference_mode():
+            network(torch.zeros(1, in_channels, _CPU_TILE_PROBE, _CPU_TILE_PROBE, dtype=dtype))
+    except Exception:  # noqa: BLE001 - a network that needs other sizes keeps its tile
+        return None
+    finally:
+        for hook in hooks:
+            hook.remove()
+    return worst or None
+
+
+def cpu_tile_bound(network, in_channels: int, *, halo: int, budget: int) -> int | None:
+    """The largest tile (a multiple of 16, at least 64) whose convolutions fit ``budget``
+    bytes on the CPU; None when the network cannot be measured or needs no bound."""
+    per_pixel = conv_bytes_per_input_pixel(network, in_channels)
+    if per_pixel is None:
+        return None
+    side = int(math.sqrt(budget / per_pixel)) - 2 * max(0, halo)
+    return max(64, side // 16 * 16)
+
+
+def _cpu_tile_budget() -> int:
+    """What one CPU tile may hold: a share of the memory available now, within bounds."""
+    import psutil
+
+    available = int(psutil.virtual_memory().available * _CPU_TILE_BUDGET_SHARE)
+    return max(_CPU_TILE_BUDGET_MIN, min(_CPU_TILE_BUDGET_MAX, available))
+
+
 def _indexed_device(backend, device: torch.device) -> torch.device:
     """``device`` with its index: torch's per-process memory fraction refuses a bare "cuda"."""
     if device.index is not None:
@@ -2987,6 +3061,21 @@ class InferenceEngine:
                 workload="video",
                 safe_memory=safe_memory,
             )
+            # The bound is never under 64 px, so a smaller tile needs no probe.
+            if device.type == "cpu" and self._torch_route and chosen > 64:
+                bound = cpu_tile_bound(
+                    model,
+                    int(getattr(model_info, "in_channels", 3) or 3),
+                    halo=halo,
+                    budget=_cpu_tile_budget(),
+                )
+                if bound is not None and bound < chosen:
+                    logging.getLogger(__name__).info(
+                        "CPU video tile %d -> %d px: the network's convolutions would not fit",
+                        chosen,
+                        bound,
+                    )
+                    chosen = bound
             decided = self._video_tile_sizes[tile_key] = (chosen, chosen)
         configured_tile_size = decided[1]
         current_tile_size = configured_tile_size
