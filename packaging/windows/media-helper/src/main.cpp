@@ -1697,8 +1697,13 @@ AssetInfo inspect(const std::string& path, const Gpu* gpu = nullptr) {
 
 class WavWriter {
 public:
-    WavWriter(const std::string& path, UINT32 rate, UINT32 channels)
-        : out_(std::filesystem::path(widen(path)), std::ios::binary | std::ios::trunc), rate_(rate), channels_(channels) {
+    // A nonzero `mask` (WAVE speaker bits) writes WAVE_FORMAT_EXTENSIBLE, so readers take
+    // surround as the layout it is rather than guessing from the channel count.
+    WavWriter(const std::string& path, UINT32 rate, UINT32 channels, UINT32 mask = 0)
+        : out_(std::filesystem::path(widen(path)), std::ios::binary | std::ios::trunc),
+          rate_(rate),
+          channels_(channels),
+          mask_(mask) {
         if (!out_) throw HelperError("cannot create " + path);
         header(0);
     }
@@ -1729,16 +1734,26 @@ private:
     }
     void header(uint32_t data) {
         const uint16_t align = static_cast<uint16_t>(channels_ * 2);
+        const bool extensible = mask_ != 0;
         out_.write("RIFF", 4);
-        put32(36 + data);
+        put32((extensible ? 60 : 36) + data);
         out_.write("WAVEfmt ", 8);
-        put32(16);
-        put16(1);
+        put32(extensible ? 40 : 16);
+        put16(extensible ? 0xFFFE : 1);
         put16(static_cast<uint16_t>(channels_));
         put32(rate_);
         put32(rate_ * align);
         put16(align);
         put16(16);
+        if (extensible) {
+            put16(22);
+            put16(16);
+            put32(mask_);
+            // KSDATAFORMAT_SUBTYPE_PCM
+            static const char pcm[16] = {1, 0, 0, 0, 0, 0, 0x10, 0, static_cast<char>(0x80), 0, 0,
+                                         static_cast<char>(0xAA), 0, 0x38, static_cast<char>(0x9B), 0x71};
+            out_.write(pcm, 16);
+        }
         out_.write("data", 4);
         put32(data);
     }
@@ -1746,14 +1761,35 @@ private:
     std::ofstream out_;
     UINT32 rate_;
     UINT32 channels_;
+    UINT32 mask_;
     uint64_t bytes_ = 0;
 };
+
+UINT32 speaker_count(UINT32 mask) {
+    UINT32 count = 0;
+    for (; mask; mask &= mask - 1) ++count;
+    return count;
+}
+
+// The WAVE speaker mask Windows uses for `channels` when a decoder names none.
+UINT32 default_channel_mask(UINT32 channels) {
+    switch (channels) {
+        case 3: return 0x7;    // L R C
+        case 4: return 0x33;   // L R BL BR
+        case 5: return 0x37;   // L R C BL BR
+        case 6: return 0x3F;   // 5.1
+        case 7: return 0x13F;  // 6.1
+        case 8: return 0x63F;  // 7.1
+        default: return 0;
+    }
+}
 
 struct WavReader {
     std::ifstream in;
     std::string path;
     UINT32 rate = 0;
     UINT32 channels = 0;
+    UINT32 mask = 0;  // from WAVE_FORMAT_EXTENSIBLE; 0 when the file names none
     uint64_t data_bytes = 0;
     uint64_t consumed = 0;
 
@@ -1780,6 +1816,10 @@ struct WavReader {
                 rate = static_cast<UINT32>(body[4] | (body[5] << 8) | (body[6] << 16) | (body[7] << 24));
                 const uint16_t bits = static_cast<uint16_t>(body[14] | (body[15] << 8));
                 if ((tag != 1 && tag != 0xFFFE) || bits != 16) throw HelperError(file + " is not 16-bit PCM");
+                if (tag == 0xFFFE && size >= 24) {
+                    mask = static_cast<UINT32>(body[20] | (body[21] << 8) | (body[22] << 16)) |
+                           (static_cast<UINT32>(body[23]) << 24);
+                }
                 format = true;
                 if (size & 1) in.ignore(1);
             } else if (std::memcmp(chunk, "data", 4) == 0) {
@@ -1866,7 +1906,9 @@ bool seek_reader(IMFSourceReader* reader, int64_t ticks) {
     return SUCCEEDED(hr);
 }
 
-// Decode one audio track to 16-bit PCM WAV (at most stereo); null when it yields no samples.
+// Decode one audio track to 16-bit PCM WAV; null when it yields no samples. Up to 8 channels
+// keep their layout (WAVE_FORMAT_EXTENSIBLE with the decoder's channel mask); more are
+// mixed down to stereo.
 // With a window, only the samples that overlap it; "start" says where the first one begins.
 Json decode_audio_track(const std::string& source, const AudioInfo& audio, const std::string& path,
                         const std::optional<TimeWindow>& window) {
@@ -1875,7 +1917,9 @@ Json decode_audio_track(const std::string& source, const AudioInfo& audio, const
     reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
     reader->SetStreamSelection(audio.stream, TRUE);
     bool manual_downmix = false;
-    if (audio.channels > 2 && accepts(reader.Get(), audio.stream, pcm_request(2).Get())) {
+    if (audio.channels > 2 && audio.channels <= 8 && accepts(reader.Get(), audio.stream, pcm_request(0).Get())) {
+        manual_downmix = false;
+    } else if (audio.channels > 2 && accepts(reader.Get(), audio.stream, pcm_request(2).Get())) {
         manual_downmix = false;
     } else if (accepts(reader.Get(), audio.stream, pcm_request(0).Get())) {
         manual_downmix = audio.channels > 2;
@@ -1887,8 +1931,13 @@ Json decode_audio_track(const std::string& source, const AudioInfo& audio, const
     const UINT32 rate = MFGetAttributeUINT32(actual.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0);
     const UINT32 decoded_channels = MFGetAttributeUINT32(actual.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0);
     if (rate == 0 || decoded_channels == 0) return Json();
-    manual_downmix = decoded_channels > 2;
+    manual_downmix = decoded_channels > 8;
     const UINT32 channels = manual_downmix ? 2 : decoded_channels;
+    UINT32 mask = 0;
+    if (channels > 2) {
+        mask = MFGetAttributeUINT32(actual.Get(), MF_MT_AUDIO_CHANNEL_MASK, 0);
+        if (speaker_count(mask) != channels) mask = default_channel_mask(channels);
+    }
     // A source that cannot seek is read from the start; the samples before the window are dropped.
     if (window && window->start > 0) seek_reader(reader.Get(), window->start);
     std::unique_ptr<WavWriter> writer;
@@ -1913,7 +1962,7 @@ Json decode_audio_track(const std::string& source, const AudioInfo& audio, const
             DWORD length = 0;
             check(buffer->Lock(&data, nullptr, &length), "reading decoded audio");
             if (!writer) {
-                writer = std::make_unique<WavWriter>(path, rate, channels);
+                writer = std::make_unique<WavWriter>(path, rate, channels, mask);
                 start = static_cast<double>(time) / kTicksPerSecond;
             }
             if (manual_downmix) {
@@ -2524,6 +2573,10 @@ public:
         pcm->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, reader_.channels * 2);
         pcm->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, reader_.rate * reader_.channels * 2);
         pcm->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
+        if (reader_.channels == 6) {
+            // LocalSR's 5.1 WAVs are in WAVE order: L R C LFE BL BR.
+            pcm->SetUINT32(MF_MT_AUDIO_CHANNEL_MASK, reader_.mask ? reader_.mask : 0x3F);
+        }
         check(writer->SetInputMediaType(stream_, pcm.Get(), nullptr), "setting up AAC for " + wav);
     }
 

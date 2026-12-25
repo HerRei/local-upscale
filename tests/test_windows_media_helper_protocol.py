@@ -1035,3 +1035,89 @@ def test_late_pq_light_on_windows_streams_only_where_the_probe_allows_it(
     movie = output.read_bytes()
     at = movie.index(b"clli")
     assert struct.unpack(">HH", movie[at + 4 : at + 8]) == (620, 150)
+
+
+def write_surround_impulses(path: Path, rate: int = 48000) -> list[int]:
+    """A 5.1 WAV (WAVE_FORMAT_EXTENSIBLE, mask 0x3F: L R C LFE BL BR) with one burst per
+    channel at its own time: 1 kHz, and 80 Hz for the LFE, which AAC low-passes."""
+    channels, length = 6, rate * 2
+    starts = [4800 + index * 12000 for index in range(channels)]
+    data = np.zeros((length, channels), dtype="<i2")
+    for index, start in enumerate(starts):
+        frequency = 80 if index == 3 else 1000
+        t = np.arange(rate // 20) / rate
+        data[start : start + len(t), index] = (np.sin(2 * np.pi * frequency * t) * 16000).astype(
+            "<i2"
+        )
+    body = struct.pack("<HHIIHH", 0xFFFE, channels, rate, rate * channels * 2, channels * 2, 16)
+    body += struct.pack("<HHI", 22, 16, 0x3F) + bytes.fromhex("0100000000001000800000aa00389b71")
+    payload = data.tobytes()
+    path.write_bytes(
+        b"RIFF"
+        + struct.pack("<I", 4 + 8 + len(body) + 8 + len(payload))
+        + b"WAVEfmt "
+        + struct.pack("<I", len(body))
+        + body
+        + b"data"
+        + struct.pack("<I", len(payload))
+        + payload
+    )
+    return starts
+
+
+def read_wav(path: Path) -> tuple[int, int, int, np.ndarray]:
+    """(format tag, channels, channel mask, samples) of a 16-bit WAV, extensible included."""
+    data = path.read_bytes()
+    offset, tag, channels, mask = 12, 0, 0, 0
+    while offset < len(data):
+        kind, size = data[offset : offset + 4], struct.unpack_from("<I", data, offset + 4)[0]
+        if kind == b"fmt ":
+            tag, channels = struct.unpack_from("<HH", data, offset + 8)
+            if size >= 40:
+                mask = struct.unpack_from("<I", data, offset + 28)[0]
+        elif kind == b"data":
+            samples = np.frombuffer(data[offset + 8 : offset + 8 + size], dtype="<i2")
+            return tag, channels, mask, samples.reshape(-1, channels)
+        offset += 8 + size + (size & 1)
+    raise AssertionError("no data chunk")
+
+
+def test_surround_keeps_its_channels_through_aac_and_back(win_helper, tmp_path):
+    # T26 / PA-31: the AAC writer takes 6 channels, and decode no longer mixes them down.
+    six = tmp_path / "six.wav"
+    starts = write_surround_impulses(six)
+    takes_six = bool(
+        run_json(win_helper, "canencode", "--audio-rate", "48000", "--audio-channels", "6")["aac"]
+    )
+    system = SystemCodecs(str(win_helper), 2, label="Windows")
+    assert system.can_encode_audio(48000, 6) is takes_six
+    assert system.wav_layout(48000, 6) == ("5.1" if takes_six else "stereo")
+    if not takes_six:
+        # This Windows writes at most stereo AAC: LocalSR then hands the helper stereo.
+        return
+    output = tmp_path / "surround.mp4"
+    frames = [nv12_frame(320, 240, index) for index in range(60)]
+    run_json(
+        win_helper,
+        "encode",
+        "--output",
+        str(output),
+        "--codec",
+        "h264",
+        "--audio",
+        str(six),
+        stdin=frame_stream(header_for(320, 240), frames, 1000),
+    )
+    assert [
+        track["channels"] for track in run_json(win_helper, "probe", str(output))["audio_tracks"]
+    ] == [6]
+    header, _ = decode_all(win_helper, output, "--no-video", "--audio", str(tmp_path / "back.wav"))
+    track = header["audio_tracks"][0]
+    tag, channels, mask, samples = read_wav(Path(track["path"]))
+    assert (tag, channels, track["channels"]) == (0xFFFE, 6, 6)
+    assert mask == 0x3F
+    # Each burst comes back on its own channel (the encoder adds a short delay).
+    for index, start in enumerate(starts):
+        window = np.abs(samples[start : start + 9000].astype(np.int32))
+        loudest = window.max(axis=0)
+        assert int(np.argmax(loudest)) == index, (index, loudest.tolist())

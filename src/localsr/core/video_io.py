@@ -14,6 +14,7 @@ import io
 import itertools
 import logging
 import os
+import shutil
 import tempfile
 import threading
 import warnings
@@ -46,12 +47,14 @@ from .media_codecs import (
     UNDECODABLE_VIDEO_MESSAGE,
     UndecodableVideoError,
     add_copied_stream,
+    add_mov_text_stream,
     add_parameter_copy,
     add_subrip_stream,
     audio_stream_usable,
     copy_stream_tags,
     encode_spec,
     is_mov_text,
+    mov_text_sample,
     mov_text_to_subrip,
     muxer_format,
     needs_subtitle_transcode,
@@ -60,6 +63,7 @@ from .media_codecs import (
     require_even_dimensions,
     stream_copy_supported,
     stream_decodable,
+    subtitle_dialogue,
     subtitle_is_bitmap,
     subtitle_is_text,
     subtitle_omitted_note,
@@ -1321,6 +1325,35 @@ def _has_subtitle_streams(path: Path) -> bool:
         return False
 
 
+# Surround the system helper routes copy unchanged instead of having the helper re-encode
+# it: compressed formats every MP4/MOV player decodes. A lossless FLAC/PCM track (also
+# what LocalSR keeps of a sound only the helper decodes) goes to the helper's AAC encoder.
+_SURROUND_COPY_CODECS = frozenset({"aac", "ac3"})
+
+
+def _copies_surround(path: Path | None, container_format: str) -> bool:
+    """Whether a helper route copies ``path``'s soundtrack into ``container_format``
+    rather than encoding it: it has surround, and every track is AAC or AC-3 the container
+    takes unchanged (T26: copy where possible)."""
+    if path is None or not Path(path).is_file():
+        return False
+    try:
+        with av.open(str(path), options={"protocol_whitelist": "file"}) as source:
+            audio = list(source.streams.audio)
+            return (
+                bool(audio)
+                and all(
+                    stream_decodable(stream)
+                    and stream.codec_context.name in _SURROUND_COPY_CODECS
+                    and stream_copy_supported(stream, container_format)
+                    for stream in audio
+                )
+                and any(stream.codec_context.channels > 2 for stream in audio)
+            )
+    except (av.FFmpegError, OSError):
+        return False
+
+
 def _system_stream_export(
     frames,
     destination: Path,
@@ -1345,6 +1378,10 @@ def _system_stream_export(
     """Pipe restored frames to the system encoder while the next ones are restored."""
     final = _owned_output_temporary(destination, "external", temporary_directory)
     can_keep_partial = bool(keep_partial)
+    # Surround that travels unchanged is remuxed afterwards, as a kept part's sound is.
+    remux_sound = can_keep_partial or (
+        audio_source is not None and _copies_surround(Path(audio_source), container_format)
+    )
     stopped = False
     last_end = 0.0
     origin = None
@@ -1377,7 +1414,7 @@ def _system_stream_export(
                 origin = frame.timestamp
             yield frame
 
-    if audio_source and not can_keep_partial:
+    if audio_source and not remux_sound:
         # The helper takes the soundtrack as PCM: a track without a decoder is left out.
         with av.open(str(audio_source), options={"protocol_whitelist": "file"}) as source:
             omitted = _omitted_audio_warning(source.streams.audio, None)
@@ -1393,13 +1430,13 @@ def _system_stream_export(
         ) as scratch:
             wav = (
                 system.source_audio(Path(audio_source), Path(scratch) / "audio.wav", cancel_event)
-                if audio_source and not can_keep_partial
+                if audio_source and not remux_sound
                 else None
             )
             if wav and note_callback is not None:
                 from .system_codecs import downmix_note
 
-                if note := downmix_note(Path(audio_source)):
+                if note := downmix_note(Path(audio_source), system):
                     note_callback(note)
             forced_color = SDR_BT709 if sdr_bt709 else sdr_color
             color_kwargs = (
@@ -1418,6 +1455,11 @@ def _system_stream_export(
                 cancel_event=None if can_keep_partial else cancel_event,
                 **color_kwargs,
             )
+        if wav:
+            from .mp4_language import set_audio_languages
+            from .system_codecs import decoded_audio_languages
+
+            set_audio_languages(final, decoded_audio_languages(Path(audio_source)))
         if stopped:
             destination = partial_destination(destination, float(last_end))
         final_cancel_event = (
@@ -1427,7 +1469,7 @@ def _system_stream_export(
         )
         source = Path(audio_source) if audio_source else None
         subtitles = Path(subtitle_source) if subtitle_source else None
-        if can_keep_partial:
+        if remux_sound:
             if (source is not None and source.is_file()) or (
                 subtitles is not None and subtitles.is_file()
             ):
@@ -2552,20 +2594,14 @@ class _MasterSoundtrack:
         cancel_event,
         temporary_directory: str | None,
     ) -> bool:
-        """Write ``picture`` with the master route's soundtrack to ``destination``;
-        False when the master would have had no sound."""
+        """Write ``picture`` with the master route's soundtrack and captions to
+        ``destination``; False when the master would have had neither."""
         source = Path(self.audio_source) if self.audio_source else None
         subtitles = Path(self.subtitle_source) if self.subtitle_source else None
         source_ok = source is not None and source.is_file()
         subtitles_ok = subtitles is not None and subtitles.is_file()
         if not source_ok and not subtitles_ok:
             return False
-        # The helper takes only the decoded sound: say so when the source has subtitles.
-        if _has_subtitle_streams(subtitles if subtitles_ok else source):
-            message = subtitle_omitted_note(container_format)
-            for callback in (self.note_callback, self.warning_callback):
-                if callback is not None:
-                    callback(message)
         with tempfile.TemporaryDirectory(
             prefix="localsr-media-", dir=temporary_directory or destination.parent
         ) as scratch:
@@ -2588,18 +2624,51 @@ class _MasterSoundtrack:
             )
             if not copied:
                 return False
+            notes = {"note_callback": self.note_callback, "warning_callback": self.warning_callback}
+            if _copies_surround(tracks, container_format):
+                # Surround AAC/AC-3 travels unchanged, with the captions (T26).
+                return _remux_source_streams(
+                    picture,
+                    tracks,
+                    destination,
+                    container_format=container_format,
+                    cancel_event=cancel_event,
+                    **notes,
+                )
+            from .mp4_language import set_audio_languages
+            from .system_codecs import decoded_audio_languages, downmix_note
+
             wavs = system._master_audios(
-                tracks, Path(scratch) / "audio.wav", cancel_event, windows=system.label == "Windows"
+                tracks,
+                Path(scratch) / "audio.wav",
+                cancel_event,
+                windows=system.label == "Windows",
+                layout=system.wav_layout,
             )
+            sounded = picture
+            if wavs:
+                if self.note_callback is not None and (note := downmix_note(tracks, system)):
+                    self.note_callback(note)
+                sounded = Path(scratch) / f"sound{destination.suffix}"
+                system.mux_soundtracks(
+                    picture, wavs, sounded, container=container_format, cancel_event=cancel_event
+                )
+                set_audio_languages(sounded, decoded_audio_languages(tracks))
+            # The helper takes only the decoded sound; the captions are remuxed after it,
+            # and the remux names what the export's container cannot hold (T23).
+            if _has_subtitle_streams(tracks) and _remux_source_streams(
+                sounded,
+                tracks,
+                destination,
+                container_format=container_format,
+                include_source_audio=False,
+                cancel_event=cancel_event,
+                **notes,
+            ):
+                return True
             if not wavs:
                 return False
-            from .system_codecs import downmix_note
-
-            if self.note_callback is not None and (note := downmix_note(tracks)):
-                self.note_callback(note)
-            system.mux_soundtracks(
-                picture, wavs, destination, container=container_format, cancel_event=cancel_event
-            )
+            shutil.move(sounded, destination)
         return True
 
 
@@ -3613,20 +3682,15 @@ def _remux_source_streams(
                 subrip_indices.add(stream.index)
                 continue
             if needs_subtitle_transcode(stream, container_format):
+                # SRT, ASS and WebVTT become MP4 timed text, written sample by sample:
+                # the runtime LocalSR ships has no subtitle encoder (T23).
                 try:
                     if not stream.codec_context.is_open:
                         stream.codec_context.open()
-                    out = output_container.add_stream("mov_text")
-                    sub_time_base = stream.time_base or Fraction(1, 1000)
-                    out.time_base = sub_time_base
-                    out.codec_context.time_base = sub_time_base
-                    if stream.codec_context.subtitle_header is not None:
-                        out.codec_context.subtitle_header = stream.codec_context.subtitle_header
-                    for key in ("language", "title", "handler_name"):
-                        if key in stream.metadata:
-                            out.metadata[key] = stream.metadata[key]
-                    out.codec_context.open()
-                    converted_subtitles[stream.index] = (stream, out)
+                    converted_subtitles[stream.index] = (
+                        stream,
+                        add_mov_text_stream(output_container, stream),
+                    )
                     continue
                 except (av.FFmpegError, ValueError, OSError):
                     omitted_other = True
@@ -3638,7 +3702,9 @@ def _remux_source_streams(
                 target_map = (
                     subtitle_outputs if subtitle_container is not None else auxiliary_outputs
                 )
-                target_map[stream.index] = output_container.add_stream_from_template(stream)
+                # A stream without a decoder (PGS on the shipped runtime) is copied from
+                # its codec parameters, so Matroska keeps bitmap captions too.
+                target_map[stream.index] = add_copied_stream(output_container, stream)
                 copy_stream_tags(target_map[stream.index], stream)
             except (av.FFmpegError, ValueError, OSError):
                 if subtitle_is_bitmap(stream):
@@ -3736,10 +3802,10 @@ def _remux_source_streams(
                     continue
                 if packet.stream.index in sub_converters:
                     in_stream, out_stream = sub_converters[packet.stream.index]
-                    sub_set = in_stream.codec_context.decode2(packet)
-                    if sub_set is None:
+                    text = subtitle_dialogue(in_stream, packet)
+                    if text is None:
                         continue
-                    encoded = out_stream.codec_context.encode_subtitle(sub_set)
+                    encoded = av.Packet(mov_text_sample(text))
                     encoded.stream = out_stream
                     encoded.pts = packet.pts
                     encoded.dts = packet.dts
@@ -3781,8 +3847,13 @@ def _remux_source_streams(
         finally:
             for iterator in iterators:
                 iterator.close()
+        languages = [stream.metadata.get("language") for stream in output_container.streams]
         output_container.close()
         output_container = None
+        if normalize_container(container_format) == "mov":
+            from .mp4_language import set_track_languages
+
+            set_track_languages(output_path, languages)
         return True
     except (VideoStageError, InterruptedError):
         raise

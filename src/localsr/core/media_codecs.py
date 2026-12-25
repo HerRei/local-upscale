@@ -347,13 +347,74 @@ def subtitle_is_bitmap(stream) -> bool:
 
 
 def needs_subtitle_transcode(stream, container: str) -> bool:
-    """Whether a text subtitle track must be encoded as ``mov_text`` for ``container``."""
+    """Whether a text subtitle track must become ``mov_text`` for ``container``. The
+    samples are written by :func:`mov_text_sample`, so no subtitle encoder is needed (the
+    runtime LocalSR ships has none)."""
     return (
         normalize_container(container) in {"mp4", "mov"}
         and subtitle_is_text(stream)
         and stream.codec_context.name != "mov_text"
-        and encoder_available("mov_text")
     )
+
+
+# The tx3g sample description FFmpeg's own mov_text encoder writes: display flags,
+# justification, background colour, text box, one default style and a font table.
+# AVFoundation drops a timed-text track whose description lacks them.
+TX3G_SAMPLE_ENTRY = (
+    bytes(4)  # display flags
+    + bytes([0x01, 0xFF])  # horizontal and vertical justification
+    + bytes(4)  # background colour
+    + bytes(8)  # default text box
+    + bytes([0, 0, 0, 0, 0, 1, 0, 0x12, 0xFF, 0xFF, 0xFF, 0xFF])  # style record
+    + bytes([0, 0, 0, 0x12])
+    + b"ftab"
+    + bytes([0, 1, 0, 1, 5])
+    + b"Serif"
+)
+
+
+def add_mov_text_stream(output, template):
+    """An MP4/MOV timed-text stream for ``template``'s captions, fed with
+    :func:`mov_text_sample` packets. Its codec parameters come from a tiny in-memory MP4,
+    so it needs only the mov_text decoder, and it gets the full tx3g description."""
+    import av
+
+    buffer = io.BytesIO()
+    with av.open(buffer, mode="w", format="mp4") as model:
+        stream = model.add_mux_stream("mov_text", time_base=Fraction(1, 1000))
+        packet = av.Packet(mov_text_sample(b""))
+        packet.stream = stream
+        packet.pts = packet.dts = 0
+        packet.duration = 1
+        packet.time_base = Fraction(1, 1000)
+        model.mux(packet)
+    buffer.seek(0)
+    with av.open(buffer, format="mp4") as model:
+        out = output.add_stream_from_template(model.streams.subtitles[0])
+    out.codec_context.extradata = TX3G_SAMPLE_ENTRY
+    out.time_base = template.time_base or Fraction(1, 1000)
+    copy_stream_tags(out, template)
+    return out
+
+
+def mov_text_sample(text: bytes) -> bytes:
+    """One ``mov_text`` sample: the 16-bit big-endian length, then the UTF-8 text."""
+    text = text[:0xFFFF]
+    return len(text).to_bytes(2, "big") + text
+
+
+def subtitle_dialogue(stream, packet) -> bytes | None:
+    """The plain text of one text subtitle packet (ASS markup removed, lines kept), or
+    None when it shows nothing."""
+    subtitles = stream.codec_context.decode2(packet)
+    if subtitles is None:
+        return None
+    lines = [
+        rect.dialogue.replace(b"\r\n", b"\n")
+        for rect in subtitles
+        if getattr(rect, "dialogue", b"").strip()
+    ]
+    return b"\n".join(lines) or None
 
 
 def is_mov_text(stream) -> bool:

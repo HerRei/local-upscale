@@ -2919,6 +2919,8 @@ def test_native_stream_with_sound_and_captions_matches_master(
 
     assert kinds(master) == kinds(stream)
     assert "audio" in kinds(stream)
+    # Both routes keep the captions as MP4 timed text now (T23).
+    assert "subtitle" in kinds(stream)
     fields = "packet=pts,dts,duration,size,flags"
     for selector in ("v", "a"):
         assert probe(
@@ -3030,3 +3032,181 @@ def test_remux_notes_a_soundtrack_it_has_to_leave_out(tmp_path, monkeypatch):
     )
     assert len(notes) == 1 and notes[0].startswith("This video's audio uses a format LocalSR")
     assert warned == notes
+
+
+def surround_flac(path: Path, layout: str, seconds: float = 1.0) -> list[int]:
+    """A FLAC track in ``layout`` with one burst per channel at its own time: 1 kHz, and
+    80 Hz for the LFE, which AAC low-passes. Returns where each burst starts."""
+    channels = len(av.AudioLayout(layout).channels)
+    rate = 48000
+    starts = [2400 + index * 5400 for index in range(channels)]
+    data = np.zeros((channels, int(rate * seconds)), np.int16)
+    for index, start in enumerate(starts):
+        names = [channel.name for channel in av.AudioLayout(layout).channels]
+        frequency = 80 if names[index] == "LFE" else 1000
+        t = np.arange(rate // 25) / rate
+        data[index, start : start + len(t)] = (np.sin(2 * np.pi * frequency * t) * 16000).astype(
+            np.int16
+        )
+    with av.open(str(path), "w", format="matroska") as container:
+        stream = container.add_stream("flac", rate=rate)
+        stream.layout = layout
+        stream.metadata["language"] = "fra"
+        frame = av.AudioFrame.from_ndarray(data, format="s16p", layout=layout)
+        frame.sample_rate = rate
+        frame.pts = 0
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return starts
+
+
+def burst_channels(path: Path, starts: list[int]) -> tuple[str, list[str]]:
+    """The decoded layout, and for each burst the channel it is loudest on."""
+    with av.open(str(path)) as container:
+        stream = container.streams.audio[0]
+        names = [channel.name for channel in stream.codec_context.layout.channels]
+        pcm = np.concatenate(
+            [
+                frame.to_ndarray().astype(np.float32).reshape(len(names), -1)
+                if frame.format.is_planar
+                else frame.to_ndarray().astype(np.float32).reshape(-1, len(names)).T
+                for frame in container.decode(stream)
+            ],
+            axis=1,
+        )
+        return stream.codec_context.layout.name, [
+            names[int(np.argmax(np.abs(pcm[:, start : start + 3000]).max(axis=1)))]
+            for start in starts
+        ]
+
+
+@pytest.mark.parametrize(("layout", "expected"), [("5.1", "5.1"), ("5.1(side)", "5.1")])
+def test_system_aac_keeps_surround_channels(tmp_path, bridge, layout, expected):
+    """T26: the helper writes 5.1 AAC from LocalSR's 5.1 WAV, each channel in place."""
+    from test_video_delivery import _tiny_rgb_frames
+
+    source = tmp_path / "surround.mkv"
+    starts = surround_flac(source, layout)
+    helper = bridge.system
+    assert helper.can_encode_audio(48000, 6)
+    wav = helper.source_audio(source, tmp_path / "audio.wav", None)
+    output = tmp_path / "out.mp4"
+    helper.encode_frames(
+        iter(_tiny_rgb_frames(count=10, fps=10)),
+        output,
+        video_codec="h264",
+        container="mp4",
+        crf=23,
+        fps=10,
+        audio=wav,
+    )
+    decoded, channels = burst_channels(output, starts)
+    side_to_back = {"SL": "BL", "SR": "BR"}
+    assert decoded == expected
+    assert channels == [
+        side_to_back.get(channel.name, channel.name) for channel in av.AudioLayout(layout).channels
+    ]
+    assert system_codecs.downmix_note(source, helper) is None
+
+
+def test_system_aac_takes_7_1_as_5_1_and_says_so(tmp_path, bridge):
+    # Apple's AAC encoder dropped the rear pair of 7.1 (AAC_7_1_B) or refused it
+    # (MPEG_7_1_C) when lane 499 measured it, so 7.1 goes in as 5.1, with a note.
+    source = tmp_path / "surround.mkv"
+    surround_flac(source, "7.1")
+    helper = bridge.system
+    assert not helper.can_encode_audio(48000, 8)
+    assert helper.wav_layout(48000, 8) == "5.1"
+    assert system_codecs.downmix_note(source, helper) == (
+        "The 8-channel audio was mixed down to 5.1 on this export route."
+    )
+
+
+@pytest.mark.parametrize("layout", ["5.1", "7.1"])
+def test_helper_decode_keeps_surround(tmp_path, bridge, layout):
+    """T26: a source only the helper decodes keeps its channels in LocalSR's lossless copy."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("needs ffmpeg to make the AAC source")
+    from test_video_timing import ffmpeg
+
+    lossless = tmp_path / "surround.mkv"
+    starts = surround_flac(lossless, layout)
+    source = tmp_path / "surround.mp4"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=64x48:rate=10:duration=1",
+        "-i",
+        lossless,
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-c:v",
+        "libx264",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "640k",
+        source,
+    )
+    converted = tmp_path / "converted.mkv"
+    bridge.system.convert_source(str(source), converted, video=False)
+    decoded, channels = burst_channels(converted, starts)
+    assert decoded == layout
+    assert channels == [channel.name for channel in av.AudioLayout(layout).channels]
+
+
+def test_native_picture_route_keeps_surround_and_language(tmp_path, bridge):
+    """T26 + PA-30 through encode_video: a trimmed 10-bit HEVC export (the native picture
+    route) keeps 5.1 and the track's language."""
+    from test_video_timing import ffmpeg
+
+    sound = tmp_path / "sound.mkv"
+    starts = surround_flac(sound, "5.1", seconds=2.0)
+    source = tmp_path / "source.mkv"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=128x96:rate=25:duration=2",
+        "-i",
+        sound,
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-c:v",
+        "ffv1",
+        "-c:a",
+        "copy",
+        source,
+    )
+    frames = list(decode_timed_frames(str(source)))
+    notes: list[str] = []
+    output = tmp_path / "out.mp4"
+    encode_video(
+        frames,
+        str(output),
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="hevc",
+        video_bit_depth=10,
+        audio_source=str(source),
+        external_ffmpeg=bridge,
+        stream_to_system=True,
+        whole_clip=True,
+        note_callback=notes.append,
+    )
+    with av.open(str(output)) as result:
+        audio = result.streams.audio[0]
+        assert audio.codec_context.name == "aac" and audio.codec_context.channels == 6
+        assert audio.metadata.get("language") == "fra"
+    assert burst_channels(output, starts)[1] == [
+        channel.name for channel in av.AudioLayout("5.1").channels
+    ]
+    assert notes == []

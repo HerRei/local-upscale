@@ -28,7 +28,7 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
-let helperVersion = 4
+let helperVersion = 5
 let streamTag = "localsr-media/1"
 
 // MARK: - Process helpers
@@ -534,15 +534,19 @@ struct WavWriter {
     let sampleRate: Int
     let channels: Int
     let bitsPerSample: Int
+    /// WAVE speaker mask; nonzero writes WAVE_FORMAT_EXTENSIBLE, so readers take the
+    /// channels as the layout they are rather than guessing from the count.
+    let channelMask: UInt32
     var dataBytes = 0
 
-    init(path: String, sampleRate: Int, channels: Int, bitsPerSample: Int) throws {
+    init(path: String, sampleRate: Int, channels: Int, bitsPerSample: Int, channelMask: UInt32 = 0) throws {
         FileManager.default.createFile(atPath: path, contents: nil)
         guard let handle = FileHandle(forWritingAtPath: path) else { throw HelperError("cannot create \(path)") }
         self.handle = handle
         self.sampleRate = sampleRate
         self.channels = channels
         self.bitsPerSample = bitsPerSample
+        self.channelMask = channelMask
         try handle.write(contentsOf: header(dataBytes: 0))
     }
 
@@ -551,16 +555,25 @@ struct WavWriter {
         func append32(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
         func append16(_ value: UInt16) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
         let blockAlign = channels * bitsPerSample / 8
+        let extensible = channelMask != 0
         data.append(contentsOf: Array("RIFF".utf8))
-        append32(UInt32(36 + dataBytes))
+        append32(UInt32((extensible ? 60 : 36) + dataBytes))
         data.append(contentsOf: Array("WAVEfmt ".utf8))
-        append32(16)
-        append16(1)
+        append32(extensible ? 40 : 16)
+        append16(extensible ? 0xFFFE : 1)
         append16(UInt16(channels))
         append32(UInt32(sampleRate))
         append32(UInt32(sampleRate * blockAlign))
         append16(UInt16(blockAlign))
         append16(UInt16(bitsPerSample))
+        if extensible {
+            append16(22)
+            append16(UInt16(bitsPerSample))
+            append32(channelMask)
+            // KSDATAFORMAT_SUBTYPE_PCM
+            data.append(contentsOf: [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+                                     0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71])
+        }
         data.append(contentsOf: Array("data".utf8))
         append32(UInt32(dataBytes))
         return data
@@ -586,13 +599,67 @@ let pcmOutputSettings: [String: Any] = [
     AVLinearPCMIsNonInterleaved: false,
 ]
 
+/// Surround as LocalSR's WAV files carry it, in FFmpeg's (= WAVE's) channel order:
+/// 5.1 is L R C LFE Ls Rs (WAVE back pair, mask 0x3F) and 7.1 is
+/// L R C LFE Rls Rrs Ls Rs (mask 0x63F). The AAC tag holds the same channels, so the
+/// encoder only reorders them.
+struct SurroundLayout {
+    let channels: Int
+    let wavTag: AudioChannelLayoutTag
+    let aacTag: AudioChannelLayoutTag
+    let mask: UInt32
+
+    static let fiveOne = SurroundLayout(
+        channels: 6, wavTag: kAudioChannelLayoutTag_MPEG_5_1_A, aacTag: kAudioChannelLayoutTag_AAC_5_1, mask: 0x3F)
+    /// 7.1 is decoded as it is, but encoded as 5.1: Apple's AAC encoder refuses
+    /// MPEG_7_1_C, and with AAC_7_1_B it dropped the rear pair (lane 499 measurement).
+    static let sevenOne = SurroundLayout(
+        channels: 8, wavTag: kAudioChannelLayoutTag_WAVE_7_1, aacTag: kAudioChannelLayoutTag_AAC_7_1_B, mask: 0x63F)
+
+    /// The layout a source with `channels` keeps: 3 to 6 as 5.1, 7 or 8 as 7.1; nil for
+    /// mono, stereo and more than 8 channels (mixed down to stereo as before).
+    static func keeping(_ channels: Int) -> SurroundLayout? {
+        if channels > 2 && channels <= 6 { return .fiveOne }
+        if channels > 6 && channels <= 8 { return .sevenOne }
+        return nil
+    }
+
+    /// The surround layout the AAC encoder writes for exactly these channels (5.1 only).
+    static func of(_ channels: Int) -> SurroundLayout? {
+        channels == 6 ? .fiveOne : nil
+    }
+
+    func layoutData(_ tag: AudioChannelLayoutTag) -> Data {
+        var layout = AudioChannelLayout()
+        layout.mChannelLayoutTag = tag
+        return Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+    }
+}
+
 /// Decode one audio track to 16-bit PCM in a WAV file; nil when it yields no samples.
+/// Surround keeps its channels as 5.1 or 7.1 (WAVE_FORMAT_EXTENSIBLE); a track the
+/// reader cannot give in that layout is mixed down to stereo as before.
 func decodeAudioTrack(_ audio: AudioTrackInfo, in asset: AVURLAsset, to path: String, timeRange: CMTimeRange? = nil) throws -> [String: Any]? {
+    if let surround = SurroundLayout.keeping(audio.channels),
+        let result = try? decodeAudioTrack(audio, in: asset, to: path, timeRange: timeRange, surround: surround) {
+        return result
+    }
+    return try decodeAudioTrack(audio, in: asset, to: path, timeRange: timeRange, surround: nil)
+}
+
+func decodeAudioTrack(
+    _ audio: AudioTrackInfo, in asset: AVURLAsset, to path: String, timeRange: CMTimeRange?, surround: SurroundLayout?
+) throws -> [String: Any]? {
     guard audio.decodable else { return nil }
     let reader = try AVAssetReader(asset: asset)
     if let timeRange { reader.timeRange = timeRange }
     var settings = pcmOutputSettings
-    if audio.channels > 2 { settings[AVNumberOfChannelsKey] = 2 }
+    if let surround {
+        settings[AVNumberOfChannelsKey] = surround.channels
+        settings[AVChannelLayoutKey] = surround.layoutData(surround.wavTag)
+    } else if audio.channels > 2 {
+        settings[AVNumberOfChannelsKey] = 2
+    }
     let output = AVAssetReaderTrackOutput(track: audio.track, outputSettings: settings)
     output.alwaysCopiesSampleData = false
     guard reader.canAdd(output) else { throw HelperError("cannot read the audio track") }
@@ -613,7 +680,12 @@ func decodeAudioTrack(_ audio: AudioTrackInfo, in asset: AVURLAsset, to path: St
             else { throw HelperError("audio decode produced no format description") }
             sampleRate = Int(basic.mSampleRate)
             channels = Int(basic.mChannelsPerFrame)
-            writer = try WavWriter(path: path, sampleRate: sampleRate, channels: channels, bitsPerSample: 16)
+            if let surround, channels != surround.channels {
+                throw HelperError("the reader gave \(channels) channels, not \(surround.channels)")
+            }
+            writer = try WavWriter(
+                path: path, sampleRate: sampleRate, channels: channels, bitsPerSample: 16,
+                channelMask: surround?.mask ?? 0)
         }
         guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
         let length = CMBlockBufferGetDataLength(block)
@@ -968,8 +1040,13 @@ let maxAACSampleRate = 48_000.0
 func aacOutputSettings(sampleRate: Double, channels: Int, aacBitRate: Int) -> [String: Any] {
     var layout = AudioChannelLayout()
     layout.mChannelLayoutTag = channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
-    let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
-    let bitRate = supportedAACBitRate(aacBitRate, sampleRate: sampleRate, channels: channels)
+    var layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+    var wanted = aacBitRate
+    if let surround = SurroundLayout.of(channels) {
+        layoutData = surround.layoutData(surround.aacTag)
+        wanted = aacBitRate * channels / 2  // the stereo rate per channel pair
+    }
+    let bitRate = supportedAACBitRate(wanted, sampleRate: sampleRate, channels: channels)
     return [
         AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate,
         AVNumberOfChannelsKey: channels, AVEncoderBitRateKey: bitRate, AVChannelLayoutKey: layoutData,
@@ -1000,6 +1077,10 @@ final class AudioFeeder {
     var fedUntil = CMTime.zero
     var error: HelperError?
     var finished = false
+    /// Set for 5.1/7.1: each buffer is labelled with the layout the file's channel order is,
+    /// so the encoder reorders the channels without mixing them.
+    let surround: SurroundLayout?
+    var labelled: CMAudioFormatDescription?
 
     init(wav: String, writer: AVAssetWriter, aacBitRate: Int) throws {
         let asset = AVURLAsset(url: URL(fileURLWithPath: wav))
@@ -1009,13 +1090,17 @@ final class AudioFeeder {
         guard let description = descriptions.first,
             let basic = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee
         else { throw HelperError("cannot read the audio format of \(wav)") }
-        let channels = min(2, Int(basic.mChannelsPerFrame))
+        let fileChannels = Int(basic.mChannelsPerFrame)
+        // LocalSR's WAVs are mono, stereo or 5.1 here; any other count goes as stereo.
+        let channels = SurroundLayout.of(fileChannels) != nil ? fileChannels : min(2, fileChannels)
+        surround = SurroundLayout.of(channels)
         guard let resolved = resolvedAACSettings(
             for: writer, sourceRate: basic.mSampleRate, channels: channels, aacBitRate: aacBitRate)
         else { throw HelperError("AAC settings rejected") }
         reader = try AVAssetReader(asset: asset)
         var settings = pcmOutputSettings
-        settings[AVNumberOfChannelsKey] = channels
+        // Surround is read as the file has it; relabelled() then names its layout.
+        if surround == nil { settings[AVNumberOfChannelsKey] = channels }
         if resolved.sampleRate != basic.mSampleRate {
             settings[AVSampleRateKey] = resolved.sampleRate
         }
@@ -1042,7 +1127,7 @@ final class AudioFeeder {
                 input.markAsFinished()
                 return true
             }
-            guard input.append(sample) else {
+            guard let fed = relabelled(sample), input.append(fed) else {
                 error = HelperError("AAC encode failed: \(errorDetails(writer.error))")
                 finished = true
                 input.markAsFinished()
@@ -1051,6 +1136,36 @@ final class AudioFeeder {
             fedUntil = CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(sample), CMSampleBufferGetDuration(sample))
         }
         return false
+    }
+}
+
+extension AudioFeeder {
+    /// `sample` with the surround layout attached (unchanged for mono and stereo).
+    func relabelled(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+        guard let surround else { return sample }
+        if labelled == nil {
+            guard let description = CMSampleBufferGetFormatDescription(sample),
+                var basic = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee
+            else { return nil }
+            var layout = AudioChannelLayout()
+            layout.mChannelLayoutTag = surround.wavTag
+            var created: CMAudioFormatDescription?
+            guard CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault, asbd: &basic, layoutSize: MemoryLayout<AudioChannelLayout>.size,
+                layout: &layout, magicCookieSize: 0, magicCookie: nil, extensions: nil,
+                formatDescriptionOut: &created) == noErr
+            else { return nil }
+            labelled = created
+        }
+        guard let format = labelled, let block = CMSampleBufferGetDataBuffer(sample) else { return nil }
+        var copy: CMSampleBuffer?
+        guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format,
+            sampleCount: CMSampleBufferGetNumSamples(sample),
+            presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(sample),
+            packetDescriptions: nil, sampleBufferOut: &copy) == noErr
+        else { return nil }
+        return copy
     }
 }
 
@@ -1385,7 +1500,13 @@ func canEncode(_ arguments: Arguments) throws {
     defer { try? FileManager.default.removeItem(at: url) }
     let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
     if let audioRate = arguments.options["audio-rate"].flatMap(Double.init), audioRate > 0 {
-        let audioChannels = max(1, min(2, try arguments.int("audio-channels", default: 2)))
+        let requested = try arguments.int("audio-channels", default: 2)
+        // 1, 2 or 6 (5.1) channels; for 8 the answer is no, other counts are asked as stereo.
+        if requested == 8 {
+            try printJSON(["aac": false])
+            return
+        }
+        let audioChannels = SurroundLayout.of(requested) != nil ? requested : max(1, min(2, requested))
         let aacBitRate = try arguments.int("aac-bitrate", default: 192_000)
         try printJSON(["aac": resolvedAACSettings(
             for: writer, sourceRate: audioRate, channels: audioChannels, aacBitRate: aacBitRate) != nil])
