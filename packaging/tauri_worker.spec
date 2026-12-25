@@ -422,6 +422,26 @@ if sys.platform == "linux" and "+xpu" in metadata.version("torch").lower():
     for distribution_name in runtime.metadata_names:
         datas += copy_metadata(distribution_name)
 
+# Windows Intel XPU (windows-x86_64-xpu): the same allowlisted Intel runtime, as DLLs under
+# _internal/Library/bin, where torch's DLL loader looks (sys.exec_prefix/Library/bin).
+windows_xpu_runtime_names: set[str] = set()
+if sys.platform == "win32" and "+xpu" in metadata.version("torch").lower():
+    sys.path[:0] = [str(ROOT / "scripts"), str(SOURCE)]
+    from collect_xpu_runtime import collect_runtime
+
+    runtime = collect_runtime(
+        ROOT / "staging",
+        torch_version=metadata.version("torch"),
+        prefix=Path(sys.prefix),
+        distributions=metadata.distributions(),
+        platform="windows",
+    )
+    spandrel_binaries += runtime.binaries
+    datas += runtime.datas
+    windows_xpu_runtime_names = {Path(source).name.lower() for source, _ in runtime.binaries}
+    for distribution_name in runtime.metadata_names:
+        datas += copy_metadata(distribution_name)
+
 # AMD's Windows ROCm Torch keeps the HIP runtime, the math libraries and their device kernels
 # in the rocm-sdk wheels, which torch loads by package path (scripts/collect_win_rocm_runtime.py).
 if sys.platform == "win32" and "+rocm" in metadata.version("torch").lower():
@@ -711,6 +731,17 @@ if sys.platform == "win32" and "+rocm" in metadata.version("torch").lower():
     analysis.binaries = TOC(replace_microsoft_openmp(analysis.binaries, win_rocm_openmp))
 
 pyz = PYZ(analysis.pure)
+# Only the allowlisted Library/bin copies (the ones xpu-runtime.json hashes) ship from the
+# Intel wheels: the PE scan's second copies, the torch hook's sweep of all mkl, intel-openmp
+# and tbb DLLs, and intel-opencl-rt's OpenCL.dll are left out (collect_xpu_runtime.py).
+if windows_xpu_runtime_names:
+    from collect_xpu_runtime import keep_windows_binaries
+
+    _kept, _dropped = keep_windows_binaries(
+        analysis.binaries, Path(sys.prefix) / "Library" / "bin", windows_xpu_runtime_names
+    )
+    print(f"Windows XPU: left out {len(_dropped)} Intel DLLs outside the allowlist: {_dropped}")
+    analysis.binaries = TOC(_kept)
 executable = EXE(
     pyz,
     analysis.scripts,

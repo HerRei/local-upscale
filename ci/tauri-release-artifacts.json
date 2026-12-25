@@ -119,6 +119,20 @@
       "labs": true
     },
     {
+      "id": "windows-x86_64-xpu",
+      "filename": "LocalSR-v0.8.0-beta-Windows-XPU-x86_64.exe",
+      "platform": "windows",
+      "architecture": "x86_64",
+      "backend": "Intel-XPU",
+      "signing": "unsigned-direct-installer",
+      "update_target": "windows-x86_64-xpu-native",
+      "tier": "B",
+      "optional": true,
+      "labs": true,
+      "external_engine": true,
+      "portable_zip": "LocalSR-v0.8.0-beta-Windows-XPU-x86_64-portable.zip"
+    },
+    {
       "id": "macos-x86_64-cpu",
       "filename": "LocalSR-v0.8.0-beta-macOS-x86_64-Labs.dmg",
       "platform": "macos",

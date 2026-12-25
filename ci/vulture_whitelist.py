@@ -143,6 +143,7 @@ datas
 metadata_names
 collect_runtime  # packaging/tauri_worker.spec
 filter_binaries  # packaging/tauri_worker.spec
+keep_windows_binaries  # packaging/tauri_worker.spec (Windows Intel XPU)
 llvm_openmp  # packaging/tauri_worker.spec (Windows ROCm engine)
 replace_microsoft_openmp  # packaging/tauri_worker.spec (Windows ROCm engine)
 

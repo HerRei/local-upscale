@@ -185,6 +185,7 @@ UPDATE_TARGETS = {
     "linux-x86_64-rocm": "linux-x86_64-rocm-native",
     "linux-x86_64-xpu": "linux-x86_64-xpu-native",
     "linux-x86_64-cuda12-legacy": "linux-x86_64-cuda12-native",
+    "windows-x86_64-xpu": "windows-x86_64-xpu-native",
     "macos-x86_64-cpu": "darwin-x86_64-cpu-native",
 }
 
@@ -3305,15 +3306,21 @@ def test_btier_registry_tier_validation_required_targets_and_artifact_entries(
     tmp_path: Path, monkeypatch
 ) -> None:
     # Default registry has Tier A targets plus windows-x86_64-rocm, linux-x86_64-xpu,
-    # linux-x86_64-cuda12-legacy and macos-x86_64-cpu as Tier B (Labs).
+    # linux-x86_64-cuda12-legacy, windows-x86_64-xpu and macos-x86_64-cpu as Tier B (Labs).
     assert [t["id"] for t in release_targets.optional_targets()] == [
         "windows-x86_64-rocm",
         "linux-x86_64-xpu",
         "linux-x86_64-cuda12-legacy",
+        "windows-x86_64-xpu",
         "macos-x86_64-cpu",
     ]
     assert "linux-x86_64-xpu" not in [t["id"] for t in release_targets.required_targets()]
     assert "linux-x86_64-cuda12-legacy" not in [t["id"] for t in release_targets.required_targets()]
+    assert "windows-x86_64-xpu" not in [t["id"] for t in release_targets.required_targets()]
+    assert "windows-x86_64-rocm" not in [t["id"] for t in release_targets.required_targets()]
+    assert [
+        t["id"] for t in release_targets.matrix("windows", "1.2.3-beta", tier="B")["include"]
+    ] == ["windows-x86_64-rocm", "windows-x86_64-xpu"]
     assert "macos-x86_64-cpu" not in [t["id"] for t in release_targets.required_targets()]
     assert [
         t["id"] for t in release_targets.matrix("linux", "1.2.3-beta", tier="B")["include"]
@@ -3340,7 +3347,7 @@ def test_btier_registry_tier_validation_required_targets_and_artifact_entries(
 
     assert [
         t["id"] for t in release_targets.matrix("windows", "1.2.3-beta", tier="B")["include"]
-    ] == ["windows-x86_64-rocm", "windows-arm64-qnn"]
+    ] == ["windows-x86_64-rocm", "windows-x86_64-xpu", "windows-arm64-qnn"]
     assert "windows-arm64-qnn" not in [
         t["id"] for t in release_targets.matrix("windows", "1.2.3-beta", tier="A")["include"]
     ]

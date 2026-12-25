@@ -13,7 +13,7 @@ from typing import Any
 
 import torch
 
-from . import rocm_env
+from . import gpu_fallback, rocm_env
 from .coreml_runtime import coreml_available
 from .cuda_policy import fp16_is_fast
 from .edition import is_intel_mac_edition
@@ -727,12 +727,14 @@ def get_capability_report() -> dict:
             mps_device["chip"] = chip
         devices.append(mps_device)
 
-    # The Windows ROCm edition has kernels for a few AMD targets only; other AMD GPUs and a
-    # HIP runtime that does not start are left to DirectML (core/windows_rocm.py).
+    # Windows XPU and ROCm editions: a GPU their own route cannot run on, or a runtime that
+    # did not start, leaves the work to DirectML on the same GPU (core/gpu_fallback.py).
+    route_losses: list[gpu_fallback.RouteLoss] = []
+    # The Windows ROCm edition has kernels for a few AMD targets only (core/windows_rocm.py).
     windows_rocm = sys.platform == "win32" and bool(getattr(torch.version, "hip", None))
-    rocm_skipped: list[dict] = []
-    hip_started = torch.cuda.is_available()
-    if hip_started:
+    if windows_rocm and not torch.cuda.is_available():
+        route_losses.append(gpu_fallback.start_failure("rocm", "HIP did not start"))
+    elif torch.cuda.is_available():
         is_rocm = bool(getattr(torch.version, "hip", None))
         backend_type = "rocm" if is_rocm else "cuda"
         backend_name = "ROCm" if is_rocm else "CUDA"
@@ -755,8 +757,14 @@ def get_capability_report() -> dict:
                         properties.name,
                         raw_arch,
                     )
-                    rocm_skipped.append(
-                        {"name": str(properties.name), "arch": normalize_rocm_arch(raw_arch)}
+                    route_losses.append(
+                        gpu_fallback.RouteLoss(
+                            "rocm",
+                            "unsupported",
+                            f"cuda:{index}",
+                            str(properties.name),
+                            f"no ROCm kernels for {normalize_rocm_arch(raw_arch) or raw_arch}",
+                        )
                     )
                     continue
             elif is_rocm:
@@ -814,24 +822,12 @@ def get_capability_report() -> dict:
                 }
             )
 
-    if hasattr(torch, "xpu") and torch.xpu.is_available():
+    if gpu_fallback.applies() and _xpu_build():
+        # Windows XPU edition: each GPU must run a probe kernel.
+        devices.extend(_checked_xpu_devices(route_losses))
+    elif hasattr(torch, "xpu") and torch.xpu.is_available():
         for index in range(torch.xpu.device_count()):
-            free, total = torch.xpu.mem_get_info(index)
-            properties = torch.xpu.get_device_properties(index)
-            integrated = bool(getattr(properties, "is_integrated_gpu", False))
-            kind = "integrated" if integrated else "discrete"
-            devices.append(
-                {
-                    "id": f"xpu:{index}",
-                    "type": "xpu",
-                    "name": f"{properties.name} (Intel XPU, {kind})",
-                    "total_memory": int(total),
-                    "free_memory": int(free),
-                    "supports_fp16": bool(getattr(properties, "has_fp16", False)),
-                    "recommended_tile_sizes": _recommended_tiles(int(free)),
-                    "is_integrated": integrated,
-                }
-            )
+            devices.append(_xpu_device(index))
 
     if sys.platform == "win32":
         _detect_directml(devices, total_ram, available_ram)
@@ -869,12 +865,54 @@ def get_capability_report() -> dict:
         "npu_architectures": _npu_architectures() if has_npu else None,
         "device_choice": _device_choice(devices),
     }
-    if windows_rocm:
-        from .windows_rocm import fallback_notice
-
-        report["rocm_fallback"] = fallback_notice(devices, rocm_skipped, hip_started)
     report.update(_system_pressure_snapshot(total_ram, available_ram))
+    fallback = gpu_fallback.fallback_notice(route_losses, devices)
+    if fallback is not None:
+        report["gpu_fallback"] = fallback
     return report
+
+
+def _xpu_build() -> bool:
+    """Whether this engine's PyTorch is the Intel XPU build (not a CPU build's torch.xpu)."""
+    return "+xpu" in str(torch.__version__) or bool(getattr(torch.version, "xpu", None))
+
+
+def _xpu_device(index: int) -> dict[str, Any]:
+    free, total = torch.xpu.mem_get_info(index)
+    properties = torch.xpu.get_device_properties(index)
+    integrated = bool(getattr(properties, "is_integrated_gpu", False))
+    kind = "integrated" if integrated else "discrete"
+    return {
+        "id": f"xpu:{index}",
+        "type": "xpu",
+        "name": f"{properties.name} (Intel XPU, {kind})",
+        "total_memory": int(total),
+        "free_memory": int(free),
+        "supports_fp16": bool(getattr(properties, "has_fp16", False)),
+        "recommended_tile_sizes": _recommended_tiles(int(free)),
+        "is_integrated": integrated,
+    }
+
+
+def _checked_xpu_devices(losses: list[gpu_fallback.RouteLoss]) -> list[dict]:
+    """The XPU devices that run a kernel; the rest go to ``losses`` with the reason."""
+    try:
+        count = torch.xpu.device_count() if torch.xpu.is_available() else 0
+    except Exception as error:  # noqa: BLE001 - Level Zero or SYCL failed to start
+        losses.append(gpu_fallback.start_failure("xpu", error))
+        return []
+    if count == 0:
+        losses.append(gpu_fallback.start_failure("xpu", "torch.xpu found no device"))
+        return []
+    usable, lost = gpu_fallback.checked_devices(
+        "xpu",
+        range(count),
+        _xpu_device,
+        lambda device_id: gpu_fallback.kernel_probe(torch, device_id),
+        fingerprint=device_driver_fingerprint,
+    )
+    losses.extend(lost)
+    return usable
 
 
 _GPU_TYPES = {"mps", "cuda", "rocm", "xpu", "directml", "openvino"}

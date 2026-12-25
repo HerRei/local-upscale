@@ -193,20 +193,26 @@ export function cpuFasterNote(
 }
 
 /**
- * Windows ROCm edition: why an AMD GPU runs through DirectML (or the CPU) instead of ROCm, the
- * engine having no ROCm kernels for it or HIP not starting. A HIP crash during a job is the
- * Automatic skip note instead (`autoSkippedCrashedNote`). Empty when ROCm serves another GPU.
+ * The note under Hardware when this edition's own GPU route (Windows Intel XPU or AMD ROCm)
+ * cannot run on this computer and Automatic uses DirectML on the same GPU (or the CPU)
+ * instead. A crash of the route during a job is the Automatic skip note instead
+ * (`autoSkippedCrashedNote`). Empty when the route still serves another GPU.
  */
-export function rocmFallbackNote(
-  capabilities: Pick<CapabilityInfo, 'rocm_fallback'>,
+export function gpuFallbackNote(
+  capabilities: Pick<CapabilityInfo, 'gpu_fallback'>,
   tr: Translator = translate,
 ): string {
-  const fallback = capabilities.rocm_fallback;
-  if (!fallback || fallback.uses === 'rocm') return '';
-  const device = cleanDeviceName(fallback.name);
-  return fallback.uses === 'directml'
-    ? tr('settings.performance.hardware.rocmFallbackDirectml', { device })
-    : tr('settings.performance.hardware.rocmFallbackCpu', { device });
+  const fallback = capabilities.gpu_fallback;
+  if (!fallback) return '';
+  const values = {
+    route: fallback.route_name,
+    device: cleanDeviceName(fallback.device_name),
+    fallback: fallback.fallback_name,
+  };
+  if (fallback.reason === 'init_failed') {
+    return tr('settings.performance.hardware.gpuFallbackStartNote', values);
+  }
+  return tr('settings.performance.hardware.gpuFallbackNote', values);
 }
 
 export interface SkippedCrashedDevice {
