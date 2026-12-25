@@ -88,7 +88,8 @@ async function shootStill(page: Page, name: string): Promise<void> {
           for (const video of videos) {
             if (!video.seeking) seekingSince.delete(video);
             else if (now - (seekingSince.get(video) ?? now) > 1000) {
-              video.currentTime = video.currentTime;
+              const target = Number(video.dataset.seekTarget);
+              video.currentTime = Number.isFinite(target) ? target : video.currentTime;
               seekingSince.set(video, now);
             } else if (!seekingSince.has(video)) seekingSince.set(video, now);
           }

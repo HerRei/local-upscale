@@ -18,6 +18,8 @@ export type StartFetcher<Input = StartBatchInput> = (
 
 /** Long enough that a run of clicks or a slider drag is one call, short enough to feel live. */
 export const ESTIMATE_DELAY_MS = 400;
+/** Bound a stalled host estimate so the Time row never stays on "…" indefinitely (T30). */
+export const ESTIMATE_TIMEOUT_MS = 5000;
 
 /**
  * The run time shown on the cost line. `want(null)` means "no honest request right now"
@@ -28,6 +30,7 @@ export const ESTIMATE_DELAY_MS = 400;
 export function createStartEstimate<Input = StartBatchInput>(
   fetchSeconds: StartFetcher<Input> = estimateStart as unknown as StartFetcher<Input>,
   delayMs: number = ESTIMATE_DELAY_MS,
+  timeoutMs: number = ESTIMATE_TIMEOUT_MS,
 ): {
   seconds: Readable<number | null>;
   estimate: Readable<Estimate | null>;
@@ -53,13 +56,21 @@ export function createStartEstimate<Input = StartBatchInput>(
     pendingStore.set(false);
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   let lastKey: string | null = null;
   let generation = 0;
+
+  const clearTimers = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    clearTimeout(timeoutTimer);
+    timeoutTimer = undefined;
+  };
 
   function want(wanted: StartWanted<Input> | null): void {
     if (wanted === null) {
       generation += 1;
-      clearTimeout(timer);
+      clearTimers();
       lastKey = null;
       publish(null);
       return;
@@ -70,16 +81,28 @@ export function createStartEstimate<Input = StartBatchInput>(
     generation += 1;
     const mine = generation;
     pendingStore.set(true);
-    clearTimeout(timer);
+    clearTimers();
     timer = setTimeout(() => {
+      timer = undefined;
+      if (timeoutMs > 0) {
+        timeoutTimer = setTimeout(() => {
+          timeoutTimer = undefined;
+          if (mine === generation) publish(null);
+        }, timeoutMs);
+      }
       fetchSeconds(wanted.mediaIds, wanted.input).then(
         (value) => {
           if (mine !== generation) return;
+          clearTimeout(timeoutTimer);
+          timeoutTimer = undefined;
           const estimate = asEstimate(value);
           publish(estimate && estimate.seconds > 0 ? estimate : null);
         },
         () => {
-          if (mine === generation) publish(null);
+          if (mine !== generation) return;
+          clearTimeout(timeoutTimer);
+          timeoutTimer = undefined;
+          publish(null);
         },
       );
     }, delayMs);
@@ -87,8 +110,7 @@ export function createStartEstimate<Input = StartBatchInput>(
 
   function dispose(): void {
     generation += 1;
-    clearTimeout(timer);
-    timer = undefined;
+    clearTimers();
     lastKey = null;
     pendingStore.set(false);
   }
