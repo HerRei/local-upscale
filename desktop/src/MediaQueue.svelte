@@ -26,6 +26,7 @@
   import type { TrashErrorState } from './lib/trashOutputs';
   import type { ComparePick, ResultSummary } from './lib/types';
   import { formatClipLength } from './lib/format';
+  import { systemPlatform } from './lib/platform';
   import { jobFailureSentence, probeErrorSentence } from './lib/plainError';
   import type { StepNameSettings } from './lib/jobSteps';
   import { needThumbnail } from './lib/needThumbnail';
@@ -917,7 +918,9 @@
               class="drag-grip"
               tabindex="-1"
               aria-label={$t('queue.row.moveAria', { name: media.name })}
-              title={$t('queue.row.dragTitle')}
+              title={$t(
+                systemPlatform() === 'macos' ? 'queue.row.dragTitleMac' : 'queue.row.dragTitle',
+              )}
               onpointerdown={(event) => startDrag(event, media.id)}
             >
               <Icon name="grip" size={12} />

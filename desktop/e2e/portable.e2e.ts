@@ -107,7 +107,7 @@ test.describe('portable copy', () => {
     expect(Math.abs(own.width - other.width)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(own.x - other.x)).toBeLessThanOrEqual(0.5);
 
-    await dialog.getByRole('button', { name: 'Show the data folder in Explorer' }).click();
+    await dialog.getByRole('button', { name: 'Show the data folder in File Explorer' }).click();
     await expect.poll(async () => (await hostCalls(page, 'reveal_data_folder')).length).toBe(1);
   });
 
@@ -144,7 +144,7 @@ test.describe('portable copy', () => {
       'aria-selected',
       'true',
     );
-    const reveal = dialog.getByRole('button', { name: 'Show the data folder in Explorer' });
+    const reveal = dialog.getByRole('button', { name: 'Show the data folder in File Explorer' });
     let reached = false;
     for (let press = 0; press < 12 && !reached; press++) {
       await page.keyboard.press(tabKey(browserName));

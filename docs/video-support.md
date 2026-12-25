@@ -53,8 +53,9 @@ to be off.
 
 HEVC Main 10 uses VideoToolbox on macOS for MP4 and MOV, Media Foundation on Windows for MP4 when its probe passes, or the HEVC encoder in an installed FFmpeg. For editing, `--video-container mov --video-codec prores_hq`
 writes 10-bit ProRes 422 HQ through AVFoundation or `prores_ks` in an installed
-FFmpeg. ProRes 422 HQ needs no quality setting. Both formats use a lossless
-intermediate on the Main 10 and HQ routes. The system codec writes AAC audio (5.1 surround stays 5.1; Windows and Macs
+FFmpeg. ProRes 422 HQ needs no quality setting. Both routes stream frames straight
+into the encoder (falling back to a lossless intermediate only for odd frame sizes,
+FFmpeg builds without the NUT muxer, or two-pass PQ light measurement). The system codec writes AAC audio (5.1 surround stays 5.1; Windows and Macs
 write 7.1 as 5.1 and say so; AAC and AC-3 surround that MP4 holds is copied instead) and
 the FFmpeg ProRes route prefers PCM. The original ProRes 422 choice (`prores`)
 continues to use macOS AVFoundation.
@@ -305,9 +306,15 @@ With LocalSR Quick on clips made from 30 still photos (12 frames, x4; FT1 plus a
 
 SeedVR2 uses the same timed decoding and encoding contract. The worker applies trim bounds, preserves compatible audio on trims, and enforces output frame counts across context overlap. Unsupported image-engine tile, halo, precision, safe-memory, and de-flicker controls are hidden for this engine in the desktop UI.
 
+### Live ×2 on the Neural Engine and Kandinsky VSR 2.0 (Labs)
+
+On Apple silicon Macs, turning on **Live ×2** in **Settings → Labs** adds `localsr_live_x2_v1` (78,060 parameters, PolyForm Shield 1.0.0) to the video models. It doubles videos up to 1280×720 in one streamed pass with decoding, the Neural Engine and VideoToolbox H.264/HEVC encoding running side by side (about 20 fps on an M1 Pro), preserving source audio and cancellation.
+
+**Kandinsky VSR 2.0** (Labs) runs temporal diffusion video upscaling on Apple silicon, NVIDIA CUDA (Windows and Linux) and AMD ROCm (Linux and the Windows ROCm Labs edition), using automatic low-memory plans, streamed execution, out-of-memory step-down and a staged weight cache.
+
 ### FlashVSR v1.1 (Labs)
 
-FlashVSR v1.1 Tiny processes 37-frame windows (with 8 frames of run-up from the previous window) in one diffusion step and decodes with its own TCDecoder. It runs on Apple silicon Macs with 8 GB or more unified memory through MLX (compact 4-bit mode on 8 GB Macs), and on AMD ROCm (Linux) and NVIDIA CUDA (Linux and Windows) with 12 GB or more VRAM through PyTorch using LocalSR's block-sparse attention dispatcher (FlexAttention, Triton, or pure-PyTorch gather attention; the packaged builds leave Triton out, so Triton attention needs a source install). Large frames are split automatically into 128-aligned tiles sized to available GPU memory, and outputs follow the chosen resolution up to 4× directly (larger sizes resize the 4× output). DirectML, Intel XPU, OpenVINO, and CPU are not supported for FlashVSR, and HDR preservation remains disabled. The engine has run on NVIDIA CUDA (RTX 4060 Ti, 16 GB, Windows 11), but a full job through the app has not been tested there yet.
+FlashVSR v1.1 Tiny processes 37-frame windows (with 8 frames of run-up from the previous window) in one diffusion step and decodes with its own TCDecoder. It runs on Apple silicon Macs with 8 GB or more unified memory through MLX (compact 4-bit mode on 8 GB Macs), and on AMD ROCm (Linux and the Windows ROCm Labs edition) and NVIDIA CUDA (Linux and Windows) with 12 GB or more VRAM through PyTorch using LocalSR's block-sparse attention dispatcher (FlexAttention, Triton, or pure-PyTorch gather attention; the packaged builds leave Triton out, so Triton attention needs a source install). Large frames are split automatically into 128-aligned tiles sized to available GPU memory, and outputs follow the chosen resolution up to 4× directly (larger sizes resize the 4× output). DirectML, Intel XPU, OpenVINO, and CPU are not supported for FlashVSR, and HDR preservation remains disabled.
 
 ### FlashVSR+ Turbo and Base (Labs)
 

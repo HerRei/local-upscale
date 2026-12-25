@@ -129,8 +129,9 @@ On Windows, PATH search uses absolute drive or network share folders and ignores
   executable as a separate process.
 - Sources LocalSR cannot decode are first converted by that program into a
   temporary lossless FFV1/FLAC file. This needs extra disk space.
-- H.264/HEVC exports are encoded by that program from a temporary lossless FFV1
-  master written by LocalSR.
+- H.264, HEVC and ProRes 422 HQ exports stream frames directly into that program
+  (via NUT), falling back to a temporary lossless FFV1 master only when the
+  selected FFmpeg lacks the NUT muxer or live PQ light measurement needs two passes.
 - Without a selected FFmpeg, such videos show an actionable message instead of a
   preview, and H.264/HEVC export cannot be started. In both cases the desktop app
   opens a notice with the platform's install command and a link to ffmpeg.org;
@@ -149,8 +150,9 @@ On Windows, PATH search uses absolute drive or network share folders and ignores
   (MKV) are alternatives.
 - Playback copies are MP4 through the system codecs on a Mac (H.264, HEVC above
   2304 px) and VP9/Opus WebM on Windows and Linux.
-- HDR preservation exports 10-bit AV1, VP9 or FFV1, or HEVC Main 10 through the
-  user's FFmpeg (libx265).
+- HDR preservation exports 10-bit AV1, VP9 or FFV1, or HEVC Main 10 through
+  VideoToolbox on macOS, probed Media Foundation on Windows, or the user's FFmpeg
+  (`libx265` or a working hardware encoder).
 - Linux AppImages cannot play H.264 in the comparison player without conversion.
 
 ## Release gates
@@ -172,7 +174,8 @@ Release builds run the following checks:
    `libdevice`, `cuobjclient`, `cusolverMg`, and `*.alt.dll`), or a Windows PE
    binary whose `VERSIONINFO` `CompanyName` identifies NVIDIA outside the allowlist.
    NVSHMEM passes only as LocalSR's own build of NVIDIA's Apache-2.0 source
-   (`scripts/build_nvshmem.py`, pin in `packaging/linux/nvshmem.json`): the wheel's
+   (`scripts/build_nvshmem.py`, pins in `packaging/linux/nvshmem.json` for CUDA 13.2 and
+   `packaging/linux/nvshmem-cu12.json` for CUDA 12.6): the wheel's
    binary, under the CUDA Toolkit EULA, carries NVIDIA's build path and fails.
    Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
    not listed as distributable and are left out;
@@ -222,11 +225,16 @@ MinGW-w64 UCRT64 toolchain and PyAV with MSVC (`.github/workflows/windows-instal
   `withheld_targets`.
 
 Published packages: macOS (Apple Silicon); Windows CPU, DirectML and NVIDIA CUDA
-installers; Linux CPU, NVIDIA CUDA and AMD ROCm AppImages (Tier A), plus Linux
-Intel XPU AppImage for Intel Arc and Core Ultra GPUs and Intel Mac (macOS
-x86_64, CPU) DMG (Tier B, Labs). The CUDA, DirectML, Intel XPU and Intel Mac
-packages are labelled untested wherever they are offered
-(see [Platforms](platforms.md#engines-in-detail-and-what-is-withheld)).
+installers (plus portable zips); Linux CPU (AppImage, `.deb` and portable zip),
+NVIDIA CUDA and AMD ROCm AppImages (Tier A), plus five Tier B (Labs) packages:
+Windows AMD ROCm installer and portable zip (Windows 11), Windows Intel XPU
+installer and portable zip for Intel Arc and Core Ultra GPUs (Windows 11;
+licence acceptance recorded in item 10 of the legal assessment below), Linux
+CUDA 12 (Legacy) AppImage for NVIDIA Pascal and Volta cards, Linux Intel XPU
+AppImage for Intel Arc and Core Ultra GPUs, and Intel Mac (macOS x86_64, CPU)
+DMG (labelled `"not yet run on an Intel Mac"` until verified on physical Intel
+Mac hardware; see
+[Platforms](platforms.md#engines-in-detail-and-what-is-withheld)).
 
 - **Intel XPU (Linux, Labs, Tier B)** — the Linux edition for Intel Arc and Core
   Ultra GPUs (Labs) bundles only the explicit runtime allowlist of Intel oneAPI
@@ -285,7 +293,9 @@ No lawyer was consulted. This is the maintainer's assessment for a free,
 non-commercial project, recorded on 17 September 2026; it is not legal advice.
 Where a question stays open, the affected packages are withheld rather than
 shipped on a guess. Updated on 18 September 2026 for the GPU packages, on 20 December 2026 for
-Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
+Intel OpenMP on Windows, on 21 December 2026 for Intel XPU on Linux, and on
+24–25 December 2026 for the Microsoft Visual C++ runtime exception, source-built
+NVSHMEM, Windows AMD ROCm and Linux CUDA 12 (Legacy).
 
 1. **Reading MP4/Matroska without decoding H.264/HEVC/AAC.** Codec patents claim
    encoding and decoding methods, not parsing the container around the streams.
@@ -316,9 +326,8 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
    The LGPL limits the terms on the work that uses FFmpeg, which is LocalSR and
    PyAV (BSD); NVIDIA's and Intel's reverse-engineering terms bind only their
    separately licensed libraries, and the permission changes nothing about what
-   the LGPL asks for FFmpeg. Assessed as low risk and applied consistently: the
-   CUDA packages are published on the same basis, labelled untested because they
-   have not run on NVIDIA hardware.
+   the LGPL asks for FFmpeg. Assessed as low risk and applied consistently across
+   the published CUDA, DirectML, ROCm and XPU packages.
 5. **cuDNN 9 Windows DLLs.** The license text inside the pinned wheels named only
    `cudnn64_7.dll`, but NVIDIA's current cuDNN supplement (updated 2 September 2026)
    makes "the runtime files .so and .dll" distributable without naming files.
@@ -441,3 +450,42 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
    `THIRD_PARTY_NOTICES.md` and enforced by `verify_shipped_binaries.py`,
    `build_source_bundle.py`, and `verify_prepared_release.py`. Settled for
    Tier B (Labs).
+10. **Intel GPU (XPU) oneAPI runtime on Windows (`windows-x86_64-xpu`, Labs,
+    Tier B).** Added on 24 December 2026 (lane 505). The Windows edition for
+    Intel Arc and Core Ultra GPUs ships the Windows builds of the same Intel
+    wheels as the Linux edition (item 8), under the same licences:
+    - **Intel End User License Agreement for Developer Tools** (Version August
+      2024; the `LICENSE.txt` of `intel-sycl-rt`, `intel-cmplr-lib-ur` and
+      `intel-cmplr-lib-rt` 2026.1.2 `win_amd64` is byte-identical to the Linux
+      text, SHA-256 `febfb69a5b058f55...`), covering `sycl9.dll`,
+      `ur_win_proxy_loader.dll`, `ur_loader.dll`, `ur_adapter_level_zero.dll`,
+      `ur_adapter_level_zero_v2.dll`, `ur_adapter_opencl.dll` and `libmmd.dll`.
+    - **Intel Simplified Software License** (Version October 2022; SHA-256
+      `7721633d0ddff43f...` in `mkl`, `onemkl-sycl-blas`, `onemkl-sycl-dft`,
+      `onemkl-sycl-lapack` 2026.1.0 and `tbb` 2023.1.0), covering
+      `mkl_core.3.dll`, `mkl_tbb_thread.3.dll`, the ISA dispatch libraries,
+      `mkl_sycl_{blas,dft,lapack}.6.dll` and `tbb12.dll`.
+    - Permissive: `umf.dll` (Apache-2.0 with LLVM exceptions),
+      `pti_view-1.dll` (MIT) and `libhwloc-15.dll` (via `tcmlib`,
+      BSD-3-Clause).
+
+    The allowlist is the measured PE import closure of `torch_xpu.dll`,
+    `torch_cpu.dll` and `c10_xpu.dll` plus the DLLs the SYCL runtime and
+    oneMKL load by name (`scripts/collect_xpu_runtime.py`); the same SHA-256
+    checks as on Linux apply (`src/localsr/core/xpu_runtime.py`,
+    `scripts/verify_shipped_binaries.py`), the DLLs go to
+    `_internal/Library/bin/`, and every other DLL from the Intel wheels is left
+    out of the package, including the ones PyInstaller's torch hook collects
+    from `mkl`, `intel-openmp` and `tbb`. The Intel GPU driver, the Level Zero loader
+    (`ze_loader.dll`) and `OpenCL.dll` come from Windows; `intel-opencl-rt`
+    and `intel-openmp` are not shipped. The edition also carries ONNX Runtime
+    DirectML and `DirectML.dll`, as the DirectML edition does, as its fallback,
+    and no OpenVINO.
+    Covered for AGPL combination by `LICENSE-EXCEPTIONS` section 7; the
+    end-user terms are in `THIRD_PARTY_NOTICES.md`. Recorded on 25 December
+    2026 by Hermes Reisner (project owner): extends the Intel acceptance of
+    item 8, including the EULA's §2.1.D terms, to these Windows builds. The 27
+    native files are listed in `reviewed_new_files` of the
+    `intel-xpu-*-windows` entries in `packaging/third-party/binaries.json`, so
+    the release gate (`verify_shipped_binaries.py` without `--preview`)
+    accepts them.

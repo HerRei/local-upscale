@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { translate } from './i18n';
 import {
   cleanDeviceName,
   cpuHint,
   deviceLabel,
+  gpuFallbackNote,
   groupedHardware,
   hardwareHelpText,
   optionLabel,
-  rocmFallbackNote,
   routeOf,
 } from './hardwareRoutes';
 import { demoSnapshot } from './demo';
@@ -201,6 +202,23 @@ describe('hardware routes', () => {
     expect(hardwareHelpText(cpuOnly, 'macos', intel)).not.toContain('Neural Engine');
     expect(hardwareHelpText(cpuOnly, 'macos', appleSilicon)).toContain('Neural Engine');
     expect(hardwareHelpText(cpuOnly, 'windows', arm)).toContain('Snapdragon');
+
+    // Dedicated GPUs and Apple silicon are usually faster, while older integrated graphics can be slower.
+    for (const tip of [
+      hardwareHelpText(cpuOnly, 'macos', appleSilicon),
+      hardwareHelpText(cpuOnly, 'windows', arm),
+    ]) {
+      expect(tip).not.toContain('GPUs are much faster than the CPU');
+      expect(tip).toMatch(/older integrated graphics can be slower/i);
+    }
+    const deTip = hardwareHelpText(cpuOnly, 'macos', appleSilicon, (k, p) => translate(k, p, 'de'));
+    expect(deTip).not.toContain('GPUs sind deutlich schneller als die CPU');
+    expect(deTip).toContain('ältere integrierte Grafik');
+    const zhTip = hardwareHelpText(cpuOnly, 'macos', appleSilicon, (k, p) =>
+      translate(k, p, 'zh-CN'),
+    );
+    expect(zhTip).not.toContain('GPU 通常比 CPU 快得多');
+    expect(zhTip).toContain('较旧的集成显卡');
   });
 
   it('a QNN device is labelled without its route', () => {
@@ -239,36 +257,65 @@ describe('hardware routes', () => {
       downloads: false,
     });
   });
-});
 
-describe('rocmFallbackNote', () => {
-  it('says why an AMD GPU runs through DirectML or the CPU in the Windows ROCm edition', () => {
+  it('says where a lost Intel XPU route sends the work on Windows', () => {
+    const fallback = {
+      route: 'xpu',
+      route_name: 'Intel XPU',
+      device_name: 'Intel(R) UHD Graphics 620',
+      fallback_device_id: 'directml:0',
+      fallback_name: 'Intel UHD Graphics 620 (DirectML)',
+    };
+    expect(gpuFallbackNote({ gpu_fallback: { ...fallback, reason: 'unsupported' } })).toBe(
+      'Intel XPU cannot run on the Intel UHD Graphics 620. Automatic uses Intel UHD Graphics 620 (DirectML) instead.',
+    );
+    expect(gpuFallbackNote({ gpu_fallback: { ...fallback, reason: 'init_failed' } })).toBe(
+      'Intel XPU did not start on the Intel UHD Graphics 620. Automatic uses Intel UHD Graphics 620 (DirectML) instead.',
+    );
     expect(
-      rocmFallbackNote({
-        rocm_fallback: {
-          name: 'AMD Radeon RX 5700 XT',
-          reason: 'arch',
-          arch: 'gfx1010',
-          uses: 'directml',
+      gpuFallbackNote({
+        gpu_fallback: {
+          ...fallback,
+          reason: 'unsupported',
+          fallback_device_id: 'cpu',
+          fallback_name: 'CPU',
         },
       }),
-    ).toBe("AMD ROCm isn't available on the AMD Radeon RX 5700 XT, so LocalSR uses DirectML.");
+    ).toBe('Intel XPU cannot run on the Intel UHD Graphics 620. Automatic uses CPU instead.');
+    expect(gpuFallbackNote({ gpu_fallback: null })).toBe('');
+    expect(gpuFallbackNote({})).toBe('');
+  });
+});
+
+describe('gpuFallbackNote in the Windows ROCm edition', () => {
+  it('says why an AMD GPU runs through DirectML or the CPU', () => {
     expect(
-      rocmFallbackNote({
-        rocm_fallback: { name: 'AMD Radeon RX 9070 XT', reason: 'init', uses: 'cpu' },
+      gpuFallbackNote({
+        gpu_fallback: {
+          route: 'rocm',
+          route_name: 'AMD ROCm',
+          reason: 'unsupported',
+          device_name: 'AMD Radeon RX 5700 XT',
+          fallback_device_id: 'directml:0',
+          fallback_name: 'AMD Radeon RX 5700 XT (DirectML)',
+          detail: 'no ROCm kernels for gfx1010',
+        },
       }),
     ).toBe(
-      "AMD ROCm isn't available on the AMD Radeon RX 9070 XT and DirectML did not start, so LocalSR uses the CPU.",
+      'AMD ROCm cannot run on the AMD Radeon RX 5700 XT. Automatic uses AMD Radeon RX 5700 XT (DirectML) instead.',
     );
-  });
-
-  it('stays quiet when ROCm serves another GPU or every GPU', () => {
     expect(
-      rocmFallbackNote({
-        rocm_fallback: { name: 'AMD Radeon 780M', reason: 'arch', arch: 'gfx1103', uses: 'rocm' },
+      gpuFallbackNote({
+        gpu_fallback: {
+          route: 'rocm',
+          route_name: 'AMD ROCm',
+          reason: 'init_failed',
+          device_name: 'AMD Radeon RX 9070 XT',
+          fallback_device_id: 'cpu',
+          fallback_name: 'CPU',
+          detail: 'HIP did not start',
+        },
       }),
-    ).toBe('');
-    expect(rocmFallbackNote({ rocm_fallback: null })).toBe('');
-    expect(rocmFallbackNote({})).toBe('');
+    ).toBe('AMD ROCm did not start on the AMD Radeon RX 9070 XT. Automatic uses CPU instead.');
   });
 });

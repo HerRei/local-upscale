@@ -2,8 +2,9 @@
 
 ## In the app
 
-From 0.3.7, every direct download updates itself: the macOS app, the Windows CPU, DirectML and
-CUDA installers, and the Linux CPU, CUDA and ROCm AppImages. The Microsoft Store
+From 0.3.7, every direct download updates itself: the macOS apps (Apple Silicon and
+Intel Labs), the Windows CPU, DirectML, CUDA and ROCm Labs installers, and the Linux
+CPU, CUDA, ROCm, Intel XPU Labs and CUDA 12 (Legacy) Labs AppImages. The Microsoft Store
 edition receives application and engine updates from the Store; its in-app updater
 is disabled.
 
@@ -106,7 +107,7 @@ on a moved data folder backs up the profile, as every version change does
 A downloaded graphics engine belongs to the version that downloaded it; an in-app update
 brings the matching one along. A portable copy notes, at the first start of a new version
 on a data folder another version used (`update_storage::from_other_version`), the kind of
-the active downloaded graphics engine (`cuda`, `rocm`, `directml`) in
+the active downloaded graphics engine (`cuda`, `cuda12`, `rocm`, `directml`, `xpu`) in
 `LocalSR-Data/next/engine-after-move.txt`, unless it is the engine this build was made for
 (`engine_manager::note_engine_after_move`). The snapshot reports it as
 `engines.offer_after_move`, and the window offers this version's engine of that kind with
@@ -183,7 +184,7 @@ means rebuilding the Rust host.
 | --- | --- |
 | `LOCALSR_UPDATE_PUBLIC_KEY` | Updater public key in the format written by `tauri signer generate`; never the private key |
 | `LOCALSR_UPDATE_FEED` | HTTPS directory containing `stable.json` and `beta.json` |
-| `LOCALSR_UPDATE_BACKEND` | The package's engine: `cpu`, `cuda`, `rocm`, `directml`, `mps` |
+| `LOCALSR_UPDATE_BACKEND` | The package's engine: `cpu`, `cuda`, `cuda12`, `rocm`, `directml`, `xpu`, `mps` |
 | `LOCALSR_ENGINE_ID` | Immutable identity of the bundled engine build |
 | `LOCALSR_UPDATE_KIND` | `native` for Tauri updater artifacts, `portable` for the unpacked Linux host, `deb` for the Debian package (updated by apt). A portable copy (zip) keeps its edition's `native`. |
 
@@ -205,9 +206,11 @@ The platform key in a feed is `<os>-<architecture>-<backend>-<kind>`:
 | macOS, Apple Silicon | `darwin-aarch64-mps-native` |
 | macOS, Intel (Labs) | `darwin-x86_64-cpu-native` |
 | Windows CUDA, CPU, DirectML | `windows-x86_64-cuda-native`, `windows-x86_64-cpu-native`, `windows-x86_64-directml-native` |
+| Windows AMD ROCm (Labs) | `windows-x86_64-rocm-native` |
 | Linux CPU, CUDA, ROCm AppImage | `linux-x86_64-cpu-native`, `linux-x86_64-cuda-native`, `linux-x86_64-rocm-native` |
 | Linux Intel XPU AppImage (Labs) | `linux-x86_64-xpu-native` |
 | Linux CUDA 12 (Legacy) AppImage for Pascal and Volta (Labs) | `linux-x86_64-cuda12-native` |
+| Windows Intel XPU installer (Labs) | `windows-x86_64-xpu-native` |
 | Unpacked Linux host | `linux-x86_64-<backend>-portable` |
 | Linux CPU .deb | `linux-x86_64-cpu-deb` (no feed entry; reads `linux-x86_64-cpu-native`) |
 

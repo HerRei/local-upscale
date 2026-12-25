@@ -686,11 +686,13 @@ def test_a_frozen_build_that_dropped_the_openvino_plugin_fails_its_probe(monkeyp
     backend_validation._check_openvino_plugin({}, required=False)  # an edition without it
 
 
-def test_the_cuda_and_rocm_probes_check_the_openvino_plugin(monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_the_cuda_and_rocm_probes_check_the_openvino_plugin(monkeypatch, platform):
     import types
 
     from localsr.core import backend_validation
 
+    monkeypatch.setattr(backend_validation.sys, "platform", platform)
     checked = []
     monkeypatch.setattr(
         backend_validation,
@@ -700,9 +702,13 @@ def test_the_cuda_and_rocm_probes_check_the_openvino_plugin(monkeypatch):
     monkeypatch.setattr(backend_validation, "openvino_expected", lambda backend: True)
     from localsr.core import windows_rocm
 
-    # On a Windows runner the ROCm probe also checks the Windows ROCm runtime, which is not
-    # installed here; this test is about the OpenVINO plugin only.
+    # On a Windows runner the ROCm probe also checks the Windows ROCm runtime and its DirectML
+    # fallback (tested in tests/test_windows_rocm_edition.py); this test is about the OpenVINO
+    # plugin only.
     monkeypatch.setattr(windows_rocm, "runtime_check", lambda torch, ort: [])
+    monkeypatch.setattr(
+        backend_validation, "_check_windows_gpu_fallback", lambda result, route, label: None
+    )
     import torch
 
     for backend, version in (

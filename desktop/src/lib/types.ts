@@ -557,6 +557,15 @@ export interface DeviceInfo {
   neural_engine?: boolean;
   /** DirectML adapters: a name that stays when Windows changes the `directml:N` order. */
   identity?: string;
+  /** Whether Faster and Finest change anything on this device (the engine's rules); an
+   * older engine leaves it out. */
+  speed_modes?: SpeedModeEffects;
+}
+
+/** What Run settings › Speed can change on a device; neither fixes the row at Balanced. */
+export interface SpeedModeEffects {
+  faster: boolean;
+  finest: boolean;
 }
 
 /** Weight-free planner preview returned by the worker for one candidate model. */
@@ -634,18 +643,21 @@ export interface CapabilityInfo {
   npu_architectures?: string[];
   /** Automatic default device choice and why it landed there (C24). */
   device_choice?: DeviceChoice;
-  /**
-   * Windows ROCm edition: an AMD GPU ROCm cannot serve, because the engine has no kernels for
-   * its target (`arch`) or HIP did not start (`init`), and the route that runs instead.
-   */
-  rocm_fallback?: RocmFallback | null;
+  /** A native GPU route (Windows Intel XPU or AMD ROCm) this computer cannot use, and the
+   *  device that takes the work: DirectML on the same GPU, or the CPU (core/gpu_fallback.py). */
+  gpu_fallback?: GpuFallback | null;
 }
 
-export interface RocmFallback {
-  name: string;
-  reason: 'arch' | 'init';
-  arch?: string | null;
-  uses: 'directml' | 'rocm' | 'cpu';
+/** Why a native GPU route was left out and where its work goes (core/gpu_fallback.py). A
+ *  route that crashed during a job is the Automatic skip note instead (`device_choice`). */
+export interface GpuFallback {
+  route: string;
+  route_name: string;
+  reason: 'unsupported' | 'init_failed';
+  device_name: string;
+  fallback_device_id: string;
+  fallback_name: string;
+  detail?: string;
 }
 
 export interface EngineInfo {
@@ -1724,6 +1736,10 @@ export interface EngineManagerSnapshot {
 }
 
 export interface AppSnapshot {
+  /** Not part of the host's snapshot: api.ts copies it from the change answer that brought this
+   * state (snapshot_changes.rs `awake_seconds`), the host's awake clock in seconds, which stops
+   * while the computer sleeps. Missing from an older host and outside the app. */
+  host_awake_seconds?: number;
   app_version: string;
   protocol_version: number;
   catalog: CatalogManifest;
@@ -1761,7 +1777,7 @@ export interface AppSnapshot {
   };
 }
 
-export type BuildEdition = 'macos-intel' | 'windows-arm' | 'linux-xpu';
+export type BuildEdition = 'macos-intel' | 'windows-arm' | 'linux-xpu' | 'windows-xpu';
 
 /** What the window shows of a portable copy; the host gives the folder's real path and name. */
 export interface PortableInfo {

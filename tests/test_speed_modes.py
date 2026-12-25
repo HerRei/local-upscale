@@ -8,7 +8,12 @@ import torch
 from torch import nn
 
 from localsr.core import speed_modes
-from localsr.core.inference import InferenceEngine, load_fp16_gate, resolve_precision
+from localsr.core.inference import (
+    InferenceEngine,
+    load_fp16_gate,
+    resolve_precision,
+    speed_mode_effects,
+)
 from localsr.core.model_adapter import NormalizedModelInfo
 
 # The committed gate's numbers for the entries these tests lean on (fp16_gate.json).
@@ -387,3 +392,59 @@ def test_finest_does_not_take_the_tensorrt_fp16_route(monkeypatch):
     engine.speed_mode = "balanced"
     engine.load_model("pulse.pth", "cuda:0", "auto", adapter.model_info)
     assert len(asked) == 1
+
+
+BOTH = {"faster": True, "finest": True}
+NEITHER = {"faster": False, "finest": False}
+
+
+def test_the_speeds_change_something_only_where_the_engine_runs_them_differently():
+    # Apple: PLKSR takes FP16 only in Faster, SPAN in Balanced (so Finest differs).
+    assert speed_mode_effects("mps", gate=GATE) == BOTH
+    # Radeon VII: ESRGAN takes FP16 in Faster; nothing passes the strict bar.
+    assert speed_mode_effects("rocm", 0, gate=GATE, backend="rocm-gfx906") == {
+        "faster": True,
+        "finest": False,
+    }
+    # NVIDIA past Turing has no gate entries: only the PULSE TensorRT pack makes Finest differ.
+    assert speed_mode_effects("cuda", 0, gate=GATE, backend="cuda-sm89", tensorrt=False) == NEITHER
+    assert speed_mode_effects("cuda", 0, gate=GATE, backend="cuda-sm89", tensorrt=True) == {
+        "faster": False,
+        "finest": True,
+    }
+    for kind in ("cpu", "xpu", "directml", "openvino", "npu"):
+        assert speed_mode_effects(kind, gate=GATE) == NEITHER
+
+
+def test_finest_differs_on_a_mac_with_the_neural_engine_even_without_gate_entries():
+    assert speed_mode_effects("mps", gate={}) == NEITHER
+    assert speed_mode_effects("mps", gate={}, neural_engine=True) == {
+        "faster": False,
+        "finest": True,
+    }
+
+
+def test_the_rocm_switch_off_leaves_nothing_for_the_speeds(monkeypatch):
+    monkeypatch.setenv("LOCALSR_ROCM_AUTO_FP16", "0")
+    assert speed_mode_effects("rocm", 0, gate=GATE, backend="rocm-gfx906") == NEITHER
+
+
+def test_the_committed_gate_gives_turing_and_apple_both_speeds():
+    assert speed_mode_effects("cuda", 0, backend="cuda-sm75", tensorrt=False) == BOTH
+    assert speed_mode_effects("mps") == BOTH
+
+
+def test_the_capability_report_carries_each_devices_speed_effects():
+    from localsr.core import hardware
+
+    devices = [
+        {"id": "xpu:0", "type": "xpu", "name": "Intel(R) Graphics (Intel XPU, integrated)"},
+        {"id": "mps", "type": "mps", "name": "Apple GPU (Metal)", "neural_engine": True},
+    ]
+    hardware._add_speed_mode_effects(devices)
+
+    assert [device["speed_modes"] for device in devices] == [NEITHER, BOTH]
+    report = hardware.get_capability_report()
+    cpu = next(device for device in report["devices"] if device["id"] == "cpu")
+    assert cpu["speed_modes"] == NEITHER
+    assert all("speed_modes" in device for device in report["devices"])

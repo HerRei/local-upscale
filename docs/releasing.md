@@ -82,6 +82,21 @@ MACOSX_DEPLOYMENT_TARGET=14.0 uv pip install --python .venv/bin/python \
 minimum, in the venv before the build and in the app after it; `release_macos_beta.sh`
 stops when one needs a newer macOS.
 
+Both macOS release venvs (`.venv` on Apple silicon and `.venv-x86` for the Intel Mac
+edition) use uv's managed CPython 3.11 (`python-build-standalone`), not a framework
+Python. `uv` up to `0.13.14` installs `python-build-standalone` `20261201` (or earlier,
+such as `20260901`), which links the standard-library C extensions into
+`libpython3.11.dylib`; `uv` `0.13.16` and newer (including `0.14.0`) install
+`20261215`, which builds the non-bootstrap standard-library extensions as
+`python3.11/lib-dynload/*.cpython-311-darwin.so` while keeping `_ssl` and `_hashlib`
+built into `libpython3.11.dylib` with one static OpenSSL 3.5 copy. Both layouts pass
+`verify_shipped_binaries.py` (`cpython-stdlib-extensions-macos` in
+`packaging/third-party/binaries.json`); do not use `uv 0.13.15` (`20261211`, where
+`_ssl` and `_hashlib` were separate shared modules with duplicate OpenSSL state,
+refused by the gate). Update an existing release venv in place with `uv pip install
+--python .venv/bin/python` rather than `uv sync` or `uv pip sync`, which would replace
+the licensing-clean `build/lgpl-media` PyAV and OpenCV wheels with PyPI's wheels.
+
 ## macOS beta
 
 `scripts/release_macos_beta.sh` builds the app from a committed tree (the
@@ -313,10 +328,14 @@ By hand, on release day, with the published files:
 | Windows 10/11, x86-64 | CPU, CUDA, DirectML | Torch 2.15 with TorchVision 0.29.2. CUDA 13.2 ships through verified engine payloads. DirectML uses ONNX Runtime with CPU Torch. |
 | Linux, x86-64 | CPU, CUDA, AMD ROCm | CPU and CUDA use Torch 2.15 with TorchVision 0.29.2. ROCm 7.2 uses Torch 2.13 and TorchVision 0.28. CPU also ships as a .deb for Ubuntu 22.04+ and Debian 12+. |
 
-Three Tier B (Labs) targets ship as well (see below): Linux Intel XPU (`linux-x86_64-xpu`, Torch
+Five Tier B (Labs) targets ship as well (see below): Linux Intel XPU (`linux-x86_64-xpu`, Torch
 2.15+xpu), Linux CUDA 12 (Legacy) for NVIDIA Pascal and Volta (`linux-x86_64-cuda12-legacy`, Torch
-2.14.1+cu126, its NVSHMEM built by the `nvshmem-cu12` job) and Intel Mac (`macos-x86_64-cpu`,
-CPU, Torch 2.2.2, built by `release_macos_intel.sh`).
+2.14.1+cu126, its NVSHMEM built by the `nvshmem-cu12` job), Windows AMD ROCm (`windows-x86_64-rocm`,
+Torch 2.15.0+rocm10.2.0), Windows Intel XPU (`windows-x86_64-xpu`, Torch 2.15.0+xpu, no OpenVINO),
+both Windows ones with ONNX Runtime DirectML as their fallback, and Intel Mac (`macos-x86_64-cpu`,
+CPU, Torch 2.2.2, built by `release_macos_intel.sh`). To build only some Windows Labs targets,
+dispatch `windows-installers.yml` with `labs_target=<id>[,<id>...]`: the Tier A installers are
+skipped.
 Windows ARM64 QNN is the only target under `withheld_targets`; see
 [media formats and licensing](licensing-media.md).
 

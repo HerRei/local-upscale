@@ -10,15 +10,16 @@ fetched on demand.
 | macOS · Intel x86-64 | CPU (Intel Mac edition, Labs) | Labs (Tier B), from v0.8.0-beta | Packaged app not yet run on an Intel Mac (Rosetta on Apple silicon only) |
 | Windows · x86-64 | CPU | Published · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); Core i7-8550U |
 | Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published · not code-signed | Intel UHD 620, driver 24.20.100.6286; GeForce RTX 5070 (user report, #149, #150) |
-| Windows · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Windows download (CPU, CUDA and DirectML from v0.7.0-beta; DirectML only before) | From v0.3.2-beta · not code-signed | Core i7-12700H graphics listed as an OpenVINO device (#230); same engine as the Linux row below |
+| Windows · x86-64 | OpenVINO (Intel GPUs and NPUs), in the CPU, CUDA, DirectML and AMD ROCm Labs downloads (ROCm Labs from v0.8.0-beta; CPU, CUDA and DirectML from v0.7.0-beta; DirectML only before; not the Intel XPU Labs edition) | From v0.3.2-beta · not code-signed | Core i7-12700H graphics listed as an OpenVINO device (#230); same engine as the Linux row below |
 | Windows · x86-64 | NVIDIA CUDA | Published · not code-signed | GeForce RTX 3050 Laptop 4 GB (#219, #230), RTX 4070 (#160, #194), RTX 5050 (#177) |
 | Windows · x86-64 | AMD ROCm (Radeon RX 6800 / 6900, RX 7000 and RX 9000, Windows 11; DirectML for other AMD GPUs; Labs) | Labs (Tier B), from v0.8.0-beta · not code-signed | — |
 | Linux · x86-64 | CPU | Published | Fedora 44 |
 | Linux · x86-64 | AMD ROCm | Published | Radeon RX 9060 XT 16 GB, ROCm 7.2 |
 | Linux · x86-64 | NVIDIA CUDA | Published | GeForce RTX 5080 (#185) |
-| Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux Tier A download (CPU, CUDA and ROCm; not the Intel XPU Labs edition) | From v0.3.2-beta | Intel Arc Graphics (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
+| Linux · x86-64 | OpenVINO (Intel GPUs and NPUs), in every Linux download except Intel XPU (CPU, CUDA, ROCm and CUDA 12 Legacy Labs) | From v0.3.2-beta | Intel Arc Graphics and NPU 3720 (Arrow Lake, Core Ultra 7 270K Plus), Fedora 44, see below |
 | Linux · x86-64 | Intel XPU (Intel Arc and Core Ultra GPUs, Labs) | Labs (Tier B, untested) | — |
 | Linux · x86-64 | CUDA 12 (Legacy) for NVIDIA Pascal and Volta (GTX 10, P100, V100, Titan V; Labs) | Labs (Tier B) from v0.8.0-beta | — |
+| Windows · x86-64 | Intel XPU (Intel Arc and Core Ultra GPUs, Labs), with DirectML as its fallback | Labs (Tier B), from v0.8.0-beta · not code-signed | — |
 | Windows · ARM64 | Qualcomm QNN (Snapdragon NPU, Labs) | Withheld | — |
 
 The issue numbers are reports on [GitHub Issues](https://github.com/HerRei/local-upscale/issues)
@@ -107,6 +108,24 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   edition does not ship OpenVINO, so without them LocalSR falls back to the CPU. It has not
   been tested on physical Intel GPU hardware yet. LocalSR is not certified, guaranteed or
   endorsed by Intel.
+- **Intel XPU on Windows** ships as a Tier B (Labs) installer and portable zip for Intel
+  Arc and Core Ultra GPUs (`windows-x86_64-xpu`, `LocalSR-v*-Windows-XPU-x86_64.exe`),
+  built and attached on its own by `windows-installers.yml`, so a failure never blocks a
+  Tier A release. Like the CUDA engine, its engine is over the installer's 2 GB limit and
+  ships as `.engine.tar.gz.part-*` files beside the installer. It runs PyTorch 2.15.0+xpu and bundles the same kind of explicit Intel
+  oneAPI allowlist as the Linux edition, as Windows DLLs in `_internal/Library/bin`, each
+  checked against its wheel `RECORD` SHA-256 hash; the Intel graphics driver supplies the
+  Level Zero loader and `OpenCL.dll`. The edition also carries ONNX Runtime DirectML, so
+  one install covers every Intel GPU: at start LocalSR runs a small kernel on each Intel
+  GPU through XPU, and a GPU without XPU kernels (such as a Gen9 UHD 620) or a Level Zero
+  runtime that does not start moves Automatic to DirectML on the same GPU, with a one-line
+  note in Settings and Run settings (`src/localsr/core/gpu_fallback.py`, shared with the
+  Windows ROCm edition). A job that fails inside the XPU runtime marks the GPU as crashed and
+  restarts the engine; Automatic then skips it for DirectML on the same GPU, and Try again
+  returns to XPU. Like the Linux edition it does not ship OpenVINO,
+  so the Intel NPU is not used here. Editing runs on the CPU `sd-cli` runtime (upstream's
+  Windows Vulkan build exists, but LocalSR's editing GPU routes are CUDA, ROCm and Metal
+  only). LocalSR is not certified, guaranteed or endorsed by Intel.
 - **Intel Mac** ships as a Tier B (Labs) DMG edition for Intel x86-64 Macs with macOS 14
   or later (`macos-x86_64-cpu`, `LocalSR-v*-macOS-x86_64-Labs.dmg`), built by
   `scripts/release_macos_intel.sh` after the Apple Silicon build and attached on its own, so
@@ -209,16 +228,24 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   matches, stops with a message to use the CPU. The result is stored per model, tile
   shape, device, driver and version, so the check repeats only after an update. A GPU
   the driver resets fails that job, and the engine restarts with a fresh device.
-- **OpenVINO.** Intel GPUs also appear as "(OpenVINO)" devices in every x86-64
-  download except `linux-x86_64-xpu` (Windows CPU, DirectML and CUDA; Linux CPU, CUDA and
-  ROCm), through ONNX Runtime's OpenVINO plugin. They
-  need Intel's graphics compute driver (Linux: the `intel-opencl-icd` package); without
-  it the device does not appear. On the Arrow Lake GPU (Linux), whole photos matched the
-  CPU for every model tried, at most 1/255 apart: SPAN 91 dB, RealPLKSR 95 dB, HAT-S
-  93 dB, FBCNN 94 dB, Real-ESRGAN 89 dB, SwinIR 88 dB. NAFNet SIDD stopped on the same
-  test photo on the CPU too (its instability guard). Next to that desktop's 24-core CPU
-  the integrated GPU was faster for SPAN, RealPLKSR and HAT-S and slower for Real-ESRGAN,
-  FBCNN and SwinIR; the app says so when the GPU is slower than the CPU.
+- **OpenVINO (Intel GPUs and NPUs).** Intel GPUs appear as `(OpenVINO)` devices and
+  Intel Core Ultra "AI Boost" NPUs appear as `(NPU)` devices in every x86-64 download
+  except `linux-x86_64-xpu` (Windows CPU, DirectML, CUDA and ROCm; Linux CPU, CUDA,
+  ROCm and CUDA 12 Legacy), through ONNX Runtime's OpenVINO plugin
+  (`onnxruntime-ep-openvino` 1.8.1). Intel GPUs need Intel's graphics compute driver
+  (Linux: `intel-opencl-icd`); without it the GPU device does not appear. Intel NPUs
+  run `SPAN`, `PULSE`, `ESRGAN`, `FBCNN` and `NAFNet` in FP16 with a 45 dB PSNR check
+  against the CPU (`src/localsr/core/onnx_runtime.py`), compile each fixed tile shape
+  once in a child process into a 2 GiB program cache (`npu-cache`), and fall back to
+  the CPU for other model families or when slower than the CPU. They need the host
+  Intel NPU driver and compiler (`NPU_COMPILER_VERSION`; on Linux, ONNX Runtime reads
+  `/sys/class/accel`, and a missing compiler shows a setup hint). On the Arrow Lake GPU
+  (Linux), whole photos matched the CPU for every model tried, at most 1/255 apart:
+  SPAN 91 dB, RealPLKSR 95 dB, HAT-S 93 dB, FBCNN 94 dB, Real-ESRGAN 89 dB, SwinIR
+  88 dB. NAFNet SIDD stopped on the same test photo on the CPU too (its instability
+  guard). Next to that desktop's 24-core CPU the integrated GPU was faster for SPAN,
+  RealPLKSR and HAT-S and slower for Real-ESRGAN, FBCNN and SwinIR; the app says so
+  when an accelerator is slower than the CPU.
 - **Integrated GPUs and memory.** Windows says how much memory it grants LocalSR on
   each adapter; an integrated GPU counts its shared memory, and an AMD APU with a
   large BIOS carve-out is no longer mistaken for a discrete card. Under ROCm, an
@@ -234,8 +261,9 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   `HSA_OVERRIDE_GFX_VERSION=10.3.0` (parsed by LocalSR's ROCm environment setup).
 - **CPU.** Every package can run on the CPU. On the i7-8550U the CPU benchmark
   was faster than the integrated GPU. On Windows, the CPU edition checks for a
-  DirectX 12 graphics card (AMD, Intel, or NVIDIA) and shows a dismissable
-  notice with a link to the DirectML or CUDA download page.
+  DirectX 12 graphics card and shows a dismissable notice for CUDA or DirectML
+  (skipping Intel integrated graphics with less than 2 GiB of dedicated memory, where
+  OpenVINO is already built in and DirectML is usually no faster than the CPU).
 
 The Windows installer installs for your account without administrator rights,
 lets you choose a folder, add a
@@ -259,7 +287,7 @@ CUDA and ROCm engines download inside the app (Advanced -> Engine), into
 Direct builds can also install and switch engines inside the app instead of
 downloading a separate edition:
 
-- **Windows (x86-64):** `cpu`, `directml` and `cuda`.
+- **Windows (x86-64):** `cpu`, `directml`, `cuda` and `rocm` (Labs).
 - **Linux (x86-64):** `cpu`, `cuda`, `rocm`, `xpu` (Labs) and `cuda12` (the CUDA 12 Legacy
   engine, Labs).
 - **macOS (Apple Silicon):** `mps` only (unchanged).
@@ -299,10 +327,10 @@ ARM64 QNN engine (kept in source) uses Torch 2.13 and TorchVision 0.28 because t
 TorchVision 0.29.2 CPU index has no native Windows ARM64 wheel. [PyTorch release matrix](https://github.com/pytorch/pytorch/blob/v2.15.0/RELEASE.md) [TorchVision CPU wheel index](https://download.pytorch.org/whl/cpu/torchvision/)
 
 A portable copy (the `-portable.zip` downloads; [Updates](updates.md#portable-copies))
-keeps its engines in `LocalSR-Data`. The Windows CUDA zip carries no engine: it offers the
-CUDA engine on its first start, or offers DirectML (or CPU when no card supports
-Direct3D 12) when it detects an older NVIDIA card. You can also import the release's compatible engine files. After `LocalSR-Data`
-moves into a newer zip, the copy offers that version's form of the graphics engine it
+keeps its engines in `LocalSR-Data`. The Windows CUDA and Windows ROCm zips carry no
+engine: they offer their GPU engine on the first start (or DirectML / CPU when the
+detected card needs a fallback), or you can import the release's compatible engine
+files. After `LocalSR-Data` moves into a newer zip, the copy offers that version's form of the graphics engine it
 had when that engine can run on the detected hardware.
 
 ## Memory guidance

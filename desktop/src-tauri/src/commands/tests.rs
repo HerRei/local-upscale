@@ -5472,6 +5472,30 @@ fn the_target_of_a_last_output_that_became_a_link_is_not_a_result() {
     assert!(state.grants.check_media_input(&private).is_err());
 }
 
+#[test]
+fn open_result_refuses_unopenable_types_with_the_os_reveal_action() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, output) = state_with_result(directory.path(), "notes.txt", b"plain");
+    let app = tauri::test::mock_app();
+    app.manage(Arc::new(state));
+
+    let err = open_result(app.state(), output.to_string_lossy().into_owned()).unwrap_err();
+    let payload = serde_json::to_value(&err).unwrap();
+    assert_eq!(payload["code"], "errors.host.fileTypeNotOpened");
+    let detail = payload["detail"].as_str().unwrap();
+    assert!(!detail.contains("Show in Finder or Show in folder"));
+    #[cfg(target_os = "macos")]
+    {
+        assert!(detail.contains("Show in Finder"), "{detail}");
+        assert!(!detail.contains("Show in folder"), "{detail}");
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert!(detail.contains("Show in folder"), "{detail}");
+        assert!(!detail.contains("Show in Finder"), "{detail}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place() {
@@ -6716,6 +6740,7 @@ fn retry_job_on_cpu_queues_only_the_failed_job_on_cpu_without_changing_device_id
                 recommended_tile_sizes: vec![128, 256],
                 neural_engine: true,
                 identity: None,
+                speed_modes: None,
             },
             crate::types::DeviceInfo {
                 id: "cpu".into(),
@@ -6729,6 +6754,7 @@ fn retry_job_on_cpu_queues_only_the_failed_job_on_cpu_without_changing_device_id
                 recommended_tile_sizes: vec![128, 256],
                 neural_engine: false,
                 identity: None,
+                speed_modes: None,
             },
         ];
     }
@@ -14407,6 +14433,7 @@ mod video_section {
             recommended_tile_sizes: vec![128, 256],
             neural_engine: false,
             identity: None,
+            speed_modes: None,
         }];
         start_jobs_checked(&state, video_input(Some((10, 50)))).unwrap();
         let (job, request) = only_job(&state);
@@ -20064,6 +20091,86 @@ fn untiled_step_models_do_not_veto_512_px_tiles_while_unknown_tiled_models_still
     assert!(tile_at_turn(&state, &queued_with_unknown.to_string())
         .unwrap()
         .is_none());
+}
+
+#[test]
+fn openvino_integrated_gpu_does_not_promote_tile_size_to_512() {
+    let free_10g = 10 * 1024 * 1024 * 1024u64;
+    let (_directory, state) = estimate_state();
+    {
+        let mut caps = lock(&state.capabilities).unwrap();
+        caps.devices = vec![
+            crate::types::DeviceInfo {
+                id: "openvino:igpu".into(),
+                name: "Intel(R) Graphics (iGPU) (OpenVINO)".into(),
+                device_type: "openvino".into(),
+                total_memory: 30 * 1024 * 1024 * 1024u64,
+                free_memory: free_10g,
+                is_integrated: true,
+                recommended_tile_sizes: vec![64, 128],
+                ..Default::default()
+            },
+            crate::types::DeviceInfo {
+                id: "openvino:dgpu".into(),
+                name: "Intel(R) Arc A770 (dGPU) (OpenVINO)".into(),
+                device_type: "openvino".into(),
+                total_memory: 16 * 1024 * 1024 * 1024u64,
+                free_memory: free_10g,
+                is_integrated: false,
+                recommended_tile_sizes: vec![64, 128, 192, 256],
+                ..Default::default()
+            },
+        ];
+    }
+    let selection = ModelSelection::Image {
+        model_id: "localsr_best_x4_v1".into(),
+        path: "/models/localsr_best_x4_v1.safetensors".into(),
+        approved_checkpoint_sha256: None,
+        preprocess: Vec::new(),
+        step_models: Vec::new(),
+        native_scale: 4,
+        skip_upscale: false,
+        interpolation: None,
+        audio_denoise: None,
+    };
+
+    let mut igpu_input = StartBatchInput {
+        device: "openvino:igpu".into(),
+        tile_size: DEFAULT_TILE_SIZE,
+        safe_memory: false,
+        halo: 16,
+        ..estimate_input(4)
+    };
+    apply_effective_tile_size(&state, &mut igpu_input, &selection).unwrap();
+    assert_eq!(igpu_input.tile_size, DEFAULT_TILE_SIZE);
+
+    let queued_igpu = json!({
+        "type": "job_request",
+        "data": {
+            "device": "openvino:igpu",
+            "tile_size": DEFAULT_TILE_SIZE,
+            "safe_memory": false,
+            "halo": 16,
+            "neural_engine": false,
+            "stages": [
+                { "kind": "upscale", "role": "primary", "model_id": "localsr_best_x4_v1" }
+            ]
+        }
+    });
+    assert!(tile_at_turn(&state, &queued_igpu.to_string())
+        .unwrap()
+        .is_none());
+
+    // Discrete OpenVINO GPU still promotes normally when memory allows.
+    let mut dgpu_input = StartBatchInput {
+        device: "openvino:dgpu".into(),
+        tile_size: DEFAULT_TILE_SIZE,
+        safe_memory: false,
+        halo: 16,
+        ..estimate_input(4)
+    };
+    apply_effective_tile_size(&state, &mut dgpu_input, &selection).unwrap();
+    assert_eq!(dgpu_input.tile_size, AUTO_LARGE_TILE_SIZE);
 }
 
 mod c26_trash;

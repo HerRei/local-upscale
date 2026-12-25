@@ -2420,6 +2420,9 @@ def test_ubuntu_host_rule_rejects_gpl_only_packages(
 
 # Entries that pointed at the whole notices file without a section naming them (lane 420).
 _NOTICE_SECTIONS = {
+    "cpython-stdlib-extensions-macos": (
+        "CPython standard-library third-party notices (bzip2, Expat, mpdecimal, libuuid)"
+    ),
     "openssl-3": "OpenSSL 3 Apache-2.0 notice",
     "vulkan-loader": "Khronos Vulkan Loader Apache-2.0 notice",
     "gcc-runtime-exception-libs": "GCC Runtime Library Exception 3.1 notice",
@@ -2552,3 +2555,332 @@ def test_linux_rocm_engine_gfx906_rocblas_library_is_reviewed(tmp_path: Path) ->
         [tmp_path], platform_name="linux", manifest=gate.load_manifest(MANIFEST_PATH)
     )
     assert report["unmatched"] == [f"{library}/TensileLibrary_Type_SS_gfx1201.co"], report
+
+
+# The 54 lib-dynload modules PyInstaller collected from python-build-standalone 20261215
+# (uv 0.14.0) in Intel Mac CI run 51655498670, plus the 6 other non-test, non-excluded
+# CPython 3.11 macOS shared stdlib modules in python-build-standalone 20261215 (T44).
+MACOS_PBS_20261215_WORKER_STDLIB_MODULES = (
+    "_asyncio",
+    "_bisect",
+    "_blake2",
+    "_bz2",
+    "_codecs_cn",
+    "_codecs_hk",
+    "_codecs_iso2022",
+    "_codecs_jp",
+    "_codecs_kr",
+    "_codecs_tw",
+    "_contextvars",
+    "_csv",
+    "_ctypes",
+    "_datetime",
+    "_decimal",
+    "_elementtree",
+    "_heapq",
+    "_json",
+    "_lsprof",
+    "_lzma",
+    "_md5",
+    "_multibytecodec",
+    "_multiprocessing",
+    "_opcode",
+    "_pickle",
+    "_posixshmem",
+    "_posixsubprocess",
+    "_queue",
+    "_random",
+    "_scproxy",
+    "_sha1",
+    "_sha256",
+    "_sha3",
+    "_sha512",
+    "_socket",
+    "_sqlite3",
+    "_statistics",
+    "_struct",
+    "_typing",
+    "_uuid",
+    "array",
+    "binascii",
+    "cmath",
+    "fcntl",
+    "grp",
+    "math",
+    "mmap",
+    "pyexpat",
+    "resource",
+    "select",
+    "syslog",
+    "termios",
+    "unicodedata",
+    "zlib",
+)
+MACOS_PBS_20261215_EXTRA_STDLIB_MODULES = (
+    "_crypt",
+    "_curses",
+    "_curses_panel",
+    "_dbm",
+    "_zoneinfo",
+    "audioop",
+)
+
+
+def test_macos_python_build_standalone_lib_dynload_passes_arm64_and_x86_64(
+    tmp_path: Path,
+) -> None:
+    """DEFERRED T44: python-build-standalone 20261215+ (installed by uv >= 0.13.16) ships
+    CPython 3.11 stdlib extensions on macOS as lib-dynload/*.cpython-311-darwin.so instead of
+    linking them all into libpython3.11.dylib. Both arm64 (MPS) and x86_64 (Intel Labs CPU)
+    release bundles must pass the gate in release and preview modes."""
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    # Previous builds (python-build-standalone <= 20261201) had no lib-dynload .so files;
+    # include the Intel OpenMP files so this test isolates the new lib-dynload modules.
+    previous = {
+        "engine/localsr-worker",
+        "engine/_internal/libpython3.11.dylib",
+        "engine/_internal/torch/lib/libiomp5.dylib",
+        "engine/_internal/functorch/.dylibs/libiomp5.dylib",
+    }
+    source_report = {
+        "components": {
+            "media-runtime": {},
+            "opencv": {},
+            "libraw": {},
+            "gcc-runtime": {},
+        }
+    }
+
+    arm64 = _clean_macos_tree(tmp_path / "macos-arm64")
+    arm64_internal = arm64 / "Contents/Resources/engine/_internal"
+    for rel in (
+        "libmlx.dylib",
+        "mlx.metallib",
+        "coremltools/libcoremlpython.so",
+        "zlib_ng/zlib_ng.cpython-311-darwin.so",
+    ):
+        _write(arm64_internal / rel, MACHO_MAGIC)
+    arm64_modules = (
+        *MACOS_PBS_20261215_WORKER_STDLIB_MODULES,
+        *MACOS_PBS_20261215_EXTRA_STDLIB_MODULES,
+    )
+    for mod in arm64_modules:
+        _write(arm64_internal / f"python3.11/lib-dynload/{mod}.cpython-311-darwin.so", MACHO_MAGIC)
+
+    x86 = _clean_macos_tree(tmp_path / "macos-x86_64")
+    x86_internal = x86 / "Contents/Resources/engine/_internal"
+    # Intel Mac omits edit/sd-cli, MLX and Core ML, and ships Intel OpenMP + torchvision zlib.
+    (x86_internal / "edit/sd-cli").unlink()
+    for rel in (
+        "torch/lib/libiomp5.dylib",
+        "functorch/.dylibs/libiomp5.dylib",
+        "libz.1.2.13.dylib",
+        "zlib_ng/zlib_ng.cpython-311-darwin.so",
+    ):
+        _write(x86_internal / rel, MACHO_MAGIC)
+    for mod in MACOS_PBS_20261215_WORKER_STDLIB_MODULES:
+        _write(x86_internal / f"python3.11/lib-dynload/{mod}.cpython-311-darwin.so", MACHO_MAGIC)
+
+    for tree, expected_count in (
+        (arm64, len(arm64_modules)),
+        (x86, len(MACOS_PBS_20261215_WORKER_STDLIB_MODULES)),
+    ):
+        _write(tree / "Contents/Resources/LICENSE", (ROOT / "LICENSE").read_bytes())
+        _write(
+            tree / "Contents/Resources/THIRD_PARTY_NOTICES.md",
+            (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+        )
+        for preview_mode in (False, True):
+            report = gate.verify_trees(
+                [tree],
+                platform_name="macos",
+                manifest=manifest,
+                preview=preview_mode,
+                previous_files=previous,
+                check_notices=True,
+                source_report=source_report,
+                repo_root=tmp_path / "no-repo-fallback",
+            )
+            assert report["passed"] is True, (tree.name, preview_mode, report)
+            assert report["unmatched"] == []
+            assert report["ambiguous"] == []
+            assert report["vendor_mismatches"] == []
+            assert report["new_review_required"] == []
+            assert report["missing_notices"] == []
+            assert report["missing_sources"] == []
+            assert report["matched_entries"]["cpython-stdlib-extensions-macos"] == expected_count
+
+    # Stripping the CPython stdlib third-party notice section from the bundle must fail closed.
+    heading = _NOTICE_SECTIONS["cpython-stdlib-extensions-macos"]
+    stripped = (
+        (ROOT / "THIRD_PARTY_NOTICES.md")
+        .read_text(encoding="utf-8")
+        .replace(heading, "removed-cpython-stdlib-notices")
+    )
+    (arm64 / "Contents/Resources/THIRD_PARTY_NOTICES.md").write_text(stripped, encoding="utf-8")
+    bad_notices = gate.verify_trees(
+        [arm64],
+        platform_name="macos",
+        manifest=manifest,
+        check_notices=True,
+        repo_root=tmp_path / "no-repo-fallback",
+    )
+    assert not bad_notices["passed"]
+    assert {
+        "entry": "cpython-stdlib-extensions-macos",
+        "notice": f"THIRD_PARTY_NOTICES.md#{heading}",
+    } in bad_notices["missing_notices"]
+
+
+@pytest.mark.parametrize(
+    "bad_filename",
+    [
+        "third_party_dropin.cpython-311-darwin.so",
+        "libmystery.so",
+        "readline.cpython-311-darwin.so",
+        "_tkinter.cpython-311-darwin.so",
+        "_gdbm.cpython-311-darwin.so",
+        "_testcapi.cpython-311-darwin.so",
+        "_ctypes_test.cpython-311-darwin.so",
+        "_ssl.cpython-311-darwin.so",
+        "_hashlib.cpython-311-darwin.so",
+        "_asyncio.cpython-312-darwin.so",
+    ],
+)
+def test_macos_lib_dynload_rejects_non_stdlib_excluded_and_test_modules(
+    tmp_path: Path, bad_filename: str
+) -> None:
+    """Only the reviewed CPython 3.11 stdlib modules may pass under python3.11/lib-dynload/:
+    arbitrary .so files, excluded modules (readline, _tkinter, GPL _gdbm), test modules, and
+    20261211's dual-OpenSSL _ssl/_hashlib shared modules stay refused in release and preview."""
+    import verify_shipped_binaries as gate
+
+    tree = _clean_macos_tree(tmp_path / "app")
+    dynload = tree / "Contents/Resources/engine/_internal/python3.11/lib-dynload"
+    _write(dynload / "_asyncio.cpython-311-darwin.so", MACHO_MAGIC)
+    _write(dynload / bad_filename, MACHO_MAGIC)
+
+    for mode_args, label in (([], "release"), (["--preview"], "preview")):
+        report_file = tmp_path / f"{label}.json"
+        rc = gate.main([str(tree), "--platform", "macos", *mode_args, "--output", str(report_file)])
+        assert rc == 1, f"{bad_filename} must fail in {label} mode"
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        assert not report["passed"]
+        assert report["unmatched"] == [f"engine/_internal/python3.11/lib-dynload/{bad_filename}"]
+
+
+def test_cpython_stdlib_third_party_notices_cover_statically_linked_macos_deps() -> None:
+    """python-build-standalone statically links bzip2, Expat, libffi, mpdecimal, SQLite,
+    libuuid and XZ liblzma into CPython's macOS build; the four that require binary notices
+    must be reproduced in THIRD_PARTY_NOTICES.md."""
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    heading = f"## {_NOTICE_SECTIONS['cpython-stdlib-extensions-macos']}"
+    assert heading in notices
+    section = notices.split(heading, 1)[1].split("\n## ", 1)[0]
+    for required in (
+        "copyright (C) 1996-2010 Julian R Seward",
+        "Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and Clark Cooper",
+        "Copyright (c) 2001-2022 Expat maintainers",
+        "Copyright (c) 2008-2020 Stefan Krah",
+        "Copyright (C) 1996, 1997 Theodore Ts'o",
+    ):
+        assert required in section, f"missing CPython stdlib third-party notice: {required!r}"
+
+
+def test_linux_cuda12_legacy_shipped_nvidia_files_pass_release_mode_gate(
+    tmp_path: Path,
+) -> None:
+    """Every NVIDIA library collected into the CUDA 12 Legacy AppImage must pass release review."""
+    import verify_shipped_binaries as gate
+
+    shared_with_main_cuda = {
+        "engine/_internal/cuda/bindings/driver.cpython-311-x86_64-linux-gnu.so",
+        "engine/_internal/cuda/bindings/runtime.cpython-311-x86_64-linux-gnu.so",
+        "engine/_internal/libcufile.so.0",
+        "engine/_internal/libcusparse.so.12",
+        "engine/_internal/libcusparseLt.so.0",
+        "engine/_internal/libnvshmem_host.so.3",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_adv.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_cnn.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_engines_precompiled.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_engines_runtime_compiled.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_graph.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_heuristic.so.9",
+        "engine/_internal/nvidia/cudnn/lib/libcudnn_ops.so.9",
+        "engine/_internal/nvidia/cusparselt/lib/libcusparseLt.so.0",
+        "engine/_internal/nvidia/nccl/lib/libnccl.so.2",
+        "engine/_internal/nvidia/nvshmem/lib/libnvshmem_host.so.3",
+    }
+    cuda12_only = {
+        "engine/_internal/libcublas.so.12",
+        "engine/_internal/libcublasLt.so.12",
+        "engine/_internal/libcudart.45e7f3ed.so.12",
+        "engine/_internal/libcudart.so.12",
+        "engine/_internal/libcufft.so.11",
+        "engine/_internal/libcupti.so.12",
+        "engine/_internal/libcurand.so.10",
+        "engine/_internal/libcusolver.so.11",
+        "engine/_internal/libnvjpeg.e5f20359.so.12",
+        "engine/_internal/libnvrtc.so.12",
+        "engine/_internal/nvidia/cublas/lib/libcublas.so.12",
+        "engine/_internal/nvidia/cublas/lib/libcublasLt.so.12",
+        "engine/_internal/nvidia/cuda_cupti/lib/libcupti.so.12",
+        "engine/_internal/nvidia/cuda_nvrtc/lib/libnvrtc-builtins.so.12.6",
+        "engine/_internal/nvidia/cuda_nvrtc/lib/libnvrtc.so.12",
+        "engine/_internal/nvidia/cuda_runtime/lib/libcudart.so.12",
+        "engine/_internal/nvidia/cufft/lib/libcufft.so.11",
+        "engine/_internal/nvidia/cufft/lib/libcufftw.so.11",
+        "engine/_internal/nvidia/cufile/lib/libcufile.so.0",
+        "engine/_internal/nvidia/cufile/lib/libcufile_rdma.so.1",
+        "engine/_internal/nvidia/curand/lib/libcurand.so.10",
+        "engine/_internal/nvidia/cusolver/lib/libcusolver.so.11",
+        "engine/_internal/nvidia/cusparse/lib/libcusparse.so.12",
+        "engine/_internal/nvidia/nvjitlink/lib/libnvJitLink.so.12",
+        "engine/_internal/nvidia/nvtx/lib/libnvToolsExt.so.1",
+        "engine/_internal/torchvision.libs/libcudart.45e7f3ed.so.12",
+        "engine/_internal/torchvision.libs/libnvjpeg.e5f20359.so.12",
+    }
+    for rel in sorted(shared_with_main_cuda | cuda12_only):
+        _write(tmp_path / rel, ELF_MAGIC)
+
+    report = gate.verify_trees(
+        [tmp_path],
+        platform_name="linux",
+        manifest=gate.load_manifest(MANIFEST_PATH),
+        preview=False,
+        previous_files=shared_with_main_cuda,
+    )
+    assert report["new_review_required"] == [], report["new_review_required"]
+    assert report["passed"], report
+
+
+def test_per_platform_image_codec_notices_cover_all_shipped_torchvision_and_pillow_wheels() -> None:
+    manifest = json.loads(MANIFEST_PATH.read_text("utf-8"))
+    by_id = {entry["id"]: entry for entry in manifest["entries"]}
+    for entry_id in (
+        "linux-appimage-vision-jpeg",
+        "linux-appimage-vision-png",
+        "linux-appimage-vision-webp",
+        "linux-appimage-vision-zlib",
+    ):
+        assert "0.29.1" in by_id[entry_id]["basis"], entry_id
+
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8")
+    match = re.search(
+        r"^## Linux wheel image codec notices\n(.*?)(?=^### libjpeg-turbo )",
+        notices,
+        re.M | re.S,
+    )
+    assert match is not None
+    section = match.group(1)
+    for expected in (
+        "0.29.1",
+        "0.17.2",
+        "1.6.39",
+        "libwebp 1.6.0",
+        "0.29.2+rocm10.2.0",
+    ):
+        assert expected in section, expected
