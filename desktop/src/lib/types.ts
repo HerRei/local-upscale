@@ -634,18 +634,21 @@ export interface CapabilityInfo {
   npu_architectures?: string[];
   /** Automatic default device choice and why it landed there (C24). */
   device_choice?: DeviceChoice;
-  /**
-   * Windows ROCm edition: an AMD GPU ROCm cannot serve, because the engine has no kernels for
-   * its target (`arch`) or HIP did not start (`init`), and the route that runs instead.
-   */
-  rocm_fallback?: RocmFallback | null;
+  /** A native GPU route (Windows Intel XPU or AMD ROCm) this computer cannot use, and the
+   *  device that takes the work: DirectML on the same GPU, or the CPU (core/gpu_fallback.py). */
+  gpu_fallback?: GpuFallback | null;
 }
 
-export interface RocmFallback {
-  name: string;
-  reason: 'arch' | 'init';
-  arch?: string | null;
-  uses: 'directml' | 'rocm' | 'cpu';
+/** Why a native GPU route was left out and where its work goes (core/gpu_fallback.py). A
+ *  route that crashed during a job is the Automatic skip note instead (`device_choice`). */
+export interface GpuFallback {
+  route: string;
+  route_name: string;
+  reason: 'unsupported' | 'init_failed';
+  device_name: string;
+  fallback_device_id: string;
+  fallback_name: string;
+  detail?: string;
 }
 
 export interface EngineInfo {
@@ -1761,7 +1764,7 @@ export interface AppSnapshot {
   };
 }
 
-export type BuildEdition = 'macos-intel' | 'windows-arm' | 'linux-xpu';
+export type BuildEdition = 'macos-intel' | 'windows-arm' | 'linux-xpu' | 'windows-xpu';
 
 /** What the window shows of a portable copy; the host gives the folder's real path and name. */
 export interface PortableInfo {

@@ -136,7 +136,11 @@ fn backend_sort_rank(backend: &str) -> (u8, &str) {
 /// so an Intel Mac is never offered an arm64 Metal engine and Apple silicon never a CPU one.
 pub(crate) fn backend_supported_on_os(os: &str, arch: &str, backend: &str) -> bool {
     match os {
-        "windows" => matches!(backend, "cpu" | "directml" | "cuda" | "rocm" | "qnn"),
+        "windows" => matches!(
+            backend,
+            // ROCm and XPU are the AMD and Intel Labs editions.
+            "cpu" | "directml" | "cuda" | "rocm" | "xpu" | "qnn"
+        ),
         "linux" => matches!(backend, "cpu" | "cuda" | "cuda12" | "rocm" | "xpu"),
         "macos" => backend == default_bundled_backend(os, arch),
         _ => backend == "cpu",

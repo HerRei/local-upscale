@@ -31,11 +31,11 @@
     automaticHardwareDevice,
     autoSkippedCrashedNote,
     cpuFasterNote,
+    gpuFallbackNote,
     groupedHardware,
     hardwareHelpText,
     npuNote,
     optionLabel,
-    rocmFallbackNote,
     skippedCrashedDevice,
   } from './lib/hardwareRoutes';
   import { tabFromKey } from './lib/keyboard';
@@ -310,7 +310,7 @@
   );
   $: hardwareHelpTip = hardwareHelpText(capabilities, platform, snapshot?.build, $t);
   $: npuNoteText = npuNote(capabilities, $t);
-  $: rocmFallbackText = rocmFallbackNote(capabilities, $t);
+  $: gpuFallbackText = gpuFallbackNote(capabilities, $t);
   $: cpuFaster = devicePickedManually
     ? ''
     : cpuFasterNote(
@@ -1248,16 +1248,16 @@
               </button>
             </p>
           {/if}
+          {#if gpuFallbackText}
+            <p class="settings-note" role="status" data-testid="hardware-gpu-fallback">
+              {gpuFallbackText}
+            </p>
+          {/if}
           {#if settings.device_pick_lost}
             <p class="settings-note" role="status" data-testid="hardware-pick-lost">
               {$t('settings.performance.hardware.pickLostNote', {
                 device: settings.device_pick_lost,
               })}
-            </p>
-          {/if}
-          {#if rocmFallbackText}
-            <p class="settings-note" role="status" data-testid="hardware-rocm-fallback">
-              {rocmFallbackText}
             </p>
           {/if}
           {#if onnxGpu && !npuSelected}

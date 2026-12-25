@@ -75,6 +75,13 @@ def main() -> None:
             extra_flags.extend(["--no-emit-package", "onnxruntime"])
             backend = "cpu"
             platform = "x86_64-pc-windows-msvc"
+        elif target["backend"] == "Intel-XPU" and target["platform"] == "windows":
+            sources = ["backend-windows-xpu.in"]
+            # DirectML's ONNX Runtime is the fallback route on the same GPU; plain onnxruntime
+            # would replace its build, as in the DirectML edition.
+            extra_flags.extend(["--no-emit-package", "onnxruntime"])
+            backend = target["index"]
+            platform = "x86_64-pc-windows-msvc"
         elif target["backend"] == "AMD-ROCm" and target["platform"] == "windows":
             sources = ["backend-rocm-windows.in"]
             # AMD's index holds the HIP Torch build, its ROCm wheels and copies of a few PyPI

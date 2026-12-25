@@ -1433,6 +1433,41 @@ fn legacy_capability_devices_default_to_discrete_memory() {
     .unwrap();
 
     assert!(!capability.devices[0].is_integrated);
+    // No fallback note from an engine without one, and none written back to the app.
+    assert!(capability.gpu_fallback.is_null());
+    assert!(serde_json::to_value(&capability)
+        .unwrap()
+        .get("gpu_fallback")
+        .is_none());
+}
+
+#[test]
+fn the_windows_xpu_fallback_note_reaches_the_app_unchanged() {
+    let fallback = json!({
+        "route": "xpu",
+        "route_name": "Intel XPU",
+        "reason": "unsupported",
+        "device_name": "Intel UHD Graphics 620",
+        "fallback_device_id": "directml:0",
+        "fallback_name": "Intel UHD Graphics 620 (DirectML)"
+    });
+    let capability: CapabilityInfo = serde_json::from_value(json!({
+        "system_ram_total": 16,
+        "system_ram_available": 8,
+        "system_memory_pressure_percent": 0.0,
+        "system_memory_pressure_level": "unknown",
+        "system_compressed_memory": 0,
+        "system_swap_total": 0,
+        "system_swap_used": 0,
+        "devices": [],
+        "gpu_fallback": fallback.clone()
+    }))
+    .unwrap();
+
+    assert_eq!(
+        serde_json::to_value(&capability).unwrap()["gpu_fallback"],
+        fallback
+    );
 }
 
 #[test]

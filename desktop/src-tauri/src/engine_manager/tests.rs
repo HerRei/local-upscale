@@ -4526,9 +4526,14 @@ fn linux_xpu_backend_is_supported_parsed_normalized_and_inferred() {
     use base64::Engine;
 
     assert!(backend_supported_on_os("linux", "x86_64", "xpu"));
-    assert!(!backend_supported_on_os("windows", "x86_64", "xpu"));
-    // The Windows ROCm edition (windows-x86_64-rocm) updates through its own feed entry.
+    // The Windows Intel XPU (windows-x86_64-xpu) and AMD ROCm (windows-x86_64-rocm) Labs
+    // editions update through their own feed entries.
+    assert!(backend_supported_on_os("windows", "x86_64", "xpu"));
     assert!(backend_supported_on_os("windows", "x86_64", "rocm"));
+    assert_eq!(
+        infer_backend_from_id("windows-x86_64-xpu-0123456789ab").as_deref(),
+        Some("xpu")
+    );
     assert!(!backend_supported_on_os("macos", "aarch64", "rocm"));
     assert!(!backend_supported_on_os("macos", "x86_64", "rocm"));
     assert!(!backend_supported_on_os("macos", "aarch64", "xpu"));

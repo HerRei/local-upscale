@@ -364,6 +364,7 @@ def download_table(release_version: str) -> str:
     has_win_arm64 = version_tuple >= (0, 8, 0) and "windows-arm64-qnn" in entries
     has_linux_xpu = version_tuple >= (0, 8, 0) and "linux-x86_64-xpu" in entries
     has_linux_cuda12 = version_tuple >= (0, 8, 0) and "linux-x86_64-cuda12-legacy" in entries
+    has_windows_xpu = version_tuple >= (0, 8, 0) and "windows-x86_64-xpu" in entries
     has_macos_intel = version_tuple >= (0, 8, 0) and "macos-x86_64-cpu" in entries
     has_win_rocm = version_tuple >= (0, 8, 0) and "windows-x86_64-rocm" in entries
     main_rows = [
@@ -399,6 +400,17 @@ def download_table(release_version: str) -> str:
                 )
             ]
             if has_win_rocm
+            else []
+        ),
+        *(
+            [
+                (
+                    "Windows, Intel Arc or Core Ultra (Labs)",
+                    f"`{package('windows-x86_64-xpu')}` and all "
+                    f"`{update_files(entries['windows-x86_64-xpu'], release_version)['engine_prefix']}.part-*` files in the same folder",
+                )
+            ]
+            if has_windows_xpu
             else []
         ),
         ("Linux, AMD", f"all `{package('linux-x86_64-rocm')}.part-*` files, joined"),
@@ -497,6 +509,11 @@ def portable_section(entries: dict[str, dict], release_version: str) -> str:
                     f"Windows, {WINDOWS_ROCM_CARDS} (Labs)",
                     "windows-x86_64-rocm",
                     "downloads the ROCm engine, or imports the `.engine.tar.gz.part-*` files above",
+                ),
+                (
+                    "Windows, Intel Arc or Core Ultra (Labs)",
+                    "windows-x86_64-xpu",
+                    "downloads the Intel XPU engine, or imports the `.engine.tar.gz.part-*` files above",
                 ),
                 ("Windows on ARM (Snapdragon, Labs)", "windows-arm64-qnn", "the engine is inside"),
             ]

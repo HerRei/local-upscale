@@ -3556,10 +3556,10 @@ pub(crate) fn worker_engine_choice(
 
 /// Whether the engine beside the app must name the engine it is (`--install-engine` writes
 /// `engine_payload::BUNDLED_ENGINE_ID_FILE`) before a host built for `compiled_id` runs it.
-/// Every package carries its engine and an update replaces it, except the Windows CUDA and
-/// ROCm installers (`external_engine` in ci/tauri-targets.json): they install their engine from
-/// separate parts, and an update the updater manages keeps the folder as an earlier version
-/// left it (packaging/windows/engine-payload.nsh). A development build (no id) runs what it
+/// Every package carries its engine and an update replaces it, except the Windows CUDA, ROCm
+/// and Intel XPU installers (`external_engine` in ci/tauri-targets.json): they install their
+/// engine from separate parts, and an update the updater manages keeps the folder as an
+/// earlier version left it (packaging/windows/engine-payload.nsh). A development build (no id) runs what it
 /// ships.
 /// A Microsoft Store package (`store`) carries its engine and the Store replaces the package
 /// whole (scripts/prepare_windows_msix.py), so it never needs the name.
@@ -3569,7 +3569,10 @@ pub(crate) fn bundled_engine_needs_name(
     os: &str,
     store: bool,
 ) -> bool {
-    !store && !compiled_id.is_empty() && os == "windows" && matches!(backend, "cuda" | "rocm")
+    !store
+        && !compiled_id.is_empty()
+        && os == "windows"
+        && matches!(backend, "cuda" | "rocm" | "xpu")
 }
 
 /// Whether `executable`, the engine beside the app, is the engine this host was built for.

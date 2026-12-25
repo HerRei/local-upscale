@@ -522,6 +522,108 @@
       ]
     },
     {
+      "id": "intel-xpu-eula-runtime-windows",
+      "glob": "engine/_internal/Library/bin/{sycl9.dll,ur_win_proxy_loader.dll,ur_loader.dll,ur_adapter_level_zero.dll,ur_adapter_level_zero_v2.dll,ur_adapter_opencl.dll,libmmd.dll}",
+      "platforms": ["windows"],
+      "component": "Intel oneAPI SYCL, Unified Runtime, and Compiler Math Runtime (Windows XPU Labs edition)",
+      "licence": "LicenseRef-Intel-Developer-Tools-EULA",
+      "vendor": "Intel",
+      "basis": "Intel End User License Agreement for Developer Tools (Version August 2024; LICENSE.txt SHA-256 febfb69a5b058f55..., the same text as the Linux XPU files) sections 2.1.D, 3.1(iv), and 7.3: \"Any distribution of the Redistributables must only be as part of Your Product\", \"Any Redistributables provided to You by Intel in Executable Code can only be distributed (i) in Executable Code, and (ii) subject to a license agreement that prohibits reverse engineering, decompiling or disassembly of those Redistributables\", no modification (verified byte-identical to wheel RECORD SHA-256 through xpu-runtime.json), and section 7.3 liability limitation pass-through conveyed in THIRD_PARTY_NOTICES.md. Files from intel-sycl-rt, intel-cmplr-lib-ur and intel-cmplr-lib-rt 2026.1.2 (win_amd64). The owner's acceptance for Windows is item 10 of docs/licensing-media.md (https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html; https://pypi.org/project/intel-sycl-rt/; https://pypi.org/project/intel-cmplr-lib-ur/; https://pypi.org/project/intel-cmplr-lib-rt/).",
+      "notice": "THIRD_PARTY_NOTICES.md#Intel XPU oneAPI runtime (Windows Intel XPU Labs edition)",
+      "source": "none",
+      "reviewed": "2026-12-25",
+      "review_on_new": true,
+      "reviewed_new_files": [
+        "engine/_internal/Library/bin/libmmd.dll",
+        "engine/_internal/Library/bin/sycl9.dll",
+        "engine/_internal/Library/bin/ur_adapter_level_zero.dll",
+        "engine/_internal/Library/bin/ur_adapter_level_zero_v2.dll",
+        "engine/_internal/Library/bin/ur_adapter_opencl.dll",
+        "engine/_internal/Library/bin/ur_loader.dll",
+        "engine/_internal/Library/bin/ur_win_proxy_loader.dll"
+      ]
+    },
+    {
+      "id": "intel-xpu-onemkl-windows",
+      "glob": "engine/_internal/Library/bin/{mkl_core.3.dll,mkl_tbb_thread.3.dll,mkl_def.3.dll,mkl_mc3.3.dll,mkl_avx2.3.dll,mkl_avx512.3.dll,mkl_avx10.3.dll,mkl_vml_def.3.dll,mkl_vml_mc3.3.dll,mkl_vml_avx2.3.dll,mkl_vml_avx512.3.dll,mkl_vml_avx10.3.dll,mkl_vml_cmpt.3.dll,mkl_sycl_blas.6.dll,mkl_sycl_dft.6.dll,mkl_sycl_lapack.6.dll,tbb12.dll}",
+      "platforms": ["windows"],
+      "component": "Intel oneAPI Math Kernel Library (oneMKL and oneMKL-SYCL) and the oneTBB build it threads with (Windows XPU Labs edition)",
+      "licence": "LicenseRef-Intel-Simplified-Software-License",
+      "vendor": "Intel",
+      "basis": "Intel Simplified Software License (Version October 2022): binary redistribution without modification (verified byte-identical to wheel RECORD SHA-256 through xpu-runtime.json), verbatim ISSL text and copyright notices reproduced in THIRD_PARTY_NOTICES.md. The mkl 2026.1.0, onemkl-sycl-blas/dft/lapack 2026.1.0 and tbb 2023.1.0 win_amd64 wheels all carry the same LICENSE.txt (SHA-256 7721633d0ddff43f...): \"You may use and redistribute the software, which is provided in binary form only, (the \\\"Software\\\"), without modification\" (https://pypi.org/project/mkl/; https://pypi.org/project/onemkl-sycl-blas/; https://pypi.org/project/onemkl-sycl-dft/; https://pypi.org/project/onemkl-sycl-lapack/; https://pypi.org/project/tbb/).",
+      "notice": "THIRD_PARTY_NOTICES.md#Intel XPU oneAPI runtime (Windows Intel XPU Labs edition)",
+      "source": "none",
+      "reviewed": "2026-12-25",
+      "review_on_new": true,
+      "reviewed_new_files": [
+        "engine/_internal/Library/bin/mkl_avx10.3.dll",
+        "engine/_internal/Library/bin/mkl_avx2.3.dll",
+        "engine/_internal/Library/bin/mkl_avx512.3.dll",
+        "engine/_internal/Library/bin/mkl_core.3.dll",
+        "engine/_internal/Library/bin/mkl_def.3.dll",
+        "engine/_internal/Library/bin/mkl_mc3.3.dll",
+        "engine/_internal/Library/bin/mkl_sycl_blas.6.dll",
+        "engine/_internal/Library/bin/mkl_sycl_dft.6.dll",
+        "engine/_internal/Library/bin/mkl_sycl_lapack.6.dll",
+        "engine/_internal/Library/bin/mkl_tbb_thread.3.dll",
+        "engine/_internal/Library/bin/mkl_vml_avx10.3.dll",
+        "engine/_internal/Library/bin/mkl_vml_avx2.3.dll",
+        "engine/_internal/Library/bin/mkl_vml_avx512.3.dll",
+        "engine/_internal/Library/bin/mkl_vml_cmpt.3.dll",
+        "engine/_internal/Library/bin/mkl_vml_def.3.dll",
+        "engine/_internal/Library/bin/mkl_vml_mc3.3.dll",
+        "engine/_internal/Library/bin/tbb12.dll"
+      ]
+    },
+    {
+      "id": "intel-xpu-pti-windows",
+      "glob": "engine/_internal/Library/bin/pti_view-1.dll",
+      "platforms": ["windows"],
+      "component": "Intel Profiling Tools Interface runtime (pti_view, Windows XPU Labs edition)",
+      "licence": "MIT",
+      "vendor": "Intel",
+      "basis": "Intel Profiling Tools Interface (intel-pti 1.1.0) is MIT licensed; the wheel LICENSE.txt is the MIT License, Copyright (C) Intel Corporation (verified byte-identical to wheel RECORD SHA-256) (https://pypi.org/project/intel-pti/).",
+      "notice": "THIRD_PARTY_NOTICES.md#Intel XPU oneAPI runtime (Windows Intel XPU Labs edition)",
+      "source": "none",
+      "reviewed": "2026-12-25",
+      "review_on_new": true,
+      "reviewed_new_files": [
+        "engine/_internal/Library/bin/pti_view-1.dll"
+      ]
+    },
+    {
+      "id": "intel-xpu-umf-windows",
+      "glob": "engine/_internal/Library/bin/umf.dll",
+      "platforms": ["windows"],
+      "component": "Unified Memory Framework (umf, Windows XPU Labs edition)",
+      "licence": "Apache-2.0 WITH LLVM-exception",
+      "vendor": "Intel",
+      "basis": "Unified Memory Framework (umf 1.1.0) is Apache-2.0 with LLVM exceptions; the wheel ships LICENSE.TXT with that text (verified byte-identical to wheel RECORD SHA-256) (https://pypi.org/project/umf/).",
+      "notice": "THIRD_PARTY_NOTICES.md#Intel XPU oneAPI runtime (Windows Intel XPU Labs edition)",
+      "source": "none",
+      "reviewed": "2026-12-25",
+      "review_on_new": true,
+      "reviewed_new_files": [
+        "engine/_internal/Library/bin/umf.dll"
+      ]
+    },
+    {
+      "id": "intel-xpu-hwloc-windows",
+      "glob": "engine/_internal/Library/bin/libhwloc-15.dll",
+      "platforms": ["windows"],
+      "component": "Portable Hardware Locality (hwloc, bundled via tcmlib for UMF in the Windows XPU Labs edition)",
+      "licence": "BSD-3-Clause",
+      "vendor": "hwloc",
+      "basis": "hwloc bundled in Intel tcmlib 1.5.0 is BSD-3-Clause (verified byte-identical to wheel RECORD SHA-256); tcmlib third-party-programs.txt names \"Portable Hardware Locality (hwloc)\" with its BSD notices (https://pypi.org/project/tcmlib/; https://www.open-mpi.org/projects/hwloc/).",
+      "notice": "THIRD_PARTY_NOTICES.md#Intel XPU oneAPI runtime (Windows Intel XPU Labs edition)",
+      "source": "none",
+      "reviewed": "2026-12-25",
+      "review_on_new": true,
+      "reviewed_new_files": [
+        "engine/_internal/Library/bin/libhwloc-15.dll"
+      ]
+    },
+    {
       "id": "nvidia-cuda-attachment-a-windows",
       "glob": "engine/_internal/{cublas64_12,cublasLt64_12,cudart64_12,edit/cublas64_12,edit/cublasLt64_12,edit/cudart64_12,torch/lib/cublas64_13,torch/lib/cublasLt64_13,torch/lib/cudart64_13,torch/lib/cufft64_12,torch/lib/cufftw64_12,torch/lib/cupti64_*,torch/lib/curand64_10,torch/lib/cusolver64_12,torch/lib/cusparse64_12,torch/lib/nvJitLink_*,torch/lib/nvToolsExt64_*,torch/lib/nvrtc-builtins64_*,torch/lib/nvrtc64_130_0,torchvision/nvjpeg64_*}.dll",
       "platforms": ["windows"],
@@ -760,7 +862,7 @@
     },
     {
       "id": "pytorch-core-windows",
-      "glob": "engine/_internal/{torch/_C.*.pyd,torch/lib/{c10,c10_cuda,c10_hip,caffe2_nvrtc,shm,torch,torch_cpu,torch_cuda,torch_global_deps,torch_hip,torch_python}.dll}",
+      "glob": "engine/_internal/{torch/_C.*.pyd,torch/lib/{c10,c10_cuda,c10_hip,c10_xpu,caffe2_nvrtc,shm,torch,torch_cpu,torch_cuda,torch_global_deps,torch_hip,torch_xpu,torch_python}.dll}",
       "platforms": ["windows"],
       "component": "PyTorch",
       "licence": "BSD-3-Clause",
