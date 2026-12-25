@@ -43,6 +43,9 @@ import zlib from 'node:zlib';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const DEVDIAG_MARKER = '__LOCALSR_DEVDIAG__';
 const TERMINAL_JOB_STATUSES = new Set(['completed', 'cancelled', 'failed', 'interrupted']);
+// Large enough (1024 tiles at tile_size=64) that the cancel command lands mid-flight
+// even on fast CPU runners rather than after the job finishes (T46(i)).
+export const CANCEL_INPUT_SIZE = 2048;
 
 // Precompute IEEE 802.3 CRC32 table for stdlib-only PNG encoding.
 const CRC32_TABLE = (() => {
@@ -491,6 +494,53 @@ class WebDriverClient {
     return this.request('POST', `/session/${this.sessionId}/execute/sync`, { script, args });
   }
 
+  async getWindowHandles() {
+    return this.request('GET', `/session/${this.sessionId}/window/handles`);
+  }
+
+  async switchToWindow(handle) {
+    return this.request('POST', `/session/${this.sessionId}/window`, { handle });
+  }
+
+  async inspectPageState() {
+    return this.executeSync(`
+      const internals = window.__TAURI_INTERNALS__;
+      return {
+        href: String(window.location?.href ?? ''),
+        title: String(document.title ?? ''),
+        readyState: String(document.readyState ?? ''),
+        isTauri: Boolean(window.isTauri),
+        hasInvoke: Boolean(internals && typeof internals.invoke === 'function'),
+        internalsKeys: internals ? Object.keys(internals) : null,
+        bodyPreview: String(document.body?.innerText ?? '').trim().slice(0, 200),
+      };
+    `);
+  }
+
+  async waitForTauriWindow(timeoutMs = 90_000) {
+    let lastReport = 'no handles inspected';
+    return pollUntil(
+      'Tauri window with __TAURI_INTERNALS__.invoke',
+      async () => {
+        const handles = await this.getWindowHandles();
+        const states = [];
+        for (const handle of handles) {
+          await this.switchToWindow(handle);
+          const state = await this.inspectPageState();
+          states.push({ handle, ...state });
+          if (state.hasInvoke) {
+            return { handle, state, handleCount: handles.length };
+          }
+        }
+        lastReport = JSON.stringify(states);
+        return null;
+      },
+      { timeoutMs, intervalMs: 500 },
+    ).catch((error) => {
+      throw new Error(`${error.message}; page states: ${lastReport}`);
+    });
+  }
+
   async invokeTauri(command, payload = {}) {
     const res = await this.executeAsync(
       `
@@ -498,7 +548,10 @@ class WebDriverClient {
       (async () => {
         try {
           if (!window.__TAURI_INTERNALS__ || typeof window.__TAURI_INTERNALS__.invoke !== 'function') {
-            done({ ok: false, error: '__TAURI_INTERNALS__.invoke is unavailable' });
+            done({
+              ok: false,
+              error: '__TAURI_INTERNALS__.invoke is unavailable (href=' + String(window.location?.href ?? '') + ', title=' + String(document.title ?? '') + ', readyState=' + String(document.readyState ?? '') + ')',
+            });
             return;
           }
           const value = await window.__TAURI_INTERNALS__.invoke(cmd, args);
@@ -533,6 +586,76 @@ export function describeJobs(snap) {
   const jobs = (snap.jobs ?? []).map((j) => `${j.id}:${j.media_id}:${j.status}`).join(', ');
   const runtime = snap.runtime ?? {};
   return `worker=${runtime.worker} active_job_id=${runtime.active_job_id || '-'} status_title=${runtime.status_title || '-'} jobs=[${jobs}]`;
+}
+
+export function describeSnapshot(snap) {
+  if (!snap) return 'none';
+  const media = (snap.media ?? [])
+    .map((m) => `${m.name}:${m.probe_status}:${m.width ?? '?'}x${m.height ?? '?'}`)
+    .join(', ');
+  const runtime = snap.runtime ?? {};
+  const detail = runtime.status_detail ? ` status_detail=${JSON.stringify(runtime.status_detail)}` : '';
+  return `${describeJobs(snap)}${detail} media=[${media}]`;
+}
+
+export function stripWindowsExtendedPrefix(filePath) {
+  return typeof filePath === 'string' && filePath.startsWith('\\\\?\\')
+    ? filePath.slice(4)
+    : filePath;
+}
+
+export function normalizePathForCompare(filePath, { platform = process.platform } = {}) {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  let resolved = stripWindowsExtendedPrefix(filePath);
+  if (platform === process.platform && fs.existsSync(resolved)) {
+    try {
+      resolved = stripWindowsExtendedPrefix(fs.realpathSync.native(resolved));
+    } catch {
+      // Fall back to lexical resolution.
+    }
+  }
+  resolved = pathApi.resolve(resolved);
+  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function isPathInsideDir(filePath, dirPath, { platform = process.platform } = {}) {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const target = normalizePathForCompare(filePath, { platform });
+  const root = normalizePathForCompare(dirPath, { platform });
+  const rel = pathApi.relative(root, target);
+  return Boolean(rel) && !rel.startsWith('..') && !pathApi.isAbsolute(rel);
+}
+
+function openFilesViaSingleInstance(appPath, files, { timeoutMs = 30_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(appPath, files, {
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (chunk) => {
+      output += chunk.toString('utf8').slice(-2000);
+    });
+    child.stderr.on('data', (chunk) => {
+      output += chunk.toString('utf8').slice(-2000);
+    });
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`Single-instance handoff timed out after ${timeoutMs} ms${output ? `: ${output.trim()}` : ''}`));
+    }, timeoutMs);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`Single-instance handoff exited with code ${code}${output ? `: ${output.trim()}` : ''}`));
+      }
+    });
+  });
 }
 
 // select_media updates the host at once, but the window picks the selection up from its next
@@ -664,6 +787,14 @@ function runSelfTest() {
       'worker=ready active_job_id=- status_title=Ready jobs=[j-2:m-large:queued]',
     );
     assert.equal(describeJobs(null), 'none');
+    assert.equal(
+      describeSnapshot({
+        runtime: { worker: 'ready', active_job_id: '', status_title: 'Ready' },
+        jobs: [],
+        media: [{ name: 'in.png', probe_status: 'ready', width: 32, height: 32 }],
+      }),
+      'worker=ready active_job_id=- status_title=Ready jobs=[] media=[in.png:ready:32x32]',
+    );
     const appDir = path.join(tmp, 'app');
     fs.mkdirSync(appDir);
     const appPath = path.join(appDir, 'localsr-next.exe');
@@ -676,6 +807,23 @@ function runSelfTest() {
     assert.throws(() => seedPortableProfile({ appPath, modelPath, outputDir }), /already exists/);
     portable.cleanup();
     assert.deepEqual(fs.readdirSync(appDir), ['localsr-next.exe']);
+    assert.ok(CANCEL_INPUT_SIZE >= 1024, 'cancel fixture must be large enough to cancel mid-flight');
+    assert.equal(
+      isPathInsideDir(
+        '\\\\?\\C:\\Users\\runneradmin\\AppData\\Local\\Temp\\smoke\\output\\out.png',
+        'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\smoke\\output',
+        { platform: 'win32' },
+      ),
+      true,
+    );
+    assert.equal(
+      isPathInsideDir(
+        'C:\\Users\\runneradmin\\output2\\out.png',
+        'C:\\Users\\runneradmin\\output',
+        { platform: 'win32' },
+      ),
+      false,
+    );
     console.log('PASS: desktop/realapp/smoke.mjs --self-test (fixtures, PNG verifier, devdiag invariants, portable profile)');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -691,7 +839,9 @@ async function runRealAppSmoke(opts) {
     throw new Error(`Application binary not found: ${appPath}`);
   }
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'localsr-realapp-'));
+  const tmpRoot = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'localsr-realapp-')),
+  );
   const dataHome = path.join(tmpRoot, 'data');
   const cacheHome = path.join(tmpRoot, 'cache');
   const inputDir = path.join(tmpRoot, 'input');
@@ -705,8 +855,8 @@ async function runRealAppSmoke(opts) {
     height: 32,
   });
   const cancelPng = writeSyntheticPng(path.join(inputDir, 'smoke-cancel.png'), {
-    width: 256,
-    height: 256,
+    width: CANCEL_INPUT_SIZE,
+    height: CANCEL_INPUT_SIZE,
   });
   const profile = opts.portable
     ? seedPortableProfile({ appPath, modelPath, outputDir })
@@ -752,16 +902,40 @@ async function runRealAppSmoke(opts) {
       await driver.waitForReady(30_000);
     }
 
-    await driver.newSession(appPath, [inputPng, cancelPng]);
+    // On Windows, msedgedriver treats tauri:options.args as Chromium switches (prepending
+    // `--` to positional file paths), so launch with no args and deliver the input PNGs via
+    // a real single-instance OS handoff once the window and worker are ready.
+    const launchArgs = process.platform === 'win32' ? [] : [inputPng, cancelPng];
+    await driver.newSession(appPath, launchArgs);
+    await driver.waitForTauriWindow(Math.min(opts.timeoutMs, 90_000));
 
     // ---------------------------------------------------------------------
     // Flow 1: Import + preview
     // ---------------------------------------------------------------------
     const flow1Start = Date.now();
+    let lastWorkerSnap = null;
+    await pollUntil(
+      'worker ready',
+      async () => {
+        const snap = await driver.invokeTauri('get_snapshot');
+        lastWorkerSnap = snap;
+        return snap?.runtime?.worker === 'ready' ? snap : null;
+      },
+      { timeoutMs: opts.timeoutMs },
+    ).catch((error) => {
+      throw new Error(`${error.message}; last snapshot: ${describeSnapshot(lastWorkerSnap)}`);
+    });
+
+    if (launchArgs.length === 0) {
+      await openFilesViaSingleInstance(appPath, [inputPng, cancelPng]);
+    }
+
+    let lastReadySnap = null;
     const readySnapshot = await pollUntil(
       'worker ready and both launched PNGs probed',
       async () => {
         const snap = await driver.invokeTauri('get_snapshot');
+        lastReadySnap = snap;
         if (snap?.runtime?.worker !== 'ready') return null;
         const small = (snap.media ?? []).find((m) => m.name === 'smoke-input.png');
         const large = (snap.media ?? []).find((m) => m.name === 'smoke-cancel.png');
@@ -770,7 +944,9 @@ async function runRealAppSmoke(opts) {
         return { snap, small, large };
       },
       { timeoutMs: opts.timeoutMs },
-    );
+    ).catch((error) => {
+      throw new Error(`${error.message}; last snapshot: ${describeSnapshot(lastReadySnap)}`);
+    });
 
     assert.equal(readySnapshot.small.width, 32, 'smoke-input.png width must be 32');
     assert.equal(readySnapshot.small.height, 32, 'smoke-input.png height must be 32');
@@ -847,7 +1023,7 @@ async function runRealAppSmoke(opts) {
     const outputPath = completedJob.job.output_path;
     assert.ok(outputPath, 'completed job must populate output_path');
     assert.ok(
-      path.resolve(outputPath).startsWith(path.resolve(outputDir)),
+      isPathInsideDir(outputPath, outputDir),
       `output_path "${outputPath}" must be inside isolated outputDir "${outputDir}"`,
     );
 
@@ -881,7 +1057,7 @@ async function runRealAppSmoke(opts) {
     }
     assert.equal(rejectedBadMedia, true, 'add_media with nonexistent/ungranted path must fail cleanly');
 
-    // 3b. Cancel mid-flight on the larger 256x256 PNG and confirm clean recovery.
+    // 3b. Cancel mid-flight on the larger cancel PNG and confirm clean recovery.
     await selectMediaInWindow(driver, readySnapshot.large.id);
     const startedCancelFlow = await driver.executeSync(`
       const btn =
@@ -894,8 +1070,17 @@ async function runRealAppSmoke(opts) {
     `);
     assert.equal(startedCancelFlow, true, 'Start button must be enabled for cancel flow');
 
-    // Issue cancel right away (either via cancel button or cancel_jobs command).
-    await sleep(100);
+    // Wait until the job is actually running in the worker, then cancel mid-flight.
+    await pollUntil(
+      'cancel job to start running',
+      async () => {
+        const snap = await driver.invokeTauri('get_snapshot');
+        const job = (snap.jobs ?? []).find((j) => j.media_id === readySnapshot.large.id);
+        if (!job) return null;
+        return job.status === 'running' || TERMINAL_JOB_STATUSES.has(job.status) ? job : null;
+      },
+      { timeoutMs: 30_000, intervalMs: 50 },
+    );
     await driver.invokeTauri('cancel_jobs', { keepPartial: false });
 
     let lastCancelSnap = null;
@@ -915,6 +1100,19 @@ async function runRealAppSmoke(opts) {
     ).catch((error) => {
       throw new Error(`${error.message}; last snapshot: ${describeJobs(lastCancelSnap)}`);
     });
+    assert.equal(
+      settledAfterCancel.job.status,
+      'cancelled',
+      `cancel flow must cancel mid-flight rather than completing (${describeJobs(settledAfterCancel.snap)})`,
+    );
+    const strayTempsAfterCancel = fs
+      .readdirSync(outputDir)
+      .filter((name) => name.startsWith('.localsr-') && name.endsWith('.tmp'));
+    assert.deepEqual(
+      strayTempsAfterCancel,
+      [],
+      `leftover temporary files after cancel: ${strayTempsAfterCancel.join(', ')}`,
+    );
     assert.equal(
       settledAfterCancel.snap.runtime.worker,
       'ready',

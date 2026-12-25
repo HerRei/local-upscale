@@ -129,6 +129,57 @@ pub(crate) fn compiled_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+#[cfg(any(all(target_os = "windows", feature = "devdiag"), test))]
+const WRY_DEFAULT_WEBVIEW2_BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
+
+#[cfg(any(all(target_os = "windows", feature = "devdiag"), test))]
+fn resolve_devdiag_webview2_browser_args(
+    devdiag_env: Option<&str>,
+    existing: Option<&str>,
+    env_args: Option<&str>,
+) -> Option<String> {
+    if devdiag_env.map(str::trim) != Some("1") {
+        return None;
+    }
+    let extra = env_args.map(str::trim).filter(|value| !value.is_empty())?;
+    let base = existing
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(WRY_DEFAULT_WEBVIEW2_BROWSER_ARGS);
+    Some(format!("{base} {extra}"))
+}
+
+/// WebView2 Runtime 150+ ignores `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` in elevated host
+/// processes (including GitHub Actions' `runneradmin`), which drops Edge WebDriver's
+/// `--remote-debugging-port`. In `devdiag` Windows builds only, when `LOCALSR_DEVDIAG=1`,
+/// forward that variable through `WindowConfig.additional_browser_args` (WebView2's COM API
+/// option, which survives elevation) while keeping wry's default flags. Non-`devdiag`
+/// release builds never compile or apply this.
+#[cfg(any(all(target_os = "windows", feature = "devdiag"), test))]
+fn apply_devdiag_webview2_browser_args(
+    windows: &mut [tauri::utils::config::WindowConfig],
+    devdiag_env: Option<&str>,
+    env_args: Option<&str>,
+) {
+    #[cfg(all(target_os = "windows", feature = "devdiag"))]
+    {
+        for window in windows {
+            if let Some(merged) = resolve_devdiag_webview2_browser_args(
+                devdiag_env,
+                window.additional_browser_args.as_deref(),
+                env_args,
+            ) {
+                window.additional_browser_args = Some(merged);
+            }
+        }
+    }
+    #[cfg(not(all(target_os = "windows", feature = "devdiag")))]
+    {
+        let _ = (windows, devdiag_env, env_args);
+    }
+}
+
 /// The compiled context, with Tauri's own app folders in a portable copy's data folder: on
 /// Windows and Linux they hold the window's web data (WebView2's and WebKitGTK's profile).
 /// WKWebView keeps its data in the account's Library whatever the folders are.
@@ -137,6 +188,16 @@ fn app_context() -> tauri::Context<tauri::Wry> {
     if let Some(copy) = portable_copy::current().filter(|copy| copy.writable()) {
         context.config_mut().app.app_directories_override = Some(
             tauri::utils::config::AppDirectoriesOverride::Root(copy.webview_root()),
+        );
+    }
+    #[cfg(all(target_os = "windows", feature = "devdiag"))]
+    {
+        let devdiag_env = env::var("LOCALSR_DEVDIAG").ok();
+        let webview2_args = env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
+        apply_devdiag_webview2_browser_args(
+            &mut context.config_mut().app.windows,
+            devdiag_env.as_deref(),
+            webview2_args.as_deref(),
         );
     }
     context
@@ -1539,5 +1600,87 @@ mod tests {
         assert!(!allow_macos_single_instance(Some(foreign_socket), 501));
         assert!(!allow_macos_single_instance(Some(own_file), 501));
         assert!(!allow_macos_single_instance(Some(foreign_file), 501));
+    }
+
+    #[test]
+    fn devdiag_webview2_browser_args_require_opt_in_and_preserve_wry_defaults() {
+        for off in [None, Some(""), Some("0"), Some("true"), Some("yes")] {
+            assert_eq!(
+                resolve_devdiag_webview2_browser_args(
+                    off,
+                    None,
+                    Some("--remote-debugging-port=9222"),
+                ),
+                None,
+                "must stay disabled for LOCALSR_DEVDIAG={off:?}"
+            );
+        }
+        assert_eq!(
+            resolve_devdiag_webview2_browser_args(Some("1"), None, None),
+            None
+        );
+        assert_eq!(
+            resolve_devdiag_webview2_browser_args(Some("1"), None, Some("   ")),
+            None
+        );
+        assert_eq!(
+            resolve_devdiag_webview2_browser_args(
+                Some("1"),
+                None,
+                Some(" --remote-debugging-port=0 "),
+            ),
+            Some(format!(
+                "{WRY_DEFAULT_WEBVIEW2_BROWSER_ARGS} --remote-debugging-port=0"
+            ))
+        );
+        assert_eq!(
+            resolve_devdiag_webview2_browser_args(
+                Some("1"),
+                Some("--existing-flag"),
+                Some("--remote-debugging-port=9222"),
+            ),
+            Some("--existing-flag --remote-debugging-port=9222".to_string())
+        );
+    }
+
+    #[test]
+    fn compiled_config_never_sets_remote_debugging_port_and_release_ignores_env() {
+        let mut context = compiled_context();
+        for window in &context.config().app.windows {
+            assert_eq!(window.additional_browser_args, None);
+        }
+        #[cfg(not(feature = "devdiag"))]
+        {
+            apply_devdiag_webview2_browser_args(
+                &mut context.config_mut().app.windows,
+                Some("1"),
+                Some("--remote-debugging-port=9222"),
+            );
+            for window in &context.config().app.windows {
+                assert_eq!(window.additional_browser_args, None);
+            }
+        }
+        #[cfg(all(target_os = "windows", feature = "devdiag"))]
+        {
+            apply_devdiag_webview2_browser_args(
+                &mut context.config_mut().app.windows,
+                None,
+                Some("--remote-debugging-port=9222"),
+            );
+            for window in &context.config().app.windows {
+                assert_eq!(window.additional_browser_args, None);
+            }
+            apply_devdiag_webview2_browser_args(
+                &mut context.config_mut().app.windows,
+                Some("1"),
+                Some("--remote-debugging-port=0"),
+            );
+            assert!(context.config().app.windows.iter().all(|window| {
+                window.additional_browser_args.as_deref()
+                    == Some(&format!(
+                        "{WRY_DEFAULT_WEBVIEW2_BROWSER_ARGS} --remote-debugging-port=0"
+                    ))
+            }));
+        }
     }
 }

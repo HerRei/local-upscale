@@ -6,17 +6,18 @@ name: Windows real-app smoke (WebView2)
 # devdiag invariants. The other UI tests run Playwright against a fake host on Linux, and
 # platform-acceptance.yml runs only the host handshake on Windows.
 #
-# About 45 runner-minutes, so not per pull request (platform audit OD-17): meant to run nightly
-# on the release branch, on every release tag, and by hand (the first two are off, see `on`). A workflow can be dispatched only from
+# About 45 runner-minutes, so not per pull request (platform audit OD-17): nightly on the
+# release branch, on every release tag, and by hand. A workflow can be dispatched only from
 # the default branch, so platform-acceptance.yml (windows_realapp) starts this one on a branch.
 # The nightly run checks out the LOCALSR_NIGHTLY_REF repository variable when it is set (for
 # example the release candidate branch), else the newest release/v* branch; with neither it
 # does nothing.
 
-# OFF while the job is red at WebDriver session creation ("DevToolsActivePort file doesn't
-# exist", DEFERRED.md T50): by hand and through platform-acceptance.yml only. With the fix,
-# put back `schedule: - cron: "40 2 * * *"` and `push: tags: ["v*"]`.
 on:
+  schedule:
+    - cron: "40 2 * * *"
+  push:
+    tags: ["v*"]
   workflow_dispatch:
   workflow_call:
 
@@ -211,17 +212,24 @@ jobs:
           # Does WebView2 take either variable, and does it write DevToolsActivePort?
           function Test-DebugPort([string]$label, [int]$port) {
             $udf = Join-Path $env:RUNNER_TEMP "wv2-udf-$port"
+            $env:LOCALSR_DEVDIAG = "1"
             $env:WEBVIEW2_USER_DATA_FOLDER = $udf
             $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
             $app = Start-Process -FilePath desktop/src-tauri/target/debug/localsr-next.exe -PassThru
-            Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER, Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+            Remove-Item Env:LOCALSR_DEVDIAG, Env:WEBVIEW2_USER_DATA_FOLDER, Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
             $started = Get-Date
             $answer = $null
-            while (-not $answer -and ((Get-Date) - $started).TotalSeconds -lt 120 -and -not $app.HasExited) {
+            while (-not $answer -and ((Get-Date) - $started).TotalSeconds -lt 45 -and -not $app.HasExited) {
               Start-Sleep -Seconds 5
               try { $answer = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/version" -TimeoutSec 3 } catch { }
             }
             "[$label] after $([int]((Get-Date) - $started).TotalSeconds) s: pid=$($app.Id) exited=$($app.HasExited) devtools=$($answer | ConvertTo-Json -Compress)"
+            if ($answer) {
+              try {
+                $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/list" -TimeoutSec 3
+                "[$label] devtools targets: $($targets | ConvertTo-Json -Compress)"
+              } catch { }
+            }
             "[$label] DevToolsActivePort in WEBVIEW2_USER_DATA_FOLDER: $(@(Get-ChildItem -LiteralPath $udf -Recurse -Force -Filter DevToolsActivePort -ErrorAction SilentlyContinue).Count)"
             Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'localsr|msedgewebview2' -and $_.CommandLine -notmatch '--type=' } |
               ForEach-Object { "[$label] $($_.ProcessId) parent=$($_.ParentProcessId) $($_.Name) $($_.CommandLine)" }
