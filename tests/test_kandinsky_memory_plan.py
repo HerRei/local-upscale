@@ -97,7 +97,8 @@ def bundles(monkeypatch, tmp_path):
     ("model", "kind", "budget_gib", "expected"),
     [
         (Q8, "cuda", 12, RESIDENT),
-        (Q8, "cuda", 8, RESIDENT),  # the catalog's measured 8 GiB peak
+        (Q8, "cuda", 8.8, RESIDENT),  # the catalog's measured 8.8 GiB peak
+        (Q8, "cuda", 8, LOSSLESS),
         (Q8, "cuda", 6, LOSSLESS),
         (Q8, "cuda", 4, LOSSLESS),
         (Q8, "cuda", 3, STREAM),
@@ -120,7 +121,7 @@ def test_each_simulated_budget_picks_its_plan(bundles, model, kind, budget_gib, 
         model,
         bundles.directory,
         admission(kind, torch.float32 if kind == "cpu" else torch.bfloat16),
-        memory_budget=budget_gib * GIB,
+        memory_budget=int(budget_gib * GIB),
         log=lines.append,
     )
     (call,) = bundles.calls
@@ -172,7 +173,7 @@ def test_the_budget_only_caps_what_the_device_has(bundles):
     )
     assert bundles.calls[0]["plan"] == LOSSLESS
     assert "5.0 GB free on cuda:0" in lines[0] and "budget" not in lines[0]
-    assert "resident needs about 8.0 GB" in lines[0]
+    assert "resident needs about 8.8 GB" in lines[0]
 
 
 def test_the_plan_is_chosen_from_the_reading_without_a_budget(bundles):
@@ -200,14 +201,14 @@ def test_a_loaded_bundle_stays_while_its_plan_still_fits_and_reloads_when_not(bu
 
     def held_device_bytes(pipeline, device):
         held.append((pipeline, device))
-        return 7 * GIB
+        return int(7.8 * GIB)
 
     monkeypatch.setattr(kandinsky_sr, "held_device_bytes", held_device_bytes)
     bundles.reading["free"] = 1 * GIB
     again = kandinsky_sr.load(engine, Q8, bundles.directory, cuda, log=lines.append)
     assert again is first and len(bundles.calls) == 1
     assert held == [(first, torch.device("cuda:0"))]
-    assert "memory plan: resident" in lines[1] and "8.0 GB free" in lines[1]
+    assert "memory plan: resident" in lines[1] and "8.8 GB free" in lines[1]
     smaller = kandinsky_sr.load(
         engine,
         Q8,
