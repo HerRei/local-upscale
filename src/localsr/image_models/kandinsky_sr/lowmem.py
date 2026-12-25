@@ -701,6 +701,28 @@ _EMULATED_BF16_CUDA_DECODE_HEADROOM_MIB = {
     "savers": 1075,
     "small": 897,
 }
+# ROCm native BF16 with MIOpen FIND_MODE=FAST and MIOPEN_DEBUG_CONV_GEMM!=0 (RX 9060 XT gfx1200,
+# lane 526): whole-tile 1024 px FLUX VAE decode allocates a 4.50 GiB MIOpen im2col workspace
+# (256 * 3 * 3 * 1024^2 * 2 B). Measured Q8 peaks: resident 11.16 GiB alloc / 11.82 GiB reserved /
+# 12.32 GiB KFD (13.15 GiB multi-tile); whole_vae 7.29 GiB alloc / 7.85 GiB reserved / 8.44 GiB
+# card; banded savers (vae:128) 2.17 / 2.72 GiB; small (vae:64) 1.91 / 2.19 GiB.
+_ROCM_BF16_IM2COL_Q8_NEED_MIB = {
+    "resident": 13824,
+    "whole_vae": 8806,
+}
+
+
+def _rocm_bf16_im2col_active(device_kind: str, dtype: str) -> bool:
+    import os
+
+    return (
+        device_kind == "cuda"
+        and dtype == "bf16"
+        and bool(getattr(torch.version, "hip", None))
+        and os.environ.get("MIOPEN_DEBUG_CONV_GEMM", "").strip() != "0"
+    )
+
+
 # Allocator and kernel workspace on top of the live tensors: the resident Q8 plan counts 7033 MiB
 # and ran at an 8 GiB cap on ROCm with Diffusers' VAE tiling. This multiplier estimates
 # workspace on discrete GPUs; the Metal table below uses separate real-weight measurements.
@@ -794,6 +816,12 @@ def plan_need_bytes(
             * _OVERHEAD
             * _MIB
         )
+    if (
+        _rocm_bf16_im2col_active(device_kind, dtype)
+        and activations in _ROCM_BF16_IM2COL_Q8_NEED_MIB
+    ):
+        extra_weights = weights - transformer_weights(True)
+        return int((_ROCM_BF16_IM2COL_Q8_NEED_MIB[activations] + extra_weights) * _MIB)
     return int((weights + _VAE_MIB + _ACTIVATION_MIB[activations]) * _OVERHEAD * _MIB)
 
 
@@ -889,7 +917,11 @@ def _resident_need_bytes(
         compute_dtype=dtype,
         sdpa_kind=sdpa,
     )
-    if device_kind == "cuda" and (dtype == "fp32" or (dtype == "bf16" and sdpa == "math")):
+    if device_kind == "cuda" and (
+        dtype == "fp32"
+        or (dtype == "bf16" and sdpa == "math")
+        or _rocm_bf16_im2col_active(device_kind, dtype)
+    ):
         return max(int(resident_peak_bytes or 0), formula)
     if resident_peak_bytes:
         return int(resident_peak_bytes)

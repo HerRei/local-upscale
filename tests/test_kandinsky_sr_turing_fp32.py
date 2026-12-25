@@ -224,9 +224,18 @@ def test_fp32_and_emulated_bf16_estimates_cover_measured_t4_peaks_and_shrink():
     )
     assert emulated_bf16_resident >= int(T4_EMULATED_BF16_RESERVED_BYTES * lowmem._OVERHEAD)
 
-    # Native BF16 estimates stay unchanged.
-    bf16_resident_plan, bf16_need = lowmem.choose_plan(
+    # Native BF16 steps 8.0 GiB free down to whole_vae and admits resident at Q8.peak_vram_bytes.
+    bf16_8g_plan, _ = lowmem.choose_plan(
         8 * GIB,
+        quantized=True,
+        resident_peak_bytes=Q8.peak_vram_bytes,
+        device_kind="cuda",
+        compute_dtype="bf16",
+        sdpa_kind="flash",
+    )
+    assert bf16_8g_plan == WHOLE_VAE
+    bf16_resident_plan, bf16_need = lowmem.choose_plan(
+        Q8.peak_vram_bytes,
         quantized=True,
         resident_peak_bytes=Q8.peak_vram_bytes,
         device_kind="cuda",
@@ -411,16 +420,28 @@ def test_turing_memory_plan_t4_16gb_resident_12gb_and_8gb_step_down_or_refuse(
     assert calls[-1]["plan"] == WHOLE_VAE
     monkeypatch.delenv("LOCALSR_KANDINSKY_SR_CUDA_DTYPE")
 
-    # Ampere sm_80 with 8.0 GiB free still gets native BF16 resident (unchanged; disable the
-    # sm_80+ stream-Q8 speed preference to verify the 8.0 GiB resident threshold directly).
+    # Ampere sm_80 with Q8.peak_vram_bytes free gets native BF16 resident, while 8.0 GiB steps
+    # down to whole_vae (disable the sm_80+ stream-Q8 speed preference to verify the threshold).
     monkeypatch.setenv("LOCALSR_CUDA_IMAGESR_STREAM_Q8", "0")
     _patch_fake_gpu(
         monkeypatch, hip=None, devices={0: SimpleNamespace(major=8, minor=0, name="A100")}
     )
-    adm_sm80 = kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=8 * GIB, ram_free=12 * GIB)
-    assert adm_sm80.compute_dtype == torch.bfloat16
+    adm_sm80_8g = kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=8 * GIB, ram_free=12 * GIB)
+    assert adm_sm80_8g.compute_dtype == torch.bfloat16
     monkeypatch.setattr(
         kandinsky_sr, "memory_reading", lambda _d, held_bytes=0: (8 * GIB, "8.0 GB free on cuda:0")
+    )
+    kandinsky_sr.load(_make_engine(), Q8, bundle_dir, adm_sm80_8g)
+    assert calls[-1]["plan"] == WHOLE_VAE
+
+    adm_sm80 = kandinsky_sr.admit(
+        Q8, "cuda:0", "auto", cuda_free=Q8.peak_vram_bytes, ram_free=12 * GIB
+    )
+    assert adm_sm80.compute_dtype == torch.bfloat16
+    monkeypatch.setattr(
+        kandinsky_sr,
+        "memory_reading",
+        lambda _d, held_bytes=0: (Q8.peak_vram_bytes, "8.8 GB free on cuda:0"),
     )
     kandinsky_sr.load(_make_engine(), Q8, bundle_dir, adm_sm80)
     assert calls[-1]["plan"] is None
