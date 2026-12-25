@@ -6,17 +6,18 @@ name: Windows real-app smoke (WebView2)
 # devdiag invariants. The other UI tests run Playwright against a fake host on Linux, and
 # platform-acceptance.yml runs only the host handshake on Windows.
 #
-# About 45 runner-minutes, so not per pull request (platform audit OD-17): meant to run nightly
-# on the release branch, on every release tag, and by hand (the first two are off, see `on`). A workflow can be dispatched only from
+# About 45 runner-minutes, so not per pull request (platform audit OD-17): nightly on the
+# release branch, on every release tag, and by hand. A workflow can be dispatched only from
 # the default branch, so platform-acceptance.yml (windows_realapp) starts this one on a branch.
 # The nightly run checks out the LOCALSR_NIGHTLY_REF repository variable when it is set (for
 # example the release candidate branch), else the newest release/v* branch; with neither it
 # does nothing.
 
-# OFF while the job is red at WebDriver session creation ("DevToolsActivePort file doesn't
-# exist", DEFERRED.md T50): by hand and through platform-acceptance.yml only. With the fix,
-# put back `schedule: - cron: "40 2 * * *"` and `push: tags: ["v*"]`.
 on:
+  schedule:
+    - cron: "40 2 * * *"
+  push:
+    tags: ["v*"]
   workflow_dispatch:
   workflow_call:
 

@@ -169,12 +169,13 @@ def test_test_windows_installs_the_pinned_ffmpeg_and_refuses_ffmpeg_skips():
     assert "--junitxml" in run and "user-installed ffmpeg" in run
 
 
-def test_the_windows_real_webview_run_starts_only_by_hand_while_it_is_red():
-    # Red at WebDriver session creation (DEFERRED.md T50): no nightly run, no tag run,
-    # until it passes. Turn the schedule and the v* tags back on with that fix.
+def test_the_windows_real_webview_run_is_nightly_and_on_release_tags_not_per_pr():
     workflow = _workflow("windows-realapp.yml")
     on = _on(workflow)
-    assert set(on) == {"workflow_dispatch", "workflow_call"}
+    assert "pull_request" not in on and "push" in on
+    assert set(on["push"]) == {"tags"}
+    assert on["push"]["tags"] == ["v*"]
+    assert on["schedule"] and "workflow_call" in on and "workflow_dispatch" in on
     job = workflow["jobs"]["windows-realapp"]
     assert job["runs-on"].startswith("windows-")
     smoke = "\n".join(str(step.get("run", "")) for step in job["steps"])
