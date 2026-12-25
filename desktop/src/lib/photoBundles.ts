@@ -17,6 +17,7 @@ import type {
  * helpers let the window say so before a start.
  */
 
+const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
 
 /** The engine feature that runs photo bundles. */
@@ -80,7 +81,12 @@ type PhotoBundle = Pick<
   | 'gpu_only'
   | 'engine_kind'
 > &
-  Partial<Pick<CatalogVideoModel, 'model_id' | 'unsupported_backends' | 'installed' | 'family'>>;
+  Partial<
+    Pick<
+      CatalogVideoModel,
+      'model_id' | 'unsupported_backends' | 'installed' | 'family' | 'quantized'
+    >
+  >;
 type Engine = Pick<EngineInfo, 'features'> | null | undefined;
 type Capabilities = Pick<CapabilityInfo, 'devices' | 'system_ram_total'> &
   Partial<Pick<CapabilityInfo, 'system_ram_available'>>;
@@ -492,7 +498,14 @@ export function photoModelUnavailable(
         true,
       );
     }
-    const residentPeak = model.peak_vram_bytes ?? 0;
+    // On ROCm with MIOpen FIND_MODE=FAST (lanes 526/533), whole-tile 1024 px FLUX VAE decode
+    // adds a 4.50 GiB im2col workspace, raising the Kandinsky 4B resident VRAM floor in
+    // lowmem.py to 13824 MiB (13.5 GiB) for quantized Q8/INT8 and 17340 MiB (16.93 GiB) for BF16.
+    const rocmResidentPeak =
+      model.engine_kind === 'kandinsky_sr' && model.family !== FLASH_FAMILY && gpu?.type === 'rocm'
+        ? (model.quantized === false ? 17340 : 13824) * MIB
+        : 0;
+    const residentPeak = Math.max(model.peak_vram_bytes ?? 0, rocmResidentPeak);
     const gpuFree = gpu?.free_memory ?? 0;
     // Flash never streams its blocks: the worker's plan preview says when it does not fit.
     const needsStream =
