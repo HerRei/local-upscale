@@ -610,6 +610,97 @@ describe('PreviewSquare S42 plan and estimate derivations', () => {
     expect(input?.step_stages).toEqual(drafted.step_stages);
   });
 
+  it('forwards capabilities to buildStartInput so fixed-speed devices drop Faster and Finest in live patches', () => {
+    const snap = demoSnapshot();
+    const photo = makePhoto();
+    const base = snap.capabilities;
+    const capabilities = {
+      ...base,
+      device_choice: {
+        device_id: 'cpu',
+        code: 'cpu_faster' as const,
+      },
+      devices: [
+        ...base.devices,
+        {
+          ...base.devices[0],
+          id: 'xpu:0',
+          type: 'xpu',
+          name: 'Intel Arc A770 (Intel XPU, discrete)',
+          speed_modes: { faster: false, finest: false },
+        },
+        {
+          ...base.devices[0],
+          id: 'cuda:0',
+          type: 'cuda',
+          name: 'NVIDIA GeForce RTX 4070',
+          speed_modes: { faster: false, finest: true },
+        },
+      ],
+    };
+
+    const autoFixed = patchInputFor({
+      patchActive: true,
+      patchMedia: photo,
+      draftSettings: {
+        ...snap.settings,
+        automatic_device: true,
+        device_id: 'mps',
+        speed_mode: 'faster',
+      },
+      task: 'upscale',
+      audioHasSource: false,
+      capabilities,
+    });
+    expect(autoFixed?.device).toBe('cpu');
+    expect('speed_mode' in (autoFixed ?? {})).toBe(false);
+
+    const xpuFixed = patchInputFor({
+      patchActive: true,
+      patchMedia: photo,
+      draftSettings: {
+        ...snap.settings,
+        automatic_device: false,
+        device_id: 'xpu:0',
+        speed_mode: 'finest',
+      },
+      task: 'upscale',
+      audioHasSource: false,
+      capabilities,
+    });
+    expect('speed_mode' in (xpuFixed ?? {})).toBe(false);
+
+    const cudaFaster = patchInputFor({
+      patchActive: true,
+      patchMedia: photo,
+      draftSettings: {
+        ...snap.settings,
+        automatic_device: false,
+        device_id: 'cuda:0',
+        speed_mode: 'faster',
+      },
+      task: 'upscale',
+      audioHasSource: false,
+      capabilities,
+    });
+    expect('speed_mode' in (cudaFaster ?? {})).toBe(false);
+
+    const cudaFinest = patchInputFor({
+      patchActive: true,
+      patchMedia: photo,
+      draftSettings: {
+        ...snap.settings,
+        automatic_device: false,
+        device_id: 'cuda:0',
+        speed_mode: 'finest',
+      },
+      task: 'upscale',
+      audioHasSource: false,
+      capabilities,
+    });
+    expect(cudaFinest?.speed_mode).toBe('finest');
+  });
+
   it('builds slot a/b sync plans with pick renewal and suggestion install state', () => {
     const snap = demoSnapshot();
     const installedModel: CatalogModel = {

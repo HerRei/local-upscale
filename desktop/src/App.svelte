@@ -8672,6 +8672,7 @@
     draftSettings,
     task: settings.task as TaskKind,
     audioHasSource,
+    capabilities: snapshot.capabilities,
   });
   // While the plan is worked out again nothing changes: the picture on screen stays and no
   // request goes out for a plan that is about to be replaced.

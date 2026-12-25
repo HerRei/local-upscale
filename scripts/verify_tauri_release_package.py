@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 from verify_macho_tree import inspect as inspect_macho_tree
+from verify_macho_tree import macho_arches
 
 ELF_ARCHES = {62: "x86_64", 183: "arm64"}
 PE_ARCHES = {0x014C: "x86", 0x8664: "x86_64", 0xAA64: "arm64"}
@@ -80,8 +81,17 @@ def verify_macos(path: Path, architecture: str) -> dict[str, object]:
             raise ValueError("the bundled app has no CFBundleExecutable")
         main = apps[0] / "Contents" / "MacOS" / str(executable_name)
         report = inspect_macho_tree(apps[0], {architecture}, main)
-        deflate = _tree_deflate_report(apps[0], path.name)
+        deflate = _tree_deflate_report(apps[0], path.name, suffixes=(".so",))
         if deflate is not None:
+            for rel in deflate:
+                with (apps[0] / rel).open("rb") as stream:
+                    arches = macho_arches(stream.read(4096))
+                if arches is None or (
+                    report.get("result") == "PASS" and architecture not in arches
+                ):
+                    raise ValueError(
+                        f"{path.name} deflate extension {rel} is not a {architecture} Mach-O binary"
+                    )
             report["deflate_extension"] = deflate
         report["container"] = "Apple UDIF disk image"
         report["artifact"] = path.name
@@ -164,7 +174,9 @@ def verify_edit_runtime(edit_dir: Path, platform: str, architecture: str) -> dic
     return verify_edit_runtime_inventory(platform, architecture, expected_exe, exe_arch, libraries)
 
 
-def deflate_extensions(paths: list[str]) -> list[str]:
+def deflate_extensions(
+    paths: list[str], *, suffixes: tuple[str, ...] = (".so", ".pyd")
+) -> list[str]:
     """The deflate wheel's extension among a frozen engine's files (POSIX relative paths).
 
     PyInstaller keeps it as ``_internal/deflate/_deflate.abi3.so`` (Linux, macOS) or
@@ -177,16 +189,18 @@ def deflate_extensions(paths: list[str]) -> list[str]:
             len(parts) >= 3
             and parts[-3:-1] == ["_internal", "deflate"]
             and parts[-1].startswith("_deflate.")
-            and parts[-1].endswith((".so", ".pyd"))
+            and parts[-1].endswith(suffixes)
         ):
             found.append(raw)
     return sorted(found)
 
 
-def require_deflate_extension(paths: list[str], package: str) -> list[str]:
+def require_deflate_extension(
+    paths: list[str], package: str, *, suffixes: tuple[str, ...] = (".so", ".pyd")
+) -> list[str]:
     """TIFF strips are deflated by libdeflate only when the engine carries the pinned deflate
     wheel (png_writer.py); without it they silently fall back to zlib-ng or zlib."""
-    found = deflate_extensions(paths)
+    found = deflate_extensions(paths, suffixes=suffixes)
     if not found:
         raise ValueError(
             f"{package} has a frozen engine (_internal) without the deflate wheel's extension "
@@ -195,11 +209,20 @@ def require_deflate_extension(paths: list[str], package: str) -> list[str]:
     return found
 
 
-def _tree_deflate_report(tree: Path, package: str) -> list[str] | None:
-    files = [path.relative_to(tree).as_posix() for path in sorted(tree.rglob("*"))]
-    if not any(part == "_internal" for name in files for part in name.split("/")):
+def _tree_deflate_report(
+    tree: Path, package: str, *, suffixes: tuple[str, ...] = (".so", ".pyd")
+) -> list[str] | None:
+    has_internal = False
+    files: list[str] = []
+    for path in sorted(tree.rglob("*")):
+        rel = path.relative_to(tree).as_posix()
+        if "_internal" in rel.split("/"):
+            has_internal = True
+        if path.is_file():
+            files.append(rel)
+    if not has_internal:
         return None
-    return require_deflate_extension(files, package)
+    return require_deflate_extension(files, package, suffixes=suffixes)
 
 
 def _find_edit_runtimes_in_tree(tree: Path, platform: str) -> tuple[list[Path], bool]:

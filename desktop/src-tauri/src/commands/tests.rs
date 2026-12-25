@@ -427,6 +427,108 @@ fn an_unknown_speed_is_refused() {
 }
 
 #[test]
+fn prepare_edit_upscale_omits_saved_speed_mode_on_fixed_speed_routes() {
+    use edit_batches::{edit_state, set_chained_upscale_model};
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = edit_state(directory.path());
+    set_chained_upscale_model(&state);
+    {
+        let mut caps = lock(&state.capabilities).unwrap();
+        caps.devices.extend([
+            crate::types::DeviceInfo {
+                id: "cpu".into(),
+                device_type: "cpu".into(),
+                name: "CPU".into(),
+                ..Default::default()
+            },
+            crate::types::DeviceInfo {
+                id: "directml:0".into(),
+                device_type: "directml".into(),
+                name: "DirectML GPU".into(),
+                ..Default::default()
+            },
+            crate::types::DeviceInfo {
+                id: "openvino:8680".into(),
+                device_type: "openvino".into(),
+                name: "Intel GPU (OpenVINO)".into(),
+                ..Default::default()
+            },
+            crate::types::DeviceInfo {
+                id: "qnn:0".into(),
+                device_type: "npu".into(),
+                name: "Snapdragon NPU".into(),
+                ..Default::default()
+            },
+            crate::types::DeviceInfo {
+                id: "npu:0".into(),
+                device_type: "npu".into(),
+                name: "Test NPU".into(),
+                ..Default::default()
+            },
+            crate::types::DeviceInfo {
+                id: "xpu:0".into(),
+                device_type: "xpu".into(),
+                name: "Intel Arc A770".into(),
+                speed_modes: Some(crate::types::SpeedModeEffects {
+                    faster: false,
+                    finest: false,
+                }),
+                ..Default::default()
+            },
+            crate::types::DeviceInfo {
+                id: "cuda:0".into(),
+                device_type: "cuda".into(),
+                name: "NVIDIA RTX 4070".into(),
+                speed_modes: Some(crate::types::SpeedModeEffects {
+                    faster: false,
+                    finest: true,
+                }),
+                ..Default::default()
+            },
+        ]);
+    }
+
+    // Engine lacks the `speed_modes` feature (edit_state sets only `image_edit`).
+    for device_id in [
+        "cpu",
+        "directml:0",
+        "openvino:8680",
+        "qnn:0",
+        "npu:0",
+        "xpu:0",
+    ] {
+        for mode in ["faster", "finest"] {
+            {
+                let mut settings = lock(&state.settings).unwrap();
+                settings.device_id = device_id.into();
+                settings.speed_mode = Some(mode.into());
+            }
+            let (input, _) = prepare_edit_upscale(&state, vec!["a".into()], 2)
+                .unwrap_or_else(|err| panic!("{device_id} {mode} should omit speed_mode: {err}"));
+            assert_eq!(input.speed_mode, None, "{device_id} {mode}");
+        }
+    }
+
+    // Partial speed support: `faster` is omitted (succeeds), while live `finest` still requires
+    // an engine declaring `speed_modes`.
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.device_id = "cuda:0".into();
+        settings.speed_mode = Some("faster".into());
+    }
+    let (input, _) = prepare_edit_upscale(&state, vec!["a".into()], 2).unwrap();
+    assert_eq!(input.speed_mode, None);
+
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.device_id = "cuda:0".into();
+        settings.speed_mode = Some("finest".into());
+    }
+    assert!(prepare_edit_upscale(&state, vec!["a".into()], 2).is_err());
+}
+
+#[test]
 fn a_target_size_needs_an_engine_that_lists_the_feature() {
     let mut engine: crate::types::EngineInfo = serde_json::from_value(json!({
         "protocol_version": 1,

@@ -49,18 +49,18 @@ export class QueueThroughput {
         this.hostReadingAwake = this.awake;
       }
     }
-    if (!activeId && !jobs.some((job) => job.status === 'queued')) {
-      // The run is over: the next one measures itself again.
-      this.done.clear();
-      this.lastDone = null;
-    }
+    const idle = !activeId && !jobs.some((job) => job.status === 'queued');
     const completed: JobRecord[] = [];
     for (const job of jobs) {
       if (job.status !== 'completed' || this.seen.has(job.id)) continue;
       this.seen.add(job.id);
       if (this.primed) completed.push(job);
     }
-    if (completed.length > 0) {
+    if (idle) {
+      // The run is over: the next one measures itself again.
+      this.done.clear();
+      this.lastDone = null;
+    } else if (completed.length > 0) {
       // The first job of a run also loaded its model: it only starts the clock. When a hidden
       // window misses the first completions together, none of that batch has a baseline before
       // it, so the clock starts once after the whole batch.

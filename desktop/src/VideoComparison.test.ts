@@ -1718,4 +1718,194 @@ describe('finished video playback windows', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps the stalled-seek watchdog active when Play is pressed during an in-range paused seek', async () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(VideoComparison, {
+        originalSrc: 'asset://localhost/source.mp4',
+        enhancedSrc: '',
+        section: { start: 0, end: 4 },
+        sectionFps: 24,
+        onSectionChange: () => {},
+      });
+      const video = container.querySelector('video')!;
+      let current = 0;
+      let isSeeking = false;
+      const seekWrites: number[] = [];
+      let stallWrites = 0;
+      Object.defineProperties(video, {
+        duration: { value: 4, configurable: true },
+        videoWidth: { value: 64, configurable: true },
+        videoHeight: { value: 36, configurable: true },
+        readyState: { value: 4, configurable: true },
+        paused: { get: () => true, configurable: true },
+        seeking: { get: () => isSeeking, configurable: true },
+        currentTime: {
+          get: () => current,
+          set: (val: number) => {
+            seekWrites.push(val);
+            stallWrites += 1;
+            if (stallWrites === 1) {
+              // First seek stalls on WebKit before landing.
+              isSeeking = true;
+              return;
+            }
+            // Watchdog nudge unsticks the decoder and completes the seek.
+            current = val;
+            isSeeking = false;
+            video.dispatchEvent(new Event('seeked'));
+          },
+          configurable: true,
+        },
+      });
+      await fireEvent.loadedMetadata(video);
+      await fireEvent.loadedData(video);
+
+      const scrubber = screen.getByRole('slider', { name: 'Video position' });
+      await fireEvent.input(scrubber, { target: { value: '2' } });
+      expect(isSeeking).toBe(true);
+
+      // Press Play while currentTime (2 s) is in range and the paused seek is still stalled.
+      await fireEvent.click(screen.getByRole('button', { name: 'Play video' }));
+      expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+
+      // The 600 ms watchdog must still be alive to nudge the stalled seek and start playback.
+      await vi.advanceTimersByTimeAsync(650);
+      expect(seekWrites.length).toBeGreaterThanOrEqual(2);
+      expect(seekWrites[seekWrites.length - 1]).toBeCloseTo(2, 3);
+      expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears pending seek state after watchdog nudges are exhausted so timeupdate resumes', async () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(VideoComparison, {
+        originalSrc: 'asset://localhost/source.mp4',
+        enhancedSrc: '',
+      });
+      const video = container.querySelector('video')!;
+      let current = 1;
+      let isSeeking = false;
+      Object.defineProperties(video, {
+        duration: { value: 10, configurable: true },
+        videoWidth: { value: 64, configurable: true },
+        videoHeight: { value: 36, configurable: true },
+        readyState: { value: 4, configurable: true },
+        paused: { get: () => true, configurable: true },
+        seeking: { get: () => isSeeking, configurable: true },
+        currentTime: {
+          get: () => current,
+          set: () => {
+            isSeeking = true;
+          },
+          configurable: true,
+        },
+      });
+      await fireEvent.loadedMetadata(video);
+      await fireEvent.loadedData(video);
+
+      const scrubber = screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement;
+      await fireEvent.input(scrubber, { target: { value: '5' } });
+      expect(video.dataset.seekTarget).toBe('5');
+
+      // Exhaust all 3 nudges (600 ms each) plus the final watchdog expiration tick.
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(video.dataset.seekTarget).toBeUndefined();
+
+      // Subsequent timeupdate while paused must no longer be suppressed by the stale target.
+      isSeeking = false;
+      current = 1;
+      await fireEvent.timeUpdate(video);
+      expect(Number(scrubber.value)).toBeCloseTo(1, 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears pending seek state when the combined video URL changes in place', async () => {
+    vi.useFakeTimers();
+    try {
+      const makeCombined = (url: string) => ({
+        playback_note: '',
+        video_url: url,
+        width: 1284,
+        height: 720,
+        duration: 10,
+        slots: [
+          {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 720,
+            fps: 30,
+            duration: 10,
+            frames: 300,
+            audio_url: '',
+          },
+          {
+            x: 644,
+            y: 0,
+            width: 640,
+            height: 720,
+            fps: 30,
+            duration: 10,
+            frames: 300,
+            audio_url: '',
+          },
+        ],
+      });
+      const { container, rerender } = render(VideoComparison, {
+        originalSrc: 'http://127.0.0.1:9999/orig',
+        enhancedSrc: 'http://127.0.0.1:9999/enh',
+        combined: makeCombined('http://127.0.0.1:9999/combined-1'),
+        sourceWidth: 640,
+        sourceHeight: 720,
+      });
+      const video = container.querySelector('video.compare-video-source') as HTMLVideoElement;
+      let current = 0.5;
+      let isSeeking = false;
+      const seekWrites: number[] = [];
+      Object.defineProperties(video, {
+        duration: { value: 10, configurable: true },
+        videoWidth: { value: 1284, configurable: true },
+        videoHeight: { value: 720, configurable: true },
+        readyState: { value: 4, configurable: true },
+        paused: { get: () => true, configurable: true },
+        seeking: { get: () => isSeeking, configurable: true },
+        currentTime: {
+          get: () => current,
+          set: (val: number) => {
+            seekWrites.push(val);
+            isSeeking = true;
+          },
+          configurable: true,
+        },
+      });
+      await fireEvent.loadedMetadata(video);
+      await fireEvent.loadedData(video);
+
+      const scrubber = screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement;
+      await fireEvent.input(scrubber, { target: { value: '5' } });
+      expect(video.dataset.seekTarget).toBe('5');
+      const writesBeforeSwap = seekWrites.length;
+
+      // In-place combined URL swap must clear the pending seek and cancel its watchdog.
+      await rerender({ combined: makeCombined('http://127.0.0.1:9999/combined-2') });
+      expect(video.dataset.seekTarget).toBeUndefined();
+
+      isSeeking = false;
+      current = 0.5;
+      await fireEvent.timeUpdate(video);
+      expect(Number(scrubber.value)).toBeCloseTo(0.5, 2);
+
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(seekWrites.length).toBe(writesBeforeSwap);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

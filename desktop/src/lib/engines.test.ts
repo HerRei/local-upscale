@@ -164,6 +164,29 @@ describe('engine helpers', () => {
     ).toBeNull();
   });
 
+  it('offers no DirectML engine to Windows ROCm or Intel XPU even when a blocked NVIDIA GPU sets cuda_unavailable_reason', () => {
+    const snapshot = demoSnapshot();
+    const blocked = {
+      ...snapshot.engines!,
+      recommendation: {
+        backend: 'directml',
+        adapter_name: 'AMD Radeon RX 7900 XTX',
+        cuda_unavailable_reason:
+          'Your NVIDIA GeForce GTX 1060 cannot run the CUDA engine. Use DirectML instead.',
+      },
+    };
+    // A CPU or CUDA copy still gets the DirectML offer with the CUDA-blocked explanation.
+    expect(recommendedEngineOffer(blocked, snapshot.settings)?.backend).toBe('directml');
+    for (const backend of ['rocm', 'xpu'] as const) {
+      expect(
+        recommendedEngineOffer({ ...blocked, bundled_backend: backend }, snapshot.settings),
+      ).toBeNull();
+      expect(
+        recommendedEngineOffer({ ...blocked, active_backend: backend }, snapshot.settings),
+      ).toBeNull();
+    }
+  });
+
   it("offers a moved portable folder this version's engine of the kind it brought", () => {
     const snapshot = demoSnapshot();
     const oldCuda = {

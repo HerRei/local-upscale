@@ -419,6 +419,31 @@ describe('the whole-queue time of a running queue (A2-07)', () => {
       expect(throughput.rate('span:mps'), `after ${done} completions`).toBeCloseTo(20, 5);
     }
   });
+
+  it('does not contaminate the next queue after a batch finishes in an idle snapshot', () => {
+    const throughput = new QueueThroughput();
+    // Batch 1: two 10-second photos, ending with an idle snapshot carrying the last completion.
+    throughput.observe([job('a1', 'queued', 1), job('a0', 'running', 1)], 'a0', 0, 1000);
+    throughput.observe([job('a1', 'running', 1), job('a0', 'completed', 1)], 'a1', 10, 1010);
+    throughput.observe([job('a1', 'completed', 1), job('a0', 'completed', 1)], '', 20, 1020);
+
+    // 300 seconds later, with no intermediate idle snapshot, Batch 2 starts (five 10 s photos).
+    const prev = [job('a1', 'completed', 1), job('a0', 'completed', 1)];
+    const batch2 = (done: number) => [
+      ...Array.from({ length: 5 }, (_, n) =>
+        job(`b${n}`, n < done ? 'completed' : n === done ? 'running' : 'queued', 1),
+      ).reverse(),
+      ...prev,
+    ];
+    throughput.observe(batch2(0), 'b0', 320, 1320);
+    throughput.observe(batch2(1), 'b1', 330, 1330);
+    throughput.observe(batch2(2), 'b2', 340, 1340);
+    throughput.observe(batch2(3), 'b3', 350, 1350);
+    // b0 must only start the clock, so only b1 and b2 are measured so far (< 3 samples).
+    expect(throughput.rate('span:mps')).toBeNull();
+    throughput.observe(batch2(4), 'b4', 360, 1360);
+    expect(throughput.rate('span:mps')).toBeCloseTo(10, 5);
+  });
 });
 
 /** A small seeded random source. */
