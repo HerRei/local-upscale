@@ -2047,8 +2047,10 @@ def _user_stream_export(
     video_bit_depth,
     preserve_timing,
     late_light=None,
+    reencode_audio: bool = False,
 ):
     from . import external_ffmpeg as user_ffmpeg
+    from .media_codecs import native_player_audio_copy_supported
 
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError("video job cancelled")
@@ -2081,10 +2083,25 @@ def _user_stream_export(
     trim_subtitles_at = None
     auxiliary_written = False
     try:
-        with ExitStack() as stack:
+        with (
+            _audio_for_route(
+                audio_source,
+                "mkv",
+                ffmpeg,
+                temporary_directory=temporary_directory,
+                cancel_event=cancel_event,
+            ) as stream_audio_source,
+            ExitStack() as stack,
+        ):
+            if (
+                subtitle_source is None
+                and audio_source is not None
+                and stream_audio_source != audio_source
+            ):
+                subtitle_source = audio_source
             tracks = _stream_auxiliary_tracks(
                 stack,
-                audio_source,
+                stream_audio_source,
                 subtitle_source,
                 container_format,
                 ffmpeg.encoders,
@@ -2116,16 +2133,28 @@ def _user_stream_export(
                     auxiliary_path=auxiliary_path,
                 )
 
+            # Late light levels are written into an MP4/MOV copy of the encode.
+            stream_container = (
+                "mov" if late_light is not None and container_format == "mkv" else container_format
+            )
+            audio_streams = [stream for _, stream in tracks if stream.type == "audio"]
+            copy_audio = (
+                not reencode_audio
+                and auxiliary_path is None
+                and bool(audio_streams)
+                and all(
+                    native_player_audio_copy_supported(stream, stream_container)
+                    for stream in audio_streams
+                )
+            )
             user_ffmpeg.stream_output(
                 ffmpeg,
                 final,
                 replay,
                 write,
                 video_codec=video_codec,
-                # Late light levels are written into an MP4/MOV copy of the encode.
-                container="mov"
-                if late_light is not None and container_format == "mkv"
-                else container_format,
+                container=stream_container,
+                copy_audio=copy_audio,
                 hevc_tag="hev1" if late_light is not None and container_format == "mkv" else "hvc1",
                 crf=crf,
                 width=width,
@@ -2182,6 +2211,7 @@ def _user_stream_export(
                 auxiliary_path,
                 muxed,
                 container=container_format,
+                reencode_audio=reencode_audio,
                 cancel_event=cancel_event,
                 note_callback=note_callback,
                 warning_callback=warning_callback,
@@ -2435,6 +2465,7 @@ def _external_export(
                 hdr_format=hdr_format,
                 hdr_metadata=stream_metadata,
                 late_light=late_light,
+                reencode_audio=master_options.get("reencode_audio", False),
                 video_bit_depth=video_bit_depth,
                 preserve_timing=master_options.get("preserve_timing", True),
                 warning_callback=master_options.get("warning_callback"),
@@ -2916,6 +2947,7 @@ def _audio_for_route(
     neither decode a track nor copy it unchanged into ``copy_container`` (``None``: the
     route decodes every track). The system codecs or the user's FFmpeg convert it, as for
     a source they decode; without either, the route omits that track with a warning."""
+    from . import external_ffmpeg as user_ffmpeg
     from .media_bridge import as_bridge, decodable_source
 
     bridge = as_bridge(external_ffmpeg)
@@ -2925,12 +2957,33 @@ def _audio_for_route(
     try:
         with av.open(str(audio_source), options={"protocol_whitelist": "file"}) as source:
             unusable = not all(
-                audio_stream_usable(stream, copy_container) for stream in source.streams.audio
+                audio_stream_usable(stream, copy_container)
+                and (copy_container != "mkv" or stream_copy_supported(stream, "mkv"))
+                for stream in source.streams.audio
             )
     except av.FFmpegError:
         unusable = False
-    if not unusable or bridge.source_provider(audio_source, audio_only=True) is None:
+    provider = bridge.source_provider(audio_source, audio_only=True) if unusable else None
+    if not unusable or provider is None:
         yield audio_source
+        return
+    if copy_container == "mkv" and isinstance(provider, user_ffmpeg.ExternalFFmpeg):
+        directory = tempfile.mkdtemp(prefix="localsr-external-", dir=temporary_directory)
+        try:
+            converted = Path(directory) / "audio.mkv"
+            user_ffmpeg._run_with_fallbacks(
+                provider,
+                user_ffmpeg._intermediate_arguments(
+                    str(audio_source), converted, video=False, copy_audio=False
+                ),
+                cancel_event=cancel_event,
+                progress=None,
+                stage="source conversion",
+                output=converted,
+            )
+            yield str(converted)
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
         return
     with decodable_source(
         audio_source,
@@ -2990,12 +3043,37 @@ def _master_export(
         )
         if stage_callback is not None:
             stage_callback("external_encode")
+        from . import media_bridge
         from .external_ffmpeg import ExternalFFmpegError
-        from .media_bridge import transcode_output
+
+        transcode = media_bridge.transcode_output
+        target = external_ffmpeg
+        if (
+            master_options.get("reencode_audio")
+            and getattr(transcode, "__module__", "") == "localsr.core.media_bridge"
+        ):
+            from functools import partial
+
+            from . import external_ffmpeg as user_ffmpeg
+
+            bridge = media_bridge.as_bridge(external_ffmpeg)
+            if bridge is not None:
+                chosen = bridge.export_provider(
+                    video_codec,
+                    hdr=bool(hdr_format),
+                    container=container_format,
+                    video_bit_depth=video_bit_depth,
+                    size=(width, height),
+                    fps=fps,
+                )
+                if isinstance(chosen, user_ffmpeg.ExternalFFmpeg):
+                    note_route("encode", f"your FFmpeg, {video_codec} from a lossless master")
+                    target = chosen
+                    transcode = partial(user_ffmpeg.transcode_output, reencode_audio=True)
 
         try:
-            transcode_output(
-                external_ffmpeg,
+            transcode(
+                target,
                 master,
                 final,
                 video_codec=video_codec,
@@ -3519,6 +3597,8 @@ def _encode_video(
                     warning_callback=warning_callback,
                     note_callback=note_callback,
                     copy_audio=copy_audio,
+                    keep_priming=replace_existing
+                    or normalize_container(container_format) in {"mp4", "mov"},
                 )
             except VideoStageError as error:
                 from .disk_space import disk_full_from
@@ -3612,7 +3692,13 @@ def _shift_packet_to_trimmed_timeline(packet: av.Packet, start_seconds: float) -
 
 
 def _next_trimmed_packet(
-    iterator, start_seconds: float, end_seconds: float, cancel_event=None, cut_durations=False
+    iterator,
+    start_seconds: float,
+    end_seconds: float,
+    cancel_event=None,
+    cut_durations=False,
+    *,
+    keep_priming: bool = True,
 ):
     """Return the next packet overlapping the selected source time range."""
     for packet in iterator:
@@ -3622,7 +3708,11 @@ def _next_trimmed_packet(
             continue
         packet_start = _packet_time(packet)
         packet_end = _packet_end_time(packet)
-        if packet_end <= start_seconds:
+        # Keep encoder priming packets before zero on an untrimmed soundtrack.
+        is_audio = packet.stream is not None and packet.stream.type == "audio"
+        if (
+            not keep_priming or start_seconds > 0.0 or not is_audio
+        ) and packet_end <= start_seconds:
             continue
         if packet_start >= end_seconds - 1e-9:
             continue
@@ -3652,6 +3742,7 @@ def _remux_source_streams(
     note_callback=None,
     copy_audio: bool = True,
     include_source_audio: bool = True,
+    keep_priming: bool = False,
 ) -> bool:
     """Interleave encoded video and compatible source audio/subtitles.
 
@@ -3890,6 +3981,7 @@ def _remux_source_streams(
                     source_end_seconds,
                     cancel_event,
                     cut_packet_durations,
+                    keep_priming=keep_priming,
                 )
             ) is not None:
                 if packet.stream.index in subrip_indices and packet.stream.type == "subtitle":

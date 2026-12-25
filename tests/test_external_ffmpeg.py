@@ -156,10 +156,9 @@ def test_h264_source_needs_user_ffmpeg_then_converts_losslessly(
 ):
     source = make_h264_aac(tmp_path / "phone.mp4", user_ffmpeg)
     assert plan_source(str(source)) == plan_source(str(source), "mkv")
-    # AAC travels into MP4 by its codec parameters without a decoder; Matroska refuses
-    # its MP4 tag, which only a codec context lets PyAV reset.
+    # Parameter copying accepts AAC in both MP4 and Matroska without a decoder.
     assert plan_source(str(source), "mp4") == SourcePlan(False, False)
-    assert plan_source(str(source), "mkv") == SourcePlan(False, True)
+    assert plan_source(str(source), "mkv") == SourcePlan(False, False)
     with pytest.raises(
         media_codecs.UndecodableVideoError, match="patent-licensed format"
     ) as refused:
@@ -184,8 +183,15 @@ def test_h264_source_needs_user_ffmpeg_then_converts_losslessly(
     assert not list(tmp_path.glob("localsr-external-*"))
     with av.open(str(output)) as result:
         assert result.streams.video[0].codec_context.name == "libdav1d"
-        assert result.streams.audio[0].codec_context.name == "flac"
-        assert len(list(result.decode(audio=0))) > 0
+        packets = [bytes(p) for p in result.demux(result.streams.audio[0]) if p.dts is not None]
+    assert (
+        next(s for s in ffprobe_streams(output) if s["codec_type"] == "audio")["codec_name"]
+        == "aac"
+    )
+    with av.open(str(source)) as original:
+        assert packets and packets == [
+            bytes(p) for p in original.demux(original.streams.audio[0]) if p.dts is not None
+        ]
     assert len(timestamps(output)) == 12
 
 
