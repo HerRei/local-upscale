@@ -528,6 +528,13 @@ class WebDriverClient {
   }
 }
 
+export function describeJobs(snap) {
+  if (!snap) return 'none';
+  const jobs = (snap.jobs ?? []).map((j) => `${j.id}:${j.media_id}:${j.status}`).join(', ');
+  const runtime = snap.runtime ?? {};
+  return `worker=${runtime.worker} active_job_id=${runtime.active_job_id || '-'} status_title=${runtime.status_title || '-'} jobs=[${jobs}]`;
+}
+
 async function pollUntil(description, fn, { timeoutMs = 60_000, intervalMs = 250 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let lastError = null;
@@ -634,6 +641,14 @@ function runSelfTest() {
     assert.ok(leakedCheck.violations.some((v) => v.includes('privacy leak')));
     assert.ok(leakedCheck.violations.some((v) => v.includes('M1 violation')));
 
+    assert.equal(
+      describeJobs({
+        runtime: { worker: 'ready', active_job_id: '', status_title: 'Ready' },
+        jobs: [{ id: 'j-2', media_id: 'm-large', status: 'queued' }],
+      }),
+      'worker=ready active_job_id=- status_title=Ready jobs=[j-2:m-large:queued]',
+    );
+    assert.equal(describeJobs(null), 'none');
     const appDir = path.join(tmp, 'app');
     fs.mkdirSync(appDir);
     const appPath = path.join(appDir, 'localsr-next.exe');
@@ -868,10 +883,12 @@ async function runRealAppSmoke(opts) {
     await sleep(100);
     await driver.invokeTauri('cancel_jobs', { keepPartial: false });
 
+    let lastCancelSnap = null;
     const settledAfterCancel = await pollUntil(
       'cancel/recovery settlement',
       async () => {
         const snap = await driver.invokeTauri('get_snapshot');
+        lastCancelSnap = snap;
         if (snap.runtime?.active_job_id) return null;
         const job = (snap.jobs ?? []).find(
           (j) => j.media_id === readySnapshot.large.id && TERMINAL_JOB_STATUSES.has(j.status),
@@ -880,7 +897,9 @@ async function runRealAppSmoke(opts) {
         return { job, snap };
       },
       { timeoutMs: opts.timeoutMs },
-    );
+    ).catch((error) => {
+      throw new Error(`${error.message}; last snapshot: ${describeJobs(lastCancelSnap)}`);
+    });
     assert.equal(
       settledAfterCancel.snap.runtime.worker,
       'ready',
