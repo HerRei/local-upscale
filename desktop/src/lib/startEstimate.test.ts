@@ -129,4 +129,17 @@ describe('createStartEstimate', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(get(flying.seconds)).toBeNull();
   });
+
+  it('clears pending if the host estimate request stalls past its timeout (T30)', async () => {
+    const never = vi.fn(() => new Promise<number | null>(() => {}));
+    const { pending, seconds, want } = createStartEstimate(never, 400);
+    want(wanted(2));
+    expect(get(pending)).toBe(true);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(never).toHaveBeenCalledTimes(1);
+    expect(get(pending)).toBe(true);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(get(pending)).toBe(false);
+    expect(get(seconds)).toBeNull();
+  });
 });

@@ -1627,4 +1627,95 @@ describe('finished video playback windows', () => {
       Reflect.deleteProperty(HTMLVideoElement.prototype, 'cancelVideoFrameCallback');
     }
   });
+
+  it('clears the loading state when canplay or seeked arrives at readyState >= 2 without loadeddata (T30)', async () => {
+    const { container } = render(VideoComparison, {
+      originalSrc: 'asset://localhost/original.mp4',
+      enhancedSrc: 'asset://localhost/enhanced.mp4',
+      originalOffset: 1,
+      loops: true,
+    });
+    const [original, enhanced] = Array.from(container.querySelectorAll('video'));
+    Object.defineProperties(original, {
+      duration: { value: 4, configurable: true },
+      videoWidth: { value: 64, configurable: true },
+      videoHeight: { value: 36, configurable: true },
+      readyState: { value: 3, configurable: true },
+    });
+    Object.defineProperties(enhanced, {
+      duration: { value: 2, configurable: true },
+      videoWidth: { value: 64, configurable: true },
+      videoHeight: { value: 36, configurable: true },
+      readyState: { value: 3, configurable: true },
+    });
+    // WebKit seeks original during loadedmetadata (originalOffset > 0); loadeddata can be skipped
+    // or fire before listener setup while canplay/seeked still fire with readyState >= 2.
+    await fireEvent.loadedMetadata(original);
+    await fireEvent.seeked(original);
+    await fireEvent.canPlay(original);
+    await fireEvent.loadedMetadata(enhanced);
+    await fireEvent.loadedData(enhanced);
+    expect(container.querySelector('.video-loading')).toBeNull();
+  });
+
+  it('recovers a stalled WebKit seek to its intended target and ignores stale timeupdate (T30)', async () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(VideoComparison, {
+        originalSrc: 'asset://localhost/source.mp4',
+        enhancedSrc: '',
+        section: { start: 0, end: 4 },
+        sectionFps: 24,
+        onSectionChange: () => {},
+      });
+      const video = container.querySelector('video')!;
+      let current = 0;
+      let isSeeking = false;
+      const seekWrites: number[] = [];
+      Object.defineProperties(video, {
+        duration: { value: 4, configurable: true },
+        videoWidth: { value: 64, configurable: true },
+        videoHeight: { value: 36, configurable: true },
+        readyState: { value: 4, configurable: true },
+        seeking: { get: () => isSeeking, configurable: true },
+        currentTime: {
+          get: () => current,
+          set: (val: number) => {
+            seekWrites.push(val);
+            isSeeking = true;
+            // First seek lands at 1.02; second seek (3.02) stalls on WebKit while reporting 1.02.
+            if (val < 2) current = val;
+          },
+          configurable: true,
+        },
+      });
+      await fireEvent.loadedMetadata(video);
+      await fireEvent.loadedData(video);
+
+      const startSlider = screen.getByRole('slider', { name: 'Section start' });
+      const endSlider = screen.getByRole('slider', { name: 'Section end' });
+      await fireEvent.keyDown(startSlider, { key: 'ArrowRight', shiftKey: true });
+      await fireEvent.keyDown(endSlider, { key: 'ArrowLeft', shiftKey: true });
+
+      const intended = seekWrites[seekWrites.length - 1];
+      expect(intended).toBeCloseTo(3 + 0.5 / 24, 3);
+
+      // Stale timeupdate from the first seek must not clobber currentTime back to 0:01 while paused.
+      isSeeking = false;
+      await fireEvent.timeUpdate(video);
+      expect(
+        Number((screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement).value),
+      ).toBeCloseTo(intended, 2);
+
+      // Re-stall seeking and verify VideoComparison's own watchdog retries the intended target (3.02),
+      // never seeking back to the stale reported currentTime (1.02).
+      isSeeking = true;
+      const writesBeforeWatchdog = seekWrites.length;
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(seekWrites.length).toBeGreaterThan(writesBeforeWatchdog);
+      expect(seekWrites[seekWrites.length - 1]).toBeCloseTo(intended, 3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
