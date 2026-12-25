@@ -28,7 +28,7 @@ mod os {
         };
         // SAFETY: plain syscall that writes only into the local timespec.
         let status = unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut time) };
-        (status == 0).then(|| time.tv_sec as f64 + time.tv_nsec as f64 / 1e9)
+        (status == 0).then_some(time.tv_sec as f64 + time.tv_nsec as f64 / 1e9)
     }
 }
 
@@ -41,7 +41,7 @@ mod os {
         };
         // SAFETY: plain syscall that writes only into the local timespec.
         let status = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
-        (status == 0).then(|| time.tv_sec as f64 + time.tv_nsec as f64 / 1e9)
+        (status == 0).then_some(time.tv_sec as f64 + time.tv_nsec as f64 / 1e9)
     }
 }
 
@@ -57,7 +57,7 @@ mod os {
         // SAFETY: writes one u64 into the local variable; returns zero on failure.
         let ok = unsafe { QueryUnbiasedInterruptTime(&mut ticks) };
         // 100-nanosecond units.
-        (ok != 0).then(|| ticks as f64 / 1e7)
+        (ok != 0).then_some(ticks as f64 / 1e7)
     }
 }
 

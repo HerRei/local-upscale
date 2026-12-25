@@ -144,12 +144,15 @@ def test_openvino_gpu_watchdog_times_out_stalled_tile_and_marks_crashed(monkeypa
         return [feeds["image"].copy()]
 
     converted = _install_fake_openvino_gpu_session(monkeypatch, tmp_path, stalled_run)
-    monkeypatch.setattr(onnx_runtime, "OPENVINO_GPU_TILE_TIMEOUT_SECONDS", 0.08, raising=False)
-    monkeypatch.setattr(onnx_runtime, "OPENVINO_GPU_TILE_TIMEOUT_MULTIPLIER", 0.0, raising=False)
 
     try:
-        # Tile 0 passes the cold gate.
+        # Tile 0 passes the cold gate under the normal default timeout so Windows xdist
+        # CPU contention cannot trip the tight watchdog before reaching stalled tile 1.
         converted(_detailed_tile(1))
+        monkeypatch.setattr(onnx_runtime, "OPENVINO_GPU_TILE_TIMEOUT_SECONDS", 0.08, raising=False)
+        monkeypatch.setattr(
+            onnx_runtime, "OPENVINO_GPU_TILE_TIMEOUT_MULTIPLIER", 0.0, raising=False
+        )
         # Tile 1 stalls in session.run; watchdog must abort well before the 1.5 s stall ends.
         started = time.monotonic()
         with pytest.raises(GpuDeviceLost) as exc_info:
