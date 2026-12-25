@@ -258,7 +258,7 @@ def macos_obtainable_memory() -> int | None:
 
 
 def _system_memory() -> tuple[int, int]:
-    if sys.platform == "win32":
+    if sys.platform == "win32" or (not hasattr(os, "sysconf") and hasattr(ctypes, "windll")):
 
         class MemoryStatus(ctypes.Structure):
             _fields_ = [
@@ -278,8 +278,13 @@ def _system_memory() -> tuple[int, int]:
         ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
         return status.total_physical, status.available_physical
 
-    page_size = os.sysconf("SC_PAGE_SIZE")
-    total = page_size * os.sysconf("SC_PHYS_PAGES")
+    sysconf = getattr(os, "sysconf", None)
+    if sysconf is not None:
+        page_size = sysconf("SC_PAGE_SIZE")
+        total = page_size * sysconf("SC_PHYS_PAGES")
+    else:
+        page_size = 0
+        total = 0
 
     if sys.platform == "darwin":
         read = _macos_vm_counters()
@@ -311,9 +316,12 @@ def _system_memory() -> tuple[int, int]:
                 values[key] = int(value.strip().split()[0]) * 1024
         return values.get("MemTotal", total), values.get("MemAvailable", int(total * 0.25))
 
-    try:
-        available = page_size * os.sysconf("SC_AVPHYS_PAGES")
-    except (OSError, ValueError):
+    if sysconf is not None:
+        try:
+            available = page_size * sysconf("SC_AVPHYS_PAGES")
+        except (OSError, ValueError):
+            available = int(total * 0.25)
+    else:
         available = int(total * 0.25)
     return total, available
 

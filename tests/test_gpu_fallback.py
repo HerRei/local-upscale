@@ -244,6 +244,13 @@ def test_linux_xpu_discovery_is_unchanged(monkeypatch):
     assert "gpu_fallback" not in report
 
 
+def test_linux_xpu_discovery_works_without_os_sysconf(monkeypatch):
+    # Simulates running test_linux_xpu_discovery_is_unchanged on Windows Python, where
+    # os.sysconf does not exist even when sys.platform is patched to "linux".
+    monkeypatch.delattr(hardware.os, "sysconf", raising=False)
+    test_linux_xpu_discovery_is_unchanged(monkeypatch)
+
+
 @pytest.mark.parametrize(
     ("message", "native"),
     [
