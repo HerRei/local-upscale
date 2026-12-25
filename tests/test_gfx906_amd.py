@@ -127,10 +127,6 @@ def _patch_fake_gpu(
         "seedvr2_3b_q4",
         "seedvr2_3b_fp8",
         "seedvr2_7b_q4",
-        "BiRefNet",
-        "birefnet",
-        "birefnet_general",
-        "/models/birefnet_general.safetensors",
     ],
 )
 def test_gfx906_gemm_allowlisted_models_stay_unset(model):
@@ -141,7 +137,10 @@ def test_gfx906_gemm_allowlisted_models_stay_unset(model):
         rocm_env_decisions,
     )
 
-    assert {"flashvsr", "seedvr2", "birefnet"} <= set(GFX906_GEMM_SAFE_MODELS)
+    assert {"flashvsr", "seedvr2"} <= set(GFX906_GEMM_SAFE_MODELS)
+    # Lane 514: BiRefNet segfaults on the VII with GEMM unset (its ASPP 1x1 conv on the
+    # pooled 1x1 map), so it is not on the list.
+    assert "birefnet" not in GFX906_GEMM_SAFE_MODELS
     decisions = rocm_env_decisions("gfx906:sramecc+:xnack-", "rocm", {}, model=model)
     assert MIOPEN_GEMM_ENV not in decisions
     assert decisions["MIOPEN_FIND_MODE"] == "FAST"
@@ -168,6 +167,10 @@ def test_gfx906_gemm_allowlisted_models_stay_unset(model):
         "FBCNN",
         "SCUNet",
         "DDColor",
+        "BiRefNet",
+        "birefnet",
+        "birefnet_general",
+        "/models/birefnet_general.safetensors",
         "kandinsky_vsr",
         "kandinsky_imagesr_2_q8",
         "unknown_model",
@@ -233,7 +236,7 @@ def test_non_gfx906_and_non_rocm_never_set_miopen_gemm(arch, backend, model):
     assert MIOPEN_GEMM_ENV not in decisions
 
 
-def test_inference_engine_load_model_respects_birefnet_allowlist_on_gfx906(monkeypatch):
+def test_inference_engine_load_model_runs_birefnet_with_gemm_off_on_gfx906(monkeypatch):
     import localsr.core.inference as inference
     from localsr.core.inference import InferenceEngine
 
@@ -278,7 +281,8 @@ def test_inference_engine_load_model_respects_birefnet_allowlist_on_gfx906(monke
         engine.load_model(f"{arch.lower()}.safetensors", "cuda:0", "fp32", adapter.model_info)
         return adapter.seen_env[-1], os.environ.get("MIOPEN_DEBUG_CONV_GEMM")
 
-    assert _run("BiRefNet") == (None, None)
+    assert _run("FlashVSR") == (None, None)
+    assert _run("BiRefNet") == ("0", "0")
     assert _run("NAFNet") == ("0", "0")
 
 
@@ -323,7 +327,7 @@ def test_worker_startup_defers_gfx906_gemm_until_model_known(tmp_path):
 
 
 def test_worker_reused_across_models_on_gfx906_switches_via_isolated_worker(monkeypatch):
-    """Switching between allowlisted (FlashVSR/SeedVR2/BiRefNet) and non-allowlisted (NAFNet)
+    """Switching between allowlisted (FlashVSR/SeedVR2) and non-allowlisted (NAFNet)
     models in one WorkerServer on gfx906 must isolate the conflicting job in a child worker
     with the matching MIOPEN_DEBUG_CONV_GEMM value."""
     from localsr.worker import server as server_mod

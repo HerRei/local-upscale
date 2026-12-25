@@ -106,6 +106,20 @@ def hlg_inverse_oetf(signal: float) -> float:
     return (math.exp((signal - HLG_C) / HLG_A) + HLG_B) / 12
 
 
+def bt2020_luminance(light: torch.Tensor, weights: torch.Tensor | None = None) -> torch.Tensor:
+    """BT.2020 luminance of RGB light (last axis), as a weighted sum of the three channels.
+
+    Not ``light @ weights``: a product with a vector is a matrix-vector product, which ROCm
+    runs in rocBLAS gemv, and the ROCm wheel's rocBLAS has no gfx906 code for it, so on a
+    Radeon VII it ends the engine (SIGSEGV). Elementwise ops run on every GPU.
+    """
+    if weights is None:
+        weights = torch.tensor(BT2020_LUMINANCE, dtype=light.dtype, device=light.device)
+    luminance = light[..., 0] * weights[0]
+    luminance.addcmul_(light[..., 1], weights[1])
+    return luminance.addcmul_(light[..., 2], weights[2])
+
+
 def hlg_inverse_eotf(
     display: torch.Tensor,
     peak: float = REFERENCE_PEAK,
@@ -120,9 +134,7 @@ def hlg_inverse_eotf(
     """
     gamma = 1.2 + 0.42 * math.log10(peak / 1000.0)
     light = display.clamp_min_(0.0) if inplace else display.clamp_min(0.0)
-    if weights is None:
-        weights = torch.tensor(BT2020_LUMINANCE, dtype=light.dtype, device=light.device)
-    luminance = light @ weights
+    luminance = bt2020_luminance(light, weights)
     # Rs = (Yd / alpha)^((1 - gamma) / gamma) * Rd / alpha; a black pixel stays black.
     scale = luminance.clamp_min(1e-30).div_(peak).pow_((1 - gamma) / gamma).div_(peak)
     scale = torch.where(luminance > 0, scale, 0.0)

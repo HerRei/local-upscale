@@ -447,6 +447,10 @@
   ended the engine there. The engine now ships rocBLAS's `gfx906` library from Fedora 44 (rocBLAS
   7.1.1, MIT) and uses it when every visible GPU is a `gfx906`. Beside another AMD card the
   Radeon VII is left out of the GPU list; pin LocalSR to it with `ROCR_VISIBLE_DEVICES`.
+- **SDR to HDR (HLG) and Remove background on the Radeon VII.** Both ended the ROCm engine on a
+  Radeon VII. HLG export computed the luminance as a matrix-vector product, which the ROCm
+  rocBLAS cannot run on `gfx906`; it is now a weighted sum. Remove background (BiRefNet) now runs
+  with MIOpen's GEMM convolutions off on that card, like the other models.
 - **AMD cards ROCm cannot run on Linux.** The ROCm engine leaves out cards its PyTorch has no code
   for, or whose rocBLAS has no GEMM library (RDNA 1 RX 5000, Polaris RX 400/500, Vega 10,
   `gfx1031`/`1032` without `HSA_OVERRIDE_GFX_VERSION`, the Radeon 780M), and runs on the CPU with a

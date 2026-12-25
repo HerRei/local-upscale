@@ -199,7 +199,7 @@ _ISOLATED_TERMINAL_TYPES = frozenset(
 
 # Configure ROCm AOTriton/MIOpen defaults and persistent Linux Triton/Inductor caches
 # before torch or MIOpen load. On gfx906, MIOPEN_DEBUG_CONV_GEMM is decided per model
-# when the first GPU request arrives so allowlisted models (FlashVSR, SeedVR2, BiRefNet)
+# when the first GPU request arrives so allowlisted models (FlashVSR, SeedVR2)
 # keep GEMM enabled without paying the 6-8.5x slowdown.
 configure_rocm_env(set_miopen_gemm=False)
 configure_triton_cache()
