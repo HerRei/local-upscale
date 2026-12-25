@@ -1,0 +1,13 @@
+# Windows Intel XPU (windows-x86_64-xpu, Labs): PyTorch's XPU build for Intel Arc, Arc Pro and
+# Core Ultra graphics, with DirectML's ONNX Runtime beside it as the fallback on the same GPU
+# (Intel graphics the XPU build does not support, such as Gen9 UHD 620, or a failed Level Zero
+# start). Like the Linux XPU edition it ships no OpenVINO plugin.
+torch==2.15.0
+torchvision==0.29.2
+onnx==1.22.0
+onnxruntime-directml==1.24.4 ; sys_platform == "win32"
+# Python 3.11 desktop engines use NumPy 1.26.
+ml_dtypes==0.5.4
+pyinstaller==6.22.3
+setuptools==84.2.1
+wheel==0.48.0

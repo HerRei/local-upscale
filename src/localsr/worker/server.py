@@ -737,15 +737,14 @@ def _device_lost(error: BaseException) -> bool:
 
 
 def _note_device_lost(error: BaseException, device: object) -> bool:
-    """Whether the job's failure needs a new engine (``_device_lost``). On the Windows ROCm
-    edition a HIP failure also marks the job's GPU as crashed, so Automatic moves the work to
-    DirectML on the same GPU (core/windows_rocm.py)."""
-    if isinstance(device, str) and device.startswith("cuda:"):
-        from localsr.core.windows_rocm import hip_failure, record_hip_crash
+    """Whether the job's failure needs a new engine (``_device_lost``). On the Windows Intel
+    XPU and AMD ROCm editions a native runtime failure also marks the job's GPU as crashed
+    and restarts the engine, so Automatic moves the work to DirectML on the same GPU
+    (core/gpu_fallback.py)."""
+    from localsr.core.gpu_fallback import note_job_failure
 
-        if hip_failure(error, _sticky_gpu_error):
-            record_hip_crash(device, error)
-    return _device_lost(error)
+    recorded = note_job_failure(device, error, _sticky_gpu_error)
+    return _device_lost(error) or recorded
 
 
 def _video_scratch_directory(data: dict[str, Any]) -> str | None:
@@ -5665,6 +5664,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.child_processes",
     "localsr.core.dereflect",
     "localsr.core.external_ffmpeg",
+    "localsr.core.gpu_fallback",
     "localsr.core.gpu_guard",
     "localsr.core.hardware",
     "localsr.core.hdr",
@@ -5693,7 +5693,6 @@ DEFERRED_IMPORTS = (
     "localsr.core.video_io",
     "localsr.core.video_memory",
     "localsr.core.vosr_sr",
-    "localsr.core.windows_rocm",
     "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
     "localsr.image_models.kandinsky_sr.flash",

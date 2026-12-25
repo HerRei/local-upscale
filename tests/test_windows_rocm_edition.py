@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from localsr.core import gpu_guard, hardware, windows_rocm
+from localsr.core import gpu_fallback, gpu_guard, hardware, windows_rocm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -33,7 +33,7 @@ def windows_rocm_engine(monkeypatch, tmp_path):
     """A Windows ROCm engine on a machine whose HIP devices and DirectML adapters are given."""
     state = {"hip": [], "hip_started": True, "directml": [], "adapters": []}
     monkeypatch.setattr(hardware.sys, "platform", "win32")
-    monkeypatch.setattr(windows_rocm.sys, "platform", "win32")
+    monkeypatch.setattr(gpu_fallback.sys, "platform", "win32")
     monkeypatch.setattr(hardware.torch.version, "hip", "7.17.26434")
     monkeypatch.setattr(hardware.torch.version, "cuda", None)
     monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: False)
@@ -111,11 +111,14 @@ def test_an_amd_gpu_without_rocm_kernels_runs_on_directml(windows_rocm_engine):
 
     assert [device["id"] for device in report["devices"]] == ["directml:0", "cpu"]
     assert report["device_choice"]["device_id"] == "directml:0"
-    assert report["rocm_fallback"] == {
-        "name": "AMD Radeon RX 5700 XT",
-        "reason": "arch",
-        "arch": "gfx1010",
-        "uses": "directml",
+    assert report["gpu_fallback"] == {
+        "route": "rocm",
+        "route_name": "AMD ROCm",
+        "reason": "unsupported",
+        "device_name": "AMD Radeon RX 5700 XT",
+        "fallback_device_id": "directml:0",
+        "fallback_name": "AMD Radeon RX 5700 XT (DirectML)",
+        "detail": "no ROCm kernels for gfx1010",
     }
 
 
@@ -128,7 +131,7 @@ def test_a_supported_amd_gpu_runs_on_rocm_with_directml_beside_it(windows_rocm_e
     assert [device["id"] for device in report["devices"]] == ["cuda:0", "directml:0", "cpu"]
     assert report["devices"][0]["name"] == "AMD Radeon RX 7900 XTX (ROCm)"
     assert report["device_choice"]["device_id"] == "cuda:0"
-    assert report["rocm_fallback"] is None
+    assert "gpu_fallback" not in report
 
 
 def test_hip_that_does_not_start_leaves_the_amd_gpu_to_directml(windows_rocm_engine):
@@ -141,18 +144,36 @@ def test_hip_that_does_not_start_leaves_the_amd_gpu_to_directml(windows_rocm_eng
     report = hardware.get_capability_report()
 
     assert report["device_choice"]["device_id"] == "directml:0"
-    assert report["rocm_fallback"] == {
-        "name": "AMD Radeon RX 9070 XT",
-        "reason": "init",
-        "uses": "directml",
+    assert report["gpu_fallback"] == {
+        "route": "rocm",
+        "route_name": "AMD ROCm",
+        "reason": "init_failed",
+        "device_name": "AMD Radeon RX 9070 XT",
+        "fallback_device_id": "directml:0",
+        "fallback_name": "AMD Radeon RX 9070 XT (DirectML)",
+        "detail": "HIP did not start",
     }
+
+
+def test_without_directml_the_amd_gpu_goes_to_the_cpu(windows_rocm_engine):
+    windows_rocm_engine["hip_started"] = False
+    windows_rocm_engine["adapters"] = [
+        {"vendor_id": 0x1002, "name": "AMD Radeon RX 9070 XT", "driver_version": "32.0.21"}
+    ]
+
+    report = hardware.get_capability_report()
+
+    assert [device["id"] for device in report["devices"]] == ["cpu"]
+    assert report["gpu_fallback"]["device_name"] == "AMD Radeon RX 9070 XT"
+    assert report["gpu_fallback"]["fallback_device_id"] == "cpu"
+    assert report["gpu_fallback"]["fallback_name"] == "CPU"
 
 
 def test_no_notice_without_an_amd_gpu(windows_rocm_engine):
     windows_rocm_engine["hip_started"] = False
     windows_rocm_engine["adapters"] = [{"vendor_id": 0x10DE, "name": "NVIDIA GeForce RTX 4070"}]
 
-    assert hardware.get_capability_report()["rocm_fallback"] is None
+    assert "gpu_fallback" not in hardware.get_capability_report()
 
 
 def test_only_the_card_without_kernels_is_left_out(windows_rocm_engine):
@@ -165,14 +186,12 @@ def test_only_the_card_without_kernels_is_left_out(windows_rocm_engine):
     report = hardware.get_capability_report()
 
     # The ids keep HIP's indices; the iGPU stays reachable through DirectML.
-    assert [device["id"] for device in report["devices"]][:1] == ["cuda:1"]
+    ids = [device["id"] for device in report["devices"]]
+    assert ids[:1] == ["cuda:1"]
+    assert "directml:0" in ids
     assert report["device_choice"]["device_id"] == "cuda:1"
-    assert report["rocm_fallback"] == {
-        "name": "AMD Radeon 780M Graphics",
-        "reason": "arch",
-        "arch": "gfx1103",
-        "uses": "rocm",
-    }
+    # Automatic runs on ROCm, so there is no fallback to explain.
+    assert "gpu_fallback" not in report
 
 
 def test_a_hip_crash_moves_automatic_to_directml_on_the_same_gpu(windows_rocm_engine):
@@ -203,8 +222,32 @@ def test_a_missing_kernel_is_a_hip_failure_too(windows_rocm_engine):
 
     windows_rocm_engine["hip"] = [_hip_device("AMD Radeon RX 7600", "gfx1102")]
     error = RuntimeError("HIP error: invalid device function")
-    server._note_device_lost(error, "cuda:0")
+    # Not an error that poisons the context, but the engine still restarts on DirectML.
+    assert server._note_device_lost(error, "cuda:0") is True
     assert gpu_guard.CrashNotes(gpu_guard.gate_cache_directory()).active_crash("cuda:0")
+
+
+def test_a_hip_error_inside_the_engine_says_directml_takes_the_next_run(
+    windows_rocm_engine, monkeypatch
+):
+    from localsr.core.inference import InferenceEngine
+    from localsr.worker import server
+
+    windows_rocm_engine["hip"] = [_hip_device("AMD Radeon RX 7900 XTX", "gfx1100")]
+    engine = InferenceEngine.__new__(InferenceEngine)
+    engine._torch_route = True
+    engine.available_devices = hardware.get_capability_report()["devices"]
+    monkeypatch.setattr(InferenceEngine, "active_backend_id", property(lambda _self: "cuda:0"))
+
+    failure = engine._route_failure(
+        hardware.torch.device("cuda", 0), RuntimeError("HIP error: hipErrorIllegalAddress")
+    )
+
+    assert isinstance(failure, gpu_fallback.RouteFailure)
+    assert str(failure).startswith("AMD ROCm stopped on AMD Radeon RX 7900 XTX (HIP error")
+    assert gpu_guard.CrashNotes(gpu_guard.gate_cache_directory()).active_crash("cuda:0")
+    # The server restarts the engine for the recorded failure.
+    assert server._note_device_lost(failure, "cuda:0") is True
 
 
 def test_other_failures_and_other_editions_record_nothing(windows_rocm_engine, monkeypatch):
@@ -221,7 +264,7 @@ def test_other_failures_and_other_editions_record_nothing(windows_rocm_engine, m
     assert notes.active_crash("cuda:0") is None
     # As does the Linux ROCm edition.
     monkeypatch.setattr(hardware.torch.version, "hip", "7.2")
-    monkeypatch.setattr(windows_rocm.sys, "platform", "linux")
+    monkeypatch.setattr(gpu_fallback.sys, "platform", "linux")
     assert server._note_device_lost(RuntimeError("illegal memory access"), "cuda:0") is True
     assert notes.active_crash("cuda:0") is None
 
@@ -496,3 +539,34 @@ def test_the_rocm_engine_payload_names_its_own_backend(monkeypatch) -> None:
     # A local build without CI's edition variables is the CUDA edition.
     monkeypatch.delenv("LOCALSR_UPDATE_BACKEND")
     assert build_tauri_preview.external_payload_backend() == "CUDA"
+
+
+def test_packaged_probe_checks_directml_beside_rocm_on_a_runner_without_an_amd_gpu(
+    windows_rocm_engine, monkeypatch
+):
+    # The installer smoke test's --backend-probe AMD-ROCm: no HIP device, no AMD adapter.
+    import onnxruntime
+
+    from localsr.core import backend_validation
+
+    windows_rocm_engine["hip_started"] = False
+    monkeypatch.setattr(windows_rocm, "runtime_check", lambda _torch, _ort: [])
+    # The OpenVINO plugin check has its own tests (tests/test_onnx_runtime.py).
+    monkeypatch.setattr(backend_validation, "_check_openvino_plugin", lambda *_a, **_k: None)
+    monkeypatch.setattr(onnxruntime, "disable_telemetry_events", lambda: None)
+    monkeypatch.setattr(
+        onnxruntime,
+        "get_available_providers",
+        lambda: ["DmlExecutionProvider", "CPUExecutionProvider"],
+    )
+
+    result = backend_validation.probe("AMD-ROCm")
+
+    assert result["devices"] == ["cpu"]
+    assert result["gpu_fallback"] is None
+    assert result["fallback_device"] == "cpu"
+    assert result["runtime_verified"] is True
+
+    monkeypatch.setattr(onnxruntime, "get_available_providers", lambda: ["CPUExecutionProvider"])
+    with pytest.raises(RuntimeError, match="Windows ROCm artifact lacks its DirectML fallback"):
+        backend_validation.probe("AMD-ROCm")

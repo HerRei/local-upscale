@@ -447,6 +447,12 @@
   and RX 6800 / 6900 (`gfx1030`) cards and their Radeon PRO counterparts. Other AMD GPUs, a ROCm
   runtime that does not start and a GPU that crashed under ROCm use DirectML on the same GPU,
   which Settings > Performance says. Image editing uses stable-diffusion.cpp's Vulkan build.
+- **Windows Intel XPU Labs edition.** A Tier B (Labs) Windows 11 package
+  (`Windows-XPU-x86_64.exe` with its engine parts, and a portable zip) runs PyTorch 2.15 on
+  Intel XPU for Intel Arc and Core Ultra GPUs. It shares the ROCm edition's DirectML fallback:
+  a GPU XPU has no kernels for (such as a Gen9 UHD 620) and a Level Zero runtime that does not
+  start use DirectML on the same GPU, and so does a GPU that crashed under XPU. Image editing
+  runs on the CPU.
 - **Linux CUDA 12 (Legacy) Labs edition for Pascal and Volta.** A third Tier B AppImage
   (`Linux-CUDA12-Legacy-x86_64.AppImage`) runs on NVIDIA GTX 10 series, Tesla P100, V100 and
   Titan V cards (`sm_60`–`sm_70`), which CUDA 13.2 no longer covers, with PyTorch 2.14.1 and

@@ -50,17 +50,15 @@ def probe(backend: str) -> dict[str, object]:
         if torch.version.hip is None:
             raise RuntimeError(f"ROCm artifact lacks a HIP torch runtime: {result}")
         if sys.platform == "win32":
-            # The Windows edition also carries the DirectML fallback (core/windows_rocm.py).
+            # The Windows edition also carries the DirectML fallback (core/gpu_fallback.py).
             import onnxruntime as ort
 
             from localsr.core.windows_rocm import runtime_check
 
-            ort.disable_telemetry_events()
-            result["onnxruntime_version"] = ort.__version__
-            result["onnx_providers"] = ort.get_available_providers()
             problems = runtime_check(torch, ort)
             if problems:
                 raise RuntimeError(f"Windows ROCm artifact is incomplete: {problems} {result}")
+            _check_windows_gpu_fallback(result, "rocm", "Windows ROCm")
     elif normalized == "intel-xpu":
         xpu_build = "+xpu" in torch.__version__ or result["xpu_runtime_version"] is not None
         result["xpu_build"] = xpu_build
@@ -70,6 +68,9 @@ def probe(backend: str) -> dict[str, object]:
             from localsr.core.xpu_runtime import verify_bundled_runtime
 
             result.update(verify_bundled_runtime(Path(sys._MEIPASS), str(torch.__version__)))
+        # Tests stand in a bare namespace for sys; a real interpreter always has platform.
+        if getattr(sys, "platform", None) == "win32":
+            _check_windows_gpu_fallback(result, "xpu", "Intel XPU")
     elif normalized == "directml":
         import onnx
         import onnxruntime as ort
@@ -114,6 +115,37 @@ def probe(backend: str) -> dict[str, object]:
     result["cpu_inference_verified"] = True
     result["runtime_verified"] = True
     return result
+
+
+def _check_windows_gpu_fallback(result: dict[str, object], route: str, label: str) -> None:
+    """A Windows edition with its own GPU route (Intel XPU, AMD ROCm) carries DirectML for
+    GPUs that route cannot run on (core/gpu_fallback.py).
+
+    Both must load in the one engine, and without a working GPU of the route (a CI runner
+    has none) the device list must still come up, ending in DirectML or the CPU rather than
+    an error. Which GPUs it lists depends on the machine, so they are recorded.
+    """
+    import onnxruntime as ort
+
+    from localsr.core.hardware import get_capability_report
+
+    ort.disable_telemetry_events()
+    result["onnxruntime_version"] = ort.__version__
+    result["onnx_providers"] = ort.get_available_providers()
+    if "DmlExecutionProvider" not in result["onnx_providers"]:
+        raise RuntimeError(f"{label} artifact lacks its DirectML fallback: {result}")
+    report = get_capability_report()
+    devices = [str(device["id"]) for device in report["devices"]]
+    result["devices"] = devices
+    result["gpu_fallback"] = report.get("gpu_fallback")
+    if not devices or devices[-1] != "cpu":
+        raise RuntimeError(f"{label} artifact lists no CPU fallback: {result}")
+    if not any(device.get("type") == route for device in report["devices"]):
+        fallback = report.get("gpu_fallback")
+        target = fallback["fallback_device_id"] if fallback else "cpu"
+        if target not in devices:
+            raise RuntimeError(f"{label} artifact falls back to a missing device: {result}")
+        result["fallback_device"] = target
 
 
 def _check_openvino_plugin(result: dict[str, object], *, required: bool) -> None:

@@ -224,7 +224,9 @@ MinGW-w64 UCRT64 toolchain and PyAV with MSVC (`.github/workflows/windows-instal
 Published packages: macOS (Apple Silicon); Windows CPU, DirectML and NVIDIA CUDA
 installers; Linux CPU, NVIDIA CUDA and AMD ROCm AppImages (Tier A), plus Linux
 Intel XPU AppImage for Intel Arc and Core Ultra GPUs and Intel Mac (macOS
-x86_64, CPU) DMG (Tier B, Labs). The CUDA, DirectML, Intel XPU and Intel Mac
+x86_64, CPU) DMG (Tier B, Labs). The Windows Intel XPU installer (Tier B, Labs)
+is built by CI and waits for the licence record in item 10 of the legal
+assessment below. The CUDA, DirectML, Intel XPU and Intel Mac
 packages are labelled untested wherever they are offered
 (see [Platforms](platforms.md#engines-in-detail-and-what-is-withheld)).
 
@@ -441,3 +443,42 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
    `THIRD_PARTY_NOTICES.md` and enforced by `verify_shipped_binaries.py`,
    `build_source_bundle.py`, and `verify_prepared_release.py`. Settled for
    Tier B (Labs).
+10. **Intel GPU (XPU) oneAPI runtime on Windows (`windows-x86_64-xpu`, Labs,
+    Tier B).** Added on 24 December 2026 (lane 505). The Windows edition for
+    Intel Arc and Core Ultra GPUs ships the Windows builds of the same Intel
+    wheels as the Linux edition (item 8), under the same licences:
+    - **Intel End User License Agreement for Developer Tools** (Version August
+      2024; the `LICENSE.txt` of `intel-sycl-rt`, `intel-cmplr-lib-ur` and
+      `intel-cmplr-lib-rt` 2026.1.2 `win_amd64` is byte-identical to the Linux
+      text, SHA-256 `febfb69a5b058f55...`), covering `sycl9.dll`,
+      `ur_win_proxy_loader.dll`, `ur_loader.dll`, `ur_adapter_level_zero.dll`,
+      `ur_adapter_level_zero_v2.dll`, `ur_adapter_opencl.dll` and `libmmd.dll`.
+    - **Intel Simplified Software License** (Version October 2022; SHA-256
+      `7721633d0ddff43f...` in `mkl`, `onemkl-sycl-blas`, `onemkl-sycl-dft`,
+      `onemkl-sycl-lapack` 2026.1.0 and `tbb` 2023.1.0), covering
+      `mkl_core.3.dll`, `mkl_tbb_thread.3.dll`, the ISA dispatch libraries,
+      `mkl_sycl_{blas,dft,lapack}.6.dll` and `tbb12.dll`.
+    - Permissive: `umf.dll` (Apache-2.0 with LLVM exceptions),
+      `pti_view-1.dll` (MIT) and `libhwloc-15.dll` (via `tcmlib`,
+      BSD-3-Clause).
+
+    The allowlist is the measured PE import closure of `torch_xpu.dll`,
+    `torch_cpu.dll` and `c10_xpu.dll` plus the DLLs the SYCL runtime and
+    oneMKL load by name (`scripts/collect_xpu_runtime.py`); the same SHA-256
+    checks as on Linux apply (`src/localsr/core/xpu_runtime.py`,
+    `scripts/verify_shipped_binaries.py`), the DLLs go to
+    `_internal/Library/bin/`, and every other DLL from the Intel wheels is left
+    out of the package, including the ones PyInstaller's torch hook collects
+    from `mkl`, `intel-openmp` and `tbb`. The Intel GPU driver, the Level Zero loader
+    (`ze_loader.dll`) and `OpenCL.dll` come from Windows; `intel-opencl-rt`
+    and `intel-openmp` are not shipped. The edition also carries ONNX Runtime
+    DirectML and `DirectML.dll`, as the DirectML edition does, as its fallback,
+    and no OpenVINO.
+    Covered for AGPL combination by `LICENSE-EXCEPTIONS` section 7; the
+    end-user terms are in `THIRD_PARTY_NOTICES.md`. Recorded on 25 December
+    2026 by Hermes Reisner (project owner): extends the Intel acceptance of
+    item 8, including the EULA's §2.1.D terms, to these Windows builds. The 27
+    native files are listed in `reviewed_new_files` of the
+    `intel-xpu-*-windows` entries in `packaging/third-party/binaries.json`, so
+    the release gate (`verify_shipped_binaries.py` without `--preview`)
+    accepts them.

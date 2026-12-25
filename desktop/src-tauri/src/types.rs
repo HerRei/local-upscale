@@ -517,10 +517,10 @@ pub struct CapabilityInfo {
     /// Automatic default device choice and why it landed there (C24).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_choice: Option<DeviceChoice>,
-    /// Windows ROCm edition: an AMD GPU that ROCm cannot serve (no kernels for its target, or
-    /// HIP did not start) and the route that runs instead (`core/windows_rocm.py`).
-    #[serde(default)]
-    pub rocm_fallback: serde_json::Value,
+    /// A native GPU route (Windows Intel XPU or AMD ROCm) this computer cannot use, and the
+    /// DirectML device of the same GPU that takes the work instead (core/gpu_fallback.py).
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub gpu_fallback: serde_json::Value,
 }
 
 impl CapabilityInfo {
@@ -2607,6 +2607,7 @@ impl BuildInfo {
             ("macos", "x86_64", _, _) => Some("macos-intel".into()),
             ("windows", "aarch64", true, _) => Some("windows-arm".into()),
             ("linux", "x86_64", true, Some("xpu")) => Some("linux-xpu".into()),
+            ("windows", "x86_64", true, Some("xpu")) => Some("windows-xpu".into()),
             _ => None,
         };
         Self {
