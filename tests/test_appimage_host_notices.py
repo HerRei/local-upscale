@@ -468,3 +468,145 @@ def test_fal_outpaint_lora_is_in_both_licence_documents():
         assert f"{file['size_bytes']:,}" in text
         entry = text.split("flux2_klein_4b_expand", 1)[1][:900]
         assert "Apache-2.0" in entry and "not included in installers" in entry
+
+
+def test_prune_appdir_dev_artifacts_removes_static_archives_and_dev_linker_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CI runs 51668413575 and 51749092149 bundled io-wmf.a (libwmf-dev) and 7 unversioned
+    -dev .so linker files under usr/lib/. Pruning must drop static/libtool archives and
+    redundant -dev linker .so files while keeping every runtime plugin, unversioned-SONAME
+    host library (libdb-5.3.so), dangling link (for the gate to catch), and engine binary."""
+    appdir = tmp_path / "LocalSR.AppDir"
+    elf = b"\x7fELF" + b"\x02\x01\x01\x00" + b"\x00" * 56
+    archive = b"!<arch>\n" + b"\x00" * 60
+
+    # Static and libtool archives under usr/lib (outside engine).
+    wmf_a = _write(appdir / "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/io-wmf.a", archive)
+    wmf_la = _write(
+        appdir / "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/io-wmf.la", "# libtool library\n"
+    )
+    top_a = _write(appdir / "usr/lib/lib stray.a".replace(" ", ""), archive)
+
+    # Runtime libraries and their unversioned -dev linker symlinks in usr/lib.
+    runtime_pairs = (
+        ("libgdk_pixbuf-2.0.so", "libgdk_pixbuf-2.0.so.0", "libgdk_pixbuf-2.0.so.0.4200.8"),
+        ("libgio-2.0.so", "libgio-2.0.so.0", "libgio-2.0.so.0.7200.4"),
+        ("libgobject-2.0.so", "libgobject-2.0.so.0", "libgobject-2.0.so.0.7200.4"),
+        ("libpango-1.0.so", "libpango-1.0.so.0", "libpango-1.0.so.0.5000.6"),
+        ("libpangocairo-1.0.so", "libpangocairo-1.0.so.0", "libpangocairo-1.0.so.0.5000.6"),
+        ("libpangoft2-1.0.so", "libpangoft2-1.0.so.0", "libpangoft2-1.0.so.0.5000.6"),
+    )
+    dev_symlinks: list[Path] = []
+    kept_files: list[Path] = []
+    for dev_name, soname, real_name in runtime_pairs:
+        real_file = _write(appdir / "usr/lib" / real_name, elf)
+        soname_link = appdir / "usr/lib" / soname
+        soname_link.symlink_to(real_name)
+        dev_link = appdir / "usr/lib" / dev_name
+        dev_link.symlink_to(soname)
+        dev_symlinks.append(dev_link)
+        kept_files.extend([real_file, soname_link])
+
+    # Dereferenced -dev linker copy (regular ELF file whose versioned SONAME sibling exists
+    # and whose host path belongs to librsvg2-dev).
+    kept_files.append(_write(appdir / "usr/lib/librsvg-2.so.2.48.0", elf))
+    rsvg_soname = appdir / "usr/lib/librsvg-2.so.2"
+    rsvg_soname.symlink_to("librsvg-2.so.2.48.0")
+    kept_files.append(rsvg_soname)
+    rsvg_dev_copy = _write(appdir / "usr/lib/librsvg-2.so", elf)
+
+    # Dangling unversioned symlink without a present target stays so the gate fails closed.
+    dangling = appdir / "usr/lib/libmissing-target.so"
+    dangling.symlink_to("libmissing-target.so.0")
+
+    # Runtime .so modules, plugins, unversioned-SONAME runtime libs, and engine files.
+    for rel in (
+        "usr/lib/libdb-5.3.so",
+        "usr/lib/libpulsecommon-15.99.so",
+        "usr/lib/im-wayland.so",
+        "usr/lib/libprintbackend-cups.so",
+        "usr/lib/libpixbufloader-svg.so",
+        "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so",
+        "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-png.so",
+        "usr/lib/gtk-3.0/3.0.0/immodules/im-wayland.so",
+        "usr/lib/gtk-3.0/3.0.0/printbackends/libprintbackend-cups.so",
+        "usr/lib/gio/modules/libgiognutls.so",
+        "usr/lib/gstreamer-1.0/libgstvpx.so",
+        "usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/injected-bundle/libwebkit2gtkinjectedbundle.so",
+        "usr/lib/LocalSR/engine/_internal/zlib_ng/zlib_ng.cpython-311-x86_64-linux-gnu.so",
+        "usr/lib/LocalSR/engine/_internal/torch/lib/libtorch_cpu.so",
+        "usr/lib/LocalSR/engine/_internal/torch/lib/libtorch_cpu.so.1",
+    ):
+        kept_files.append(_write(appdir / rel, elf))
+    kept_files.append(_write(appdir / "usr/lib/LocalSR/engine/_internal/libkeep.a", archive))
+    engine_link = appdir / "usr/lib/LocalSR/engine/_internal/libengine_alias.so"
+    engine_link.symlink_to("torch/lib/libtorch_cpu.so.1")
+    kept_files.append(engine_link)
+
+    dpkg_owners = {
+        "/usr/lib/x86_64-linux-gnu/libgdk_pixbuf-2.0.so": "libgdk-pixbuf-2.0-dev",
+        "/usr/lib/x86_64-linux-gnu/libgio-2.0.so": "libglib2.0-dev",
+        "/usr/lib/x86_64-linux-gnu/libgobject-2.0.so": "libglib2.0-dev",
+        "/usr/lib/x86_64-linux-gnu/libpango-1.0.so": "libpango1.0-dev",
+        "/usr/lib/x86_64-linux-gnu/libpangocairo-1.0.so": "libpango1.0-dev",
+        "/usr/lib/x86_64-linux-gnu/libpangoft2-1.0.so": "libpango1.0-dev",
+        "/usr/lib/x86_64-linux-gnu/librsvg-2.so": "librsvg2-dev",
+        "/usr/lib/x86_64-linux-gnu/libdb-5.3.so": "libdb5.3",
+    }
+
+    def fake_run(command, **kwargs):
+        if command[:2] == ["dpkg", "-S"]:
+            lines = [
+                f"{dpkg_owners[cand]}:amd64: {cand}" for cand in command[2:] if cand in dpkg_owners
+            ]
+            return argparse.Namespace(
+                stdout="\n".join(lines) + ("\n" if lines else ""),
+                stderr="",
+                returncode=0 if lines else 1,
+            )
+        if command[0] == "readelf":
+            target_path = Path(command[-1])
+            if target_path.name == "librsvg-2.so":
+                return argparse.Namespace(
+                    stdout=" 0x000000000000000e (SONAME) Library soname: [librsvg-2.so.2]\n",
+                    stderr="",
+                    returncode=0,
+                )
+            return argparse.Namespace(stdout="", stderr="", returncode=0)
+        raise AssertionError(f"unexpected command: {command}")
+
+    monkeypatch.setattr(build_tauri_preview.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(build_tauri_preview.subprocess, "run", fake_run)
+
+    removed = build_tauri_preview.prune_appdir_dev_artifacts(appdir)
+    removed_rel = sorted(path.relative_to(appdir).as_posix() for path in removed)
+    assert removed_rel == sorted(
+        [
+            "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/io-wmf.a",
+            "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/io-wmf.la",
+            "usr/lib/libstray.a",
+            "usr/lib/libgdk_pixbuf-2.0.so",
+            "usr/lib/libgio-2.0.so",
+            "usr/lib/libgobject-2.0.so",
+            "usr/lib/libpango-1.0.so",
+            "usr/lib/libpangocairo-1.0.so",
+            "usr/lib/libpangoft2-1.0.so",
+            "usr/lib/librsvg-2.so",
+        ]
+    )
+    for gone in (wmf_a, wmf_la, top_a, rsvg_dev_copy, *dev_symlinks):
+        assert not gone.exists() and not gone.is_symlink(), gone
+    assert dangling.is_symlink()
+    for kept in kept_files:
+        assert kept.exists() or kept.is_symlink(), kept
+
+    # AppImage repack prunes -dev files before forbidden-library checks and notice staging.
+    source = (ROOT / "scripts/build_tauri_preview.py").read_text(encoding="utf-8")
+    repack = source.split("def _repack_linux_appimages_with_system_mksquashfs(", 1)[1]
+    repack = repack.split("\ndef ", 1)[0]
+    assert (
+        repack.index("prune_appdir_dev_artifacts(appdir)")
+        < repack.index("verify_no_forbidden_appdir_libraries(appdir)")
+        < repack.index("stage_host_package_notices(appdir)")
+    )

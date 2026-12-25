@@ -618,6 +618,113 @@ def prune_unused_pixbuf_loaders(appdir: Path) -> list[Path]:
     return loaders + remove_orphaned_plugin_libraries(appdir, needs)
 
 
+def _in_appdir_engine(rel: Path) -> bool:
+    parts = rel.parts
+    return len(parts) > 3 and parts[:2] == ("usr", "lib") and parts[3] == "engine"
+
+
+def prune_appdir_dev_artifacts(appdir: Path) -> list[Path]:
+    """Remove static/libtool archives and redundant -dev linker .so files under usr/lib.
+
+    linuxdeploy's GTK plugin copies host loader directories (pulling libwmf-dev's io-wmf.a)
+    and pkg-config library globs (pulling unversioned lib*.so linker files from *-dev
+    packages alongside their versioned runtime .so.<N> files). Static archives have no
+    runtime role and are skipped by build_source_bundle.py's shared-library notice/source
+    scanner. Unversioned .so files under usr/lib outside the worker engine go only when
+    their versioned runtime sibling is already present and either dpkg assigns them to a
+    *-dev package or they are unowned symlinks/SONAME duplicates of that sibling, preserving
+    runtime plugins and unversioned-SONAME libraries such as libdb-5.3.so.
+    """
+    usr_lib = appdir / "usr" / "lib"
+    if not usr_lib.is_dir():
+        return []
+    app_root = appdir.resolve()
+    removed: list[Path] = []
+    so_candidates: list[Path] = []
+    for path in sorted(usr_lib.rglob("*")):
+        rel = path.relative_to(appdir)
+        if _in_appdir_engine(rel):
+            continue
+        if not (path.is_file() or path.is_symlink()):
+            continue
+        if path.suffix.lower() in {".a", ".la"}:
+            path.unlink()
+            removed.append(path)
+            continue
+        if not path.name.endswith(".so"):
+            continue
+        if path.is_symlink():
+            resolved = path.resolve()
+            if not resolved.is_file() or not resolved.is_relative_to(app_root):
+                continue
+        prefix = f"{path.name}."
+        has_versioned_sibling = any(
+            (sib.is_file() or sib.is_symlink())
+            and sib.exists()
+            and sib.name.startswith(prefix)
+            and sib.name[len(prefix) : len(prefix) + 1].isdigit()
+            for sib in path.parent.iterdir()
+        )
+        if has_versioned_sibling:
+            so_candidates.append(path)
+
+    if not so_candidates:
+        return removed
+
+    candidate_host_paths: dict[Path, list[str]] = {}
+    ordered_queries: list[str] = []
+    seen_queries: set[str] = set()
+    for path in so_candidates:
+        rel_posix = path.relative_to(appdir).as_posix()
+        host_paths = [f"/{rel_posix}"]
+        if rel_posix.startswith("usr/lib/") and not rel_posix.startswith(
+            "usr/lib/x86_64-linux-gnu/"
+        ):
+            host_paths.append(f"/usr/lib/x86_64-linux-gnu/{rel_posix[len('usr/lib/') :]}")
+        host_paths.extend(
+            [f"/usr/lib/x86_64-linux-gnu/{path.name}", f"/lib/x86_64-linux-gnu/{path.name}"]
+        )
+        candidate_host_paths[path] = host_paths
+        for hp in host_paths:
+            if hp not in seen_queries:
+                seen_queries.add(hp)
+                ordered_queries.append(hp)
+
+    host_owners: dict[str, str] = {}
+    if ordered_queries and shutil.which("dpkg") is not None:
+        proc = subprocess.run(
+            ["dpkg", "-S", *ordered_queries],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for line in proc.stdout.splitlines():
+            if line.startswith("diversion by ") or ": " not in line:
+                continue
+            owner_part, found_path = line.split(": ", 1)
+            pkg = owner_part.split(",", 1)[0].split(":", 1)[0].strip()
+            if pkg:
+                host_owners.setdefault(found_path.strip(), pkg)
+
+    for path in so_candidates:
+        owner = next(
+            (host_owners[hp] for hp in candidate_host_paths[path] if hp in host_owners),
+            None,
+        )
+        should_remove = False
+        if owner is not None:
+            should_remove = owner.lower().endswith("-dev")
+        elif path.is_symlink():
+            should_remove = True
+        elif _is_elf(path):
+            soname, _ = _elf_dynamic(path)
+            should_remove = bool(soname and soname != path.name and (path.parent / soname).exists())
+        if should_remove:
+            path.unlink()
+            removed.append(path)
+    return removed
+
+
 def verify_no_forbidden_appdir_libraries(appdir: Path) -> None:
     """Fail when a GPL-only host library is still in the AppDir after pruning."""
     found = sorted(
@@ -1327,6 +1434,11 @@ def _repack_linux_appimages_with_system_mksquashfs(
         + ", ".join(path.name for path in copies),
         flush=True,
     )
+    for dev_file in prune_appdir_dev_artifacts(appdir):
+        print(
+            f"Removed -dev build artifact {dev_file.relative_to(appdir)} from the AppDir.",
+            flush=True,
+        )
     xpu_check = verify_staged_xpu_runtime(appdir)
     if xpu_check is not None:
         print(

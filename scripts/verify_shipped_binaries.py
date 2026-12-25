@@ -213,10 +213,11 @@ def is_windows_system_dll(path_or_name: str) -> bool:
 
 
 # Ubuntu host packages that must never pass under a dpkg-owned host library rule: patent
-# encumbered media, vendor drivers, and GPL-only libraries (the rule ships host libraries as
-# LGPL-2.1-or-later; GNU readline, binutils' libbfd/libctf, gpm, pciutils' libpci, FFTW,
-# Ghostscript, Poppler, libcdio, MySQL's client, Samba's clients, GSL, cryptsetup, parted,
-# gdbm, JBIG-KIT's libjbig and S-Lang are GPL, and libcaca needs S-Lang).
+# encumbered media, vendor drivers, *-dev build packages (static archives and unversioned
+# linker symlinks are not runtime dependencies), and GPL-only libraries (the rule ships host
+# libraries as LGPL-2.1-or-later; GNU readline, binutils' libbfd/libctf, gpm, pciutils'
+# libpci, FFTW, Ghostscript, Poppler, libcdio, MySQL's client, Samba's clients, GSL,
+# cryptsetup, parted, gdbm, JBIG-KIT's libjbig and S-Lang are GPL, and libcaca needs S-Lang).
 FORBIDDEN_DPKG_PACKAGES = re.compile(
     r"^(?:libavcodec|libavformat|libavfilter|libavutil|libavdevice|libswscale|libswresample|"
     r"libpostproc|libx264|libx265|libopenh264|libfdk-aac|libfaad|liba52|libmpeg2|libdvdread|"
@@ -224,7 +225,8 @@ FORBIDDEN_DPKG_PACKAGES = re.compile(
     r"nvidia-|libnvidia-|cuda-|libcuda|gstreamer1\.0-libav|gstreamer1\.0-plugins-ugly|"
     r"libreadline|libbinutils|libctf|libgpm|libpci[0-9]|libfftw3|libgs[0-9]|libpoppler|"
     r"libcdio|libiso9660|libudf|libmysqlclient|libsmbclient|libwbclient|libgsl|"
-    r"libcryptsetup|libparted|libgdbm|libjbig|libslang|libcaca)",
+    r"libcryptsetup|libparted|libgdbm|libjbig|libslang|libcaca)"
+    r"|-dev$",
     re.IGNORECASE,
 )
 
