@@ -450,6 +450,9 @@ class ModelAdapter:
             )
         if device.type == "privateuseone":
             return _DirectMLDescriptor(descriptor), self.parsed
+        from .xpu_group_norm import configure_xpu_group_norm
+
+        configure_xpu_group_norm(descriptor, enabled=(device.type == "xpu"))
         return descriptor, self.parsed
 
     def release_parsed(self, path: str | None = None) -> None:

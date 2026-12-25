@@ -170,15 +170,8 @@ info = adapter.inspect(str(path))
 device, precision = engine.load_model(str(path), "cpu", spec.SCORE_PRECISION, info)
 assert precision == torch.float32, precision
 scene = spec.SCENES[1]
-output = engine.process_frame(
-    img_tensor=spec.scene_tensor(scene).contiguous(),
-    model_info=info,
-    tile_size=scene.tile_size,
-    halo=spec.HALO,
-    cancel_event=threading.Event(),
-    progress_callback=lambda *_args: None,
-    safe_memory=False,
-    device=device,
+output = benchmark_v4.score_frame(
+    engine, spec.scene_tensor(scene).contiguous(), info, scene, device, threading.Event()
 )
 engine.release_model(str(path))
 golden = spec.workloads()["workloads"][spec.WORKLOAD_IDS[part]]["golden_s2"]

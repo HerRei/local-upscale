@@ -58,6 +58,7 @@ fn test_state(root: &Path, features: &[&str]) -> Arc<AppState> {
                 recommended_tile_sizes: vec![256],
                 neural_engine: false,
                 identity: None,
+                speed_modes: None,
             },
             DeviceInfo {
                 id: "cuda:0".into(),
@@ -71,6 +72,7 @@ fn test_state(root: &Path, features: &[&str]) -> Arc<AppState> {
                 recommended_tile_sizes: vec![256],
                 neural_engine: false,
                 identity: None,
+                speed_modes: None,
             },
         ],
         ..CapabilityInfo::default()

@@ -1,4 +1,4 @@
-# Kandinsky ImageSR 2.0 — Labs (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`, `kandinsky_imagesr_2_int8`)
+# Kandinsky ImageSR 2.0 — Labs (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`, `kandinsky_imagesr_2_int8`, `kandinsky_imagesr_2_flash_q8`)
 
 A one-step diffusion model for photos by Kandinsky Lab. Its Hugging Face repository was created
 on 24 November 2026 and its code published on 25 November; the weights LocalSR pins (×1 mode and
@@ -24,15 +24,18 @@ such embeddings and a model that was never trained to read them. The evidence (u
 
 ## Files
 
-All three variants install into `kandinsky_imagesr_2/` in the model folder and share the VAE file.
+All four variants install into `kandinsky_imagesr_2/` in the model folder and share the VAE file.
 
 | Variant | Transformer | Download | Weights in memory |
 | --- | --- | ---: | ---: |
-| Q8 (`kandinsky_imagesr_2_q8`) | `Kandinsky-ImageSR-2.0-x1-Q8_0.gguf` (GGUF Q8_0) | 4.41 GB | 3.95 GiB + VAE |
-| BF16 (`kandinsky_imagesr_2_bf16`) | `kandinsky_imagesr_2_transformer_bf16.safetensors` | 8.10 GB | 7.39 GiB + VAE |
-| INT8, AMD only (`kandinsky_imagesr_2_int8`) | `Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors` (INT8 ConvRot) | 4.17 GB | 3.73 GiB + VAE |
+| Q8 (`kandinsky_imagesr_2_q8`) | `Kandinsky-ImageSR-2.0-x1-Q8_0.gguf` (4B GGUF Q8_0) | 4.41 GB | 3.95 GiB + VAE |
+| BF16 (`kandinsky_imagesr_2_bf16`) | `kandinsky_imagesr_2_transformer_bf16.safetensors` (4B BF16) | 8.10 GB | 7.39 GiB + VAE |
+| INT8, AMD only (`kandinsky_imagesr_2_int8`) | `Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors` (4B INT8 ConvRot) | 4.17 GB | 3.73 GiB + VAE |
+| Flash Q8 (`kandinsky_imagesr_2_flash_q8`, behind Labs switch) | `Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf` (2B whole-photo GGUF Q8_0) | 2.04 GB | ~1.8 GiB + VAE |
 
-The VAE is FLUX.1-schnell's AutoencoderKL (`flux1_schnell_vae.safetensors`, 167.7 MB).
+The VAE is FLUX.1-schnell's AutoencoderKL (`flux1_schnell_vae.safetensors`, 167.7 MB). An
+optional 9.8 MB preview decoder, madebyollin's `TAEF1` (MIT), can be used across all four
+variants for quick preview decoding while full exports keep the FLUX.1-schnell VAE.
 Revisions, sizes and SHA-256 digests are in [model licenses](../model-licenses.md); LocalSR
 checks every file against them before it loads the model. The release's configuration files are
 built into LocalSR's engine code (`src/localsr/image_models/kandinsky_sr`), which is adapted from
@@ -66,9 +69,20 @@ kandinsky-image-sr 1.1.1 (MIT).
   timed the model; its times are kept per mode (×1, ×2, ×4), and a square the engine answers
   from its cache is not counted as a time. Another creativity runs the model again.
 - Precision: BF16 (the release's) on Apple GPUs, NVIDIA GPUs with native BF16 (`sm_80+`), and
-  AMD GPUs with native BF16; FP32 on NVIDIA GPUs without native BF16 (Turing `sm_75`, Volta,
-  Pascal) and ROCm `gfx906` because Kandinsky overflows in FP16; on the CPU the Q8 weights expand
-  to FP32 per layer and the BF16 ones stay BF16.
+  AMD GPUs with native BF16; FP16 compute with an FP32 VAE encoder and FP16 decoder on AMD GPUs
+  without native BF16 (`gfx103x`, `gfx906`, measured 1.39–1.41× over FP32 at 60 dB+ PSNR); FP16
+  with automatic FP32 overflow retry on NVIDIA Turing (`sm_75`), and FP32 on Pascal (`sm_61`); on
+  the CPU the Q8 weights expand to FP32 per layer and the BF16 ones stay BF16.
+
+## Flash 2B whole-photo variant (Labs)
+
+Turning on **Fast generative upscaling (Flash)** in **Settings → Labs** adds **Kandinsky ImageSR
+2.0 Flash** (`kandinsky_imagesr_2_flash_q8`, 2B parameters, MIT transformer + shared Apache-2.0
+FLUX.1-schnell VAE). Unlike the 4B variants, Flash processes the entire photo in one untiled
+diffusion step at a working resolution capped at 2816 px per side (resizing larger requests after
+decode), so it avoids tile overlap work and needs a 24 GB Mac, an 8 GB native-BF16 GPU, or a
+12 GB non-BF16 GPU. On a 16 GB AMD RX 9060 XT, Flash ran 2.5 to 3.5× as fast as the tiled 4B Q8
+variant for results from 2 MP upward.
 
 ## MLX on Apple Silicon
 

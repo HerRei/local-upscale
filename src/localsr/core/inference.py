@@ -6,7 +6,6 @@ import logging
 import math
 import os
 import platform
-import sys
 import threading
 import time
 import types
@@ -18,7 +17,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from . import cpu_threads, fast_cnn, speed_modes
+from . import cpu_threads, fast_cnn, speed_modes, xpu_speed
 from .coreml_units import GATE_ARCH_ALIASES
 from .memory_errors import DeviceOutOfMemoryError, is_out_of_memory
 from .model_catalog import file_stamp
@@ -1318,6 +1317,7 @@ def _onnx_route(device_str: str):
             persist=device.get("driver") is not None,
             device=device_str,
             kind=kind,
+            integrated=bool(device.get("integrated", False)),
         )
     if kind == "qnn":
         from .hardware import display_name
@@ -1349,6 +1349,31 @@ def _onnx_route(device_str: str):
             backend_path=str(device.get("backend_path") or ""),
         )
     return None
+
+
+def _cap_openvino_integrated_tile_size(model, tile_size: int) -> int:
+    """Cap OpenVINO integrated Intel GPU tile sizes to prevent Linux i915 fence hangs."""
+    route = getattr(getattr(model, "model", None), "route", None)
+    if (
+        route is None
+        or getattr(route, "provider", None) != "OpenVINOExecutionProvider"
+        or getattr(route, "kind", None) != "GPU"
+        or not getattr(route, "integrated", False)
+    ):
+        return tile_size
+    from .hardware import OPENVINO_INTEGRATED_MAX_TILE
+
+    raw = os.environ.get("LOCALSR_OPENVINO_IGPU_MAX_TILE", "").strip()
+    if raw:
+        try:
+            cap = int(raw)
+        except ValueError:
+            cap = OPENVINO_INTEGRATED_MAX_TILE
+        if cap <= 0:
+            return tile_size
+    else:
+        cap = OPENVINO_INTEGRATED_MAX_TILE
+    return min(tile_size, cap)
 
 
 _ACCELERATORS = frozenset({"mps", "cuda", "xpu"})
@@ -1571,6 +1596,62 @@ def resolve_precision(
     return torch.float32, False
 
 
+def speed_mode_effects(
+    device_type: str,
+    device_index: int | None = None,
+    *,
+    neural_engine: bool = False,
+    gate: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
+    backend: str | None = None,
+    tensorrt: bool | None = None,
+) -> dict[str, bool]:
+    """Whether Faster and Finest change anything against Balanced on a device, from the
+    rules the engine runs (``resolve_precision``, the Neural Engine and the PULSE TensorRT
+    pack), so the Speed row is live only where a mode does something.
+
+    ``device_type`` is the capability report's (``mps``, ``cuda``, ``rocm``, ...). Faster
+    changes something where a model's gate entry for this backend meets Faster's floor but
+    not the strict bar; Finest where an entry passes the strict bar (Balanced then runs
+    FP16), on a Mac with the Neural Engine, and on NVIDIA with the TensorRT pack.
+    """
+    none = {"faster": False, "finest": False}
+    if device_type not in {"mps", "cuda", "rocm"}:
+        return none
+    if backend is None:
+        backend = (
+            APPLE_FP16_BACKEND if device_type == "mps" else fp16_backend_key("cuda", device_index)
+        )
+    table = load_fp16_gate() if gate is None else gate
+    backend_table = table.get(backend) if backend else None
+    effects = dict(none)
+    for architecture in backend_table if isinstance(backend_table, Mapping) else ():
+        modes = {
+            mode: resolve_precision(
+                "auto",
+                "cuda" if device_type == "rocm" else device_type,
+                architecture,
+                True,
+                gate=table,
+                device_index=device_index,
+                backend=backend,
+                speed_mode=mode,
+            )[0]
+            for mode in speed_modes.MODES
+        }
+        effects["faster"] |= modes[speed_modes.FASTER] != modes[speed_modes.BALANCED]
+        effects["finest"] |= modes[speed_modes.FINEST] != modes[speed_modes.BALANCED]
+    if device_type == "mps" and neural_engine:
+        effects["finest"] = True
+    if device_type == "cuda":
+        if tensorrt is None:
+            from . import pulse_tensorrt
+
+            index = 0 if device_index is None else device_index
+            tensorrt = pulse_tensorrt.eligible("PULSE", torch.device("cuda", index), "auto")
+        effects["finest"] |= bool(tensorrt)
+    return effects
+
+
 def _auto_fp16_note(device: torch.device) -> str:
     return AUTO_FP16_NOTE if device.type == "mps" else AUTO_FP16_NOTE_GPU
 
@@ -1648,7 +1729,7 @@ class InferenceEngine:
     def __init__(self, model_adapter):
         self.model_adapter = model_adapter
         # Fewer CPU threads while other work keeps CPUs busy: see cpu_threads.
-        self._cpu_threads = cpu_threads.for_engine() if sys.platform.startswith("linux") else None
+        self._cpu_threads = cpu_threads.for_engine()
         # Multi-model cache: path -> (model, device, precision).
         # The active model is the one used by process_frame / process_image.
         # Switching between cached models is instant (no torch reload).
@@ -1826,6 +1907,22 @@ class InferenceEngine:
                         if self.status_callback is not None:
                             self.status_callback(note)
                     device_str = picked
+        # Automatic on an integrated Intel GPU: a model it ran slower than the CPU runs on
+        # the CPU (xpu_speed); a model not yet timed is timed once it is loaded.
+        xpu_device = (
+            xpu_speed.integrated_xpu(device_str, self.available_devices)
+            if self.automatic_device and len(self.available_devices) > 1
+            else None
+        )
+        xpu_key = None
+        if xpu_device is not None:
+            xpu_key = self._xpu_verdict_key(xpu_device, model_path, architecture)
+            stored = self._xpu_verdicts().get(xpu_key)
+            if xpu_speed.slower_than_cpu(stored) is True:
+                self._use_cpu_for_xpu(xpu_device, architecture, stored["gpu_ms"], stored["cpu_ms"])
+                device_str, precision_str, xpu_device = "cpu", "fp32", None
+            elif stored is not None:
+                xpu_device = None
         onnx_route = _onnx_route(device_str)
         if onnx_route is None and device_str.startswith("cuda"):
             from .cuda_tuning import detect_cuda_device_info, select_cuda_onnx_provider
@@ -2029,10 +2126,29 @@ class InferenceEngine:
 
                 accelerate_restoration_model(model, architecture)
             fast_cnn.optimize_model(model, architecture)
+            from .xpu_group_norm import configure_xpu_group_norm
+
+            configure_xpu_group_norm(model, enabled=(device.type == "xpu"))
             if use_tensorrt:
                 from . import nvidia_pack
 
                 model = pulse_tensorrt.PulseTensorRT(model, nvidia_pack.pack_root())
+            if xpu_device is not None and xpu_key is not None and device.type == "xpu":
+                timing = self._time_xpu_against_cpu(
+                    model, model_path, model_info, device, precision, architecture
+                )
+                if timing is not None:
+                    xpu_speed.record(
+                        self._xpu_verdicts(), xpu_key, xpu_device, architecture, *timing
+                    )
+                    if timing[0] > timing[1]:
+                        del model
+                        _clear_device_cache(device)
+                        gc.collect()
+                        self._use_cpu_for_xpu(xpu_device, architecture, *timing)
+                        return self.load_model(
+                            model_path, "cpu", "fp32", model_info, safe_memory=safe_memory
+                        )
 
         backend_key = (normalized_path, backend_id, precision)
         cached_backend = self._prepared_backends.get(backend_key)
@@ -2057,6 +2173,70 @@ class InferenceEngine:
         if auto_fp16:
             self.add_note(_auto_fp16_note(device))
         return device, precision
+
+    def _xpu_verdicts(self):
+        from .gpu_guard import gate_cache_directory
+        from .onnx_runtime import _Verdicts
+
+        return _Verdicts(gate_cache_directory())
+
+    def _xpu_verdict_key(self, device: dict, model_path: str, architecture: str) -> str:
+        from .hardware import _xpu_driver_version
+
+        return xpu_speed.verdict_key(
+            device,
+            _xpu_driver_version(str(device["id"])),
+            os.path.basename(model_path),
+            architecture,
+        )
+
+    def _use_cpu_for_xpu(self, device: dict, architecture: str, gpu_ms, cpu_ms) -> None:
+        """Run this model on the CPU instead of a slower integrated XPU device, and say so."""
+        self._automatic_cpu_fallback = True
+        message = xpu_speed.fallback_message(architecture, device, float(gpu_ms), float(cpu_ms))
+        logging.getLogger(__name__).info(message)
+        if self.status_callback is not None:
+            self.status_callback(message)
+
+    def _time_xpu_against_cpu(
+        self, model, model_path: str, model_info, device, precision, architecture: str
+    ) -> tuple[float, float] | None:
+        """(XPU, CPU) milliseconds for the fixed test tile, or None when either failed."""
+        sample = xpu_speed.probe_input()
+        cpu_model = None
+        try:
+            gpu_ms = xpu_speed.time_run(
+                model, sample, device, precision, synchronize=xpu_speed.synchronize_xpu
+            )
+            cpu_model, _ = self.model_adapter.load(model_path, torch.device("cpu"), torch.float32)
+            if architecture == "SPAN":
+                _fuse_span_once(cpu_model)
+            else:
+                from .restore_kernels import accelerate_restoration_model
+
+                accelerate_restoration_model(cpu_model, architecture)
+            fast_cnn.optimize_model(cpu_model, architecture)
+            governor = getattr(self, "_cpu_threads", None)
+            if governor is not None:
+                governor.refresh()
+            cpu_ms = xpu_speed.time_run(cpu_model, sample, torch.device("cpu"), torch.float32)
+        except Exception:  # noqa: BLE001 - the check must never stop the job itself
+            logging.getLogger(__name__).warning(
+                "Could not time %s on %s against the CPU", architecture, device, exc_info=True
+            )
+            return None
+        finally:
+            del cpu_model
+            gc.collect()
+        logging.getLogger(__name__).info(
+            "XPU check %s on %s: %.0f ms vs CPU %.0f ms per %d px tile",
+            architecture,
+            device,
+            gpu_ms,
+            cpu_ms,
+            xpu_speed.PROBE_SIZE,
+        )
+        return gpu_ms, cpu_ms
 
     def keep_loaded(
         self, path: str, model, device: torch.device, precision: torch.dtype, backend_id: str
@@ -3029,12 +3209,16 @@ class InferenceEngine:
         whole_frame: bool = False,
         frame_cache: VideoFixTileCache | None = None,
         expected_video_frames: int | None = None,
+        pinned_tile: bool = False,
     ) -> np.ndarray:
         """Process a single frame using the already-loaded model.
 
         ``whole_frame`` lets a fixed-shape backend that supports it run the frame
         in one call instead of tiles; video frames share one size, so a single
         program serves the whole job.
+
+        ``pinned_tile`` keeps ``tile_size`` on the CPU where the free memory would
+        otherwise cut it (a benchmark's output and time must not depend on it).
 
         Returns a uint8 (C, H*scale, W*scale) numpy array. Memory-mapped
         OutputWriter is avoided here because video frames are transient —
@@ -3089,7 +3273,7 @@ class InferenceEngine:
         # Decided on a job's first frame and kept: the automatic CUDA/ROCm size reads free VRAM,
         # which counts PyTorch's own cached blocks as used, so it could change between frames.
         # A size that ran out of memory is not tried again on later frames.
-        tile_key = (self._active_path, str(device), h, w, tile_size, safe_memory)
+        tile_key = (self._active_path, str(device), h, w, tile_size, safe_memory, pinned_tile)
         decided = self._video_tile_sizes.get(tile_key)
         if decided is None:
             chosen = select_cuda_tile_size(
@@ -3099,8 +3283,9 @@ class InferenceEngine:
                 workload="video",
                 safe_memory=safe_memory,
             )
+            chosen = _cap_openvino_integrated_tile_size(model, chosen)
             # The bound is never under 64 px, so a smaller tile needs no probe.
-            if device.type == "cpu" and self._torch_route and chosen > 64:
+            if device.type == "cpu" and self._torch_route and chosen > 64 and not pinned_tile:
                 bound = cpu_tile_bound(
                     model,
                     int(getattr(model_info, "in_channels", 3) or 3),
@@ -3595,6 +3780,7 @@ class InferenceEngine:
             workload="photo",
             safe_memory=safe_memory,
         )
+        current_tile_size = _cap_openvino_integrated_tile_size(model, current_tile_size)
         min_tile_size = min(current_tile_size, 64) if safe_memory else 4
 
         if self._torch_route and getattr(model, "fixed_input_shape", None) is None:

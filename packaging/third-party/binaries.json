@@ -141,6 +141,18 @@
       "reviewed": "2026-12-20"
     },
     {
+      "id": "cpython-stdlib-extensions-macos",
+      "glob": "engine/_internal/python3.11/lib-dynload/{_asyncio,_bisect,_blake2,_bz2,_codecs_cn,_codecs_hk,_codecs_iso2022,_codecs_jp,_codecs_kr,_codecs_tw,_contextvars,_crypt,_csv,_ctypes,_curses,_curses_panel,_datetime,_dbm,_decimal,_elementtree,_heapq,_json,_lsprof,_lzma,_md5,_multibytecodec,_multiprocessing,_opcode,_pickle,_posixshmem,_posixsubprocess,_queue,_random,_scproxy,_sha1,_sha256,_sha3,_sha512,_socket,_sqlite3,_statistics,_struct,_typing,_uuid,_zoneinfo,array,audioop,binascii,cmath,fcntl,grp,math,mmap,pyexpat,resource,select,syslog,termios,unicodedata,zlib}.cpython-311-darwin.so",
+      "platforms": ["macos"],
+      "component": "CPython 3.11 Standard Library Extensions (python-build-standalone macOS; statically links bzip2, Expat, libffi, mpdecimal, SQLite, libuuid, and XZ liblzma)",
+      "licence": "PSF-2.0 AND bzip2-1.0.6 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND 0BSD AND blessing",
+      "vendor": "Python Software Foundation",
+      "basis": "CPython 3.11 standard library extension modules under PSF-2.0 (https://docs.python.org/3.11/license.html), built as shared lib-dynload modules on macOS arm64 and x86_64 by astral-sh/python-build-standalone 20261215+ (https://github.com/astral-sh/python-build-standalone/blob/20261215/cpython-unix/extension-modules.yml; https://github.com/astral-sh/python-build-standalone/blob/20261215/cpython-unix/targets.yml). Most modules link only macOS system libraries (/usr/lib/libSystem.B.dylib including system NDBM in _dbm, /usr/lib/libz.1.dylib in zlib, /usr/lib/libncurses.5.4.dylib and /usr/lib/libpanel.5.4.dylib in _curses/_curses_panel, CoreFoundation and SystemConfiguration in _scproxy); _bz2 statically links bzip2 1.0.8 (bzip2-1.0.6), _ctypes statically links libffi 3.8.3 (MIT), _decimal statically links mpdecimal 4.0.0 (BSD-2-Clause), _elementtree and pyexpat statically link Expat 2.11.0 (MIT), _lzma statically links XZ Utils liblzma 5.8.5 (0BSD), _sqlite3 statically links SQLite 3.55.0 (public domain), and _uuid statically links util-linux libuuid 1.0.3 (BSD-3-Clause). _ssl and _hashlib stay built into libpython3.11.dylib with one static OpenSSL 3.5 copy; readline, _tkinter, _gdbm, and CPython test modules stay excluded.",
+      "notice": "THIRD_PARTY_NOTICES.md#CPython standard-library third-party notices (bzip2, Expat, mpdecimal, libuuid)",
+      "source": "none",
+      "reviewed": "2026-12-25"
+    },
+    {
       "id": "openssl-3",
       "glob": "engine/_internal/{libcrypto-3.dll,libssl-3.dll,libcrypto.so.3,libssl.so.3}",
       "platforms": ["windows", "linux"],
@@ -682,6 +694,7 @@
         "engine/_internal/libcudart.so.12",
         "engine/_internal/libcufft.so.11",
         "engine/_internal/libcupti.so.12",
+        "engine/_internal/libcurand.so.10",
         "engine/_internal/libcusolver.so.11",
         "engine/_internal/libnvjpeg.4a0b5c81.so.13",
         "engine/_internal/libnvjpeg.e5f20359.so.12",
@@ -691,7 +704,9 @@
         "engine/_internal/nvidia/cu13/lib/libnvrtc-builtins.so.13.2",
         "engine/_internal/nvidia/cu13/lib/libnvtx3interop.so.1",
         "engine/_internal/torchvision.libs/libcudart.3eda8113.so.13",
-        "engine/_internal/torchvision.libs/libnvjpeg.4a0b5c81.so.13"
+        "engine/_internal/torchvision.libs/libcudart.45e7f3ed.so.12",
+        "engine/_internal/torchvision.libs/libnvjpeg.4a0b5c81.so.13",
+        "engine/_internal/torchvision.libs/libnvjpeg.e5f20359.so.12"
       ]
     },
     {
@@ -701,10 +716,10 @@
       "component": "NVIDIA CUDA 12 Toolkit Redistributables (Attachment A)",
       "licence": "LicenseRef-NVIDIA-CUDA-EULA",
       "vendor": "NVIDIA",
-      "basis": "Linux CUDA 12 (Legacy) edition: the CUDA 12.6 wheels PyTorch 2.14.1+cu126 installs keep each library in nvidia/<component>/lib (requirements/locks/linux-x86_64-cuda12-legacy.txt: nvidia-cublas-cu12 12.6.4.1, nvidia-cuda-cupti-cu12 12.6.80, nvidia-cuda-nvrtc-cu12 12.6.85, nvidia-cuda-runtime-cu12 12.6.77, nvidia-cufft-cu12 11.3.0.4, nvidia-cufile-cu12 1.11.1.6, nvidia-curand-cu12 10.3.7.77, nvidia-cusolver-cu12 11.7.1.2, nvidia-cusparse-cu12 12.5.4.2, nvidia-nvjitlink-cu12 12.6.85, nvidia-nvtx-cu12 12.6.77). CUDA Toolkit EULA Attachment A (https://docs.nvidia.com/cuda/eula/index.html), as for nvidia-cuda-attachment-a-linux: CUDA Runtime libcudart.so, cuBLAS libcublas.so and libcublasLt.so, cuFFT libcufft.so and libcufftw.so, cuRAND libcurand.so, cuSOLVER libcusolver.so, cuSPARSE libcusparse.so, NVRTC libnvrtc.so and libnvrtc-builtins.so, nvJitLink libnvJitLink.so, CUPTI libcupti.so, NVTX libnvToolsExt.so (installed, not collected), cuFile libcufile.so and libcufile_rdma.so, \"including certain variations of these files that have version number or architecture specific information embedded in the file name\"; section 2.3: unmodified object code. NVBLAS, cusolverMg and the CUPTI profiling extras stay out (packaging/tauri_worker.spec).",
+      "basis": "Linux CUDA 12 (Legacy) edition: the CUDA 12.6 wheels PyTorch 2.14.1+cu126 installs keep each library in nvidia/<component>/lib (requirements/locks/linux-x86_64-cuda12-legacy.txt: nvidia-cublas-cu12 12.6.4.1, nvidia-cuda-cupti-cu12 12.6.80, nvidia-cuda-nvrtc-cu12 12.6.85, nvidia-cuda-runtime-cu12 12.6.77, nvidia-cufft-cu12 11.3.0.4, nvidia-cufile-cu12 1.11.1.6, nvidia-curand-cu12 10.3.7.77, nvidia-cusolver-cu12 11.7.1.2, nvidia-cusparse-cu12 12.5.4.2, nvidia-nvjitlink-cu12 12.6.85, nvidia-nvtx-cu12 12.6.77). CUDA Toolkit EULA Attachment A (https://docs.nvidia.com/cuda/eula/index.html), as for nvidia-cuda-attachment-a-linux: CUDA Runtime libcudart.so, cuBLAS libcublas.so and libcublasLt.so, cuFFT libcufft.so and libcufftw.so, cuRAND libcurand.so, cuSOLVER libcusolver.so, cuSPARSE libcusparse.so, NVRTC libnvrtc.so and libnvrtc-builtins.so, nvJitLink libnvJitLink.so, CUPTI libcupti.so, NVTX libnvToolsExt.so (nvidia-nvtx-cu12 12.6.77 wheel License.txt is Apache-2.0; Attachment A also lists libnvToolsExt.so), cuFile libcufile.so and libcufile_rdma.so, \"including certain variations of these files that have version number or architecture specific information embedded in the file name\"; section 2.3: unmodified object code. NVBLAS, cusolverMg and the CUPTI profiling extras stay out (packaging/tauri_worker.spec).",
       "notice": "THIRD_PARTY_NOTICES.md#NVIDIA CUDA packages",
       "source": "none",
-      "reviewed": "2026-12-24",
+      "reviewed": "2026-12-25",
       "review_on_new": true,
       "reviewed_new_files": [
         "engine/_internal/nvidia/cublas/lib/libcublas.so.12",
@@ -720,7 +735,8 @@
         "engine/_internal/nvidia/curand/lib/libcurand.so.10",
         "engine/_internal/nvidia/cusolver/lib/libcusolver.so.11",
         "engine/_internal/nvidia/cusparse/lib/libcusparse.so.12",
-        "engine/_internal/nvidia/nvjitlink/lib/libnvJitLink.so.12"
+        "engine/_internal/nvidia/nvjitlink/lib/libnvJitLink.so.12",
+        "engine/_internal/nvidia/nvtx/lib/libnvToolsExt.so.1"
       ]
     },
     {
@@ -1632,10 +1648,10 @@
       "component": "TorchVision wheel libjpeg-turbo (linuxdeploy copy)",
       "licence": "IJG AND Zlib",
       "vendor": "libjpeg-turbo contributors",
-      "basis": "TorchVision 0.29.2 and 0.28.0 Linux wheels carry these hashed libraries in torchvision.libs; linuxdeploy copies them into usr/lib. libjpeg API under IJG, with SIMD sources under zlib (terms subsumed by IJG) (https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.1.3/LICENSE.md).",
+      "basis": "TorchVision 0.29.2, 0.29.1 and 0.28.0 Linux wheels carry these hashed libraries in torchvision.libs; linuxdeploy copies them into usr/lib. libjpeg API under IJG, with SIMD sources under zlib (terms subsumed by IJG) (https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.1.3/LICENSE.md).",
       "notice": "THIRD_PARTY_NOTICES.md#Linux wheel image codec notices",
       "source": "none",
-      "reviewed": "2026-12-21"
+      "reviewed": "2026-12-25"
     },
     {
       "id": "linux-appimage-vision-png",
@@ -1644,10 +1660,10 @@
       "component": "TorchVision wheel libpng (linuxdeploy copy)",
       "licence": "libpng-2.0",
       "vendor": "PNG Reference Library Authors",
-      "basis": "TorchVision 0.29.2 and 0.28.0 Linux wheels carry these hashed libraries in torchvision.libs; linuxdeploy copies them into usr/lib. PNG Reference Library License version 2 (https://github.com/pnggroup/libpng/blob/v1.6.56/LICENSE).",
+      "basis": "TorchVision 0.29.2, 0.29.1 and 0.28.0 Linux wheels carry these hashed libraries in torchvision.libs; linuxdeploy copies them into usr/lib. PNG Reference Library License version 2 (https://github.com/pnggroup/libpng/blob/v1.6.56/LICENSE).",
       "notice": "THIRD_PARTY_NOTICES.md#Linux wheel image codec notices",
       "source": "none",
-      "reviewed": "2026-12-21"
+      "reviewed": "2026-12-25"
     },
     {
       "id": "linux-appimage-vision-webp",
@@ -1656,10 +1672,10 @@
       "component": "TorchVision wheel libwebp and libsharpyuv (linuxdeploy copy)",
       "licence": "BSD-3-Clause",
       "vendor": "Google",
-      "basis": "TorchVision 0.29.2 and 0.28.0 Linux wheels carry these hashed libraries in torchvision.libs; linuxdeploy copies them into usr/lib. BSD-3-Clause, additional patent rights grant (https://github.com/webmproject/libwebp/blob/v1.6.0/COPYING).",
+      "basis": "TorchVision 0.29.2, 0.29.1 and 0.28.0 Linux wheels carry these hashed libraries in torchvision.libs; linuxdeploy copies them into usr/lib. BSD-3-Clause, additional patent rights grant (https://github.com/webmproject/libwebp/blob/v1.6.0/COPYING).",
       "notice": "THIRD_PARTY_NOTICES.md#Linux wheel image codec notices",
       "source": "none",
-      "reviewed": "2026-12-21"
+      "reviewed": "2026-12-25"
     },
     {
       "id": "linux-appimage-vision-zlib",
@@ -1668,10 +1684,10 @@
       "component": "TorchVision wheel zlib (linuxdeploy copy)",
       "licence": "Zlib",
       "vendor": "Jean-loup Gailly and Mark Adler",
-      "basis": "TorchVision 0.29.2 and 0.28.0 Linux wheels carry these hashed libraries in torchvision.libs; linuxdeploy copies them into usr/lib. zlib licence (https://github.com/madler/zlib/blob/v1.3.2/LICENSE).",
+      "basis": "TorchVision 0.29.2, 0.29.1 and 0.28.0 Linux wheels carry these hashed libraries in torchvision.libs; linuxdeploy copies them into usr/lib. zlib licence (https://github.com/madler/zlib/blob/v1.3.2/LICENSE).",
       "notice": "THIRD_PARTY_NOTICES.md#Linux wheel image codec notices",
       "source": "none",
-      "reviewed": "2026-12-21"
+      "reviewed": "2026-12-25"
     },
     {
       "id": "linux-openvino-ep",

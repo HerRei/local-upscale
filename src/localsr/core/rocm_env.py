@@ -11,8 +11,9 @@ never on CUDA, MPS, DirectML, XPU or CPU, and an explicit user setting always wi
 - ``MIOPEN_DEBUG_CONV_GEMM=0``: set ONLY on ``gfx906`` (AMD Radeon VII / Vega 20) for
   models not in ``GFX906_GEMM_SAFE_MODELS``. On ROCm 7.2 / PyTorch 2.13 (16 Dec 2026 VII
   measurements), NAFNet-SIDD, NAFNet-GoPro and LocalSR Faces segfault (rc 139, 4/4 each)
-  with GEMM unset, while FlashVSR (~6x faster), SeedVR2 (~8.5x faster) and BiRefNet
-  (0.38 s, finite, 0 crashes) are stable with GEMM unset.
+  with GEMM unset, while FlashVSR (~6x faster) and SeedVR2 (~8.5x faster) are stable with
+  GEMM unset. BiRefNet was on the list until lane 514: at its 1024 px it segfaults with GEMM
+  unset in the 1x1 convolution after the ASPP's global pooling (a 1x1 map), as NAFNet does.
 - ``ROCBLAS_TENSILE_LIBPATH``: set to the engine's own gfx906 Tensile library when every
   visible GPU is gfx906. The torch wheel's rocBLAS has no gfx906 GEMM kernels and aborts the
   engine at the first matrix product without it (lane 502, RC2 engine on ddp's Radeon VII).
@@ -79,7 +80,9 @@ ROCM_MIOPEN_FIND_MODE_BY_ARCH: dict[str, str] = {
 # MIOPEN_DEBUG_CONV_GEMM unset (16 Dec 2026 measurements):
 # - FlashVSR (~6x faster than with GEMM=0)
 # - SeedVR2 (~8.5x faster than with GEMM=0)
-# - BiRefNet (0.38 s, finite, no crash)
+# BiRefNet was listed (0.38 s, no crash) but at the 1024 px of Remove background it segfaults with
+# GEMM unset in squeeze_module.0.dec_att.global_avg_pool.1, a 1x1 conv on the pooled 1x1 map, and
+# runs with GEMM=0 (lane 514, RC2 engine and its torch 2.13.0+rocm7.2 on ddp's VII, 25 Dec 2026).
 # NAFNet-SIDD, NAFNet-GoPro and LocalSR Faces segfault (rc 139, 4/4 attempts each) when
 # GEMM is unset, so every other or unknown model keeps MIOPEN_DEBUG_CONV_GEMM=0 on gfx906.
 # Add models here only after Radeon VII verification.
@@ -87,7 +90,6 @@ GFX906_GEMM_SAFE_MODELS: frozenset[str] = frozenset(
     {
         "flashvsr",
         "seedvr2",
-        "birefnet",
     }
 )
 _MODEL_TOKEN_SEP_RE = re.compile(r"[^a-z0-9]+")

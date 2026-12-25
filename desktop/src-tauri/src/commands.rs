@@ -9364,13 +9364,20 @@ fn open_detached_coded(
         .map_err(|error| open_target_error(&error, path_or_url, fallback_prefix))
 }
 
+#[cfg(target_os = "macos")]
+const FILE_TYPE_NOT_OPENED_DETAIL: &str =
+    "This file type is not opened from LocalSR; use Show in Finder instead.";
+#[cfg(not(target_os = "macos"))]
+const FILE_TYPE_NOT_OPENED_DETAIL: &str =
+    "This file type is not opened from LocalSR; use Show in folder instead.";
+
 #[tauri::command]
 pub fn open_result(state: State<'_, Arc<AppState>>, path: String) -> AppResult<()> {
     let authorized = authorized_result(&state, &path)?;
     if !is_openable_output(&authorized) && !crate::results::is_sequence_result(&authorized) {
         return Err(AppError::coded(
             "errors.host.fileTypeNotOpened",
-            "This file type is not opened from LocalSR; use Show in Finder or Show in folder instead.",
+            FILE_TYPE_NOT_OPENED_DETAIL,
         ));
     }
     let display = authorized.to_string_lossy().into_owned();
@@ -14105,16 +14112,21 @@ fn apply_effective_tile_size(
         return Ok(());
     };
 
-    let free_memory = {
+    let (free_memory, skip_large_tile) = {
         let capabilities = lock(&state.capabilities)?;
         capabilities
             .devices
             .iter()
             .find(|device| device.id == input.device)
-            .map(|device| device.free_memory)
-            .unwrap_or(0)
+            .map(|device| {
+                // Integrated Intel GPUs on OpenVINO hit i915 kernel fence timeouts on
+                // 256+ px tiles; never auto-promote them to 512 px.
+                let is_openvino_igpu = device.device_type == "openvino" && device.is_integrated;
+                (device.free_memory, is_openvino_igpu)
+            })
+            .unwrap_or((0, false))
     };
-    if free_memory == 0 {
+    if free_memory == 0 || skip_large_tile {
         return Ok(());
     }
 
@@ -14244,11 +14256,17 @@ pub(crate) fn tile_at_turn(state: &AppState, request_json: &str) -> AppResult<Op
         return Ok(None);
     }
     let device = data["device"].as_str().unwrap_or_default();
-    let free_memory = lock(&state.capabilities)?
+    let (free_memory, skip_large_tile) = lock(&state.capabilities)?
         .devices
         .iter()
         .find(|candidate| candidate.id == device)
-        .map_or(0, |candidate| candidate.free_memory);
+        .map_or((0, false), |candidate| {
+            let is_openvino_igpu = candidate.device_type == "openvino" && candidate.is_integrated;
+            (candidate.free_memory, is_openvino_igpu)
+        });
+    if skip_large_tile {
+        return Ok(None);
+    }
     let is_coreml = data["neural_engine"].as_bool() == Some(true) && device == "mps";
     let halo = data["halo"]
         .as_u64()

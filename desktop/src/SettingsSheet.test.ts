@@ -287,8 +287,8 @@ describe('SettingsSheet', () => {
           'This is a portable copy. LocalSR keeps its settings, recipes, queue, models, engines, logs and caches in this folder beside the app. Results are saved where you choose.',
         ),
       ).toBeTruthy();
-      const reveal = screen.getByRole('button', { name: 'Show the data folder in Explorer' });
-      expect(reveal.getAttribute('title')).toBe('Show the data folder in Explorer');
+      const reveal = screen.getByRole('button', { name: 'Show the data folder in File Explorer' });
+      expect(reveal.getAttribute('title')).toBe('Show the data folder in File Explorer');
       const field = reveal.closest('.directory-field') as HTMLElement;
       expect(within(field).getByText('Reveal')).toBeTruthy();
       expect(field.querySelector('.file-name')?.getAttribute('title')).toBe(

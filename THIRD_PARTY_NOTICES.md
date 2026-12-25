@@ -26,12 +26,19 @@ notice, not a replacement for their license texts.
   notice" below); these include LGPL and other licenses and require the matching notices and
   applicable source/relinking materials. The `.deb` uses the system's WebKitGTK.
 - **Python runtime and bundled native libraries** — the frozen worker embeds **CPython 3.11**
-  (`python311.dll` on Windows, `libpython3.11` on macOS and Linux) under the Python Software
+  (`python311.dll` on Windows, `libpython3.11` on macOS and Linux, and `python3.11/lib-dynload`
+  standard-library extensions) under the Python Software
   Foundation License Version 2 (`PSF-2.0`, reproduced below;
-  <https://docs.python.org/3.11/license.html>), **OpenSSL 3** (`libcrypto-3` and `libssl-3`,
+  <https://docs.python.org/3.11/license.html>), **OpenSSL 3** (`libcrypto-3` and `libssl-3` on
+  Windows and Linux, and statically linked into `libpython3.11.dylib` on macOS,
   Apache-2.0, <https://www.openssl.org/source/license-openssl-ssleay.txt>,
   <https://www.apache.org/licenses/LICENSE-2.0>), and **libffi** (`libffi-8` / `libffi`, MIT,
-  reproduced below; <https://github.com/libffi/libffi/blob/v3.4.6/LICENSE>).
+  reproduced below; <https://github.com/libffi/libffi/blob/v3.4.6/LICENSE>). On macOS,
+  `python-build-standalone` also statically links **bzip2** (`_bz2`, bzip2-1.0.6), **Expat**
+  (`_elementtree` and `pyexpat`, MIT), **mpdecimal** (`_decimal`, BSD-2-Clause), **util-linux
+  libuuid** (`_uuid`, BSD-3-Clause), **XZ Utils liblzma** (`_lzma`, 0BSD), and **SQLite**
+  (`_sqlite3`, public domain) into `libpython3.11.dylib` (builds up to `20261201`) or into those
+  `lib-dynload` modules (`20261215` and newer); their notices are reproduced below.
 - **IBM Plex Sans** — Copyright © 2017 IBM Corp., with Reserved Font Name "Plex", under the
   SIL Open Font License 1.1. The interface bundles the unmodified variable font from IBM's
   `@ibm/plex-sans-variable` 0.2.0 package; the license text is in
@@ -57,10 +64,11 @@ notice, not a replacement for their license texts.
   `desktop/src/assets/fonts/Lexend-OFL.txt` (4,436 bytes, SHA-256
   `5da8505887d0fa7fe963445fd58852707fda34adfeb65af25c99d152bab285bd`).
 - **PyTorch / TorchVision** — PyTorch 2.15.0 (BSD-3-Clause, PyTorch contributors) and
-  TorchVision 0.29.2 (BSD-3-Clause, Soumith Chintala) on macOS arm64, Windows and Linux CPU/CUDA;
-  Linux ROCm ships PyTorch 2.13.0+rocm7.2 and TorchVision 0.28.0; the Linux CUDA 12 (Legacy)
-  Labs edition ships PyTorch 2.14.1+cu126 and TorchVision 0.29.1+cu126; the Intel Mac (macOS x86-64
-  Labs) edition ships PyTorch 2.2.2 and TorchVision 0.17.2. Their wheels also carry
+  TorchVision 0.29.2 (BSD-3-Clause, Soumith Chintala) on macOS arm64, Windows CPU/DirectML/CUDA and
+  Linux CPU/CUDA/XPU; the Windows AMD ROCm Labs edition ships PyTorch 2.15.0+rocm10.2.0 and
+  TorchVision 0.29.2+rocm10.2.0; Linux ROCm ships PyTorch 2.13.0+rocm7.2 and TorchVision 0.28.0; the
+  Linux CUDA 12 (Legacy) Labs edition ships PyTorch 2.14.1+cu126 and TorchVision 0.29.1+cu126; the
+  Intel Mac (macOS x86-64 Labs) edition ships PyTorch 2.2.2 and TorchVision 0.17.2. Their wheels also carry
   file-level third-party notices (flattened under `torch-*.dist-info/licenses/third-party/` in
   the frozen worker and copied into the corresponding-source bundle).
   [PyTorch 2.15.0](https://github.com/pytorch/pytorch/blob/v2.15.0/LICENSE)
@@ -109,8 +117,8 @@ notice, not a replacement for their license texts.
   The Linux CUDA 12 (Legacy) Labs edition ships the same kinds of NVIDIA libraries from PyTorch
   2.14.1's CUDA 12.6 wheels (CUDA Runtime 12.6.77, cuBLAS 12.6.4.1, cuFFT 11.3.0.4, cuRAND
   10.3.7.77, cuSOLVER 11.7.1.2, cuSPARSE 12.5.4.2, NVRTC and nvJitLink 12.6.85, CUPTI 12.6.80,
-  cuFile 1.11.1.6, TorchVision 0.29.1's nvJPEG 12.3.3.54, cuDNN 9.10.2.21, cuSPARSELt 0.7.1,
-  NCCL 2.29.3, the last BSD-3-Clause as above) under the same terms; its NVSHMEM host library is LocalSR's build of the
+  NVTX 12.6.77, cuFile 1.11.1.6, TorchVision 0.29.1's nvJPEG 12.3.3.54, cuDNN 9.10.2.21,
+  cuSPARSELt 0.7.1, NCCL 2.29.3, the last BSD-3-Clause as above) under the same terms; its NVSHMEM host library is LocalSR's build of the
   same Apache-2.0 NVSHMEM 3.7.2 source with NVIDIA's CUDA 12.6 compiler
   (`packaging/linux/nvshmem-cu12.json`), in place of the `nvidia-nvshmem-cu12` wheel's binary. The
   files and their basis are listed in `docs/licensing-nvidia.md` ("CUDA 12 (Legacy) edition").
@@ -185,13 +193,15 @@ notice, not a replacement for their license texts.
   Qualcomm's proprietary QTI AI Stack License (`Qualcomm_LICENSE.pdf`: terminable at will,
   distributor indemnity, no reverse engineering). Neither proprietary runtime is covered by
   `LICENSE-EXCEPTIONS`.
-- **Intel GPUs and NPUs through OpenVINO** (every Windows and Linux edition) —
+- **Intel GPUs and NPUs through OpenVINO** (every x86-64 Windows and Linux edition except Linux
+  Intel XPU) —
   `onnxruntime-ep-openvino` 1.8.1 is MIT and carries its own OpenVINO runtime (Apache-2.0),
   oneTBB (Apache-2.0) and hwloc 2.9.3 (BSD-3-Clause, reproduced below). Its
   `third-party-programs.txt`, listing ONNX Runtime and nlohmann/json (MIT) and OpenVINO, ONNX,
   flatbuffers, opencv_contrib and a TensorFlow allocator (Apache-2.0), is included in the frozen
-  worker. The Linux CPU, CUDA and ROCm editions and Windows CPU and CUDA editions also ship ONNX
-  1.23.2 (Apache-2.0) and ONNX Runtime 1.31.1 (MIT) for model conversion. The Linux CPU edition
+  worker. The Linux CPU, CUDA, CUDA 12 (Legacy) and ROCm editions and Windows CPU and CUDA
+  editions also ship ONNX 1.23.2 (Apache-2.0) and ONNX Runtime 1.31.1 (MIT) for model conversion
+  (Windows DirectML and Windows ROCm ship ONNX 1.22.0 and ONNX Runtime DirectML 1.24.4). The Linux CPU edition
   bundles Ubuntu 22.04's OpenCL ICD loader
   `libOpenCL.so.1` (ocl-icd 2.2.14, BSD-2-Clause, reproduced below), which finds the system's
   GPU driver; the driver itself comes from the system and is not distributed.
@@ -1579,6 +1589,137 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+## CPython standard-library third-party notices (bzip2, Expat, mpdecimal, libuuid)
+
+From `LICENSE.bzip2.txt`, `LICENSE.expat.txt`, `LICENSE.mpdecimal.txt`, and `LICENSE.libuuid.txt`
+of `astral-sh/python-build-standalone` (`20261215`,
+<https://github.com/astral-sh/python-build-standalone/tree/20261215>), covering the libraries
+statically linked into CPython 3.11 on macOS (`libpython3.11.dylib` in builds up to `20261201`,
+and `_bz2`, `_elementtree`, `pyexpat`, `_decimal`, and `_uuid` under `python3.11/lib-dynload/` in
+`20261215` and newer; `_lzma` statically links XZ Utils `liblzma` under 0BSD and `_sqlite3`
+statically links public-domain SQLite):
+
+```text
+This program, "bzip2", the associated library "libbzip2", and all
+documentation, are copyright (C) 1996-2010 Julian R Seward.  All
+rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. The origin of this software must not be misrepresented; you must
+   not claim that you wrote the original software.  If you use this
+   software in a product, an acknowledgment in the product
+   documentation would be appreciated but is not required.
+
+3. Altered source versions must be plainly marked as such, and must
+   not be misrepresented as being the original software.
+
+4. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior written
+   permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS
+OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Julian Seward, jseward@bzip.org
+bzip2/libbzip2 version 1.0.6 of 6 September 2010
+```
+
+```text
+Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and Clark Cooper
+Copyright (c) 2001-2022 Expat maintainers
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+```text
+Copyright (c) 2008-2020 Stefan Krah. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+```
+
+```text
+Copyright (C) 1996, 1997 Theodore Ts'o.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, and the entire permission notice in its entirety,
+   including the disclaimer of warranties.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+```
+
 ## Microsoft WebView2 SDK (WebView2Loader) BSD-3-Clause notice
 
 From `LICENSE.txt` of `Microsoft.Web.WebView2` `1.0.3800.47` (bundled via `webview2-com-sys` 0.39.1):
@@ -1615,9 +1756,12 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## libwebp and libwebm BSD-3-Clause and Additional IP Rights Grant notices
 
-From `COPYING` and `PATENTS` of `webmproject/libwebp` (`0c9546f7efc61eac7f79ae115c3f99c91c21c443`)
-and `LICENSE.TXT` and `PATENTS.TXT` of `webmproject/libwebm`
-(`5bf12267eea773a32fcf4949de52b0add158a8d5`), bundled in the prebuilt Windows `edit/` runtimes:
+From `COPYING` and `PATENTS` of `webmproject/libwebp` (`0c9546f7efc61eac7f79ae115c3f99c91c21c443`,
+`libwebp 1.6.0`) and `LICENSE.TXT` and `PATENTS.TXT` of `webmproject/libwebm`
+(`5bf12267eea773a32fcf4949de52b0add158a8d5`), bundled in the prebuilt Windows `edit/` runtimes;
+the same BSD-3-Clause licence and patent grant also cover `libwebp 1.6.0` (including
+`libsharpyuv`) bundled in the Pillow 13.0.0 and TorchVision 0.28.0–0.29.2 wheels across macOS,
+Windows and Linux:
 
 ```text
 Copyright (c) 2010, Google Inc. All rights reserved.
@@ -1679,7 +1823,7 @@ litigation is filed.
 ## BoringSSL Apache-2.0 notice
 
 From `boringssl.txt` in stable-diffusion.cpp's prebuilt Windows archives at `f036d77` (CPU, CUDA
-and ROCm), which is the `LICENSE` of `boringssl.googlesource.com/boringssl` at tag
+and Vulkan, the last used by the Windows ROCm edition), which is the `LICENSE` of `boringssl.googlesource.com/boringssl` at tag
 `0.20261105.0` byte for byte (apart from line endings; SHA-256 of the LF text
 `827c8d8fc207c2392794eef9e00fe246f9f61fdcc132556c275be3dd8c3cd97f`). BoringSSL is linked
 statically into `sd-cli.exe` in the Windows `edit/` runtimes; the file is copied there as
@@ -2229,20 +2373,25 @@ SOFTWARE.
 ## Linux wheel image codec notices
 
 The Linux Pillow 13.0.0 wheel ships its upstream image codec notices in
-`pillow-13.0.0.dist-info/licenses/LICENSE`. TorchVision 0.29.2 and 0.28.0
-carry libjpeg-turbo 3.1.3, libpng 1.6.56, libwebp (including libsharpyuv),
+`pillow-13.0.0.dist-info/licenses/LICENSE`. TorchVision 0.29.2, 0.29.1 and 0.28.0
+carry libjpeg-turbo 3.1.3, libpng 1.6.56, libwebp 1.6.0 (including libsharpyuv),
 and zlib 1.3.2 in their `torchvision.libs` directories. linuxdeploy may also
 copy these libraries into the AppImage's `usr/lib`. The libwebp BSD notice
 and additional IP rights grant appear in the libwebp and libwebm notice above.
 
 The same libraries come with the macOS and Windows engines, at these versions
-(read from the pinned wheels): TorchVision 0.29.2 bundles libpng 1.6.56 and
-libwebp/libsharpyuv (`libwebp.7.2.0`) on macOS, Windows and Linux; Pillow
-13.0.0 bundles libpng 1.6.58 and libwebp/libsharpyuv on macOS and Linux (its
-Windows wheel has no libpng and links libwebp into its extension modules). The
-libpng licence below (version 2, for libpng 1.6.36 and later, the same text in
-1.6.56 and 1.6.58) covers every one of these libpng copies, and the libwebp
-notice above covers every libwebp copy.
+(read from the pinned wheels): TorchVision 0.29.2 (macOS arm64, Windows
+CPU/DirectML/CUDA, Linux CPU/CUDA/XPU), 0.29.1+cu126 (Linux CUDA 12 Legacy) and
+0.28.0+rocm7.2 (Linux ROCm) bundle libpng 1.6.56 and libwebp 1.6.0/libsharpyuv
+(`libwebp.7.2.0`); the Windows ROCm Labs edition's TorchVision `0.29.2+rocm10.2.0`
+bundles neither libpng nor libwebp; the Intel Mac Labs edition's TorchVision
+0.17.2 bundles libpng 1.6.39 and zlib 1.2.13, with no libwebp; and Pillow
+13.0.0 bundles libpng 1.6.58 and libwebp 1.6.0/libsharpyuv on macOS (arm64 and
+Intel) and Linux (its Windows wheel has no libpng and links libwebp 1.6.0 into
+its extension modules). The libpng licence below (PNG Reference Library License
+version 2, for libpng 1.6.36 and later: the same text in 1.6.56 and 1.6.58, and
+differing in 1.6.39 only in the 2022 copyright end year) covers every one of
+these libpng copies, and the libwebp notice above covers every libwebp copy.
 
 This software is based in part on the work of the Independent JPEG Group.
 
@@ -2862,7 +3011,8 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 From `LICENSE.txt` of `openssl/openssl`, tag `openssl-3.0.2`
 (<https://raw.githubusercontent.com/openssl/openssl/openssl-3.0.2/LICENSE.txt>). The file is
 byte-identical at tags `openssl-3.0.19` and `openssl-3.5.4`. It covers `libcrypto-3` and
-`libssl-3` in the Windows and Linux engines.
+`libssl-3` in the Windows and Linux engines and the OpenSSL 3 build statically linked into
+`libpython3.11.dylib` on macOS.
 
 ```text
 

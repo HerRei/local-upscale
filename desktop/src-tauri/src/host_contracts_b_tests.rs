@@ -382,6 +382,7 @@ fn estimates_detectors_zero_extra_alignment_and_non_photo_probe_guard() {
         recommended_tile_sizes: vec![256],
         neural_engine: false,
         identity: None,
+        speed_modes: None,
     }];
     lock(&state.engine).unwrap().replace(EngineInfo {
         protocol_version: 1,
@@ -909,6 +910,7 @@ fn l3_intel_mac_build_info_rosetta_cpu_only_and_checkpoint_approval_drop() {
                 neural_engine: false,
                 identity: None,
                 chip: None,
+                speed_modes: None,
             },
             DeviceInfo {
                 id: "cpu".into(),
@@ -922,6 +924,7 @@ fn l3_intel_mac_build_info_rosetta_cpu_only_and_checkpoint_approval_drop() {
                 neural_engine: false,
                 identity: None,
                 chip: None,
+                speed_modes: None,
             },
         ],
         device_choice: Some(DeviceChoice {

@@ -75,7 +75,7 @@
 
   const platform = systemPlatform();
   $: trashWord = trashName(platform, $t);
-  $: revealLabel = resultActionLabels('', fileManagerName(platform), $t).reveal;
+  $: revealLabel = resultActionLabels('', fileManagerName(platform, $t), $t).reveal;
   let inlineDetailsJobId = '';
 
   let rowOpenerFeedback: { jobId: string; error: unknown } | null = null;

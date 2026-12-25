@@ -129,8 +129,9 @@ On Windows, PATH search uses absolute drive or network share folders and ignores
   executable as a separate process.
 - Sources LocalSR cannot decode are first converted by that program into a
   temporary lossless FFV1/FLAC file. This needs extra disk space.
-- H.264/HEVC exports are encoded by that program from a temporary lossless FFV1
-  master written by LocalSR.
+- H.264, HEVC and ProRes 422 HQ exports stream frames directly into that program
+  (via NUT), falling back to a temporary lossless FFV1 master only when the
+  selected FFmpeg lacks the NUT muxer or live PQ light measurement needs two passes.
 - Without a selected FFmpeg, such videos show an actionable message instead of a
   preview, and H.264/HEVC export cannot be started. In both cases the desktop app
   opens a notice with the platform's install command and a link to ffmpeg.org;
@@ -149,8 +150,9 @@ On Windows, PATH search uses absolute drive or network share folders and ignores
   (MKV) are alternatives.
 - Playback copies are MP4 through the system codecs on a Mac (H.264, HEVC above
   2304 px) and VP9/Opus WebM on Windows and Linux.
-- HDR preservation exports 10-bit AV1, VP9 or FFV1, or HEVC Main 10 through the
-  user's FFmpeg (libx265).
+- HDR preservation exports 10-bit AV1, VP9 or FFV1, or HEVC Main 10 through
+  VideoToolbox on macOS, probed Media Foundation on Windows, or the user's FFmpeg
+  (`libx265` or a working hardware encoder).
 - Linux AppImages cannot play H.264 in the comparison player without conversion.
 
 ## Release gates
@@ -172,7 +174,8 @@ Release builds run the following checks:
    `libdevice`, `cuobjclient`, `cusolverMg`, and `*.alt.dll`), or a Windows PE
    binary whose `VERSIONINFO` `CompanyName` identifies NVIDIA outside the allowlist.
    NVSHMEM passes only as LocalSR's own build of NVIDIA's Apache-2.0 source
-   (`scripts/build_nvshmem.py`, pin in `packaging/linux/nvshmem.json`): the wheel's
+   (`scripts/build_nvshmem.py`, pins in `packaging/linux/nvshmem.json` for CUDA 13.2 and
+   `packaging/linux/nvshmem-cu12.json` for CUDA 12.6): the wheel's
    binary, under the CUDA Toolkit EULA, carries NVIDIA's build path and fails.
    Multi-GPU cuSOLVER, optional profiling libraries and NVRTC's alternate build are
    not listed as distributable and are left out;
@@ -222,13 +225,16 @@ MinGW-w64 UCRT64 toolchain and PyAV with MSVC (`.github/workflows/windows-instal
   `withheld_targets`.
 
 Published packages: macOS (Apple Silicon); Windows CPU, DirectML and NVIDIA CUDA
-installers; Linux CPU, NVIDIA CUDA and AMD ROCm AppImages (Tier A), plus Linux
-Intel XPU AppImage for Intel Arc and Core Ultra GPUs and Intel Mac (macOS
-x86_64, CPU) DMG (Tier B, Labs). The Windows Intel XPU installer (Tier B, Labs)
-is built by CI and waits for the licence record in item 10 of the legal
-assessment below. The CUDA, DirectML, Intel XPU and Intel Mac
-packages are labelled untested wherever they are offered
-(see [Platforms](platforms.md#engines-in-detail-and-what-is-withheld)).
+installers (plus portable zips); Linux CPU (AppImage, `.deb` and portable zip),
+NVIDIA CUDA and AMD ROCm AppImages (Tier A), plus five Tier B (Labs) packages:
+Windows AMD ROCm installer and portable zip (Windows 11), Windows Intel XPU
+installer and portable zip for Intel Arc and Core Ultra GPUs (Windows 11;
+licence acceptance recorded in item 10 of the legal assessment below), Linux
+CUDA 12 (Legacy) AppImage for NVIDIA Pascal and Volta cards, Linux Intel XPU
+AppImage for Intel Arc and Core Ultra GPUs, and Intel Mac (macOS x86_64, CPU)
+DMG (labelled `"not yet run on an Intel Mac"` until verified on physical Intel
+Mac hardware; see
+[Platforms](platforms.md#engines-in-detail-and-what-is-withheld)).
 
 - **Intel XPU (Linux, Labs, Tier B)** — the Linux edition for Intel Arc and Core
   Ultra GPUs (Labs) bundles only the explicit runtime allowlist of Intel oneAPI
@@ -287,7 +293,9 @@ No lawyer was consulted. This is the maintainer's assessment for a free,
 non-commercial project, recorded on 17 September 2026; it is not legal advice.
 Where a question stays open, the affected packages are withheld rather than
 shipped on a guess. Updated on 18 September 2026 for the GPU packages, on 20 December 2026 for
-Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
+Intel OpenMP on Windows, on 21 December 2026 for Intel XPU on Linux, and on
+24–25 December 2026 for the Microsoft Visual C++ runtime exception, source-built
+NVSHMEM, Windows AMD ROCm and Linux CUDA 12 (Legacy).
 
 1. **Reading MP4/Matroska without decoding H.264/HEVC/AAC.** Codec patents claim
    encoding and decoding methods, not parsing the container around the streams.
@@ -318,9 +326,8 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
    The LGPL limits the terms on the work that uses FFmpeg, which is LocalSR and
    PyAV (BSD); NVIDIA's and Intel's reverse-engineering terms bind only their
    separately licensed libraries, and the permission changes nothing about what
-   the LGPL asks for FFmpeg. Assessed as low risk and applied consistently: the
-   CUDA packages are published on the same basis, labelled untested because they
-   have not run on NVIDIA hardware.
+   the LGPL asks for FFmpeg. Assessed as low risk and applied consistently across
+   the published CUDA, DirectML, ROCm and XPU packages.
 5. **cuDNN 9 Windows DLLs.** The license text inside the pinned wheels named only
    `cudnn64_7.dll`, but NVIDIA's current cuDNN supplement (updated 2 September 2026)
    makes "the runtime files .so and .dll" distributable without naming files.

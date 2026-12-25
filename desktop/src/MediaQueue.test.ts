@@ -793,6 +793,32 @@ describe('W-23 queue add, reorder, and remove queued', () => {
     expect(grip3?.getAttribute('title')).toBe('Drag to change the order (Alt+↑ and Alt+↓)');
   });
 
+  it('names Option (⌥) in the drag tooltip on macOS and Alt on Windows', () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'platform');
+    const jobs = [
+      job(1, { status: 'running', progress: 40 }),
+      job(2, { id: 'j2', created_at: 1002 }),
+      job(3, { id: 'j3', created_at: 1003 }),
+    ];
+    try {
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+      const mac = render(MediaQueue, props(jobs, 3));
+      const macTitle = row(mac.container, 2).querySelector('.drag-grip')?.getAttribute('title');
+      expect(macTitle).toBe('Drag to change the order (⌥↑ and ⌥↓)');
+      expect(macTitle).not.toContain('Alt');
+      cleanup();
+
+      Object.defineProperty(navigator, 'platform', { value: 'Win32', configurable: true });
+      const win = render(MediaQueue, props(jobs, 3));
+      expect(row(win.container, 2).querySelector('.drag-grip')?.getAttribute('title')).toBe(
+        'Drag to change the order (Alt+↑ and Alt+↓)',
+      );
+    } finally {
+      if (original) Object.defineProperty(navigator, 'platform', original);
+      else delete (navigator as unknown as Record<string, unknown>).platform;
+    }
+  });
+
   it('× takes a waiting row out of the queue and keeps the file', async () => {
     const removeMedia = vi.fn(async () => undefined);
     const removeQueued = vi.fn(async () => undefined);

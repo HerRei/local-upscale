@@ -3936,7 +3936,11 @@
         : entry.job_id === snapshot.runtime.active_job_id && activeJobMediaId === selectedMedia?.id;
     }),
   );
-  $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()), $t);
+  $: resultActions = resultActionLabels(
+    selectedOutputPath,
+    fileManagerName(systemPlatform(), $t),
+    $t,
+  );
   $: resultActionsVisible = Boolean(
     selectedOutputPath &&
     !selectedCancelled &&

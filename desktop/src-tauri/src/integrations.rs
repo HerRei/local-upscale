@@ -296,7 +296,7 @@ fn platform_installed_summary() -> String {
 
 #[cfg(target_os = "windows")]
 fn platform_installed_summary() -> String {
-    "Explorer Quick, Best, active-settings, and recipe-picker actions are installed for this account."
+    "File Explorer Quick, Best, active-settings, and recipe-picker actions are installed for this account."
         .into()
 }
 

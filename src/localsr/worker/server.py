@@ -200,7 +200,7 @@ _ISOLATED_TERMINAL_TYPES = frozenset(
 
 # Configure ROCm AOTriton/MIOpen defaults and persistent Linux Triton/Inductor caches
 # before torch or MIOpen load. On gfx906, MIOPEN_DEBUG_CONV_GEMM is decided per model
-# when the first GPU request arrives so allowlisted models (FlashVSR, SeedVR2, BiRefNet)
+# when the first GPU request arrives so allowlisted models (FlashVSR, SeedVR2)
 # keep GEMM enabled without paying the 6-8.5x slowdown.
 configure_rocm_env(set_miopen_gemm=False)
 configure_triton_cache()
@@ -710,6 +710,15 @@ _STICKY_GPU_ERROR_FRAGMENTS = (
     # every later kernel launch fails the same way.
     "invalid device function",
     "invaliddevicefunction",
+    # Level Zero / SYCL / OpenCL kernel or module build failures leave Intel's
+    # libze_intel_gpu.so runtime poisoned so the next job in the same worker can segfault.
+    "bf conversion instruction not supported",
+    "backend compiler failed build",
+    "ze_result_error_module_build_failure",
+    "pi_error_build_program_failure",
+    "ur_result_error_program_build_failure",
+    "cl_build_program_failure",
+    "native api failed",
 )
 
 

@@ -16,8 +16,9 @@
   image model type on your computer without downloading it, and the new public leaderboard
   accepts v4 submissions that pass its consistency checks.
 - **New Labs models for RAW noise, photo upscaling, video upscaling and prompt editing.** Adds
-  TreeNet RAW denoise (RawForge, MIT; trained on RawNIND, CC BY-SA 4.0), VOSR 2.0 for photos,
-  Kandinsky VSR 2.0 for video, and Kandinsky 5.0 I2I Lite (INT8) for prompt-based editing, all
+  TreeNet RAW denoise (RawForge, MIT; trained on RawNIND, CC BY-SA 4.0), VOSR 2.0, Kandinsky
+  ImageSR 2.0 Flash and Recover for photos, Live ×2 (Neural Engine), Kandinsky VSR 2.0 and
+  FlashVSR+ for video, and Expand and Kandinsky 5.0 I2I Lite (INT8) for prompt-based editing, all
   marked Labs.
 - **Best preset, Stabilise, Text and Video leave Labs.** The Best upscaling model
   (`RealPLKSR NomosWebPhoto`), the Stabilise and Text fixes, and Video processing are now
@@ -86,14 +87,24 @@
   without LocalSR's INT8 kernels: on an RX 9060 XT it is 2.5 to 4.4 % faster per tile than Q8 and
   keeps 0.2 GiB less on the card. With the kernels (a source install, which has Triton) it is
   12.5 % faster than Q8, within 0.4 dB of it.
+- **Kandinsky ImageSR 2.0 Flash and TAEF1 fast preview decoder (Labs).** Turn on **Fast generative
+  upscaling (Flash)** in Settings › Labs to list Kandinsky ImageSR 2.0 Flash, a smaller 2B
+  one-step whole-photo diffusion upscaler (MIT transformer, 2.04 GB Q8_0 download, shared
+  Apache-2.0 FLUX.1-schnell VAE). Unlike the tiled 4B model it processes the whole photo in one
+  step at a working size up to 2816 px per side, needs a 24 GB Mac or an 8 GB BF16 / 12 GB
+  non-BF16 GPU, and ran 2.5 to 3.5× as fast as 4B on a 16 GB AMD card for outputs from 2 MP up.
+  All Kandinsky ImageSR 2.0 variants (Q8, BF16, INT8 and Flash) can also use madebyollin's TAEF1
+  (9.8 MB, MIT) as an optional preview decoder, and non-BF16 AMD cards (`gfx103x`, `gfx906`) now
+  compute Kandinsky ImageSR 2.0 in FP16 with an FP32 encoder and FP16 decoder (1.39–1.41× over
+  FP32 at 60 dB+ PSNR).
 - **Speed setting: Faster, Balanced or Finest.** Balanced is the default and behaves as before.
   Faster lets Automatic use FP16 for a few more models on Apple graphics, NVIDIA Turing cards
   (GTX 16, RTX 20, T4) and the AMD RX 9060 series and Radeon VII, and some pixels may change
   slightly. Finest keeps FP32 on every graphics card, skips the TensorRT pack for PULSE and, on a
-  Mac, skips the Neural Engine, which computes in FP16. On the CPU, DirectML, OpenVINO and NPU
-  routes all three give the same result, and the row says so. Other graphics cards (NVIDIA apart
-  from Turing, other AMD cards and Intel XPU) also give the same result in all three, apart from
-  Finest skipping the TensorRT pack, but the row stays selectable there.
+  Mac, skips the Neural Engine, which computes in FP16. On devices where neither Faster nor Finest
+  changes anything (CPU, DirectML, OpenVINO, NPU, Intel XPU, AMD cards without FP16 gate entries,
+  and NVIDIA past Turing without the TensorRT pack), the row is fixed at Balanced and says so;
+  where only one mode changes anything, the other is disabled.
 - **Optional NVIDIA TensorRT pack.** Settings › Performance can install TensorRT FP16 acceleration
   for PULSE models on Windows and Linux PCs with an NVIDIA Turing or newer graphics card. LocalSR
   downloads it from NVIDIA only after you accept NVIDIA's licence agreements, and it works offline
@@ -129,8 +140,9 @@
   the new public leaderboard server. The share dialog lists every field that will be sent, asks
   once per run, and the board ranks submitted results by server-recomputed scores with ties.
 - **Coming soon stand-ins in the Model library.** Unreleased planned models appear under a
-  **Coming soon** heading at the end of each group with a Soon pill and expected size,
-  and cannot be downloaded or selected for jobs.
+  **Coming soon** heading at the end of each group with a Soon pill, expected size and planned
+  licence pill (PolyForm Shield 1.0.0 for LocalSR's own upcoming models), and cannot be
+  downloaded or selected for jobs.
 - **German and Simplified Chinese translations, Language setting and offline translation page.**
   Adds a Language setting with a German (`de-DE`, informal `du`) and a Simplified Chinese
   (`zh-CN`) translation. Both are machine translated and the picker shows them as
@@ -204,36 +216,50 @@
   Kandinsky I2I, Kandinsky VSR 2.0, VOSR 2.0 and native `sd-cli` edits. Core ML traces
   Real-ESRGAN at a small side before converting, which makes preparing it faster and lighter,
   and supports running the faces checkpoint on the Neural Engine.
-- **8 GB Mac tiers and larger compact FlashVSR outputs.** Adds 8 GB Mac memory plans for
-  Kandinsky ImageSR Q8 and VOSR 2.0, an 8 GB Mac tier for FLUX.2 klein 4B Q4_0, and 8 GB Mac
-  catalog support for FlashVSR, while compact FlashVSR supports verified outputs up to 2160p from
-  720p.
+- **8 GB Mac tiers, FLUX.2 klein 4B on the CPU and larger compact FlashVSR outputs.** Adds 8 GB
+  Mac memory plans for Kandinsky ImageSR Q8 and VOSR 2.0, an 8 GB Mac tier for FLUX.2 klein 4B
+  Q4_0, and 8 GB Mac catalog support for FlashVSR, while compact FlashVSR supports verified
+  outputs up to 2160p from 720p. Windows and Linux x86-64 PCs without an editing GPU now offer
+  FLUX.2 klein 4B at 512 px on the CPU once enough system RAM is free (about 16 GB+ PCs for Q4_0
+  and 32 GB+ for Q8_0), while Mage-Flow-Edit-Turbo moves to Labs with Microsoft's research-only
+  disclosure and MIT attribution and is never chosen automatically.
 - **NVIDIA CUDA, AMD ROCm, Intel NPU and Linux CPU acceleration.** Automatic FP16 decisions are
   now per GPU backend (`mps-apple`, `rocm-gfxNNNN`, `cuda-smNN`). NVIDIA GPUs gain per-model CUDA
   tuning, FlashVSR flex attention, Kandinsky ImageSR regional compile, guarded SeedVR2 speedups,
   and OOM step-down on GPUs without native BF16. AMD ROCm gains AOTriton flash attention for
-  Kandinsky ImageSR and I2I plus tuned `gfx906` decode plans. Intel AI Boost NPU runs PULSE-64x8
-  and PULSE-96x12 and compiles each model once. Linux keeps engine memory allocated between
-  tensors and adapts PyTorch CPU threads to other running work.
+  Kandinsky ImageSR and I2I plus tuned `gfx906` decode plans. Intel AI Boost NPU now also runs
+  LocalSR Photo S and Photo M (PULSE-64x8 and PULSE-96x12, alongside SPAN, ESRGAN, FBCNN and
+  NAFNet) and compiles each model shape once. Linux keeps engine memory allocated between tensors
+  and loads PyTorch faster at worker startup. On Windows, macOS and Linux the engine runs one CPU
+  thread fewer for each core that other work takes from it, and on a Mac in low priority one
+  thread per efficiency core.
 - **Automatic hardware selection.** Hardware now defaults to **Automatic** on supported systems,
   including upgrades whose saved choice matches the engine's default. Windows DirectML and other
   supported ONNX routes use the CPU if the accelerator is measured slower than the CPU, fails
   the initial accuracy check, or crashed or stopped responding in an earlier test run, and show
-  the device actually used.
+  the device actually used. The Linux Intel XPU edition (Labs) times an integrated Intel GPU
+  against the CPU on a test tile the first time it runs a model, and uses the CPU for that model
+  when the GPU is slower. On Windows, Intel integrated graphics with less than 2 GiB of dedicated
+  memory no longer trigger a DirectML download banner, and Reflections is offered only when an
+  Apple GPU or discrete CUDA or ROCm GPU is present.
 - **Faster FlashVSR on NVIDIA without Triton.** Packaged NVIDIA engines use a faster
   compilation-free FlashVSR attention path and skip model compilation when Triton is unavailable.
-- **Video export through your own FFmpeg streams to the encoder.** Whole SDR clips, and now
-  10-bit, HDR (PQ and HLG with metadata), trimmed and retimed videos, are streamed straight
-  to the encoder instead of through a lossless master file, and LocalSR prefers working NVENC,
-  QSV, AMF, Media Foundation and VideoToolbox encoders (#267). Builds without the NUT muxer keep
-  the master file.
+- **Video export through your own FFmpeg, MOV/ProRes and Windows soundtrack muxing.** Whole SDR
+  clips, and now 10-bit, HDR (PQ and HLG with metadata, including late PQ content-light metadata),
+  trimmed and retimed videos, are streamed straight to the encoder instead of through a lossless
+  master file, and LocalSR prefers working NVENC, QSV, AMF, Media Foundation and VideoToolbox
+  encoders (#267). Builds without the NUT muxer keep the master file. Windows and Linux now offer
+  MOV and Apple ProRes 422 HQ once a user FFmpeg is selected in Settings › Storage, and Windows
+  Media Foundation MP4 exports stream the picture and mux the AAC soundtrack afterwards on trimmed
+  and HDR jobs.
 - **Video previews play from a 10 s window.** Finished-video and source previews that the viewer
   cannot open directly now convert a 10-second window instead of copying the whole clip (#269).
 - **Repeat edits are faster.** Editing the same photo again with the same prompt skips the text
   conditioning step on Apple silicon and Linux, so only the first run pays for it. The Windows
   editions run upstream's editing runtime, which cannot reuse it yet.
-- **Less free disk space needed on Windows.** Small photo jobs can run with less free system disk
-  space because LocalSR now reserves 3 GB plus the estimated job size, down from an 8 GB reserve.
+- **Less free disk space needed on Windows and secondary drives.** Small photo jobs can run with
+  less free system disk space because LocalSR now reserves 3 GB plus the estimated job size, down
+  from an 8 GB reserve, and non-system drives scale their reserve between 16 MB and 1 GB.
 - **Shared model files downloaded once.** When two model families share a file (such as the
   Qwen-Image VAE, FLUX.2 VAE, Qwen3-VL 4B encoder, or SeedVR2 VAE), LocalSR hard-links the
   existing copy instead of downloading it a second time.
@@ -431,6 +457,24 @@
 - **Safer CUDA installation, cache cleanup and startup.** Manual CUDA installs keep unrecognised
   engine folders, cache cleanup protects configured output and model folders and unrelated entries,
   and LocalSR starts even when the optional sequence proxy cache is unavailable.
+- **Web-view and GPU crash recovery, AppImage tool environment and brush shortcuts.** Reloads a
+  crashed web view automatically on Linux, macOS and Windows WebView2 with a 60-second loop guard
+  and a Reload button after a second crash; classifies CUDA, DirectML, XPU and rocBLAS worker
+  crashes cleanly; stamps the build edition and real macOS product version into crash reports;
+  clears AppImage library variables before opening folders or system tools; and fixes `[` / `]`
+  brush size shortcuts on keyboard layouts that use Option or AltGr.
+- **Matroska AAC remuxing, stream language tags, full-disk fallback and Linux sequence previews.**
+  Matroska exports keep copied AAC soundtracks instead of dropping them, video remuxing preserves
+  audio and subtitle language and title tags, an out-of-disk failure during final audio/subtitle
+  remuxing saves the finished video with a note instead of losing the encode, single MP4 and MOV
+  sources probe playability with a zero-picture fallback, and Linux image-sequence playback copies
+  always use VP9 WebM so AppImages without H.264 plugins can play them.
+- **Batch photo estimates, output pixel cap, whole-photo Remove objects guard and small windows.**
+  Queue time estimates scale across photo batches, single photo exports enforce a 1-gigapixel cap
+  before allocation, Remove objects refuses a mask painted across virtually the whole photo with
+  guidance, single-job failures name the failed file under the summary, the status bar fits at
+  150% text scale in an `880×640` window, and the Intel Mac edition keeps its CPU engine feed and
+  offline import checks restricted to Intel Mac CPU engines.
 
 ### Platforms and packaging
 
@@ -480,6 +524,10 @@
   ended the engine there. The engine now ships rocBLAS's `gfx906` library from Fedora 44 (rocBLAS
   7.1.1, MIT) and uses it when every visible GPU is a `gfx906`. Beside another AMD card the
   Radeon VII is left out of the GPU list; pin LocalSR to it with `ROCR_VISIBLE_DEVICES`.
+- **SDR to HDR (HLG) and Remove background on the Radeon VII.** Both ended the ROCm engine on a
+  Radeon VII. HLG export computed the luminance as a matrix-vector product, which the ROCm
+  rocBLAS cannot run on `gfx906`; it is now a weighted sum. Remove background (BiRefNet) now runs
+  with MIOpen's GEMM convolutions off on that card, like the other models.
 - **AMD cards ROCm cannot run on Linux.** The ROCm engine leaves out cards its PyTorch has no code
   for, or whose rocBLAS has no GEMM library (RDNA 1 RX 5000, Polaris RX 400/500, Vega 10,
   `gfx1031`/`1032` without `HSA_OVERRIDE_GFX_VERSION`, the Radeon 780M), and runs on the CPU with a
@@ -494,21 +542,29 @@
 - **Security and dependency updates.** Updates PyAV (`av`) to 18.1.1 (replacing yanked 18.1.0,
   which had an audio decoding double free) and updates `filelock` to 4.6.1 across all backend
   locks (fixing 30 Dependabot advisories addressed in 4.3.0).
-- **Third-party licences and redistributable notices.** Matches LibRaw sources per platform,
-  bundles FFmpeg dependency notices, pins Qwen Image Edit 2511 Small to a revision containing
-  LICENSE and NOTICE, documents the FlashVSR Triton kernel licence, clarifies NCCL and CLIP
-  notices, and blocks NVIDIA compiler executables and the Triton NVIDIA backend from
-  redistributables. The Windows image-editing runtime now carries the notices of the code
-  upstream's prebuilt archives link in (BoringSSL and cpp-httplib in `sd-cli.exe`, NVIDIA CUTLASS
-  in the CUDA `stable-diffusion.dll`), and the build stops if a future archive's licence files
-  change.
+- **Third-party licences and redistributable notices.** Adds the Microsoft Visual C++ runtime
+  libraries (`vcruntime140`, `msvcp140`, `vcomp140`, `concrt140`) to `LICENSE-EXCEPTIONS` section
+  7 and `LICENSE-WINDOWS.txt`, builds NVSHMEM 3.7.2 from NVIDIA's Apache-2.0 source on both Linux
+  CUDA editions instead of shipping the wheel's EULA binary, ships LLVM's Apache-2.0 OpenMP
+  23.1.7 runtime in the Windows ROCm engine in place of Visual Studio's non-redistributable
+  `libomp140.x86_64.dll`, matches LibRaw and wheel image-codec versions per platform, bundles
+  FFmpeg dependency notices, pins Qwen Image Edit 2511 Small to a revision containing LICENSE and
+  NOTICE, documents the FlashVSR Triton kernel licence, clarifies NCCL and CLIP notices, and
+  blocks NVIDIA compiler executables and the Triton NVIDIA backend from redistributables. The
+  Windows image-editing runtime carries the notices of the code upstream's prebuilt archives link
+  in (BoringSSL and cpp-httplib in `sd-cli.exe`, NVIDIA CUTLASS in the CUDA
+  `stable-diffusion.dll`), and the build stops if a future archive's licence files change. Intel
+  Mac builds now run a packaged-DMG smoke check in CI and carry a `"not yet run on an Intel Mac"`
+  download note until run on physical Intel Mac hardware.
 
 ### Known limits
 
-- **Labs features remain experimental.** TreeNet RAW denoise, VOSR 2.0, Kandinsky VSR 2.0,
-  Kandinsky 5.0 I2I Lite (INT8), Recover, Expand, Live ×2, FlashVSR+, de-flicker, hardware AV1
-  encoding and hardware video decoding, and the anime upscaler `RealPLKSR HFA2k` (known softening
-  and colour shifts, #97, #122) stay marked Labs.
+- **Labs features remain experimental.** TreeNet RAW denoise, VOSR 2.0, Kandinsky ImageSR 2.0
+  (including Flash and INT8), Kandinsky VSR 2.0, Kandinsky 5.0 I2I Lite (INT8), Mage-Flow-Edit-Turbo,
+  Recover, Expand, Live ×2, FlashVSR+, de-flicker, hardware AV1 encoding and hardware video
+  decoding, the anime upscaler `RealPLKSR HFA2k` (known softening and colour shifts, #97, #122),
+  and the four Tier B Labs editions (Intel Mac, Windows AMD ROCm, Linux Intel XPU and Linux CUDA
+  12 Legacy) stay marked Labs.
 - **Recover and Expand are limited.** Recover is slow on a Mac and may refuse or stop on low
   memory. Expand handles one photo at a time and is capped at half the photo per side; peak memory
   on a 16 GB Mac has not been measured.
