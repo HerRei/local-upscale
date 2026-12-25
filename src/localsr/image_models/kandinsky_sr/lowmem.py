@@ -43,7 +43,7 @@ class LowMemoryPlan:
     # With streaming: the Q8 blocks stay in the memory-mapped GGUF file instead of a host copy,
     # so the system can drop and re-read them; see MappedQ8Linear.
     mapped: bool = False
-    # Proactive Diffusers VAE tiling (e.g. 512 or 256 px tiles) instead of full-tile VAE.
+    # Diffusers tiling for 4B, or the overlapping VAE patch side for Flash.
     vae_tile: int | None = None
     # Keep the VAE on CPU except during encode/decode so it does not stack with DiT memory.
     stage_vae: bool = False
@@ -628,7 +628,9 @@ def apply_plan(pipeline: nn.Module, plan: LowMemoryPlan) -> None:
         chunk_transformer_attention(transformer, plan.attention_chunk)
     if plan.stream_blocks and pipeline.device.type != "cpu":
         stream_transformer_blocks(transformer, pipeline.device)
-    if plan.vae_tile:
+    if plan.vae_tile and getattr(pipeline, "flash", False):
+        pipeline.vae_side = plan.vae_tile
+    elif plan.vae_tile:
         pipeline.vae.enable_tiling()
         pipeline.vae.tile_sample_min_size = plan.vae_tile
         pipeline.vae.tile_latent_min_size = plan.vae_tile // 8
@@ -705,22 +707,28 @@ _EMULATED_BF16_CUDA_DECODE_HEADROOM_MIB = {
 # lane 526): whole-tile 1024 px FLUX VAE decode allocates a 4.50 GiB MIOpen im2col workspace
 # (256 * 3 * 3 * 1024^2 * 2 B). Measured Q8 peaks: resident 11.16 GiB alloc / 11.82 GiB reserved /
 # 12.32 GiB KFD (13.15 GiB multi-tile); whole_vae 7.29 GiB alloc / 7.85 GiB reserved / 8.44 GiB
-# card; banded savers (vae:128) 2.17 / 2.72 GiB; small (vae:64) 1.91 / 2.19 GiB.
+# card. Banded savers (vae:128) peaked at 2.17 / 2.72 GiB, small (vae:64) at 1.91 / 2.19
+# GiB (allocated / reserved). Keep room above those reserved peaks too.
 _ROCM_BF16_IM2COL_Q8_NEED_MIB = {
     "resident": 13824,
     "whole_vae": 8806,
+    "savers": 3072,
+    "small": 2560,
 }
 
 
-def _rocm_bf16_im2col_active(device_kind: str, dtype: str) -> bool:
+def _rocm_im2col_active(device_kind: str) -> bool:
     import os
 
     return (
         device_kind == "cuda"
-        and dtype == "bf16"
         and bool(getattr(torch.version, "hip", None))
         and os.environ.get("MIOPEN_DEBUG_CONV_GEMM", "").strip() != "0"
     )
+
+
+def _rocm_bf16_im2col_active(device_kind: str, dtype: str) -> bool:
+    return dtype == "bf16" and _rocm_im2col_active(device_kind)
 
 
 # Allocator and kernel workspace on top of the live tensors: the resident Q8 plan counts 7033 MiB
@@ -779,13 +787,13 @@ def plan_need_bytes(
     sdpa = normalize_sdpa_kind(sdpa_kind)
     is_cuda_fp32 = device_kind == "cuda" and dtype == "fp32"
 
-    def transformer_weights(q8: bool) -> float:
+    def transformer_weights(q8: bool, *, fp32: bool = is_cuda_fp32) -> float:
         if plan.stream_blocks:
             slots = 2 if device_kind == "cuda" else 1
-            if is_cuda_fp32:
+            if fp32:
                 return _OUTSIDE_BLOCKS_FP32_MIB[q8] + slots * _BLOCK_FP32_MIB[q8]
             return _OUTSIDE_BLOCKS_MIB + slots * _BLOCK_MIB[q8]
-        return _TRANSFORMER_FP32_MIB[q8] if is_cuda_fp32 else _TRANSFORMER_MIB[q8]
+        return _TRANSFORMER_FP32_MIB[q8] if fp32 else _TRANSFORMER_MIB[q8]
 
     weights = transformer_weights(quantized)
     if device_kind == "mps":
@@ -795,7 +803,7 @@ def plan_need_bytes(
         weights += 39 if quantized else 0  # FP32 Q8 bundle's unquantized transformer tensors
         return int((weights + 320 + _CPU_ACTIVATION_MIB[activations]) * _OVERHEAD * _MIB)
     if is_cuda_fp32:
-        return int(
+        need = int(
             (
                 weights
                 + _VAE_FP32_MIB
@@ -805,8 +813,19 @@ def plan_need_bytes(
             * _OVERHEAD
             * _MIB
         )
+        if _rocm_im2col_active(device_kind) and activations in ("resident", "whole_vae"):
+            # FP32 doubles the 4.50 GiB workspace and ~2.45 GiB of live VAE activations.
+            # Keep the T38 margin and substitute the actual FP32 weight sizes.
+            base = _ROCM_BF16_IM2COL_Q8_NEED_MIB[activations]
+            extra = weights - transformer_weights(True, fp32=False)
+            need = max(need, int((base + extra + _VAE_MIB + (4.50 + 2.45) * 1024) * _MIB))
+        return need
+    im2col_need = 0
+    if _rocm_bf16_im2col_active(device_kind, dtype):
+        extra_weights = weights - transformer_weights(True)
+        im2col_need = int((_ROCM_BF16_IM2COL_Q8_NEED_MIB[activations] + extra_weights) * _MIB)
     if device_kind == "cuda" and dtype == "bf16" and sdpa == "math":
-        return int(
+        math_need = int(
             (
                 weights
                 + _VAE_MIB
@@ -816,12 +835,9 @@ def plan_need_bytes(
             * _OVERHEAD
             * _MIB
         )
-    if (
-        _rocm_bf16_im2col_active(device_kind, dtype)
-        and activations in _ROCM_BF16_IM2COL_Q8_NEED_MIB
-    ):
-        extra_weights = weights - transformer_weights(True)
-        return int((_ROCM_BF16_IM2COL_Q8_NEED_MIB[activations] + extra_weights) * _MIB)
+        return max(math_need, im2col_need)
+    if im2col_need:
+        return im2col_need
     return int((weights + _VAE_MIB + _ACTIVATION_MIB[activations]) * _OVERHEAD * _MIB)
 
 
@@ -939,7 +955,7 @@ def choose_plan(
 ) -> tuple[LowMemoryPlan | None, int]:
     """The first plan of the ladder for ``device_kind`` that fits ``free_bytes``, and what it
     needs; ``(None, need of the smallest plan)`` when none fits. The resident plan needs the
-    catalog's measured peak when one is given (unless CUDA FP32 or emulated BF16 needs more)."""
+    catalog's measured peak when one is given (unless CUDA FP32, math SDPA or MIOpen needs more)."""
     need = 0
     for plan, activations in plan_ladder(device_kind, quantized=quantized):
         if plan.is_resident:

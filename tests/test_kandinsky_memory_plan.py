@@ -32,6 +32,7 @@ from test_kandinsky_sr import (
 
 from localsr.core import kandinsky_sr
 from localsr.core.inference import InferenceEngine
+from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID
 from localsr.image_models.kandinsky_sr import engine as E
 from localsr.image_models.kandinsky_sr import lowmem
 from localsr.protocol.messages import JobCompleted, LogMessage
@@ -174,6 +175,135 @@ def test_the_budget_only_caps_what_the_device_has(bundles):
     assert bundles.calls[0]["plan"] == LOSSLESS
     assert "5.0 GB free on cuda:0" in lines[0] and "budget" not in lines[0]
     assert "resident needs about 8.8 GB" in lines[0]
+
+
+@pytest.mark.parametrize(("hip", "gemm"), [("7.2", None), ("7.2", "0"), (None, None)])
+@pytest.mark.parametrize("model", [Q8, BF16, PHOTO_CATALOG_BY_ID["kandinsky_imagesr_2_int8"]])
+def test_4b_im2col_resident_and_streaming_floors(monkeypatch, hip, gemm, model):
+    monkeypatch.setattr(torch.version, "hip", hip)
+    monkeypatch.delenv("MIOPEN_DEBUG_CONV_GEMM", raising=False)
+    if gemm:
+        monkeypatch.setenv("MIOPEN_DEBUG_CONV_GEMM", gemm)
+    active = bool(hip and not gemm)
+    device = "cuda:0"
+    mib = 2**20
+    int8 = kandinsky_sr.resident_only(model)
+    resident = model.peak_vram_bytes
+    if active:
+        resident = (13824 + (0 if model.quantized else 7563 - 4047)) * mib
+    assert kandinsky_sr.bundle_peak_bytes(model, "cuda", compute_dtype="bf16") == resident
+    assert kandinsky_sr.bundle_peak_bytes(model, "cuda") == resident
+    smallest = kandinsky_sr._smallest_cuda_plan_need_bytes(model, "bf16", None)
+    if int8:
+        assert smallest == resident
+        if active:
+            assert resident >= 12.4 * GIB
+        if not hip:
+            with pytest.raises(kandinsky_sr.KandinskyRefused, match="AMD"):
+                kandinsky_sr.admit(model, device, "auto", cuda_free=16 * GIB)
+            return
+        expected = [(RESIDENT, resident)]
+    else:
+        if active:
+            extra = 0 if model.quantized else 2 * (151 - 80.7)
+            streamed = [int((base + extra) * mib) for base in (8806, 3072, 2560)]
+            assert streamed[1] >= 2.72 * GIB and streamed[2] >= 2.19 * GIB
+            for plan, key in lowmem.PLAN_LADDER[:2]:
+                math_need = lowmem.plan_need_bytes(
+                    plan, key, quantized=model.quantized, sdpa_kind="math"
+                )
+                assert math_need >= (streamed[0] if plan.stream_blocks else resident)
+        else:
+            block = 80.7 if model.quantized else 151
+            streamed = [
+                int((10.4 + 2 * block + 160 + live) * 1.17 * mib) for live in (2562, 1547, 1291)
+            ]
+        assert smallest == streamed[-1]
+        expected = [(RESIDENT, resident), *zip((LOSSLESS, STREAM, SMALL), streamed, strict=True)]
+    for plan, need in expected:
+        choice = kandinsky_sr.choose_memory_plan(
+            model, device, need, "test", host_free=32 * GIB, compute_dtype="bf16"
+        )
+        assert (choice.plan, choice.need_bytes, choice.resident_need_bytes) == (
+            plan,
+            need,
+            resident,
+        )
+        (entry,) = kandinsky_sr.preview_photo_plans(
+            device,
+            model_ids=[model.model_id],
+            device_total=24 * GIB,
+            device_free=need,
+            ram_free=32 * GIB,
+            total_ram=48 * GIB,
+        )
+        assert entry["admitted"] and entry["plan"] == str(plan)
+        assert entry["required_bytes"] == need
+        assert entry["runs_in_parts"] == plan.stream_blocks
+        assert entry["may_change_seams"] == bool(plan.vae_band_rows)
+        kandinsky_sr.admit(
+            model,
+            device,
+            "auto",
+            cuda_total=24 * GIB,
+            cuda_free=need,
+            cuda_bf16=True,
+            ram_free=32 * GIB,
+        )
+    with pytest.raises(kandinsky_sr.KandinskyRefused, match="free graphics memory"):
+        kandinsky_sr.admit(
+            model,
+            device,
+            "auto",
+            cuda_total=24 * GIB,
+            cuda_free=smallest - 1,
+            cuda_bf16=True,
+            ram_free=32 * GIB,
+        )
+    headroom = resident - kandinsky_sr.bundle_weights_bytes(model)
+    keep = dict(loaded_device=torch.device(device), cuda_bf16=True, empty_cache=lambda _: None)
+    assert kandinsky_sr.can_keep_resident(model, device, "auto", free_memory=headroom, **keep)
+    assert not kandinsky_sr.can_keep_resident(
+        model, device, "auto", free_memory=headroom - 1, **keep
+    )
+
+
+def test_flash_im2col_load_switches_cached_plan_and_logs_the_patch_size(monkeypatch, bundles):
+    monkeypatch.setattr(torch.version, "hip", "7.2")
+    monkeypatch.delenv("MIOPEN_DEBUG_CONV_GEMM", raising=False)
+    model = PHOTO_CATALOG_BY_ID["kandinsky_imagesr_2_flash_q8"]
+    engine = make_engine()
+    lines = []
+    args = (engine, model, bundles.directory, admission("cuda"))
+    pipeline = kandinsky_sr.load(*args, output_shape=(1024, 1024), log=lines.append)
+    assert bundles.calls[0]["flash"] and pipeline.low_memory == lowmem.LowMemoryPlan(vae_tile=512)
+    assert "vae_tile:512" in lines[0]
+    assert kandinsky_sr.load(*args, output_shape=(4096, 4096)) is pipeline
+    assert len(bundles.calls) == 1
+    monkeypatch.setenv("MIOPEN_DEBUG_CONV_GEMM", "0")
+    assert kandinsky_sr.load(*args, output_shape=(1024, 1024)) is not pipeline
+    assert bundles.calls[1]["plan"] is None
+
+
+def test_4b_im2col_fp32_counts_the_larger_workspace(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", "7.2")
+    monkeypatch.delenv("MIOPEN_DEBUG_CONV_GEMM", raising=False)
+    for model, whole_gib in ((Q8, 15.5), (BF16, 16)):
+        choice = kandinsky_sr.choose_memory_plan(
+            model, "cuda:0", 17 * GIB, "test", compute_dtype="fp32", host_free=32 * GIB
+        )
+        assert choice.resident_need_bytes >= 20 * GIB
+        assert choice.plan == LOSSLESS
+        assert whole_gib * GIB < choice.need_bytes < (whole_gib + 0.5) * GIB
+        smaller = kandinsky_sr.choose_memory_plan(
+            model, "cuda:0", 12 * GIB, "test", compute_dtype="fp32", host_free=32 * GIB
+        )
+        assert smaller.plan == STREAM
+    monkeypatch.setenv("MIOPEN_DEBUG_CONV_GEMM", "0")
+    choice = kandinsky_sr.choose_memory_plan(
+        Q8, "cuda:0", 12 * GIB, "test", compute_dtype="fp32", host_free=32 * GIB
+    )
+    assert choice.plan == RESIDENT
 
 
 def test_the_plan_is_chosen_from_the_reading_without_a_budget(bundles):

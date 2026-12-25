@@ -68,7 +68,7 @@ STREAM_Q8_HOST_RAM_BYTES = int(7.5 * GIB)
 # (weights and VAE) plus 0.259 GiB per million result pixels (278 bytes per pixel). LocalSR's Q8
 # bundle is charged the BF16 figures, plus 1.5 GiB for the CUDA context, the allocator's
 # reserve and the fallback's score batches (flash.SCORE_BUDGET).
-# LocalSR's own real-weight run (lane 491, Radeon VII 16 GB, ROCm 7.2; per-process KFD peaks):
+# LocalSR's real-weight run (lane 491, Radeon VII 16 GB, ROCm 7.2, GEMM=0; per-process KFD peaks):
 # - BF16 Q8 at 4096x4096 peaked at 9.11 GiB, under the line's 9.88 GiB charge.
 # - A result of 1024 px or less is decoded in one VAE pass, and that pass, not the transformer,
 #   sets the peak: 6.38 GiB at 1024x1024 against the line's 5.81 GiB. FP16 (cards without
@@ -84,6 +84,10 @@ FLASH_FIXED_BYTES = int(4.04 * GIB)
 FLASH_BYTES_PER_OUTPUT_PIXEL = 278
 FLASH_VAE_PASS_BYTES = int(1.25 * GIB)
 FLASH_MARGIN_BYTES = int(1.5 * GIB)
+# T38 stopped Flash at 14.83 GiB DRM during a 1024 px decode. Cap both VAE passes at 512 px
+# even on 16 GB cards. Scaling the 4.50 GiB workspace and ~2.45 GiB live activations by area
+# leaves ~9.62 GiB if the rest stays fixed. Round up for planning until measured on hardware.
+FLASH_ROCM_IM2COL_FLOOR = int(9.75 * GIB)
 # On a Mac the CPU side shares the memory: the bicubic reference, the decoded result and its
 # wavelet correction (FP32 RGB) and the output buffer, about 64 bytes per result pixel.
 FLASH_MAC_HOST_BYTES_PER_PIXEL = 64
@@ -338,12 +342,18 @@ def bundle_peak_bytes(
     compute_dtype: object = None,
     sdpa_kind: str | None = None,
 ) -> int:
-    """Measured peak memory for ``model`` on ``device_kind``."""
+    """Resident peak estimate, using the reference result size for Flash."""
     if is_flash(model):
         return _flash_resident_need(model, device_kind, compute_dtype, FLASH_REFERENCE_SHAPE)
-    if device_kind == "cuda" and compute_dtype is not None:
-        from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan, _resident_need_bytes
+    if device_kind == "cuda":
+        from localsr.image_models.kandinsky_sr.lowmem import (
+            LowMemoryPlan,
+            _resident_need_bytes,
+            _rocm_bf16_im2col_active,
+        )
 
+        if compute_dtype is None and not _rocm_bf16_im2col_active(device_kind, "bf16"):
+            return model.peak_vram_bytes
         return _resident_need_bytes(
             LowMemoryPlan(),
             "resident",
@@ -626,9 +636,8 @@ def admit(
     )
 
 
-# Flash's need grows with the result and it has no lighter plan, while the 4B Q8 works in tiles
-# and streams its blocks, so it runs on cards and Macs Flash is too big for (its floors: 4 GB
-# cards, 16 GB Macs; Flash: 8 GB cards, about 10.8 GiB free in FP32, 24 GB Macs).
+# Flash keeps the transformer resident. The 4B Q8 can stream its blocks and work in tiles
+# on cards and Macs too small for Flash.
 FLASH_SMALLER_ADVICE = "Choose a smaller scale or Kandinsky ImageSR 2.0 Q8, which works in tiles."
 FLASH_SMALL_CARD_ADVICE = "Choose Kandinsky ImageSR 2.0 Q8, which works in tiles."
 
@@ -638,9 +647,11 @@ def _small_card_advice(model: CatalogPhotoModel) -> str:
     return FLASH_SMALL_CARD_ADVICE if is_flash(model) else "Use Faithful."
 
 
-def _graphics_memory_refusal(model: CatalogPhotoModel, need: int, free: int) -> str:
+def _graphics_memory_refusal(
+    model: CatalogPhotoModel, need: int, free: int, *, at_floor: bool = False
+) -> str:
     if is_flash(model):
-        advice = f". {FLASH_SMALLER_ADVICE}"
+        advice = f". {FLASH_SMALL_CARD_ADVICE if at_floor else FLASH_SMALLER_ADVICE}"
     elif not model.quantized:
         advice = ", or choose the Q8 variant. Use Faithful."
     else:
@@ -695,7 +706,7 @@ class MemoryChoice:
         """The job log's line."""
         resident = (
             ""
-            if self.plan.is_resident
+            if self.plan.is_resident or is_flash(model)
             else f"; resident needs about {self.resident_need_bytes / GIB:.1f} GB"
         )
         short = (
@@ -863,21 +874,31 @@ def _flash_resident_need(
     """Memory a Flash job needs on ``kind`` for a result of ``output_shape`` (height, width):
     Flash holds the whole photo as one latent, so unlike the 4B's fixed tiles its working set
     grows with the result. Without a shape, the need of the smallest result (the floor)."""
-    from localsr.core.cuda_precision import normalize_compute_dtype
+    return _flash_plan(kind, compute_dtype, output_shape)[1]
 
+
+def _flash_plan(kind: str, compute_dtype: object, output_shape: tuple[int, int] | None):
+    """Choose the VAE patch size and charge the larger of the VAE and transformer peaks."""
+    from localsr.core.cuda_precision import normalize_compute_dtype
+    from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan, _rocm_im2col_active
+
+    im2col = _rocm_im2col_active(kind)
+    plan = LowMemoryPlan(vae_tile=512 if im2col else None)
     pixels = flash_output_pixels(output_shape)
     fixed = FLASH_FIXED_BYTES
-    if kind == "cuda" and normalize_compute_dtype(compute_dtype) == "fp32":
-        # FP32 weights (cards without native BF16) double the fixed part; the measured
-        # per-pixel rise stays the BF16 one.
+    dtype = normalize_compute_dtype(compute_dtype)
+    # On ROCm with GEMM, FP16 uses an FP32 encoder and can retry the whole photo in FP32.
+    if kind == "cuda" and (dtype == "fp32" or (im2col and dtype == "fp16")):
         fixed *= 2
     # The transformer's per-pixel working set or, for a small result, its one VAE pass.
     need = fixed + max(FLASH_BYTES_PER_OUTPUT_PIXEL * pixels, FLASH_VAE_PASS_BYTES)
     need += FLASH_MARGIN_BYTES
+    if im2col:
+        need = max(need, FLASH_ROCM_IM2COL_FLOOR + fixed - FLASH_FIXED_BYTES)
     if kind == "mps":
         # The Mac's memory also holds what the CPU side keeps of the whole result.
         need += FLASH_MAC_HOST_BYTES_PER_PIXEL * pixels
-    return int(need)
+    return plan, need
 
 
 def choose_memory_plan(
@@ -905,19 +926,22 @@ def choose_memory_plan(
 
     kind = device.split(":", 1)[0]
     if is_flash(model):
-        from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
-
-        need = _flash_resident_need(model, kind, compute_dtype, output_shape)
+        plan, need = _flash_plan(kind, compute_dtype, output_shape)
         if budget is None:
             raise KandinskyRefused(_unreadable_memory_refusal(model, device, reason))
         if budget < need:
+            if kind == "cuda" and plan.vae_tile:
+                floor = _flash_resident_need(model, kind, compute_dtype)
+                raise KandinskyRefused(
+                    _graphics_memory_refusal(model, need, budget, at_floor=need == floor)
+                )
             refusal = {
                 "cuda": _graphics_memory_refusal,
                 "mps": _mac_memory_refusal,
                 "cpu": _host_memory_refusal,
             }[kind]
             raise KandinskyRefused(refusal(model, need, budget))
-        return MemoryChoice(LowMemoryPlan(), need, need, reason)
+        return MemoryChoice(plan, need, need, reason)
     peak = _resident_peak(model, kind)
     ladder = plan_ladder(kind, quantized=model.quantized)
     resident_need = _resident_need_bytes(
@@ -1334,10 +1358,9 @@ def preview_photo_plans(
             continue
 
         if is_flash(model):
-            from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
-
-            need = _flash_resident_need(model, kind, compute_name, output_shape)
-            plan = LowMemoryPlan() if budget >= need else None
+            plan, need = _flash_plan(kind, compute_name, output_shape)
+            if budget < need:
+                plan = None
         else:
             peak = _resident_peak(model, kind)
             plan, need = _choose_plan(
@@ -1380,9 +1403,12 @@ def preview_photo_plans(
                 continue
         use_mlx = compute_name == "bf16" and _use_mlx(model, device, budget)
         uses_host_ram = bool(kind == "cuda" and plan.stream_blocks)
-        runs_in_parts = bool(plan.stream_blocks and not use_mlx)
+        vae_tiles = plan.vae_tile and (not is_flash(model) or max(output_shape) > plan.vae_tile)
+        runs_in_parts = bool(
+            (plan.stream_blocks or (is_flash(model) and vae_tiles)) and not use_mlx
+        )
         may_change_seams = bool(
-            (plan.vae_band_rows or plan.vae_decode_band_rows or plan.vae_tile) and not use_mlx
+            (plan.vae_band_rows or plan.vae_decode_band_rows or vae_tiles) and not use_mlx
         )
         host_req = stream_host_need_bytes(quantized=model.quantized) if uses_host_ram else 0
         results.append(
@@ -1622,7 +1648,7 @@ def load(
     from localsr.core.memory_errors import is_out_of_memory
     from localsr.core.rocm_env import configure_rocm_env_for_device
     from localsr.image_models.kandinsky_sr.engine import load_bundle, load_mlx_bundle
-    from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan
+    from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan, _rocm_im2col_active
 
     configure_rocm_env_for_device(
         admission.device.type,
@@ -1656,7 +1682,10 @@ def load(
             held_host_bytes(cached[0]) if cached is not None else 0
         )
     sdpa_kind = _resolve_cuda_sdpa_kind(admission.device.type, device, admission.compute_dtype)
-    if forced_plan is not None:
+    # A forced resident plan must not restore 1024 px Flash patches on ROCm.
+    if forced_plan is not None and not (
+        is_flash(model) and _rocm_im2col_active(admission.device.type)
+    ):
         choice = _choice_for_plan(
             model,
             device,
