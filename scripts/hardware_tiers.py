@@ -21,6 +21,8 @@ import io
 import json
 import re
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -84,6 +86,12 @@ GIB = 1024**3
 MIB = 1024**2
 # Mirror of modelTime.ts LIVE_SECONDS_PER_FRAME (Live ×2 per 720p frame, M1 Pro, encoder included).
 LIVE_SECONDS_PER_FRAME = 0.05
+
+# Measured runs the gates and estimates are held against (shared with the desktop drift test),
+# and the simulated Python admissions the desktop test compares its own gates with.
+MEASUREMENTS_PATH = ROOT / "desktop" / "src" / "lib" / "hardwareMeasurements.json"
+FIXTURE_PATH = ROOT / "desktop" / "src" / "lib" / "hardwareTiers.fixture.json"
+HEAVY_CATEGORIES = ("photo_bundle", "video", "edit", "reflection")
 
 DISCRETE_VRAM_TIERS_GB = (2, 3, 4, 6, 8, 10, 11, 12, 16, 20, 22, 24)
 DISCRETE_RAM_TIERS_GB = (8, 16, 32)
@@ -585,7 +593,11 @@ def estimate_bundle_time(
             # Neural Engine, measured with the hardware encoder: no GPU multiplier, no floor.
             secs = LIVE_SECONDS_PER_FRAME
             return secs, f"~{secs:g} s/frame (720p)"
-        if "flashvsr" in mid:
+        if "flashvsr_plus_turbo" in mid:
+            base = 18.0 if profile.backend == "rocm" else 13.0
+        elif "flashvsr_plus_base" in mid:
+            base = 20.0
+        elif "flashvsr" in mid:
             base = 25.0
         elif "7b" in mid:
             base = 68.0 if "q4" in mid else 82.0
@@ -611,8 +623,10 @@ def estimate_bundle_time(
         return secs, f"~{secs:g} s (1 MP->16 MP)"
     if kind == "photo_bundle":
         base = 25 * 3.65 if "vosr" in mid else 900.0 if "bf16" in mid else 650.0
-        if "vosr" not in mid and profile.device_id.startswith("cuda") and profile.vram_gb < 8:
-            base *= 1.6
+        if "vosr" not in mid and profile.device_id.startswith("cuda"):
+            # Graphics cards gain more on ImageSR than the classic multiplier says (RX 9060 XT
+            # measured); streamed small cards pay for host transfers.
+            base *= 0.5 * (1.6 if profile.vram_gb < 8 else 1.0)
         secs = round(max(5.0, base * mult), 1)
         return secs, f"~{secs:g} s (1 MP->16 MP)"
     if kind == "reflection":
@@ -837,7 +851,8 @@ def _photo_previews(profile: MachineProfile) -> dict[str, dict]:
     return {entry["model_id"]: entry for entry in previews}
 
 
-def _video_preview(model: CatalogVideoModel, profile: MachineProfile):
+def _video_engines(profile: MachineProfile) -> list[str]:
+    """The temporal video engines the worker lists on ``profile``."""
     engines = []
     if profile.has_torch_25:
         engines.append("seedvr2")
@@ -845,10 +860,24 @@ def _video_preview(model: CatalogVideoModel, profile: MachineProfile):
             engines.append("kandinsky_vsr")
         if profile.device_id.startswith("cuda") or profile.has_mlx:
             engines.append("flashvsr")
+    return engines
+
+
+def _photo_features(profile: MachineProfile) -> list[str]:
+    """The photo-bundle features the worker lists on ``profile`` (see ``runtime_issue``)."""
+    features = []
+    if profile.has_torch_25 and profile.has_diffusers_42:
+        features.append("image_kandinsky_sr")
+    if profile.has_torch_25:
+        features.append("image_vosr")
+    return features
+
+
+def _video_preview(model: CatalogVideoModel, profile: MachineProfile):
     return preview_video_bundle(
         model,
         device_id=profile.device_id,
-        video_engines=engines,
+        video_engines=_video_engines(profile),
         device_type=profile.backend,
         total_gpu_bytes=profile.total_memory_bytes,
         free_gpu_bytes=profile.free_memory_bytes,
@@ -1672,35 +1701,50 @@ def run_audit(profiles: list[MachineProfile] | None = None) -> list[AuditRow]:
     rows: list[AuditRow] = []
 
     for profile in profiles:
-        desktop_up = _desktop_upscaler_picks(profile)
-        python_up = _python_upscaler_picks(profile)
-        desktop_fix = _desktop_fix_picks(profile)
-        photos = _photo_previews(profile)
-        bundle_picks = _desktop_bundle_picks(profile, photos)
-        edits = _edit_previews(profile)
-        default_edit = next(
-            (entry["model_id"] for entry in edits.values() if entry["automatic"] and entry["plan"]),
-            "",
-        )
-        if not profile.edit_runtime:
-            default_edit = ""
-        default_dereflect = _dereflect_default_ui(profile)
+        with _simulated_runtime(profile):
+            rows.extend(_audit_profile(profile, entries))
+    return rows
 
-        for entry in entries:
-            if entry.category in ("upscale", "fix", "step"):
-                rows.append(_eval_classic_model(entry, profile, desktop_up, python_up, desktop_fix))
-            elif entry.category == "photo_bundle":
-                rows.append(
-                    _eval_photo_bundle(entry, profile, bundle_picks, photos[entry.model_id])
-                )
-            elif entry.category == "video":
-                rows.append(_eval_video_model(entry, profile, bundle_picks))
-            elif entry.category in ("interpolation", "audio"):
-                rows.append(_eval_interp_or_audio(entry, profile))
-            elif entry.category == "edit":
-                rows.append(_eval_edit_model(entry, profile, default_edit, edits[entry.model_id]))
-            elif entry.category == "reflection":
-                rows.append(_eval_reflection_model(entry, profile, default_dereflect))
+
+@contextmanager
+def _simulated_runtime(profile: MachineProfile) -> Iterator[None]:
+    """Run ``profile`` with the PyTorch build it would have: AMD cards run a ROCm (HIP)
+    PyTorch, which the engines read from ``torch.version.hip``."""
+    import torch
+
+    with patch.object(torch.version, "hip", "7.2.0" if profile.backend == "rocm" else None):
+        yield
+
+
+def _audit_profile(profile: MachineProfile, entries: list[CatalogEntry]) -> list[AuditRow]:
+    rows: list[AuditRow] = []
+    desktop_up = _desktop_upscaler_picks(profile)
+    python_up = _python_upscaler_picks(profile)
+    desktop_fix = _desktop_fix_picks(profile)
+    photos = _photo_previews(profile)
+    bundle_picks = _desktop_bundle_picks(profile, photos)
+    edits = _edit_previews(profile)
+    default_edit = next(
+        (entry["model_id"] for entry in edits.values() if entry["automatic"] and entry["plan"]),
+        "",
+    )
+    if not profile.edit_runtime:
+        default_edit = ""
+    default_dereflect = _dereflect_default_ui(profile)
+
+    for entry in entries:
+        if entry.category in ("upscale", "fix", "step"):
+            rows.append(_eval_classic_model(entry, profile, desktop_up, python_up, desktop_fix))
+        elif entry.category == "photo_bundle":
+            rows.append(_eval_photo_bundle(entry, profile, bundle_picks, photos[entry.model_id]))
+        elif entry.category == "video":
+            rows.append(_eval_video_model(entry, profile, bundle_picks))
+        elif entry.category in ("interpolation", "audio"):
+            rows.append(_eval_interp_or_audio(entry, profile))
+        elif entry.category == "edit":
+            rows.append(_eval_edit_model(entry, profile, default_edit, edits[entry.model_id]))
+        elif entry.category == "reflection":
+            rows.append(_eval_reflection_model(entry, profile, default_dereflect))
     return rows
 
 
@@ -1835,11 +1879,127 @@ def _check_measured_peaks(rows: list[AuditRow]) -> list[Finding]:
     return findings
 
 
+def load_measurements() -> dict[str, Any]:
+    """The measured runs in ``desktop/src/lib/hardwareMeasurements.json``."""
+    return json.loads(MEASUREMENTS_PATH.read_text(encoding="utf-8"))
+
+
+def _check_measurements(rows: list[AuditRow]) -> list[Finding]:
+    """Hold admission gates and catalog memory estimates against measured peaks.
+
+    A gate entry names the machine profile closest to the measured one: where the simulation
+    admits the model there, the memory the plan reserves must cover the measured peak (no
+    tolerance: a lower reservation is the out-of-memory the gate exists to prevent). A
+    catalog entry checks ``vram_estimate_mb`` lies between the measured peak and
+    ``estimate_upper_factor`` times it (above that it hides the model on cards it fits).
+    """
+    table = load_measurements()
+    upper = float(table.get("tolerance", {}).get("estimate_upper_factor", 3.0))
+    by_key = {(r.machine_id, r.model_id): r for r in rows}
+    catalog = {m.model_id: m for m in MODEL_CATALOG}
+    findings: list[Finding] = []
+    for entry in table.get("memory", []):
+        model_id, machine_id = entry["model_id"], entry["machine_id"]
+        if entry.get("check") == "catalog_estimate":
+            model = catalog.get(model_id)
+            if model is None:
+                continue
+            peak_mib = float(entry["gpu_gib"]) * 1024
+            if not peak_mib <= model.vram_estimate_mb <= peak_mib * upper:
+                findings.append(
+                    Finding(
+                        kind="estimate_vs_measured_peak",
+                        severity="high" if model.vram_estimate_mb < peak_mib else "medium",
+                        model_id=model_id,
+                        machine_id=machine_id,
+                        location="src/localsr/core/model_catalog.py",
+                        detail=(
+                            f"vram_estimate_mb={model.vram_estimate_mb} is outside "
+                            f"[{peak_mib:.0f}, {peak_mib * upper:.0f}] MiB around the measured "
+                            f"{peak_mib:.0f} MiB ({entry['source']})."
+                        ),
+                    )
+                )
+            continue
+        row = by_key.get((machine_id, model_id))
+        if row is None or not row.admitted:
+            continue
+        short = []
+        gpu = entry.get("gpu_gib")
+        if gpu is not None and not row.unified and (row.plan_need_gb or 0) + 1e-6 < gpu:
+            short.append(f"graphics memory {row.plan_need_gb or 0:.2f} < measured {gpu:.2f} GiB")
+        host = entry.get("host_gib")
+        if host is not None and (row.host_ram_need_gb or 0) + 1e-6 < host:
+            short.append(f"system memory {row.host_ram_need_gb or 0:.2f} < measured {host:.2f} GiB")
+        if short:
+            findings.append(
+                Finding(
+                    kind="gate_below_measured_peak",
+                    severity="critical" if row.recommended else "high",
+                    model_id=model_id,
+                    machine_id=machine_id,
+                    location=f"{row.category}/{model_id}",
+                    detail=f"Admitted plan reserves less than was measured ({entry['source']}): "
+                    + "; ".join(short),
+                )
+            )
+    return findings
+
+
+def _catalog_by_id() -> dict[str, Any]:
+    return {entry.model_id: entry.raw for entry in all_catalog_entries()}
+
+
+def _missing_gate_reason(row: AuditRow, model: Any) -> str:
+    """Why admitting ``row`` contradicts the model's published requirements, or ''.
+
+    Photo and video bundles and reflection steps publish hard floors (``min_vram_gb``,
+    ``min_rocm_vram_gb`` on AMD, ``min_unified_memory_gb`` on a Mac, 0 or None meaning "not
+    on a Mac") and run only on CUDA, ROCm and Apple GPUs. Edit models may stream below their
+    graphics-memory minimum, so only the Mac floor and the device kinds apply to them.
+    """
+    if row.category not in HEAVY_CATEGORIES:
+        return ""
+    if row.category == "edit" and isinstance(model, dict):
+        model = edit_memory.on_device(model, row.device_id)
+
+    def field(name: str) -> Any:
+        return model.get(name) if isinstance(model, dict) else getattr(model, name, None)
+
+    backend = row.backend
+    unsupported = tuple(field("unsupported_backends") or ())
+    if backend in unsupported:
+        return f"catalog lists {backend} as unsupported"
+    if backend == "mps":
+        floor = field("min_unified_memory_gb") or 0
+        if row.category in ("edit", "reflection") and not floor:
+            return "no Mac memory floor is published, so it does not run on a Mac"
+        if row.category in ("photo_bundle", "video") and not floor:
+            return ""
+        if row.ram_gb < floor:
+            return f"Mac has {row.ram_gb} GB, below the published {floor} GB"
+        return ""
+    if backend in ("cuda", "rocm"):
+        if row.category == "edit":
+            return ""
+        floor = field("min_vram_gb") or 0
+        if backend == "rocm" and (field("min_rocm_vram_gb") or 0) > 0:
+            floor = field("min_rocm_vram_gb")
+        if row.vram_gb < floor:
+            return f"card has {row.vram_gb:g} GB, below the published {floor} GB"
+        return ""
+    if row.category == "edit" and field("cpu_only"):
+        return ""
+    return f"{row.category} models do not run on {backend}"
+
+
 def collect_findings(rows: list[AuditRow]) -> list[Finding]:
     """Summarize all friction points and drift checks found in ``rows``."""
     findings: list[Finding] = []
     findings.extend(_check_stale_requirement_text())
     findings.extend(_check_measured_peaks(rows))
+    findings.extend(_check_measurements(rows))
+    catalog = _catalog_by_id()
 
     for model in MODEL_CATALOG:
         if model.availability == "available" and model.vram_estimate_mb <= 0:
@@ -1906,19 +2066,30 @@ def collect_findings(rows: list[AuditRow]) -> list[Finding]:
                     detail=f"Recommended for {r.default_role} despite fit '{r.fit_label}'",
                 )
             )
-        if (
-            "NO VRAM/RAM/CPU admission gate" in r.notes
-            or "NO VRAM gate" in r.notes
-            or "NO Mac RAM gate" in r.notes
-        ):
+        if r.recommended and not r.admitted:
+            findings.append(
+                Finding(
+                    kind="default_refused_at_start",
+                    severity="critical",
+                    model_id=r.model_id,
+                    machine_id=r.machine_id,
+                    location=f"{r.category}/{r.model_id}",
+                    detail=(
+                        f"Default for {r.default_role} is refused when the job starts: "
+                        f"{r.refusal_text}"
+                    ),
+                )
+            )
+        gap = _missing_gate_reason(r, catalog.get(r.model_id)) if r.admitted else ""
+        if gap:
             findings.append(
                 Finding(
                     kind="missing_admission_gate",
                     severity="critical" if r.recommended else "high",
                     model_id=r.model_id,
                     machine_id=r.machine_id,
-                    location="desktop/src/lib/videoEngines.ts:87-96",
-                    detail=r.notes,
+                    location=f"{r.category}/{r.model_id}",
+                    detail=f"Admitted although {gap}.",
                 )
             )
         if "presets.py picks" in r.notes or "desktop picks" in r.notes:
@@ -2106,6 +2277,86 @@ def format_markdown(rows: list[AuditRow], findings: list[Finding]) -> str:
     return "\n".join(lines)
 
 
+def build_fixture(rows: list[AuditRow] | None = None) -> dict[str, Any]:
+    """What ``desktop/src/lib/hardwareTiersDrift.test.ts`` compares the window's own gates,
+    defaults and estimates with: every profile, and per heavy model what the worker does
+    when the job starts (``admitted``) and the estimate this audit mirrors (``seconds``)."""
+    profiles = build_machine_profiles()
+    rows = rows if rows is not None else run_audit(profiles)
+    catalog = _catalog_by_id()
+    models: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if row.category not in HEAVY_CATEGORIES:
+            continue
+        cell: dict[str, Any] = {"admitted": row.admitted}
+        if row.estimated_time_s is not None:
+            cell["seconds"] = row.estimated_time_s
+        model = catalog[row.model_id]
+        if row.category == "edit":
+            effective = edit_memory.on_device(model, row.device_id)
+            if effective.get("cpu_only"):
+                cell["cpuOnly"] = True
+            if speed_addon(effective["family"], "lightning") is not None:
+                cell["speed"] = "lightning"
+        models.setdefault(row.machine_id, {})[row.model_id] = cell
+    kinds = {
+        entry.model_id: entry.category
+        for entry in all_catalog_entries()
+        if entry.category in HEAVY_CATEGORIES
+    }
+    return {
+        "about": (
+            "Generated by `PYTHONPATH=src python scripts/hardware_tiers.py --write-fixture`; "
+            "tests/test_hardware_tiers.py fails when it is stale."
+        ),
+        "kinds": dict(sorted(kinds.items())),
+        "profiles": [
+            {
+                "machine_id": p.machine_id,
+                "backend": p.backend,
+                "device_id": p.device_id,
+                "device_name": p.device_name,
+                "total_memory": p.total_memory_bytes,
+                "free_memory": p.free_memory_bytes,
+                "system_ram_total": p.total_ram_bytes,
+                "system_ram_available": p.free_ram_bytes,
+                "unified": p.unified,
+                "is_integrated": p.is_integrated,
+                "neural_engine": p.neural_engine,
+                "features": _photo_features(p),
+                "video_engines": _video_engines(p),
+            }
+            for p in profiles
+        ],
+        "rows": {machine: dict(sorted(cells.items())) for machine, cells in models.items()},
+    }
+
+
+def format_fixture(fixture: dict[str, Any]) -> str:
+    """JSON with one line per profile and per machine's row of models, for short diffs."""
+
+    def line(value: Any) -> str:
+        return json.dumps(value, separators=(",", ":"))
+
+    parts = [
+        "{",
+        f' "about": {line(fixture["about"])},',
+        f' "kinds": {line(fixture["kinds"])},',
+        ' "profiles": [',
+        ",\n".join(f"  {line(p)}" for p in fixture["profiles"]),
+        " ],",
+        ' "rows": {',
+        ",\n".join(f"  {line(k)}: {line(v)}" for k, v in fixture["rows"].items()),
+        " }",
+        "}",
+    ]
+    return "\n".join(parts) + "\n"
+
+
+def write_fixture(path: Path = FIXTURE_PATH) -> None:
+    path.write_text(format_fixture(build_fixture()), encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit LocalSR hardware tiers across all models.")
     parser.add_argument(
@@ -2125,7 +2376,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exit 1 when any drift/consistency findings are present (for CI).",
     )
+    parser.add_argument(
+        "--write-fixture",
+        action="store_true",
+        help=f"Write the desktop drift test's fixture ({FIXTURE_PATH.relative_to(ROOT)}) and exit.",
+    )
     args = parser.parse_args(argv)
+
+    if args.write_fixture:
+        write_fixture()
+        return 0
 
     profiles = build_machine_profiles()
     if args.backend:

@@ -1,0 +1,237 @@
+{
+  "about": "Measured runs the hardware-tier drift checks hold LocalSR's admission gates and cold-start estimates against. Each entry names the closest of the 87 simulated machine profiles (scripts/hardware_tiers.py) and the repository line that records the measurement. tests/test_hardware_tiers.py checks the memory entries, desktop/src/lib/hardwareTiersDrift.test.ts the time entries. Add a row when a new measurement lands; change a row only with its source.",
+  "tolerance": {
+    "time_factor": 2.0,
+    "time_rule": "the estimate for the entry's reference job lies within [seconds_min / time_factor, seconds_max * time_factor]",
+    "estimate_upper_factor": 3.0,
+    "memory_rule": "an admitted plan reserves at least the measured peak (gpu_gib, host_gib); a catalog vram_estimate_mb lies within [peak, peak * estimate_upper_factor]"
+  },
+  "memory": [
+    {
+      "model_id": "seedvr2_3b_q4",
+      "machine_id": "rocm-16g-ram16g",
+      "gpu_gib": 5.56,
+      "host_gib": 7.1,
+      "source": "src/localsr/core/model_catalog.py:2217",
+      "note": "RX 9060 XT 16 GB, low-memory plan, 29-frame 1080p clip"
+    },
+    {
+      "model_id": "seedvr2_7b_q4",
+      "machine_id": "rocm-16g-ram32g",
+      "gpu_gib": 5.76,
+      "host_gib": 11.3,
+      "source": "src/localsr/core/model_catalog.py:2216",
+      "note": "RX 9060 XT 16 GB, low-memory plan, 29-frame 1080p clip"
+    },
+    {
+      "model_id": "seedvr2_3b_q4",
+      "machine_id": "mps-16g",
+      "host_gib": 7.2,
+      "source": "docs/models/README.md:271",
+      "note": "M1 Pro 16 GB at 1080p: 6.6 to 7.2 GiB"
+    },
+    {
+      "model_id": "vosr_2",
+      "machine_id": "rocm-16g-ram16g",
+      "gpu_gib": 4.871,
+      "source": "src/localsr/core/vosr_sr.py:42",
+      "note": "RX 9060 XT resident plan at 4096 x 4096, allocated"
+    },
+    {
+      "model_id": "kandinsky_imagesr_2_int8",
+      "machine_id": "rocm-16g-ram16g",
+      "gpu_gib": 10.94,
+      "source": "docs/models/kandinsky-imagesr.md:116",
+      "note": "RX 9060 XT 1024 px tile, resident only (lane 400)"
+    },
+    {
+      "model_id": "cidnet_lowlight",
+      "machine_id": "mps-16g",
+      "check": "catalog_estimate",
+      "gpu_gib": 4.5,
+      "source": "src/localsr/core/model_catalog.py:1167",
+      "note": "M1 Pro Metal allocator cap that still ran the lighter analysis"
+    },
+    {
+      "model_id": "localsr_faces_x1",
+      "machine_id": "mps-16g",
+      "check": "catalog_estimate",
+      "gpu_gib": 1.097,
+      "source": "src/localsr/core/model_catalog.py:1207",
+      "note": "one 512 px crop at a time: 1,123 MiB"
+    },
+    {
+      "model_id": "fbcnn_color",
+      "machine_id": "rocm-16g-ram16g",
+      "check": "catalog_estimate",
+      "gpu_gib": 0.5,
+      "source": "src/localsr/core/model_catalog.py:777",
+      "note": "RX 9060 XT, FP32, 256 px tiles, allocated"
+    },
+    {
+      "model_id": "birefnet_general",
+      "machine_id": "rocm-16g-ram16g",
+      "check": "catalog_estimate",
+      "gpu_gib": 4.6,
+      "source": "src/localsr/core/model_catalog.py:1103",
+      "note": "RX 9060 XT, highest of 3.0 to 4.6 GiB at 1 to 12 MP"
+    },
+    {
+      "model_id": "rawdenoise_treenet",
+      "machine_id": "cpu-ram16g",
+      "check": "catalog_estimate",
+      "gpu_gib": 1.211,
+      "source": "src/localsr/core/model_catalog.py:1243",
+      "note": "1240 MiB peak RSS at 24.2 MP (CPU)"
+    },
+    {
+      "model_id": "rawdenoise_treenet_xtrans",
+      "machine_id": "cpu-ram16g",
+      "check": "catalog_estimate",
+      "gpu_gib": 0.883,
+      "source": "src/localsr/core/model_catalog.py:1271",
+      "note": "904 MiB peak RSS (CPU)"
+    },
+    {
+      "model_id": "localsr_diagnosis_v2",
+      "machine_id": "cpu-ram16g",
+      "check": "catalog_estimate",
+      "gpu_gib": 0.486,
+      "source": "src/localsr/core/model_catalog.py:1306",
+      "note": "522 MB peak (CPU)"
+    }
+  ],
+  "time": [
+    {
+      "model_id": "kandinsky_imagesr_2_q8",
+      "kind": "photo_bundle",
+      "machine_id": "mps-16g",
+      "seconds_min": 560,
+      "seconds_max": 630,
+      "source": "docs/models/kandinsky-imagesr.md:90",
+      "note": "1 MP to 16 MP is 28-30 tiles; MLX took 20-21 s a tile on the M1 Pro"
+    },
+    {
+      "model_id": "kandinsky_imagesr_2_q8",
+      "kind": "photo_bundle",
+      "machine_id": "rocm-16g-ram16g",
+      "seconds_min": 46,
+      "seconds_max": 80,
+      "source": "docs/models/kandinsky-imagesr.md:118",
+      "note": "2.64-2.66 s a tile x 28-30 tiles (lane 400, PyTorch 2.13); a 0.75 MP photo at 4x took 34.7 s in all (desktop/src/assets/examples/examples.json:1113), 46 s scaled to 16 MP. An older run on PyTorch 2.14.1 took about 10 s a tile (docs/models/kandinsky-imagesr.md:183)."
+    },
+    {
+      "model_id": "windowseat_q2",
+      "kind": "reflection",
+      "machine_id": "mps-16g",
+      "seconds_min": 292,
+      "seconds_max": 320,
+      "source": "src/localsr/core/dereflect.py:73",
+      "note": "146-160 s a tile on a 16 GB M1 Pro, two tiles"
+    },
+    {
+      "model_id": "seedvr2_3b_q4",
+      "kind": "video",
+      "machine_id": "rocm-16g-ram16g",
+      "seconds_min": 22.1,
+      "seconds_max": 22.1,
+      "source": "docs/models/README.md:265",
+      "note": "RX 9060 XT, low-memory plan, per new frame of a 29-frame 1080p clip"
+    },
+    {
+      "model_id": "seedvr2_7b_q4",
+      "kind": "video",
+      "machine_id": "rocm-16g-ram32g",
+      "seconds_min": 22.4,
+      "seconds_max": 22.7,
+      "source": "docs/models/README.md:265",
+      "note": "RX 9060 XT, 7B Q4 22.4 s and 7B Sharp Q4 22.7 s per new frame"
+    },
+    {
+      "model_id": "seedvr2_3b_q4",
+      "kind": "video",
+      "machine_id": "mps-16g",
+      "seconds_min": 59,
+      "seconds_max": 93,
+      "source": "docs/models/README.md:270",
+      "note": "M1 Pro 16 GB at 1080p, 93 s per new frame; 59 s in an earlier 5-frame clip"
+    },
+    {
+      "model_id": "qwen_edit_2511_q2_k",
+      "kind": "edit",
+      "machine_id": "rocm-16g-ram16g",
+      "seconds_min": 368.7,
+      "seconds_max": 368.7,
+      "options": { "speed": "full" },
+      "source": "desktop/src/assets/examples/examples.json:1147",
+      "note": "RX 9060 XT, 768 px, 40 steps"
+    },
+    {
+      "model_id": "qwen_edit_2511_q3_k_s",
+      "kind": "edit",
+      "machine_id": "rocm-16g-ram16g",
+      "seconds_min": 434.5,
+      "seconds_max": 434.5,
+      "options": { "speed": "full" },
+      "source": "desktop/src/assets/examples/examples.json:1181",
+      "note": "RX 9060 XT, 768 px, 40 steps"
+    },
+    {
+      "model_id": "qwen_edit_2511_q4_k_m",
+      "kind": "edit",
+      "machine_id": "rocm-16g-ram16g",
+      "seconds_min": 239.8,
+      "seconds_max": 239.8,
+      "options": { "speed": "full" },
+      "source": "desktop/src/assets/examples/examples.json:1215",
+      "note": "RX 9060 XT, 768 px, 40 steps"
+    },
+    {
+      "model_id": "qwen_edit_2511_q4_k_m",
+      "kind": "edit",
+      "machine_id": "rocm-16g-ram16g",
+      "seconds_min": 144.8,
+      "seconds_max": 144.8,
+      "options": { "speed": "lightning" },
+      "source": "desktop/src/assets/examples/examples.json:1385",
+      "note": "RX 9060 XT, 768 px, Lightning 4 steps"
+    },
+    {
+      "model_id": "flux2_klein_4b_q4_0",
+      "kind": "edit",
+      "machine_id": "rocm-16g-ram16g",
+      "seconds_min": 29.0,
+      "seconds_max": 29.0,
+      "source": "desktop/src/assets/examples/examples.json:1249",
+      "note": "RX 9060 XT, 768 px, 4 steps"
+    },
+    {
+      "model_id": "flux2_klein_4b_q8_0",
+      "kind": "edit",
+      "machine_id": "rocm-16g-ram16g",
+      "seconds_min": 51.9,
+      "seconds_max": 51.9,
+      "source": "desktop/src/assets/examples/examples.json:1283",
+      "note": "RX 9060 XT, 768 px, 4 steps"
+    },
+    {
+      "model_id": "flux3_image_klein_q4_k_m",
+      "kind": "edit",
+      "machine_id": "mps-16g",
+      "seconds_min": 130.4,
+      "seconds_max": 130.4,
+      "source": "desktop/src/assets/examples/examples.json:1351",
+      "note": "M1 Pro, 768 px, 16 steps"
+    },
+    {
+      "model_id": "mage_flow_edit_turbo_q6_k",
+      "kind": "edit",
+      "machine_id": "cpu-ram32g",
+      "seconds_min": 87.9,
+      "seconds_max": 87.9,
+      "options": { "cpuOnly": true },
+      "source": "desktop/src/assets/examples/examples.json:1317",
+      "note": "Intel Core Ultra 7 270K Plus CPU, 768 px, 4 steps"
+    }
+  ]
+}

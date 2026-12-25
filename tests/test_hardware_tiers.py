@@ -231,6 +231,105 @@ def test_m5_uses_m4_duration_multiplier_standin() -> None:
     assert ht.hardware_duration_multiplier(m5) == 0.72
 
 
+def _rows_by_key(rows):
+    return {(r.machine_id, r.model_id): r for r in rows}
+
+
+def test_rocm_profiles_run_the_rocm_runtime() -> None:
+    """ROCm profiles must see a ROCm PyTorch, or AMD-only models are never simulated."""
+    ht = _import_audit()
+    profiles = [
+        p
+        for p in ht.build_machine_profiles()
+        if p.machine_id in ("rocm-16g-ram16g", "cuda-16g-ram16g", "rocm-8g-ram16g")
+    ]
+    by_key = _rows_by_key(ht.run_audit(profiles))
+    int8_rocm = by_key[("rocm-16g-ram16g", "kandinsky_imagesr_2_int8")]
+    assert int8_rocm.offered and int8_rocm.admitted, int8_rocm.refusal_text
+    assert not by_key[("cuda-16g-ram16g", "kandinsky_imagesr_2_int8")].offered
+    assert not by_key[("rocm-8g-ram16g", "kandinsky_imagesr_2_int8")].offered
+
+
+def test_default_refused_at_start_is_its_own_critical_finding() -> None:
+    from dataclasses import replace
+
+    ht = _import_audit()
+    rows = ht.run_audit(
+        [p for p in ht.build_machine_profiles() if p.machine_id == "cuda-8g-ram16g"]
+    )
+    row = next(r for r in rows if r.model_id == "seedvr2_3b_q4")
+    findings = ht.collect_findings(
+        [replace(row, offered=True, recommended=True, default_role="best_video_ai", admitted=False)]
+    )
+    hits = [f for f in findings if f.kind == "default_refused_at_start"]
+    assert hits and hits[0].severity == "critical"
+
+
+def test_missing_gate_flags_admission_below_the_published_floor() -> None:
+    from dataclasses import replace
+
+    ht = _import_audit()
+    wanted = ("cuda-4g-ram16g", "mps-8g", "cpu-ram16g", "rocm-12g-ram16g")
+    by_key = _rows_by_key(
+        ht.run_audit([p for p in ht.build_machine_profiles() if p.machine_id in wanted])
+    )
+    # Each of these is refused today; pretend the gate disappeared.
+    forged = [
+        replace(by_key[("cuda-4g-ram16g", "seedvr2_3b_q4")], offered=True, admitted=True),
+        replace(by_key[("mps-8g", "kandinsky_imagesr_2_q8")], offered=True, admitted=True),
+        replace(by_key[("cpu-ram16g", "flashvsr_v11")], offered=True, admitted=True),
+        # min_rocm_vram_gb (16) is the floor on AMD, not min_vram_gb (8).
+        replace(by_key[("rocm-12g-ram16g", "kandinsky_vsr_2_q8")], offered=True, admitted=True),
+        replace(by_key[("cpu-ram16g", "qwen_edit_2511_q4_k_m")], offered=True, admitted=True),
+    ]
+    flagged = {
+        (f.machine_id, f.model_id)
+        for f in ht.collect_findings(forged)
+        if f.kind == "missing_admission_gate"
+    }
+    assert flagged == {(r.machine_id, r.model_id) for r in forged}
+
+
+def test_measured_table_entries_name_real_profiles_models_and_sources() -> None:
+    ht = _import_audit()
+    table = ht.load_measurements()
+    profiles = {p.machine_id for p in ht.build_machine_profiles()}
+    models = {e.model_id for e in ht.all_catalog_entries()}
+    assert table["memory"] and table["time"]
+    for entry in table["memory"] + table["time"]:
+        assert entry["machine_id"] in profiles, entry
+        assert entry["model_id"] in models, entry
+        path, _, line = entry["source"].rpartition(":")
+        assert (ROOT / path).is_file() and int(line) > 0, entry
+
+
+def test_gate_below_a_measured_peak_is_flagged(monkeypatch) -> None:
+    ht = _import_audit()
+    table = ht.load_measurements()
+    entry = next(e for e in table["memory"] if e["model_id"] == "seedvr2_3b_q4")
+    rows = ht.run_audit(
+        [p for p in ht.build_machine_profiles() if p.machine_id == entry["machine_id"]]
+    )
+    assert not [f for f in ht.collect_findings(rows) if f.kind == "gate_below_measured_peak"]
+    raised = dict(entry, gpu_gib=entry["gpu_gib"] + 4.0)
+    monkeypatch.setattr(
+        ht, "load_measurements", lambda: {"memory": [raised], "time": table["time"]}
+    )
+    hits = [f for f in ht.collect_findings(rows) if f.kind == "gate_below_measured_peak"]
+    assert [(f.machine_id, f.model_id) for f in hits] == [(entry["machine_id"], "seedvr2_3b_q4")]
+
+
+def test_desktop_drift_fixture_is_current() -> None:
+    """desktop/src/lib/hardwareTiers.fixture.json feeds the TypeScript drift test; regenerate
+    with `PYTHONPATH=src python scripts/hardware_tiers.py --write-fixture`."""
+    ht = _import_audit()
+    on_disk = json.loads(ht.FIXTURE_PATH.read_text(encoding="utf-8"))
+    assert on_disk == ht.build_fixture(), (
+        "hardware tier fixture is stale: run "
+        "`PYTHONPATH=src python scripts/hardware_tiers.py --write-fixture`"
+    )
+
+
 def test_recover_mac_estimate_uses_the_measured_m1_pro_rate() -> None:
     """Recover on an M1 Pro: 25 s load + 16 MP at 50 s per MP (lane 441: 12 MP in 601 s, 1 MP
     in ~64 s), the same as modelTime.ts and estimate.rs."""
