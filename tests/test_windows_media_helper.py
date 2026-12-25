@@ -527,20 +527,41 @@ class _MuxRecordingSystem(SystemCodecs):
         audio=None,
         **_kwargs,
     ) -> int:
+        import io
         from fractions import Fraction
+
+        from localsr.core.media_codecs import add_parameter_copy
 
         items = list(frames)
         self.encode_calls.append({"audio": audio, "frames": len(items), "container": container})
         fmt = "mov" if container == "mov" else "mp4"
-        v_codec = "mpeg4" if container == "mov" else "libvpx-vp9"
+        width = items[0].rgb.shape[1]
+        height = items[0].rgb.shape[0]
+        origin = items[0].timestamp
+        if container == "mov":
+            header = f"YUV4MPEG2 W{width} H{height} F10:1 Ip A1:1 C420\n".encode()
+            with (
+                av.open(io.BytesIO(header), format="yuv4mpegpipe") as tpl,
+                av.open(str(destination), mode="w", format=fmt) as out,
+            ):
+                stream = add_parameter_copy(out, tpl.streams.video[0])
+                stream.time_base = Fraction(1, 10)
+                payload = bytes(width * height * 3 // 2)
+                for item in items:
+                    pkt = av.Packet(payload)
+                    pkt.stream = stream
+                    pkt.pts = pkt.dts = int(round((item.timestamp - origin) * 10))
+                    pkt.duration = 1
+                    pkt.time_base = Fraction(1, 10)
+                    pkt.is_keyframe = True
+                    out.mux(pkt)
+            return len(items)
         with av.open(str(destination), mode="w", format=fmt) as out:
-            stream = out.add_stream(v_codec, rate=10)
-            stream.width = items[0].rgb.shape[1]
-            stream.height = items[0].rgb.shape[0]
+            stream = out.add_stream("libvpx-vp9", rate=10)
+            stream.width = width
+            stream.height = height
             stream.pix_fmt = "yuv420p"
-            if v_codec == "libvpx-vp9":
-                stream.options = {"deadline": "realtime", "cpu-used": "8", "lag-in-frames": "0"}
-            origin = items[0].timestamp
+            stream.options = {"deadline": "realtime", "cpu-used": "8", "lag-in-frames": "0"}
             for item in items:
                 vf = av.VideoFrame.from_ndarray(item.rgb, format="rgb24")
                 vf.pts = int(round((item.timestamp - origin) * 10))
@@ -666,21 +687,14 @@ def _flac_mkv(
 
 
 def _srt_mkv(path: Path) -> Path:
-    import io
+    from fractions import Fraction
 
-    srt = (
-        b"1\n00:00:00,000 --> 00:00:00,400\nFirst line\n\n"
-        b"2\n00:00:00,500 --> 00:00:00,900\nSecond line\n"
-    )
-    with (
-        av.open(io.BytesIO(srt), format="srt") as sub_in,
-        av.open(str(path), "w", format="matroska") as out,
-    ):
+    with av.open(str(path), "w", format="matroska") as out:
         v_stream = out.add_stream("libvpx-vp9", rate=10)
         v_stream.width = v_stream.height = 64
         v_stream.pix_fmt = "yuv420p"
-        s_in = sub_in.streams.subtitles[0]
-        s_out = out.add_stream_from_template(s_in)
+        v_stream.options = {"deadline": "realtime", "cpu-used": "8", "lag-in-frames": "0"}
+        s_out = out.add_mux_stream("subrip", time_base=Fraction(1, 1000))
         s_out.metadata["language"] = "eng"
         for idx in range(10):
             vf = av.VideoFrame.from_ndarray(
@@ -691,10 +705,13 @@ def _srt_mkv(path: Path) -> Path:
                 out.mux(pkt)
         for pkt in v_stream.encode():
             out.mux(pkt)
-        for pkt in sub_in.demux(s_in):
-            if pkt.pts is not None or pkt.dts is not None:
-                pkt.stream = s_out
-                out.mux(pkt)
+        for start_ms, dur_ms, text in ((0, 400, b"First line"), (500, 400, b"Second line")):
+            pkt = av.Packet(text)
+            pkt.stream = s_out
+            pkt.pts = pkt.dts = start_ms
+            pkt.duration = dur_ms
+            pkt.time_base = Fraction(1, 1000)
+            out.mux(pkt)
     return path
 
 
@@ -948,59 +965,329 @@ def test_discard_on_stop_wait_respects_keep_callback():
     assert signal.wait(0.01) is True
 
 
+# Deterministic silent 48 kHz frames so tests build AAC/AC-3/E-AC-3/PCM24 containers
+# under the licensing-clean PyAV runtime without patent encoders or external FFmpeg.
+_AAC_STEREO_EXTRADATA = bytes.fromhex("1190")
+_AAC_STEREO_PRIMING = bytes.fromhex("de02004c61766336322e32382e31303300422008c11838")
+_AAC_STEREO_FRAME = bytes.fromhex("211004608c1c")
+_AC3_STEREO_FRAME = bytes.fromhex(
+    "0b77ef070c4043e106f00108080821010104571f3e7cf9f3e7cf9f3e7cfbfe75"
+    "7cf9f3e7cf9f3e7cf8ff9d5f3e7cf9f3e7cf9f3e32ff1ecd9b2000000000001e"
+    "3bbbbbbbbbbb8000000000000000000000000d6b5ad680000000007777777777"
+    "770000000000000000000000000c00000000000003c777777777777000000000"
+    "0000000000000001ad6b5ad0000000000eeeeeeeeeeee0000000000000000000"
+    "0000018000000000000078eeeeeeeeeeee00000000000000000000000035ad6b"
+    "5a0000000001dddddddddddc000000000000000000000000300000000000000f"
+    "1dddddddddddc0000000000000000000000006b5ad6b40000000003bbbbbbbbb"
+    "bb8000000000000000000000000600000000000001e3bbbbbbbbbbb800000000"
+    "0000000000000000d6b5ad680000000007777777777770000000000000000000"
+    "000000c00000000000003c7777777777770000000000000000000000001ad6b5"
+    "ad0000000000eeeeeeeeeeee00000000000000000000000000000000000052b6"
+)
+_AC3_51_FRAME = bytes.fromhex(
+    "0b7768f31440ebf8403efe004202020840404108080821010104202020555e3e"
+    "7cf9f3e7cf9f3e7cf9f7fceaf9f3e7cf9f3e7cf9f1ff3abe7cf9f3e7cf9f3e7c"
+    "7fceaf9f3e7cf9f3e7cf9f1ff3abe7cf9f3e7cf9f3e7c7fceaf9f3e7cf9f3e7c"
+    "f9f1ff3ae5fe289122448912240000000003c6db6db78f1e3c77777700000000"
+    "0000000000078db6db6f1e3c78eeeeee0000000000000000000f1b6db6de3c78"
+    "f1dddddc0000000000000000001e36db6dbc78f1e3bbbbb80000000000000000"
+    "003c6db6db78f1e3c77777700000000000000000006ed83e00000000000000f1"
+    "b6db6de3c78f1dddddc0000000000000000001e36db6dbc78f1e3bbbbb800000"
+    "00000000000003c6db6db78f1e3c777777000000000000000000078db6db6f1e"
+    "3c78eeeeee0000000000000000000f1b6db6de3c78f1dddddc00000000000000"
+    "00001bb60f800000000000003c6db6db78f1e3c7777770000000000000000000"
+    "78db6db6f1e3c78eeeeee0000000000000000000f1b6db6de3c78f1dddddc000"
+    "0000000000000001e36db6dbc78f1e3bbbbb80000000000000000003c6db6db7"
+    "8f1e3c77777700000000000000000006ed83e00000000000000f1b6db6de3c78"
+    "f1dddddc0000000000000000001e36db6dbc78f1e3bbbbb80000000000000000"
+    "003c6db6db78f1e3c777777000000000000000000078db6db6f1e3c78eeeeee0"
+    "000000000000000000f1b6db6de3c78f1dddddc0000000000000000001bb60f8"
+    "00000000000003c6db6db78f1e3c777777000000000000000000078db6db6f1e"
+    "3c78eeeeee0000000000000000000f1b6db6de3c78f1dddddc00000000000000"
+    "00001e36db6dbc78f1e3bbbbb80000000000000000003c6db6db78f1e3c77777"
+    "700000000000000000006ed83e00000000000000f1b6db6de3c78f1dddddc000"
+    "0000000000000001e36db6dbc78f1e3bbbbb80000000000000000003c6db6db7"
+    "8f1e3c777777000000000000000000078db6db6f1e3c78eeeeee000000000000"
+    "0000000f1b6db6de3c78f1dddddc0000000000000000001bb60000000000e4d6"
+)
+_EAC3_STEREO_FRAME = bytes.fromhex(
+    "0b7700bf3487c00020000000470000040404010101018f9f3e7cf9f3e7cf9f3e"
+    "7dff3abe7cf9f3e7cf9f3e7c7fceaf9f3e7cf9f3e7cf9f00000000000778f1e3"
+    "c7777777770000000000000000000d6b5ad6b5ad6be7c000000003bc78f1e3bb"
+    "bbbbbb800000000000000000000000000003bc78f1e3bbbbbbbb800000000000"
+    "00000006b5ad6b5ad6b5f3e000000001de3c78f1ddddddddc000000000000000"
+    "00000000000001de3c78f1ddddddddc00000000000000000035ad6b5ad6b5af9"
+    "f000000000ef1e3c78eeeeeeeee00000000000000000000000000000ef1e3c78"
+    "eeeeeeeee0000000000000000001ad6b5ad6b5ad7cf800000000778f1e3c7777"
+    "7777700000000000000000000000000000778f1e3c7777777770000000000000"
+    "000000d6b5ad6b5ad6be7c000000003bc78f1e3bbbbbbbb80000000000000000"
+    "0000000000003bc78f1e3bbbbbbbb80000000000000000006b5ad6b5ad6b5f3e"
+    "000000001de3c78f1ddddddddc00000000000000000000000000000000001aaf"
+)
+_MP4_AUDIO_FOURCC = {
+    b"mp4a": "aac",
+    b"ec-3": "eac3",
+    b"ac-3": "ac3",
+    b"Opus": "opus",
+    b"fLaC": "flac",
+    b"in24": "pcm_s24le",
+    b"sowt": "pcm_s16le",
+    b"twos": "pcm_s16be",
+    b"alac": "alac",
+}
+
+
+def _ebml_vint(length: int) -> bytes:
+    import struct
+
+    if length < 0x7F:
+        return bytes([0x80 | length])
+    if length < 0x3FFF:
+        return struct.pack(">H", 0x4000 | length)
+    return struct.pack(">I", 0x20000000 | length)[1:]
+
+
+def _ebml_elem(eid: bytes, payload: bytes) -> bytes:
+    return eid + _ebml_vint(len(payload)) + payload
+
+
+def _ebml_uint(value: int) -> bytes:
+    return value.to_bytes(max(1, (value.bit_length() + 7) // 8), "big")
+
+
+def _single_audio_ebml(
+    codec_id: str,
+    rate: int,
+    channels: int,
+    payload: bytes,
+    *,
+    extradata: bytes = b"",
+    language: str | None = None,
+) -> bytes:
+    """Minimal one-frame Matroska stream used as a PyAV stream-parameter template."""
+    import struct
+
+    header = _ebml_elem(
+        b"\x1a\x45\xdf\xa3",
+        _ebml_elem(b"\x42\x82", b"matroska")
+        + _ebml_elem(b"\x42\x87", b"\x04")
+        + _ebml_elem(b"\x42\x85", b"\x02"),
+    )
+    info = _ebml_elem(b"\x15\x49\xa9\x66", _ebml_elem(b"\x2a\xd7\xb1", _ebml_uint(1_000_000)))
+    audio = _ebml_elem(
+        b"\xe1",
+        _ebml_elem(b"\xb5", struct.pack(">f", float(rate)))
+        + _ebml_elem(b"\x9f", _ebml_uint(channels)),
+    )
+    entry = (
+        _ebml_elem(b"\xd7", b"\x01")
+        + _ebml_elem(b"\x73\xc5", b"\x01")
+        + _ebml_elem(b"\x83", b"\x02")
+        + _ebml_elem(b"\x86", codec_id.encode())
+        + audio
+    )
+    if extradata:
+        entry += _ebml_elem(b"\x63\xa2", extradata)
+    if language:
+        entry += _ebml_elem(b"\x22\xb5\x9c", language.encode())
+    tracks = _ebml_elem(b"\x16\x54\xae\x6b", _ebml_elem(b"\xae", entry))
+    block = _ebml_elem(b"\xa3", b"\x81" + struct.pack(">h", 0) + b"\x80" + payload)
+    cluster = _ebml_elem(b"\x1f\x43\xb6\x75", _ebml_elem(b"\xe7", b"\x00") + block)
+    return header + _ebml_elem(b"\x18\x53\x80\x67", info + tracks + cluster)
+
+
+def _audio_codec_names(path: Path) -> list[str]:
+    """Audio track codec names in order, falling back to MP4/MOV stsd 4CC when undecodable."""
+    from localsr.core.mp4_language import _boxes, _movie
+
+    fourccs: list[bytes] = []
+    found = _movie(path)
+    if found is not None:
+        _, movie = found
+        for kind, _, payload, end in _boxes(movie, 0, len(movie)):
+            if kind != b"moov":
+                continue
+            for trak, _, trak_payload, trak_end in _boxes(movie, payload, end):
+                if trak != b"trak":
+                    continue
+                for mdia, _, mdia_payload, mdia_end in _boxes(movie, trak_payload, trak_end):
+                    if mdia != b"mdia":
+                        continue
+                    handler = None
+                    stsd_fourcc = None
+                    for child, _, cp, ce in _boxes(movie, mdia_payload, mdia_end):
+                        if child == b"hdlr":
+                            handler = movie[cp + 8 : cp + 12]
+                        elif child == b"minf":
+                            for mc, _, mcp, mce in _boxes(movie, cp, ce):
+                                if mc != b"stbl":
+                                    continue
+                                for sc, _, scp, _sce in _boxes(movie, mcp, mce):
+                                    if sc == b"stsd":
+                                        stsd_fourcc = movie[scp + 12 : scp + 16]
+                    if handler == b"soun" and stsd_fourcc is not None:
+                        fourccs.append(stsd_fourcc)
+    names: list[str] = []
+    with av.open(str(path)) as container:
+        for idx, stream in enumerate(container.streams.audio):
+            if stream.codec_context is not None:
+                names.append(stream.codec_context.name)
+            elif idx < len(fourccs) and fourccs[idx] in _MP4_AUDIO_FOURCC:
+                names.append(_MP4_AUDIO_FOURCC[fourccs[idx]])
+            else:
+                names.append("unknown")
+    return names
+
+
 def _encoded_audio_container(
     path: Path,
     *,
     fmt: str,
     tracks: tuple[tuple[str, int, str, str | None, float, float], ...],
 ) -> Path:
-    """Write an audio-only container with ``(codec, rate, layout, language, start_s, dur_s)``."""
+    """Write an audio-only container with ``(codec, rate, layout, language, start_s, dur_s)``
+    using only codecs/demuxers available in the licensing-clean PyAV runtime."""
+    import io
+    import struct
+    from contextlib import ExitStack
     from fractions import Fraction
 
-    with av.open(str(path), "w", format=fmt) as container:
-        specs = []
+    from localsr.core.media_codecs import add_copied_stream
+
+    with ExitStack() as stack, av.open(str(path), "w", format=fmt) as container:
+        writers: list = []
         for codec, rate, layout, language, start_s, dur_s in tracks:
-            stream = container.add_stream(codec, rate=rate)
-            stream.codec_context.layout = layout
-            if language:
-                stream.metadata["language"] = language
-            specs.append((stream, codec, rate, layout, start_s, dur_s))
-        for stream, codec, rate, layout, start_s, dur_s in specs:
             channels = len(av.AudioLayout(layout).channels)
-            total = int(round(rate * dur_s))
-            start_pts = int(round(rate * start_s))
-            t = np.arange(total, dtype=np.float32) / rate
-            tone_data = np.sin(2 * np.pi * 440.0 * t) * 0.25
-            if codec in {"aac", "ac3", "eac3"}:
-                arr = np.tile(tone_data.astype(np.float32), (channels, 1))
-                afmt = "fltp"
-                chunk = 1024 if codec == "aac" else 1536
+            if codec == "flac":
+                stream = container.add_stream("flac", rate=rate)
+                stream.codec_context.layout = layout
+                if language:
+                    stream.metadata["language"] = language
+                writers.append(("flac", stream, rate, layout, start_s, dur_s))
             elif codec == "pcm_s24le":
-                arr = (
-                    np.tile((tone_data * 32767).astype(np.int16), (channels, 1))
-                    .T.reshape(1, -1)
-                    .copy()
+                total = int(round(rate * dur_s))
+                pcm = bytes(total * channels * 3)
+                wav_bytes = (
+                    b"RIFF"
+                    + struct.pack("<I", 36 + len(pcm))
+                    + b"WAVEfmt "
+                    + struct.pack(
+                        "<IHHIIHH",
+                        16,
+                        1,
+                        channels,
+                        rate,
+                        rate * channels * 3,
+                        channels * 3,
+                        24,
+                    )
+                    + b"data"
+                    + struct.pack("<I", len(pcm))
+                    + pcm
                 )
-                afmt = "s16"
-                chunk = 1024
+                src = stack.enter_context(av.open(io.BytesIO(wav_bytes), format="wav"))
+                in_stream = src.streams.audio[0]
+                out_stream = add_copied_stream(container, in_stream)
+                if language:
+                    out_stream.metadata["language"] = language
+                writers.append(("copy", src, in_stream, out_stream, rate, start_s))
+            elif codec == "ac3":
+                frame_bytes = _AC3_51_FRAME if channels == 6 else _AC3_STEREO_FRAME
+                count = max(1, int(round(dur_s * rate / 1536)))
+                src = stack.enter_context(av.open(io.BytesIO(frame_bytes * count), format="ac3"))
+                in_stream = src.streams.audio[0]
+                out_stream = add_copied_stream(container, in_stream)
+                out_stream.time_base = Fraction(1, rate)
+                if language:
+                    out_stream.metadata["language"] = language
+                writers.append(
+                    ("packets", out_stream, [frame_bytes] * count, rate, 1536, start_s, False)
+                )
+            elif codec in {"aac", "eac3"}:
+                if codec == "aac":
+                    frame_bytes = _AAC_STEREO_FRAME
+                    frame_samples = 1024
+                    tpl = _single_audio_ebml(
+                        "A_AAC",
+                        rate,
+                        channels,
+                        frame_bytes,
+                        extradata=_AAC_STEREO_EXTRADATA,
+                        language=language,
+                    )
+                else:
+                    frame_bytes = _EAC3_STEREO_FRAME
+                    frame_samples = 1536
+                    tpl = _single_audio_ebml(
+                        "A_EAC3", rate, channels, frame_bytes, language=language
+                    )
+                src = stack.enter_context(av.open(io.BytesIO(tpl), format="matroska"))
+                in_stream = src.streams.audio[0]
+                out_stream = add_copied_stream(container, in_stream)
+                out_stream.time_base = Fraction(1, rate)
+                if language:
+                    out_stream.metadata["language"] = language
+                count = max(1, int(dur_s * rate // frame_samples))
+                payloads = (
+                    [_AAC_STEREO_PRIMING, *([frame_bytes] * count)]
+                    if codec == "aac" and fmt == "mp4"
+                    else [frame_bytes] * count
+                )
+                writers.append(
+                    (
+                        "packets",
+                        out_stream,
+                        payloads,
+                        rate,
+                        frame_samples,
+                        start_s,
+                        codec == "aac" and fmt == "mp4",
+                    )
+                )
             else:
+                raise ValueError(f"Unsupported synthetic audio codec: {codec}")
+
+        for spec in writers:
+            if spec[0] == "flac":
+                _, stream, rate, layout, start_s, dur_s = spec
+                channels = len(av.AudioLayout(layout).channels)
+                total = int(round(rate * dur_s))
+                start_pts = int(round(rate * start_s))
+                t = np.arange(total, dtype=np.float32) / rate
+                tone_data = np.sin(2 * np.pi * 440.0 * t) * 0.25
                 arr = np.tile((tone_data * 12000).astype(np.int16), (channels, 1))
-                afmt = "s16p"
-                chunk = 4096
-            for offset in range(0, total, chunk):
-                part = (
-                    arr[:, offset * channels : (offset + chunk) * channels]
-                    if afmt == "s16"
-                    else arr[:, offset : offset + chunk]
-                )
-                frame = av.AudioFrame.from_ndarray(part, format=afmt, layout=layout)
-                frame.sample_rate = rate
-                frame.pts = start_pts + offset
-                frame.time_base = Fraction(1, rate)
-                for pkt in stream.encode(frame):
+                for offset in range(0, total, 4096):
+                    frame = av.AudioFrame.from_ndarray(
+                        arr[:, offset : offset + 4096], format="s16p", layout=layout
+                    )
+                    frame.sample_rate = rate
+                    frame.pts = start_pts + offset
+                    frame.time_base = Fraction(1, rate)
+                    for pkt in stream.encode(frame):
+                        container.mux(pkt)
+                for pkt in stream.encode():
                     container.mux(pkt)
-            for pkt in stream.encode():
-                container.mux(pkt)
+            elif spec[0] == "copy":
+                _, src, in_stream, out_stream, rate, start_s = spec
+                offset = int(round(start_s * rate))
+                for pkt in src.demux(in_stream):
+                    if pkt.dts is None:
+                        continue
+                    pkt.stream = out_stream
+                    if offset:
+                        pkt.pts = (pkt.pts or 0) + offset
+                        pkt.dts = (pkt.dts or 0) + offset
+                    container.mux(pkt)
+            else:
+                _, out_stream, payloads, rate, frame_samples, start_s, has_priming = spec
+                start_pts = int(round(start_s * rate)) - (frame_samples if has_priming else 0)
+                for idx, payload in enumerate(payloads):
+                    pkt = av.Packet(payload)
+                    pkt.stream = out_stream
+                    pkt.pts = pkt.dts = start_pts + idx * frame_samples
+                    pkt.duration = frame_samples
+                    pkt.time_base = Fraction(1, rate)
+                    container.mux(pkt)
     return path
 
 
@@ -1056,8 +1343,8 @@ def test_whole_clip_stream_copies_native_audio_consistently_with_and_without_kee
 
     assert system.encode_calls == [{"audio": None, "frames": 10, "container": container}]
     assert system.mux_calls == []
+    assert _audio_codec_names(output) == [codec]
     with av.open(str(output)) as result:
-        assert [s.codec_context.name for s in result.streams.audio] == [codec]
         assert [s.metadata.get("language") for s in result.streams.audio] == ["eng"]
     if codec == "aac":
         # Untrimmed AAC copy preserves priming packets at t < 0 (keep_priming=True).
@@ -1160,11 +1447,12 @@ def test_mixed_undecodable_aac_and_flac_in_mp4_keeps_aac_and_converts_flac(tmp_p
     import threading
 
     from localsr.core import media_codecs, video_audio, video_io
+    from localsr.core.media_codecs import encoder_available
     from localsr.core.video_io import encode_video
 
     source = _encoded_audio_container(
-        tmp_path / "mixed_aac_flac.mkv",
-        fmt="matroska",
+        tmp_path / "mixed_aac_flac.mp4",
+        fmt="mp4",
         tracks=(
             ("aac", 48000, "stereo", "eng", 0.0, 1.0),
             ("flac", 48000, "stereo", "deu", 0.0, 1.0),
@@ -1200,8 +1488,9 @@ def test_mixed_undecodable_aac_and_flac_in_mp4_keeps_aac_and_converts_flac(tmp_p
 
     assert len(system.mux_calls) == 1
     assert len(system.mux_calls[0]["tracks"]) == 1
+    expected_helper_codec = "aac" if encoder_available("aac") else "opus"
+    assert _audio_codec_names(output) == ["aac", expected_helper_codec]
     with av.open(str(output)) as result:
-        assert [s.codec_context.name for s in result.streams.audio] == ["aac", "aac"]
         assert [s.metadata.get("language") for s in result.streams.audio] == ["eng", "deu"]
     assert _audio_packet_bytes(output, 0) == original_aac_packets
 
