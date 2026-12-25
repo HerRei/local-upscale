@@ -63,6 +63,8 @@ export function recoverTimeNote(
 }
 /** Kandinsky ImageSR's creativity: 0 keeps closest to the photo, 8 invents most. */
 export const CREATIVITY_PARAM = 'creativity';
+/** Optional TAEF1 preview-patch decoder parameter for Kandinsky ImageSR bundles. */
+export const FAST_PREVIEW_DECODER_PARAM = 'fast_preview_decoder';
 export const CREATIVITY_MIN = 0;
 export const CREATIVITY_MAX = 8;
 /** The release default (`model_index.json` one_step_t_by_factor). */

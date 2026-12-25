@@ -210,6 +210,16 @@ test.describe('Kandinsky ImageSR', () => {
             ),
         );
       expect(inner).toEqual([]);
+      const fastRow = page.locator('.panel-switch-row');
+      await expect(fastRow).toBeVisible();
+      const fastLabel = fastRow.locator('label[for="fast-preview-decoder"]');
+      const fastLabelBox = (await fastLabel.boundingBox())!;
+      // Single-line label rather than wrapping into the narrow 76 px key column.
+      expect(fastLabelBox.height).toBeLessThan(scale === 100 ? 26 : 32);
+      const fastToggle = (await page
+        .getByRole('switch', { name: 'Fast preview decoder' })
+        .boundingBox())!;
+      expect(fastToggle.x + fastToggle.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
     });
   }
 

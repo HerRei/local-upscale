@@ -110,6 +110,7 @@
   } from './lib/plan';
   import {
     CREATIVITY_PARAM,
+    FAST_PREVIEW_DECODER_PARAM,
     creativityOf,
     listedPhotoModels,
     photoModelNeeds,
@@ -1482,6 +1483,9 @@
   $: creativityShown =
     Boolean(primaryStage?.photoModel) &&
     Boolean(primaryStage?.photoModel?.parameters?.includes(CREATIVITY_PARAM));
+  $: fastPreviewDecoderShown =
+    Boolean(primaryStage?.photoModel) &&
+    Boolean(primaryStage?.photoModel?.parameters?.includes(FAST_PREVIEW_DECODER_PARAM));
   $: creativityFacts = primaryStage?.photoModel
     ? [
         $t('common.labs'),
@@ -2700,13 +2704,12 @@
                 onSee={() => seeFixOnPhoto('upscale')}
                 {radioGroupKeydown}
               />{/if}
-            {#if creativityShown && patchLink === 'photo'}
-              <div class="panel-row">
+            {#if fastPreviewDecoderShown && patchLink === 'photo'}
+              <div class="panel-row panel-switch-row">
                 <div class="panel-key">
                   <label class="panel-label" for="fast-preview-decoder">
                     {$t('enhance.panel.fastPreviewDecoder.label')}
-                  </label>
-                  <HelpTip
+                  </label><HelpTip
                     label={$t('enhance.panel.fastPreviewDecoder.label')}
                     text={$t('enhance.panel.fastPreviewDecoder.tip')}
                   />
