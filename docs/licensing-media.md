@@ -475,9 +475,10 @@ Intel OpenMP on Windows, and on 21 December 2026 for Intel XPU on Linux.
     DirectML and `DirectML.dll`, as the DirectML edition does, as its fallback,
     and no OpenVINO.
     Covered for AGPL combination by `LICENSE-EXCEPTIONS` section 7; the
-    end-user terms are in `THIRD_PARTY_NOTICES.md`. **Open: the owner's
-    acceptance of the EULA's §2.1.D terms for Windows** (as recorded for Linux
-    in item 8) is not recorded yet. Until it is and the files are listed in
-    `reviewed_new_files`, the release gate (`verify_shipped_binaries.py`
-    without `--preview`) refuses these new files, so only CI preview builds
-    exist.
+    end-user terms are in `THIRD_PARTY_NOTICES.md`. Recorded on 25 December
+    2026 by Hermes Reisner (project owner): extends the Intel acceptance of
+    item 8, including the EULA's §2.1.D terms, to these Windows builds. The 27
+    native files are listed in `reviewed_new_files` of the
+    `intel-xpu-*-windows` entries in `packaging/third-party/binaries.json`, so
+    the release gate (`verify_shipped_binaries.py` without `--preview`)
+    accepts them.
