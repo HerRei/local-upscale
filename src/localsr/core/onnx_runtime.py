@@ -443,6 +443,7 @@ class OnnxRoute:
     # "GPU", or "NPU" for an Intel/Qualcomm NPU, which computes in FP16.
     kind: str = "GPU"
     backend_path: str = ""
+    integrated: bool = False
 
     def __post_init__(self):
         if self.provider not in ROUTE_CONFIGS or self.device_index < 0:

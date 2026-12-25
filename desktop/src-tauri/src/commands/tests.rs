@@ -20066,6 +20066,86 @@ fn untiled_step_models_do_not_veto_512_px_tiles_while_unknown_tiled_models_still
         .is_none());
 }
 
+#[test]
+fn openvino_integrated_gpu_does_not_promote_tile_size_to_512() {
+    let free_10g = 10 * 1024 * 1024 * 1024u64;
+    let (_directory, state) = estimate_state();
+    {
+        let mut caps = lock(&state.capabilities).unwrap();
+        caps.devices = vec![
+            crate::types::DeviceInfo {
+                id: "openvino:igpu".into(),
+                name: "Intel(R) Graphics (iGPU) (OpenVINO)".into(),
+                device_type: "openvino".into(),
+                total_memory: 30 * 1024 * 1024 * 1024u64,
+                free_memory: free_10g,
+                is_integrated: true,
+                recommended_tile_sizes: vec![64, 128],
+                ..Default::default()
+            },
+            crate::types::DeviceInfo {
+                id: "openvino:dgpu".into(),
+                name: "Intel(R) Arc A770 (dGPU) (OpenVINO)".into(),
+                device_type: "openvino".into(),
+                total_memory: 16 * 1024 * 1024 * 1024u64,
+                free_memory: free_10g,
+                is_integrated: false,
+                recommended_tile_sizes: vec![64, 128, 192, 256],
+                ..Default::default()
+            },
+        ];
+    }
+    let selection = ModelSelection::Image {
+        model_id: "localsr_best_x4_v1".into(),
+        path: "/models/localsr_best_x4_v1.safetensors".into(),
+        approved_checkpoint_sha256: None,
+        preprocess: Vec::new(),
+        step_models: Vec::new(),
+        native_scale: 4,
+        skip_upscale: false,
+        interpolation: None,
+        audio_denoise: None,
+    };
+
+    let mut igpu_input = StartBatchInput {
+        device: "openvino:igpu".into(),
+        tile_size: DEFAULT_TILE_SIZE,
+        safe_memory: false,
+        halo: 16,
+        ..estimate_input(4)
+    };
+    apply_effective_tile_size(&state, &mut igpu_input, &selection).unwrap();
+    assert_eq!(igpu_input.tile_size, DEFAULT_TILE_SIZE);
+
+    let queued_igpu = json!({
+        "type": "job_request",
+        "data": {
+            "device": "openvino:igpu",
+            "tile_size": DEFAULT_TILE_SIZE,
+            "safe_memory": false,
+            "halo": 16,
+            "neural_engine": false,
+            "stages": [
+                { "kind": "upscale", "role": "primary", "model_id": "localsr_best_x4_v1" }
+            ]
+        }
+    });
+    assert!(tile_at_turn(&state, &queued_igpu.to_string())
+        .unwrap()
+        .is_none());
+
+    // Discrete OpenVINO GPU still promotes normally when memory allows.
+    let mut dgpu_input = StartBatchInput {
+        device: "openvino:dgpu".into(),
+        tile_size: DEFAULT_TILE_SIZE,
+        safe_memory: false,
+        halo: 16,
+        ..estimate_input(4)
+    };
+    apply_effective_tile_size(&state, &mut dgpu_input, &selection).unwrap();
+    assert_eq!(dgpu_input.tile_size, AUTO_LARGE_TILE_SIZE);
+}
+
 mod c26_trash;
 mod c27_save_destinations;
 
