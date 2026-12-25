@@ -541,9 +541,10 @@ def test_round_trip_macos_prores_hq_and_prores_422_mov(tmp_path: Path, macos_bri
     _assert_bt709_limited(std_video, allow_missing_range=True)
     _assert_frame_count(std_video)
     std_audio = _stream_of(std_info, "audio")
-    # Whole-clip macOS streamed ProRes with keep_partial=True remuxes audio via PyAV,
-    # turning PCM/unsuitable tracks into pcm_s16le in MOV.
-    assert std_audio["codec_name"] == "pcm_s16le"
+    # Whole-clip macOS streamed ProRes with keep_partial=True muxes PCM to AAC via the helper
+    # (v4+), or remuxes via PyAV to pcm_s16le in MOV on older helpers without mux support.
+    expected_audio = "aac" if macos_bridge.system.muxes_soundtracks else "pcm_s16le"
+    assert std_audio["codec_name"] == expected_audio
     assert std_audio["sample_rate"] == str(SAMPLE_RATE)
 
 
@@ -623,8 +624,12 @@ def test_round_trip_macos_h264_8bit_mp4(tmp_path: Path, macos_bridge: MediaBridg
     assert video["pix_fmt"] == "yuv420p"
     _assert_frame_count(video)
     audio = _stream_of(info, "audio")
-    # Whole-clip macOS streamed H.264 with keep_partial=True remuxes PCM via PyAV to Opus in MP4.
-    assert audio["codec_name"] == "opus"
+    # Whole-clip macOS streamed H.264 with keep_partial=True muxes PCM to AAC via the helper
+    # (v4+), or remuxes via PyAV to Opus in MP4 on older helpers without mux support.
+    expected_audio = (
+        "aac" if macos_bridge.system and macos_bridge.system.muxes_soundtracks else "opus"
+    )
+    assert audio["codec_name"] == expected_audio
     assert audio["sample_rate"] == str(SAMPLE_RATE)
 
 
