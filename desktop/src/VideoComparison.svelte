@@ -145,6 +145,7 @@
   let playbackError = '';
   let originalLoaded = false;
   let enhancedLoaded = false;
+  let loopAutoStarted = false;
   let pointerOver = false;
 
   // The same stage as a photo: fitted on the canvas, zoomed and panned as one
@@ -742,6 +743,7 @@
     duration = 0;
     originalLoaded = false;
     enhancedLoaded = false;
+    loopAutoStarted = false;
     combinedPainted = false;
     combinedGlFailed = false;
     originalMeta = false;
@@ -955,14 +957,54 @@
     await commitPlay();
   }
 
-  type PendingSeek = { target: number; retried: boolean } | null;
+  type PendingSeek = { target: number; retries: number; nudges: number } | null;
+  const SEEK_STALL_MS = 600;
+  const MAX_SEEK_RETRIES = 2;
+  const MAX_SEEK_NUDGES = 3;
   let pendingSeek: Record<'original' | 'enhanced', PendingSeek> = {
     original: null,
     enhanced: null,
   };
+  const seekWatchdogs: Partial<Record<'original' | 'enhanced', ReturnType<typeof setTimeout>>> = {};
+
+  function clearSeekWatchdog(which: 'original' | 'enhanced'): void {
+    const timer = seekWatchdogs[which];
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      delete seekWatchdogs[which];
+    }
+  }
+
+  function clearSideSeek(which: 'original' | 'enhanced'): void {
+    clearSeekWatchdog(which);
+    pendingSeek[which] = null;
+    const video = which === 'original' ? original : enhanced;
+    if (video) delete video.dataset.seekTarget;
+  }
 
   function clearPendingSeeks(): void {
-    pendingSeek = { original: null, enhanced: null };
+    clearSideSeek('original');
+    clearSideSeek('enhanced');
+  }
+
+  function armSeekWatchdog(which: 'original' | 'enhanced', video: HTMLVideoElement): void {
+    clearSeekWatchdog(which);
+    seekWatchdogs[which] = setTimeout(() => {
+      delete seekWatchdogs[which];
+      const pending = pendingSeek[which];
+      const active = which === 'original' ? original : enhanced;
+      if (!pending || active !== video || playing) return;
+      if (!video.seeking) {
+        ensureSeekLanded(which);
+        return;
+      }
+      if (pending.nudges >= MAX_SEEK_NUDGES) return;
+      pending.nudges += 1;
+      // WebKit can leave `seeking` true indefinitely under load; re-seeking to the intended
+      // target (never the stale `video.currentTime`) nudges the decoder without snapping back.
+      video.currentTime = pending.target;
+      armSeekWatchdog(which, video);
+    }, SEEK_STALL_MS);
   }
 
   function applyVideoSeek(
@@ -971,16 +1013,53 @@
     seconds: number,
   ): void {
     if (!video) {
-      pendingSeek[which] = null;
+      clearSideSeek(which);
       return;
     }
     const target = Math.min(seconds, finiteDuration(video));
     if (video.seeking || Math.abs(video.currentTime - target) > 0.005) {
-      pendingSeek[which] = { target, retried: false };
+      pendingSeek[which] = { target, retries: 0, nudges: 0 };
+      video.dataset.seekTarget = String(target);
       video.currentTime = target;
+      armSeekWatchdog(which, video);
     } else {
-      pendingSeek[which] = null;
+      clearSideSeek(which);
     }
+  }
+
+  function maybeStartLoop(): void {
+    if (!loops || loopAutoStarted) return;
+    loopAutoStarted = true;
+    void startLoop();
+  }
+
+  function markCombinedLoaded(requireReadyState = false): void {
+    if (!useCombined || !enhanced) return;
+    if (requireReadyState && enhanced.readyState < 2) return;
+    originalLoaded = true;
+    enhancedLoaded = true;
+    paintCombined(true);
+    maybeStartLoop();
+  }
+
+  function markSideLoaded(
+    which: 'original' | 'enhanced',
+    video: HTMLVideoElement | undefined,
+  ): void {
+    if (!video || video.readyState < 2) return;
+    if (which === 'original') {
+      if (originalLoaded) return;
+      if (pictureMissingVideo($t('modelExample.original'), video)) return;
+      originalLoaded = true;
+      if (wantedPlay && enhancedLoaded && !original?.seeking && !enhanced?.seeking) {
+        void commitPlay();
+      }
+      return;
+    }
+    if (enhancedLoaded) return;
+    if (pictureMissingVideo(single ? '' : effectiveResultLabel, video)) return;
+    enhancedLoaded = true;
+    maybeStartLoop();
   }
 
   function seek(seconds: number): void {
@@ -1006,24 +1085,33 @@
   }
 
   function ensureSeekLanded(which: 'original' | 'enhanced'): void {
+    const video = which === 'original' ? original : enhanced;
     if (useCombined && which === 'enhanced') {
+      markCombinedLoaded(true);
       paintCombined(true);
       schedulePausedSeekPaint();
+    } else if (video && video.readyState >= 2) {
+      markSideLoaded(which, video);
     }
     if (playing) {
-      pendingSeek[which] = null;
+      clearSideSeek(which);
       return;
     }
-    const video = which === 'original' ? original : enhanced;
     const pending = pendingSeek[which];
     if (!video || video.seeking) return;
     if (pending && duration > 0) {
-      if (Math.abs(video.currentTime - pending.target) > 0.02 && !pending.retried) {
-        pending.retried = true;
+      if (
+        Math.abs(video.currentTime - pending.target) > 0.02 &&
+        pending.retries < MAX_SEEK_RETRIES
+      ) {
+        pending.retries += 1;
         video.currentTime = pending.target;
+        armSeekWatchdog(which, video);
         return;
       }
-      pendingSeek[which] = null;
+      clearSideSeek(which);
+    } else {
+      clearSideSeek(which);
     }
     if (wantedPlay && !enhanced.seeking && !original?.seeking) {
       void commitPlay();
@@ -1056,6 +1144,10 @@
 
   function updateTime(): void {
     if (enhanced.seeking) return;
+    const pending = pendingSeek.enhanced;
+    if (!playing && pending && Math.abs((enhanced.currentTime || 0) - pending.target) > 0.02) {
+      return;
+    }
     currentTime = Math.min(
       (enhanced.currentTime || 0) + localStart,
       duration || Number.POSITIVE_INFINITY,
@@ -1289,11 +1381,14 @@
    * H.264/HEVC in the Linux AppImage). It is treated as the unsupported format it is
    * (MEDIA_ERR_SRC_NOT_SUPPORTED): the preview asks for a compatible copy.
    */
-  function pictureMissing(which: string, event: Event): boolean {
-    const video = event.currentTarget as HTMLVideoElement;
+  function pictureMissingVideo(which: string, video: HTMLVideoElement): boolean {
     if (video.readyState < 2 || (video.videoWidth > 0 && video.videoHeight > 0)) return false;
     playbackFailed(which, 4);
     return true;
+  }
+
+  function pictureMissing(which: string, event: Event): boolean {
+    return pictureMissingVideo(which, event.currentTarget as HTMLVideoElement);
   }
 
   function playbackFailed(which: string, code: number): void {
@@ -1317,11 +1412,19 @@
     const observer =
       typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(updateViewport);
     observer?.observe(viewport);
+    // WebKit can reach readyState >= 2 on cached/data URLs before listeners run.
+    if (useCombined) {
+      markCombinedLoaded(true);
+    } else {
+      if (!single) markSideLoaded('original', original);
+      markSideLoaded('enhanced', enhanced);
+    }
     return () => observer?.disconnect();
   });
 
   onDestroy(() => {
     if (watching) cancelAnimationFrame(watching);
+    clearPendingSeeks();
     stopCombinedClock();
     stopDualClock();
     stopCombinedSeekPaint();
@@ -1388,13 +1491,9 @@
         preload="auto"
         aria-hidden="true"
         on:loadedmetadata={enhancedMetadata}
-        on:loadeddata={() => {
-          originalLoaded = true;
-          enhancedLoaded = true;
-          paintCombined(true);
-          if (loops) void startLoop();
-        }}
+        on:loadeddata={() => markCombinedLoaded(false)}
         on:canplay={() => {
+          markCombinedLoaded(true);
           paintCombined(true);
           syncCombinedAudio();
           if (wantedPlay && !enhanced.seeking) void commitPlay();
@@ -1498,6 +1597,7 @@
                 void commitPlay();
               }
             }}
+            on:canplay={() => markSideLoaded('original', original)}
             on:seeked={() => ensureSeekLanded('original')}
             on:error={(event) => mediaError($t('modelExample.original'), event)}
           ></video>
@@ -1522,8 +1622,9 @@
             on:loadeddata={(event) => {
               if (pictureMissing(single ? '' : effectiveResultLabel, event)) return;
               enhancedLoaded = true;
-              if (loops) void startLoop();
+              maybeStartLoop();
             }}
+            on:canplay={() => markSideLoaded('enhanced', enhanced)}
             on:seeked={() => ensureSeekLanded('enhanced')}
             on:timeupdate={updateTime}
             on:ended={() => {
