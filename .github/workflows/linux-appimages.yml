@@ -561,16 +561,27 @@ jobs:
       # docs/hardware-support.md says the x86-64 editions run on processors without AVX2. QEMU's
       # Nehalem model (SSE4.2, no AVX) runs the CPU worker's libraries and a SPAN upscale through
       # the engine (--cpu-smoke), and sd-cli --list-devices, which loads the ggml CPU backends and
-      # picks the x64 or SSE4.2 variant. An illegal instruction fails the step and names the library.
-      # After the .deb step: apt installs nothing while the pinned WebKitGTK replaces Ubuntu's.
+      # picks the x64 or SSE4.2 variant. An illegal instruction fails the step and names the library,
+      # and so does a run where PyTorch or NumPy saw AVX2 (not emulated).
+      # QEMU is Debian 13's static build, pinned by checksum (snapshot.debian.org keeps it once a
+      # newer one replaces it). No apt here: the pinned WebKitGTK replaces Ubuntu's until the end.
       - name: Run the CPU engine on a processor without AVX2 (QEMU Nehalem)
         if: matrix.backend == 'CPU'
+        env:
+          QEMU_DEB: qemu-user_10.0.13+ds-0+deb13u1_amd64.deb
+          QEMU_DEB_SHA1: dec1373851d29f91642c197f4a339d0d2ad25ed0
+          QEMU_DEB_SHA256: ca6ede739327a20ae5a3498230c8a3a9a072c586e131bc6bcc1201eb1725e336
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-user
-          qemu-x86_64 --version
+          DEB="$RUNNER_TEMP/$QEMU_DEB"
+          curl -fsSL --retry 3 -o "$DEB" "https://deb.debian.org/debian/pool/main/q/qemu/$QEMU_DEB" \
+            || curl -fsSL --retry 3 -o "$DEB" "https://snapshot.debian.org/file/$QEMU_DEB_SHA1"
+          echo "${QEMU_DEB_SHA256}  ${DEB}" | sha256sum --check
+          dpkg-deb -x "$DEB" "$RUNNER_TEMP/qemu"
+          rm "$DEB"
+          QEMU="$RUNNER_TEMP/qemu/usr/bin/qemu-x86_64"
+          "$QEMU" --version
           ENGINE=build/tauri-preview/worker-dist/engine
-          python scripts/smoke_pre_avx2.py --qemu qemu-x86_64 --cpu Nehalem \
+          python scripts/smoke_pre_avx2.py --qemu "$QEMU" --cpu Nehalem \
             --worker "$ENGINE/localsr-worker" --edit-runtime "$ENGINE/_internal/edit" \
             --report "$RUNNER_TEMP/pre-avx2-smoke.json"
 

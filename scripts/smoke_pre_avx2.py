@@ -12,7 +12,12 @@ instruction, which no test on an AVX2 runner sees. This runs, under
   backends and picks the variant for the processor (the x64 and SSE4.2 ones here).
 
 It fails when a step dies with SIGILL (naming the step), when a step fails otherwise, and
-when PyTorch saw AVX2 (then the run was not on the emulated processor). Linux x86-64 only.
+when PyTorch or NumPy saw AVX2 (then the run was not on the emulated processor). Linux x86-64
+only.
+
+QEMU's user mode emulates the process it starts, not the programs that process executes: an
+execve of an x86-64 binary runs it natively. PyInstaller's onedir bootloader restarts itself
+that way on Linux, so a frozen worker starts in the state the restart leaves it in.
 """
 
 from __future__ import annotations
@@ -58,13 +63,50 @@ def check_engine(completed: subprocess.CompletedProcess, report: Path) -> list[s
     return problems
 
 
-def check_edit_runtime(completed: subprocess.CompletedProcess) -> list[str]:
-    if completed.returncode in ILLEGAL_INSTRUCTION:
+def check_edit_runtime(
+    native: subprocess.CompletedProcess,
+    emulated: subprocess.CompletedProcess,
+    traced: subprocess.CompletedProcess | None = None,
+) -> list[str]:
+    """What went wrong with sd-cli; native is the run on the runner's own processor."""
+    if native.returncode != 0:
+        return [
+            "sd-cli --list-devices fails on the runner's own processor too "
+            f"(exit {native.returncode}): {output_of(native)}"
+        ]
+    if emulated.returncode in ILLEGAL_INSTRUCTION:
         return ["illegal instruction (SIGILL) in sd-cli --list-devices"]
-    if completed.returncode != 0:
-        output = (completed.stdout or "") + (completed.stderr or "")
-        return [f"sd-cli --list-devices failed (exit {completed.returncode}): {output[-2000:]}"]
+    if emulated.returncode != 0:
+        problem = f"sd-cli --list-devices failed under QEMU (exit {emulated.returncode})"
+        problem += f": {output_of(emulated)}" if output_of(emulated) else " with no output"
+        if traced is not None:
+            calls = "\n".join((traced.stderr or "").splitlines()[-60:])
+            problem += f"; its last system calls:\n{calls}\n"
+        return [problem]
     return []
+
+
+def output_of(completed: subprocess.CompletedProcess) -> str:
+    return ((completed.stdout or "") + (completed.stderr or ""))[-2000:]
+
+
+def frozen_worker_settings(worker: Path) -> list[str]:
+    """QEMU -E settings that start a frozen onedir worker as its bootloader's restart would.
+
+    PyInstaller 6's onedir bootloader on Linux sets LD_LIBRARY_PATH to its _internal folder
+    and restarts itself with execvp (bootloader/src/pyi_main.c), which QEMU's user mode does
+    not follow. With the archive and the process level that restart passes on, it goes on
+    in this process. Should a later PyInstaller want other values, it restarts natively
+    again and the AVX2 check fails the run.
+    """
+    executable = worker.resolve()
+    library_path = [str(executable.parent / "_internal")]
+    settings = {"_PYI_ARCHIVE_FILE": str(executable), "_PYI_PARENT_PROCESS_LEVEL": "-1"}
+    if os.environ.get("LD_LIBRARY_PATH"):
+        settings["LD_LIBRARY_PATH_ORIG"] = os.environ["LD_LIBRARY_PATH"]
+        library_path.append(os.environ["LD_LIBRARY_PATH"])
+    settings["LD_LIBRARY_PATH"] = os.pathsep.join(library_path)
+    return [item for name, value in settings.items() for item in ("-E", f"{name}={value}")]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -85,7 +127,14 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="localsr-pre-avx2-") as folder:
         engine_report = Path(folder) / "cpu-smoke.json"
         if args.worker is not None:
-            command = [*emulate, str(args.worker), "--cpu-smoke", str(engine_report)]
+            worker = args.worker.resolve()
+            command = [
+                *emulate,
+                *frozen_worker_settings(worker),
+                str(worker),
+                "--cpu-smoke",
+                str(engine_report),
+            ]
         else:
             command = [
                 *emulate,
@@ -115,26 +164,38 @@ def main(argv: list[str] | None = None) -> int:
             if sd_cli is None:
                 problems.append(f"no sd-cli in {args.edit_runtime}")
             else:
-                environment = {
-                    **os.environ,
-                    "LD_LIBRARY_PATH": os.pathsep.join(
-                        filter(None, (str(args.edit_runtime), os.environ.get("LD_LIBRARY_PATH")))
-                    ),
-                }
-                listed = subprocess.run(
-                    [*emulate, str(sd_cli), "--list-devices"],
-                    capture_output=True,
-                    text=True,
-                    timeout=args.timeout,
-                    check=False,
-                    env=environment,
-                    cwd=args.edit_runtime,
+                # As the app starts it (image_edit.probe_runtime): no stdin, and only the
+                # system's library path; sd-cli finds its own libraries through $ORIGIN.
+                runs = {}
+                for name, prefix in (("native", []), ("emulated", emulate)):
+                    runs[name] = subprocess.run(
+                        [*prefix, str(sd_cli), "--list-devices"],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=args.timeout,
+                        check=False,
+                    )
+                    print(f"sd-cli --list-devices ({name}, exit {runs[name].returncode}):")
+                    print(output_of(runs[name]), flush=True)
+                    result[f"edit_runtime_{name}_exit"] = runs[name].returncode
+                    result[f"edit_runtime_{name}_output"] = output_of(runs[name])
+                    if runs[name].returncode != 0:
+                        break
+                traced = None
+                emulated = runs.get("emulated")
+                if emulated is not None and emulated.returncode not in (0, *ILLEGAL_INSTRUCTION):
+                    traced = subprocess.run(
+                        [*emulate, "-strace", str(sd_cli), "--list-devices"],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=args.timeout,
+                        check=False,
+                    )
+                problems += check_edit_runtime(
+                    runs["native"], emulated or subprocess.CompletedProcess([], 0), traced
                 )
-                print(listed.stdout, end="", flush=True)
-                print(listed.stderr, end="", file=sys.stderr, flush=True)
-                result["edit_runtime_exit"] = listed.returncode
-                result["edit_runtime_output"] = (listed.stdout + listed.stderr)[-4000:]
-                problems += check_edit_runtime(listed)
     result["problems"] = problems
     args.report.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     for problem in problems:
