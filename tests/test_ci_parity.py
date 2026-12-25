@@ -93,8 +93,33 @@ def test_the_linux_rocm_leg_runs_the_older_release_upgrade_steps(backend):
         assert _runs_on_leg(_step(steps, name).get("if"), backend), name
     save = _step(steps, "Save compiled older-release upgrade probes")["if"]
     assert f"matrix.backend == '{backend}'" in save
-    check = _step(steps, "Update from older releases with their own update code")["run"]
-    assert "scripts/upgrade_check.py" in check and "--from" not in check
+    check = _step(steps, "Update from older releases with their own update code")
+    assert "scripts/upgrade_check.py" in check["run"]
+    # Progress shows while the check runs, not in one block when it ends.
+    assert check["env"]["PYTHONUNBUFFERED"] == "1"
+
+
+def test_the_cpu_leg_checks_every_older_release_and_rocm_the_oldest_and_newest():
+    import re
+    import subprocess
+    import sys
+
+    steps = _workflow("linux-appimages.yml")["jobs"]["appimage"]["steps"]
+    run = _step(steps, "Update from older releases with their own update code")["run"]
+    branch = run[run.index('if [ "${{ matrix.backend }}" = "AMD-ROCm" ]') : run.index("fi\n")]
+    assert 'from=(--from "${ends[0]}" --from "${ends[1]}")' in branch
+    assert run.rstrip().endswith('"${from[@]}"')
+    assert run.index("from=()") < run.index("if [")
+    picker = re.search(r'python -c "([^"]+)"', branch).group(1)
+    picker = picker.replace("${{ matrix.id }}", "linux-x86_64-rocm")
+    out = subprocess.run(
+        [sys.executable, "-c", picker], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split()
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import upgrade_check
+
+    every = upgrade_check.older_releases_for("linux-x86_64-rocm")
+    assert out == [every[0], every[-1]] and len(every) > 2
 
 
 def test_the_rocm_upgrade_check_has_room_and_keeps_the_packages():

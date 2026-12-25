@@ -633,10 +633,21 @@ jobs:
         id: upgrade-check
         # Leaves time for the probe cache save and the uploads within the job's limit.
         timeout-minutes: 240
+        env:
+          PYTHONUNBUFFERED: "1"
         run: |
+          from=()
+          if [ "${{ matrix.backend }}" = "AMD-ROCm" ]; then
+            # The CPU leg updates from every older release on this OS with the same update
+            # code. The ROCm leg updates from the oldest and the newest of them: all 13 did not
+            # finish in the 240 minutes left after its build (run 51631112929).
+            mapfile -t ends < <(python -c "import sys; sys.path.insert(0, 'scripts'); import upgrade_check; r = upgrade_check.older_releases_for('${{ matrix.id }}'); print(r[0]); print(r[-1])")
+            from=(--from "${ends[0]}" --from "${ends[1]}")
+          fi
           python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload /mnt/lsr/out \
             --work /mnt/lsr/upgrade-check --cargo-target /mnt/lsr/cargo-old \
-            --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed --prune-cargo-target
+            --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed --prune-cargo-target \
+            "${from[@]}"
 
       - name: Save compiled older-release upgrade probes
         if: >-
