@@ -539,3 +539,34 @@ def test_the_rocm_engine_payload_names_its_own_backend(monkeypatch) -> None:
     # A local build without CI's edition variables is the CUDA edition.
     monkeypatch.delenv("LOCALSR_UPDATE_BACKEND")
     assert build_tauri_preview.external_payload_backend() == "CUDA"
+
+
+def test_packaged_probe_checks_directml_beside_rocm_on_a_runner_without_an_amd_gpu(
+    windows_rocm_engine, monkeypatch
+):
+    # The installer smoke test's --backend-probe AMD-ROCm: no HIP device, no AMD adapter.
+    import onnxruntime
+
+    from localsr.core import backend_validation
+
+    windows_rocm_engine["hip_started"] = False
+    monkeypatch.setattr(windows_rocm, "runtime_check", lambda _torch, _ort: [])
+    # The OpenVINO plugin check has its own tests (tests/test_onnx_runtime.py).
+    monkeypatch.setattr(backend_validation, "_check_openvino_plugin", lambda *_a, **_k: None)
+    monkeypatch.setattr(onnxruntime, "disable_telemetry_events", lambda: None)
+    monkeypatch.setattr(
+        onnxruntime,
+        "get_available_providers",
+        lambda: ["DmlExecutionProvider", "CPUExecutionProvider"],
+    )
+
+    result = backend_validation.probe("AMD-ROCm")
+
+    assert result["devices"] == ["cpu"]
+    assert result["gpu_fallback"] is None
+    assert result["fallback_device"] == "cpu"
+    assert result["runtime_verified"] is True
+
+    monkeypatch.setattr(onnxruntime, "get_available_providers", lambda: ["CPUExecutionProvider"])
+    with pytest.raises(RuntimeError, match="Windows ROCm artifact lacks its DirectML fallback"):
+        backend_validation.probe("AMD-ROCm")
