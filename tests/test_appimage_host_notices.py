@@ -610,3 +610,93 @@ def test_prune_appdir_dev_artifacts_removes_static_archives_and_dev_linker_links
         < repack.index("verify_no_forbidden_appdir_libraries(appdir)")
         < repack.index("stage_host_package_notices(appdir)")
     )
+
+
+def test_prune_appdir_dev_artifacts_keeps_so_referenced_by_versioned_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pruning must never unlink libX.so when a versioned runtime sibling resolves through it."""
+    appdir = tmp_path / "LocalSR.AppDir"
+    usr_lib = appdir / "usr/lib"
+    elf = b"\x7fELF" + b"\x02\x01\x01\x00" + b"\x00" * 56
+
+    # Case 1: unowned ELF libfoo.so with DT_SONAME=libfoo.so.1, where libfoo.so.1 -> libfoo.so.
+    foo_so = _write(usr_lib / "libfoo.so", elf)
+    foo_soname = usr_lib / "libfoo.so.1"
+    foo_soname.symlink_to("libfoo.so")
+
+    # Case 2: unowned symlink libbar.so -> libbar.so.1.2.3, while libbar.so.1 -> ./libbar.so.
+    bar_real = _write(usr_lib / "libbar.so.1.2.3", elf)
+    bar_so = usr_lib / "libbar.so"
+    bar_so.symlink_to("libbar.so.1.2.3")
+    bar_soname = usr_lib / "libbar.so.1"
+    bar_soname.symlink_to("./libbar.so")
+
+    # Case 3: broken versioned sibling must not crash resolution.
+    broken_so = _write(usr_lib / "libbroken.so", elf)
+    broken_sib = usr_lib / "libbroken.so.1"
+    broken_sib.symlink_to("libbroken.so.1.missing")
+
+    # Case 4: normal -dev symlink libok.so -> libok.so.0 -> libok.so.0.1 is still pruned.
+    ok_real = _write(usr_lib / "libok.so.0.1", elf)
+    ok_soname = usr_lib / "libok.so.0"
+    ok_soname.symlink_to("libok.so.0.1")
+    ok_so = usr_lib / "libok.so"
+    ok_so.symlink_to("libok.so.0")
+
+    def fake_run(command, **kwargs):
+        if command[:2] == ["dpkg", "-S"]:
+            return argparse.Namespace(stdout="", stderr="", returncode=1)
+        if command[0] == "readelf":
+            target_path = Path(command[-1])
+            if target_path.name == "libfoo.so":
+                return argparse.Namespace(
+                    stdout=" 0x000000000000000e (SONAME) Library soname: [libfoo.so.1]\n",
+                    stderr="",
+                    returncode=0,
+                )
+            return argparse.Namespace(stdout="", stderr="", returncode=0)
+        raise AssertionError(f"unexpected command: {command}")
+
+    monkeypatch.setattr(build_tauri_preview.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(build_tauri_preview.subprocess, "run", fake_run)
+
+    removed = build_tauri_preview.prune_appdir_dev_artifacts(appdir)
+    removed_rel = [path.relative_to(appdir).as_posix() for path in removed]
+
+    assert removed_rel == ["usr/lib/libok.so"]
+    assert foo_so.is_file() and foo_soname.exists()
+    assert bar_real.is_file() and bar_so.is_symlink() and bar_soname.exists()
+    assert broken_so.is_file() and broken_sib.is_symlink()
+    assert ok_real.is_file() and ok_soname.exists() and not ok_so.exists()
+
+
+def test_prune_appdir_dev_artifacts_keeps_unowned_unversioned_soname_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unowned libX.so symlink whose target ELF has DT_SONAME=libX.so is a runtime link."""
+    appdir = tmp_path / "LocalSR.AppDir"
+    usr_lib = appdir / "usr/lib"
+    elf = b"\x7fELF" + b"\x02\x01\x01\x00" + b"\x00" * 56
+
+    real = _write(usr_lib / "libcustom.so.1", elf)
+    link = usr_lib / "libcustom.so"
+    link.symlink_to("libcustom.so.1")
+
+    def fake_run(command, **kwargs):
+        if command[:2] == ["dpkg", "-S"]:
+            return argparse.Namespace(stdout="", stderr="", returncode=1)
+        if command[0] == "readelf":
+            return argparse.Namespace(
+                stdout=" 0x000000000000000e (SONAME) Library soname: [libcustom.so]\n",
+                stderr="",
+                returncode=0,
+            )
+        raise AssertionError(f"unexpected command: {command}")
+
+    monkeypatch.setattr(build_tauri_preview.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(build_tauri_preview.subprocess, "run", fake_run)
+
+    removed = build_tauri_preview.prune_appdir_dev_artifacts(appdir)
+    assert removed == []
+    assert real.is_file() and link.is_symlink() and link.exists()

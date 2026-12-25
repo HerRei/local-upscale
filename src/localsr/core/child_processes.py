@@ -23,6 +23,8 @@ from contextlib import suppress
 import psutil
 
 _running: weakref.WeakKeyDictionary[subprocess.Popen, _Child] = weakref.WeakKeyDictionary()
+# Atomic weakref tuple read by the POSIX signal handler without taking _lock.
+_snapshot: tuple[weakref.ref[subprocess.Popen], ...] = ()
 _lock = threading.Lock()
 _low_priority = False
 # Linux: the nice value each process had before Low priority lowered it, by pid.
@@ -274,9 +276,13 @@ class _Child:
 
 def track(process: subprocess.Popen) -> subprocess.Popen:
     """Track an externally spawned child process for shutdown and priority updates."""
+    global _snapshot
     with _lock:
         if process not in _running:
             _running[process] = _Child(process)
+            _snapshot = tuple(ref for ref in _snapshot if ref() is not None) + (
+                weakref.ref(process),
+            )
         enabled = _low_priority
     if enabled and process.poll() is None:
         _apply_pid_priority(process.pid, True)
@@ -347,6 +353,8 @@ def _descendants(pid: int) -> list[psutil.Process]:
 
 
 def _stop_tree(process: subprocess.Popen, grace: float, *, assignment_failed: bool) -> None:
+    if process.poll() is not None:
+        return
     # Capture identities before stopping the wrapper severs the parent links.
     descendants = _descendants(process.pid)
     if os.name == "nt" and assignment_failed and process.poll() is None:
@@ -370,30 +378,53 @@ def _stop_tree(process: subprocess.Popen, grace: float, *, assignment_failed: bo
             psutil.wait_procs(descendants, timeout=2)
 
 
-def stop(process: subprocess.Popen, grace: float = 5.0) -> None:
+def _stop_child_locked(process: subprocess.Popen, child: _Child, grace: float) -> None:
+    if child.stopped:
+        return
+    if child.job is not None:
+        try:
+            if child.job.stop(grace):
+                process.wait(timeout=2)
+                child.stopped = True
+                return
+        except OSError:
+            pass
+        finally:
+            child.job.close()
+            child.job = None
+        child.assignment_failed = True
+    _stop_tree(process, grace, assignment_failed=child.assignment_failed)
+    child.stopped = True
+
+
+def stop(process: subprocess.Popen, grace: float = 5.0, *, _nonblocking: bool = False) -> None:
     """End the program and its descendants before the caller cleans up their files."""
+    if _nonblocking:
+        child = None
+        if _lock.acquire(blocking=False):
+            try:
+                child = _running.get(process)
+            finally:
+                _lock.release()
+        if child is None:
+            _stop_tree(process, grace, assignment_failed=False)
+            return
+        if child.lock.acquire(blocking=False):
+            try:
+                _stop_child_locked(process, child, grace)
+            finally:
+                child.lock.release()
+        elif not child.stopped:
+            _stop_tree(process, grace, assignment_failed=child.assignment_failed)
+            child.stopped = True
+        return
     with _lock:
         child = _running.get(process)
     if child is None:
         _stop_tree(process, grace, assignment_failed=False)
         return
     with child.lock:
-        if child.stopped:
-            return
-        if child.job is not None:
-            try:
-                if child.job.stop(grace):
-                    process.wait(timeout=2)
-                    child.stopped = True
-                    return
-            except OSError:
-                pass
-            finally:
-                child.job.close()
-                child.job = None
-            child.assignment_failed = True
-        _stop_tree(process, grace, assignment_failed=child.assignment_failed)
-        child.stopped = True
+        _stop_child_locked(process, child, grace)
 
 
 def stop_process(process: subprocess.Popen, grace: float = 1.0) -> None:
@@ -408,12 +439,21 @@ def stop_process(process: subprocess.Popen, grace: float = 1.0) -> None:
         process.wait(timeout=2)
 
 
-def stop_all() -> None:
-    with _lock:
-        remaining = list(_running)
+def stop_all(*, _nonblocking: bool = False) -> None:
+    if _nonblocking:
+        if _lock.acquire(blocking=False):
+            try:
+                remaining = list(_running)
+            finally:
+                _lock.release()
+        else:
+            remaining = [proc for ref in _snapshot if (proc := ref()) is not None]
+    else:
+        with _lock:
+            remaining = list(_running)
     for process in remaining:
         try:
-            stop(process, grace=2.0)
+            stop(process, grace=2.0, _nonblocking=_nonblocking)
         except OSError:
             pass
 
@@ -430,7 +470,7 @@ def stop_children_on_termination() -> None:
     if os.name == "posix":
 
         def handler(number: int, _frame) -> None:
-            stop_all()
+            stop_all(_nonblocking=True)
             signal.signal(number, signal.SIG_DFL)
             os.kill(os.getpid(), number)
 

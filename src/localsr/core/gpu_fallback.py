@@ -401,9 +401,46 @@ def note_job_failure(
     )
 
 
-def runtime_failure_message(route: str, device_name: str, error: BaseException) -> str:
+def runtime_failure_message(
+    route: str,
+    device_name: str,
+    error: BaseException,
+    *,
+    device_id: str | None = None,
+    devices: list[dict] | None = None,
+    device_choice: dict | None = None,
+) -> str:
     """The job's error after a native route failure: what failed and what happens next."""
+    from . import hardware
+
+    next_step = "Automatic uses DirectML on this GPU from the next run."
+    if device_choice is not None or devices:
+        candidates = list(devices or ())
+        if device_choice is None:
+            remaining = [
+                device
+                for device in candidates
+                if device_id is None or device.get("id") != device_id
+            ]
+            if remaining:
+                device_choice = hardware.select_automatic_device(
+                    remaining, crash_notes=_crash_notes()
+                )
+        chosen_id = device_choice.get("device_id") if isinstance(device_choice, dict) else None
+        chosen = next((d for d in candidates if d.get("id") == chosen_id), None)
+        if chosen is None or chosen.get("type") == "cpu" or chosen_id == "cpu":
+            next_step = "Automatic uses the CPU from the next run."
+        elif chosen.get("type") == "directml" and gpu_name_key(
+            str(chosen.get("name") or "")
+        ) == gpu_name_key(device_name):
+            next_step = "Automatic uses DirectML on this GPU from the next run."
+        else:
+            if chosen.get("type") == "directml":
+                fallback_name = f"{display(chosen['name'])} (DirectML)"
+            else:
+                fallback_name = hardware._device_display_label(str(chosen.get("name") or chosen_id))
+            next_step = f"Automatic uses {fallback_name} from the next run."
     return (
         f"{ROUTE_NAMES.get(route, route)} stopped on {display(device_name)} "
-        f"({first_line(error)}). Automatic uses DirectML on this GPU from the next run."
+        f"({first_line(error)}). {next_step}"
     )

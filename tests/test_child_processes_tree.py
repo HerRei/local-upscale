@@ -245,3 +245,195 @@ def test_windows_job_closes_when_the_process_is_forgotten(windows):
     gc.collect()
     kernel.CloseHandle.assert_called_once_with(kernel.CreateJobObjectW.return_value)
     children.stop(process)
+
+
+def test_stop_and_stop_all_skip_descendants_for_exited_process(monkeypatch):
+    unrelated_child = Mock(pid=88888)
+    unrelated_parent = Mock()
+    unrelated_parent.children.return_value = [unrelated_child]
+    process_lookup = Mock(return_value=unrelated_parent)
+    monkeypatch.setattr(psutil, "Process", process_lookup)
+
+    reaped_one = Mock(pid=77771)
+    reaped_one.poll.return_value = 0
+    children.track(reaped_one)
+    children.stop(reaped_one)
+
+    reaped_two = Mock(pid=77772)
+    reaped_two.poll.return_value = 0
+    children.track(reaped_two)
+    children.stop_all()
+
+    process_lookup.assert_not_called()
+    unrelated_parent.children.assert_not_called()
+    unrelated_child.terminate.assert_not_called()
+    unrelated_child.kill.assert_not_called()
+
+
+def test_external_ffmpeg_run_cancels_after_wrapper_exits_while_grandchild_holds_stdout(
+    tmp_path, monkeypatch
+):
+    import threading
+
+    from localsr.core import external_ffmpeg
+
+    shim_script = tmp_path / "shim.py"
+    grandchild_script = tmp_path / "grandchild.py"
+    pid_file = tmp_path / "grandchild.pid"
+    shim_script.write_text(
+        "import subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "grandchild = subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2]])\n"
+        "pid_file = Path(sys.argv[2])\n"
+        "deadline = time.monotonic() + 10\n"
+        "while not pid_file.exists() and time.monotonic() < deadline:\n"
+        "    time.sleep(0.01)\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    grandchild_script.write_text(
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "sys.stdout.write('frame=1\\n')\n"
+        "sys.stdout.flush()\n"
+        "ready = Path(sys.argv[1])\n"
+        "ready.with_suffix('.tmp').write_text(str(os.getpid()), encoding='utf-8')\n"
+        "ready.with_suffix('.tmp').replace(ready)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+
+    started: list[subprocess.Popen] = []
+    real_start = children.start
+
+    class _PosixJobStandIn:
+        def __init__(self, pid_path):
+            self._pid_path = pid_path
+
+        def stop(self, grace: float) -> bool:
+            if self._pid_path.exists():
+                with suppress(psutil.Error, ValueError):
+                    proc = psutil.Process(int(self._pid_path.read_text(encoding="utf-8")))
+                    proc.terminate()
+                    proc.wait(timeout=max(grace, 2.0))
+            return True
+
+        def close(self) -> None:
+            pass
+
+    def start_shim(_command, **options):
+        proc = real_start(
+            [sys.executable, str(shim_script), str(grandchild_script), str(pid_file)],
+            **options,
+        )
+        if os.name != "nt":
+            with children._lock:
+                children._running[proc].job = _PosixJobStandIn(pid_file)
+        started.append(proc)
+        return proc
+
+    monkeypatch.setattr(external_ffmpeg, "start_child", start_shim)
+    fake_ffmpeg = external_ffmpeg.ExternalFFmpeg(
+        path=str(shim_script), version="test", encoders=frozenset()
+    )
+    cancel_event = threading.Event()
+    outcome: list[BaseException | None] = []
+
+    def run_target():
+        try:
+            external_ffmpeg._run(
+                fake_ffmpeg,
+                [],
+                cancel_event=cancel_event,
+                stage="test",
+            )
+            outcome.append(None)
+        except BaseException as error:
+            outcome.append(error)
+
+    worker = threading.Thread(target=run_target, daemon=True)
+    grandchild_proc = None
+    try:
+        worker.start()
+        deadline = time.monotonic() + 10
+        while (not pid_file.exists() or not started or started[0].poll() is None) and (
+            time.monotonic() < deadline
+        ):
+            time.sleep(0.01)
+        assert pid_file.exists() and started and started[0].poll() is not None
+        grandchild_proc = psutil.Process(int(pid_file.read_text(encoding="utf-8")))
+        assert grandchild_proc.is_running()
+        # Let watch_cancel observe that the wrapper has already exited.
+        time.sleep(0.25)
+        cancel_event.set()
+        worker.join(timeout=3.0)
+        assert not worker.is_alive(), "_run() hung waiting on stdout after wrapper exited"
+        assert len(outcome) == 1 and isinstance(outcome[0], InterruptedError)
+        with suppress(psutil.NoSuchProcess):
+            assert (
+                not grandchild_proc.is_running() or grandchild_proc.status() == psutil.STATUS_ZOMBIE
+            )
+    finally:
+        if grandchild_proc is not None:
+            with suppress(psutil.Error):
+                if grandchild_proc.is_running():
+                    grandchild_proc.kill()
+                    grandchild_proc.wait(timeout=2)
+        worker.join(timeout=2.0)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal handler")
+@pytest.mark.parametrize("held", ["child_lock", "global_lock"])
+def test_posix_termination_signal_handler_does_not_deadlock_on_held_locks(monkeypatch, held):
+    import signal
+
+    handlers = {}
+    killed = []
+    real_signal = signal.signal
+    real_kill = os.kill
+    self_pid = os.getpid()
+
+    def fake_signal(num, action):
+        if num in (signal.SIGTERM, signal.SIGHUP):
+            handlers[num] = action
+            return signal.SIG_DFL
+        return real_signal(num, action)
+
+    def fake_kill(pid, num):
+        if pid == self_pid:
+            killed.append((pid, num))
+            return
+        real_kill(pid, num)
+
+    monkeypatch.setattr(children.signal, "signal", fake_signal)
+    monkeypatch.setattr(children.os, "kill", fake_kill)
+
+    children.stop_children_on_termination()
+    handler = handlers[signal.SIGTERM]
+
+    proc = children.start([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        with children._lock:
+            child = children._running[proc]
+        lock = child.lock if held == "child_lock" else children._lock
+
+        # Invoke handler on the SAME thread while holding the lock, bounded by a watchdog
+        # so a deadlock fails fast instead of hanging the test runner.
+        previous = real_signal(
+            signal.SIGALRM, lambda *_a: (_ for _ in ()).throw(TimeoutError("handler deadlocked"))
+        )
+        signal.alarm(5)
+        try:
+            with lock:
+                handler(signal.SIGTERM, None)
+        finally:
+            signal.alarm(0)
+            real_signal(signal.SIGALRM, previous)
+
+        assert proc.poll() is not None
+        assert killed == [(self_pid, signal.SIGTERM)]
+        assert handlers[signal.SIGTERM] == signal.SIG_DFL
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
