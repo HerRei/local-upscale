@@ -8290,6 +8290,7 @@
       videoRange,
       hasAudio: audioHasSource,
       catalog: snapshot.catalog,
+      capabilities: snapshot.capabilities,
       recipeName: snapshot.recipes.find((recipe) => activeRecipeIds.has(recipe.id))?.name ?? '',
       preserveOutputFormat,
     });
