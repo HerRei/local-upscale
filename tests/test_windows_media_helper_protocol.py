@@ -970,6 +970,68 @@ def test_a_trimmed_windows_export_with_sound_skips_the_master_and_matches_it(
     assert 0.46 <= seconds <= 0.62, seconds
 
 
+def test_a_whole_clip_windows_export_with_keep_partial_encodes_mono_44100_aac(
+    windows_bridge, tmp_path
+):
+    """WP-24 / PA-19 on real Windows: a whole-clip H.264 MP4 export with worker keep_partial
+    and mono 44.1 kHz FLAC (the intermediate of a system-decoded MP4) writes AAC 44100 Hz
+    mono via localsr-media.exe instead of remuxing FLAC into MP4."""
+    import threading
+
+    import av
+
+    from localsr.core.video_io import decode_timed_frames, encode_video
+
+    rate = 44100
+    source = tmp_path / "mono441.mkv"
+    with av.open(str(source), "w", format="matroska") as container:
+        video = container.add_stream("ffv1", rate=25)
+        video.width, video.height, video.pix_fmt = 128, 96, "yuv420p"
+        sound = container.add_stream("flac", rate=rate)
+        sound.codec_context.layout = "mono"
+        ramp = np.tile(np.linspace(20, 230, 128, dtype=np.float32), (96, 1))
+        for index in range(25):
+            rgb = np.stack([ramp, np.roll(ramp, index * 4, axis=1), ramp[::-1]], axis=2)
+            frame = av.VideoFrame.from_ndarray(rgb.astype(np.uint8), format="rgb24")
+            frame.pts = index
+            for packet in video.encode(frame.reformat(format="yuv420p")):
+                container.mux(packet)
+        t = np.arange(rate) / rate
+        tone = (np.sin(2 * np.pi * 440 * t) * 0.3).astype(np.float32)
+        for offset in range(0, len(tone), 4410):
+            chunk = tone[offset : offset + 4410].reshape(1, -1)
+            frame = av.AudioFrame.from_ndarray(chunk, format="flt", layout="mono")
+            frame.sample_rate = rate
+            frame.pts = offset
+            for packet in sound.encode(frame):
+                container.mux(packet)
+        for stream in (video, sound):
+            for packet in stream.encode():
+                container.mux(packet)
+
+    frames = list(decode_timed_frames(str(source)))
+    output = tmp_path / "whole_mono441.mp4"
+    encode_video(
+        iter(frames),
+        str(output),
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="h264",
+        container_format="mp4",
+        audio_source=str(source),
+        external_ffmpeg=windows_bridge,
+        stream_to_system=True,
+        whole_clip=True,
+        keep_partial=lambda: False,
+        cancel_event=threading.Event(),
+    )
+    info = windows_bridge.system.probe(str(output))
+    assert info["audio"]["codec"] == "aac"
+    assert int(info["audio"]["sample_rate"]) == 44100
+    assert int(info["audio"]["channels"]) == 1
+
+
 def test_late_pq_light_on_windows_streams_only_where_the_probe_allows_it(
     windows_bridge, tmp_path, monkeypatch
 ):

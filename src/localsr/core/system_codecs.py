@@ -1395,6 +1395,8 @@ class SystemCodecs:
         limit: int = 0,
         windows: bool = False,
         layout: Callable[[int, int], str] | None = None,
+        start_seconds: Fraction | float | None = None,
+        max_seconds: float | None = None,
     ) -> list[Path]:
         """Decode the master's decodable audio tracks to 16-bit PCM WAV files, aligned to
         the video's start. ``layout(rate, channels)`` names each file's channel layout
@@ -1411,12 +1413,15 @@ class SystemCodecs:
                 indices = indices[:limit]
             if not indices:
                 return []
-            video = next((stream for stream in master.streams if stream.type == "video"), None)
-            video_start = (
-                (video.start_time or 0) * (video.time_base or Fraction(1, 1000))
-                if video is not None
-                else Fraction(0)
-            )
+            if start_seconds is not None:
+                video_start = Fraction(start_seconds)
+            else:
+                video = next((stream for stream in master.streams if stream.type == "video"), None)
+                video_start = (
+                    (video.start_time or 0) * (video.time_base or Fraction(1, 1000))
+                    if video is not None
+                    else Fraction(0)
+                )
         written_paths: list[Path] = []
         for index in indices:
             target = (
@@ -1425,7 +1430,14 @@ class SystemCodecs:
                 else wav.with_name(f"{wav.stem}.{len(written_paths)}{wav.suffix}")
             )
             out = cls._decode_audio_stream(
-                source, index, target, video_start, cancel_event, windows=windows, layout=layout
+                source,
+                index,
+                target,
+                video_start,
+                cancel_event,
+                windows=windows,
+                layout=layout,
+                max_seconds=max_seconds,
             )
             if out is not None:
                 written_paths.append(out)
@@ -1441,6 +1453,7 @@ class SystemCodecs:
         *,
         windows: bool = False,
         layout: Callable[[int, int], str] | None = None,
+        max_seconds: float | None = None,
     ) -> Path | None:
         import av
 
@@ -1457,6 +1470,11 @@ class SystemCodecs:
             channels = WAV_LAYOUT_CHANNELS[name]
             rate = _aac_sample_rate(audio.rate, windows=windows)
             sample_bytes = channels * 2
+            max_bytes = (
+                max(0, round(float(max_seconds) * rate)) * sample_bytes
+                if max_seconds is not None and max_seconds > 0
+                else None
+            )
             resampler = av.AudioResampler(format="s16", layout=name, rate=rate)
             skip = 0
             written = 0
@@ -1470,6 +1488,12 @@ class SystemCodecs:
                 if skip > 0:
                     raw = raw[skip * sample_bytes :]
                     skip = 0
+                if raw and max_bytes is not None:
+                    remaining = max_bytes - written
+                    if remaining <= 0:
+                        return
+                    if len(raw) > remaining:
+                        raw = raw[:remaining]
                 if raw:
                     output.writeframes(raw)
                     written += len(raw)
@@ -1489,15 +1513,20 @@ class SystemCodecs:
                     nonlocal skip, written
                     gap = audio_start - video_start
                     if gap > Fraction(1, 1000):
-                        pad = bytes(round(gap * rate) * sample_bytes)
-                        output.writeframes(pad)
-                        written += len(pad)
+                        pad_bytes = round(gap * rate) * sample_bytes
+                        if max_bytes is not None:
+                            pad_bytes = min(pad_bytes, max(0, max_bytes - written))
+                        if pad_bytes > 0:
+                            output.writeframes(bytes(pad_bytes))
+                            written += pad_bytes
                     elif gap < 0:
                         skip = round(-gap * rate)
 
                 for frame in master.decode(audio):
                     if cancel_event is not None and cancel_event.is_set():
                         raise InterruptedError("video job cancelled")
+                    if max_bytes is not None and written >= max_bytes:
+                        break
                     if first:
                         # Hold the first frame until the second shows where it really ends.
                         first = False
@@ -1519,7 +1548,7 @@ class SystemCodecs:
                         held = None
                     for converted in resampler.resample(frame):
                         write_converted(converted, output)
-                if held is not None:
+                if held is not None and (max_bytes is None or written < max_bytes):
                     start_at(frame_start(held))
                     for converted in resampler.resample(held):
                         write_converted(converted, output)
