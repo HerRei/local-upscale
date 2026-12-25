@@ -8,7 +8,7 @@ name: Intel Mac CPU smoke (Labs)
 on:
   workflow_dispatch:
   push:
-    branches: ["release/**", "l/080-g507"]
+    branches: ["release/**"]
     tags: ["v*"]
 
 permissions:
