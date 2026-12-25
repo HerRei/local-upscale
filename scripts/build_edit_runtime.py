@@ -28,9 +28,12 @@ PREBUILT = {
         "sd-master-f036d77-bin-win-cuda12-x64.zip",
         "3a30181439cd144d99e59fe4cfe9ea818634a0da5a3427291bbb8763c5774993",
     ),
-    ("win32", "ROCM"): (
-        "sd-master-f036d77-bin-win-rocm-10.1.0-x64.zip",
-        "3dfdb311d50ee4a98408ec2bd4546aee00d49b53f0393aefbc1a24265c752a43",
+    # The Windows ROCm edition: upstream's Vulkan build (the CPU archive plus ggml-vulkan.dll),
+    # 32 MB, where its ROCm 10.1 build would bring a second HIP runtime of 295 MB beside the
+    # engine's ROCm 10.2. The Linux CUDA and ROCm editions use Vulkan too.
+    ("win32", "VULKAN"): (
+        "sd-master-f036d77-bin-win-vulkan-x64.zip",
+        "2f5baa151464545569d28b6c930aae47af92354aa0089e988151b1659279cfd2",
     ),
 }
 WINDOWS_CUDA_RUNTIME = (
@@ -268,12 +271,15 @@ def build(backend: str, destination: Path, source: Path | None = None, arch: str
         raise ValueError(f"Native runtime source must be pinned to {REVISION}")
     metadata = destination / "runtime.json"
     actual_backend = (
-        "VULKAN" if sys.platform == "linux" and backend in {"CUDA", "ROCM"} else backend
+        "VULKAN"
+        if (sys.platform == "linux" and backend in {"CUDA", "ROCM"})
+        or (sys.platform == "win32" and backend == "ROCM")
+        else backend
     )
     if metadata.is_file() and json.loads(metadata.read_text()).get("backend") != actual_backend:
         raise ValueError("Use a fresh editing runtime destination when changing native backends")
     destination.mkdir(parents=True, exist_ok=True)
-    asset = prebuilt_asset(sys.platform, backend, arch=arch)
+    asset = prebuilt_asset(sys.platform, actual_backend, arch=arch)
     if asset:
         files = unpack_verified_release(asset, destination)
         if ("sd-cli.exe" if sys.platform == "win32" else "sd-cli") not in files:

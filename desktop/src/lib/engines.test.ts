@@ -77,6 +77,21 @@ describe('engine helpers', () => {
     ).toBeNull();
   });
 
+  it('offers no DirectML engine to the Windows ROCm edition, which carries DirectML', () => {
+    const snapshot = demoSnapshot();
+    const amd = {
+      ...snapshot.engines!,
+      recommendation: { backend: 'directml', adapter_name: 'AMD Radeon RX 7900 XTX' },
+    };
+    expect(recommendedEngineOffer(amd, snapshot.settings)?.backend).toBe('directml');
+    expect(
+      recommendedEngineOffer({ ...amd, bundled_backend: 'rocm' }, snapshot.settings),
+    ).toBeNull();
+    expect(
+      recommendedEngineOffer({ ...amd, active_backend: 'rocm' }, snapshot.settings),
+    ).toBeNull();
+  });
+
   it("offers a moved portable folder this version's engine of the kind it brought", () => {
     const snapshot = demoSnapshot();
     const oldCuda = {

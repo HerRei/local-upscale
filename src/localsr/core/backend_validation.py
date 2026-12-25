@@ -49,6 +49,18 @@ def probe(backend: str) -> dict[str, object]:
     elif normalized == "amd-rocm":
         if torch.version.hip is None:
             raise RuntimeError(f"ROCm artifact lacks a HIP torch runtime: {result}")
+        if sys.platform == "win32":
+            # The Windows edition also carries the DirectML fallback (core/windows_rocm.py).
+            import onnxruntime as ort
+
+            from localsr.core.windows_rocm import runtime_check
+
+            ort.disable_telemetry_events()
+            result["onnxruntime_version"] = ort.__version__
+            result["onnx_providers"] = ort.get_available_providers()
+            problems = runtime_check(torch, ort)
+            if problems:
+                raise RuntimeError(f"Windows ROCm artifact is incomplete: {problems} {result}")
     elif normalized == "intel-xpu":
         xpu_build = "+xpu" in torch.__version__ or result["xpu_runtime_version"] is not None
         result["xpu_build"] = xpu_build

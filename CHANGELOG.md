@@ -441,6 +441,12 @@
   processor with PyTorch 2.2.2, without the Neural Engine, the Apple GPU, MLX or the editing
   runtime, refuses unverified `.pth`, `.pt` and `.ckpt` checkpoints and updates itself; and the
   Linux Intel XPU AppImage for Intel Arc and Core Ultra GPUs, withheld in 0.7.x.
+- **Windows AMD ROCm Labs edition.** A Tier B (Labs) Windows 11 package
+  (`Windows-ROCm-x86_64.exe` with its engine parts, and a portable zip) runs PyTorch 2.15 on
+  AMD's ROCm 10.2.0 for the Radeon RX 9000 (`gfx1200`, `gfx1201`), RX 7000 (`gfx1100`-`gfx1102`)
+  and RX 6800 / 6900 (`gfx1030`) cards and their Radeon PRO counterparts. Other AMD GPUs, a ROCm
+  runtime that does not start and a GPU that crashed under ROCm use DirectML on the same GPU,
+  which Settings > Performance says. Image editing uses stable-diffusion.cpp's Vulkan build.
 - **Groundwork for a separate macOS MLX runtime.** The macOS app still bundles MLX. The build can
   also package MLX as a separate signed component, and the app and engine can install and load it
   and fall back to MPS without it; releases do not use this yet.

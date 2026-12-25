@@ -732,6 +732,18 @@ def _device_lost(error: BaseException) -> bool:
     return False
 
 
+def _note_device_lost(error: BaseException, device: object) -> bool:
+    """Whether the job's failure needs a new engine (``_device_lost``). On the Windows ROCm
+    edition a HIP failure also marks the job's GPU as crashed, so Automatic moves the work to
+    DirectML on the same GPU (core/windows_rocm.py)."""
+    if isinstance(device, str) and device.startswith("cuda:"):
+        from localsr.core.windows_rocm import hip_failure, record_hip_crash
+
+        if hip_failure(error, _sticky_gpu_error):
+            record_hip_crash(device, error)
+    return _device_lost(error)
+
+
 def _video_scratch_directory(data: dict[str, Any]) -> str | None:
     return (
         data.get("temporary_directory")
@@ -3022,7 +3034,7 @@ class WorkerServer:
                         send_message(BenchmarkCancelled(job_id=job_id))
                     except Exception as error:  # noqa: BLE001
                         traceback.print_exc(file=sys.stderr)
-                        self.restart_after_job = _device_lost(error)
+                        self.restart_after_job = _note_device_lost(error, data.get("device"))
                         send_message(
                             BenchmarkFailed(
                                 job_id=job_id,
@@ -3172,7 +3184,7 @@ class WorkerServer:
             send_message(JobCancelled(job_id=job_id))
         except Exception as e:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _device_lost(e)
+            self.restart_after_job = _note_device_lost(e, data.get("device"))
             if self._engine is not None:
                 _release_engine_under_pressure(self._engine)
             send_message(
@@ -3268,7 +3280,7 @@ class WorkerServer:
             WorkerServer._run_speed_probe(self, job_id, data)
         except Exception as error:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _device_lost(error)
+            self.restart_after_job = _note_device_lost(error, data.get("device"))
             send_message(
                 SpeedProbeDone(
                     job_id=job_id,
@@ -3794,7 +3806,7 @@ class WorkerServer:
         # into a job_failed message instead of killing the worker.
         except Exception as e:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _device_lost(e)
+            self.restart_after_job = _note_device_lost(e, data.get("device"))
             send_message(
                 JobFailed(
                     job_id=job_id,
@@ -3905,7 +3917,7 @@ class WorkerServer:
             )
         except Exception as error:  # noqa: BLE001 - the process boundary, as for one job
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _device_lost(error)
+            self.restart_after_job = _note_device_lost(error, jobs[0].get("device"))
             for job in remaining:
                 job_id = str(job["job_id"])
                 if job_id in started and job_id not in terminal:
@@ -5677,6 +5689,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.video_io",
     "localsr.core.video_memory",
     "localsr.core.vosr_sr",
+    "localsr.core.windows_rocm",
     "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
     "localsr.image_models.kandinsky_sr.flash",

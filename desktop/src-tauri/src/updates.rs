@@ -3556,8 +3556,8 @@ pub(crate) fn worker_engine_choice(
 
 /// Whether the engine beside the app must name the engine it is (`--install-engine` writes
 /// `engine_payload::BUNDLED_ENGINE_ID_FILE`) before a host built for `compiled_id` runs it.
-/// Every package carries its engine and an update replaces it, except the Windows CUDA
-/// installer (`external_engine` in ci/tauri-targets.json): it installs its engine from
+/// Every package carries its engine and an update replaces it, except the Windows CUDA and
+/// ROCm installers (`external_engine` in ci/tauri-targets.json): they install their engine from
 /// separate parts, and an update the updater manages keeps the folder as an earlier version
 /// left it (packaging/windows/engine-payload.nsh). A development build (no id) runs what it
 /// ships.
@@ -3569,11 +3569,11 @@ pub(crate) fn bundled_engine_needs_name(
     os: &str,
     store: bool,
 ) -> bool {
-    !store && !compiled_id.is_empty() && os == "windows" && backend == "cuda"
+    !store && !compiled_id.is_empty() && os == "windows" && matches!(backend, "cuda" | "rocm")
 }
 
 /// Whether `executable`, the engine beside the app, is the engine this host was built for.
-/// On Windows CUDA only an engine this version's installer named with the host's id is: an
+/// On Windows CUDA and ROCm only an engine this version's installer named with the host's id is: an
 /// unnamed one was left by an earlier installer, one with another id by another version.
 pub(crate) fn bundled_engine_is_hosts(executable: &Path, host: &HostEngine) -> bool {
     !bundled_engine_needs_name(host.compiled_id, host.backend, host.os, host.store)

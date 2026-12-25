@@ -3303,6 +3303,8 @@
   "settings.performance.hardware.refresh": "Refresh",
   "settings.performance.hardware.refreshed": "Refreshed",
   "settings.performance.hardware.refreshing": "Refreshing…",
+  "settings.performance.hardware.rocmFallbackCpu": "AMD ROCm isn't available on the {{device}} and DirectML did not start, so LocalSR uses the CPU.",
+  "settings.performance.hardware.rocmFallbackDirectml": "AMD ROCm isn't available on the {{device}}, so LocalSR uses DirectML.",
   "settings.performance.hardware.tip": "The processor that runs the model; GPUs are much faster than the CPU. On a Mac, the Neural Engine runs supported models like Quick.",
   "settings.performance.hardware.tipArm": "The processor that runs the model; GPUs are much faster than the CPU. On a Snapdragon PC the NPU runs supported models like Quick.",
   "settings.performance.hardware.tipIntelMac": "The processor that runs the model. The Intel Mac edition runs every model on the CPU.",
