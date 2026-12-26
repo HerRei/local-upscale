@@ -1677,10 +1677,11 @@ def test_windows_vcruntime140_threads_passes_release_and_preview_without_looseni
         tree / "engine/_internal/VCRUNTIME140_THREADS.dll",
         build_minimal_pe(company_name="Microsoft Corporation"),
     )
-    prev_files = gate.load_previous_files(ROOT / "packaging/windows/previous-engine-files.txt")
+    committed_prev = gate.load_previous_files(ROOT / "packaging/windows/previous-engine-files.txt")
+    prev_files = committed_prev - {"engine/_internal/VCRUNTIME140_THREADS.dll"}
     manifest = gate.load_manifest(MANIFEST_PATH)
 
-    # Must pass both --preview and release mode against previous-engine-files.txt.
+    # Must pass both --preview and release mode (both before and after recording in previous-engine-files.txt).
     for preview_mode in (True, False):
         report = gate.verify_trees(
             [tree],
@@ -1696,6 +1697,15 @@ def test_windows_vcruntime140_threads_passes_release_and_preview_without_looseni
         assert report["new_review_required"] == []
         assert report["warnings"] == []
         assert "engine/_internal/VCRUNTIME140_THREADS.dll" in report["new_native_files"]
+
+    assert gate.verify_trees(
+        [tree],
+        platform_name="windows",
+        manifest=manifest,
+        preview=False,
+        previous_files=committed_prev,
+        check_notices=True,
+    )["passed"]
 
     # Other unreviewed new DLLs matching microsoft-vcpp-redist must still require review in release mode.
     _write(
@@ -1937,7 +1947,11 @@ def test_windows_cudnn_9_26_runtime_passes_release_mode_gate(tmp_path: Path) -> 
             tree / f"engine/_internal/torch/lib/{name}.dll",
             build_minimal_pe(company_name="Windows (R) Win 7 DDK provider"),
         )
-    prev_files = gate.load_previous_files(ROOT / "packaging/windows/previous-engine-files.txt")
+    committed_prev = gate.load_previous_files(ROOT / "packaging/windows/previous-engine-files.txt")
+    prev_files = committed_prev - {
+        "engine/_internal/torch/lib/cudnn_engines_tensor_ir64_9.dll",
+        "engine/_internal/torch/lib/cudnn_ext64_9.dll",
+    }
     manifest = gate.load_manifest(MANIFEST_PATH)
 
     for preview_mode in (True, False):
@@ -1958,6 +1972,15 @@ def test_windows_cudnn_9_26_runtime_passes_release_mode_gate(tmp_path: Path) -> 
             "engine/_internal/torch/lib/cudnn_engines_tensor_ir64_9.dll",
             "engine/_internal/torch/lib/cudnn_ext64_9.dll",
         ]
+
+    assert gate.verify_trees(
+        [tree],
+        platform_name="windows",
+        manifest=manifest,
+        preview=False,
+        previous_files=committed_prev,
+        check_notices=True,
+    )["passed"]
 
     # The review covers exactly these two files; the entry stays review_on_new.
     entry = next(e for e in manifest["entries"] if e["id"] == "nvidia-cudnn-windows")
