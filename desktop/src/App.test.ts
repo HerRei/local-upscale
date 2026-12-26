@@ -19067,12 +19067,13 @@ describe('Patch, two models', () => {
     expect(request.replace).toEqual({ slot: 'b', fix: 'upscale', model_id: 'hat_s_x4' });
     // The first request of a slot goes out at once, forced, like opening the square.
     expect(request).toMatchObject({ mediaId: 'photo', force: true });
-    const compare = within(tab).getByRole('group', { name: 'Compare models' });
-    const [a, b] = within(compare).getAllByRole('button');
+    const compare = within(tab).getByRole('radiogroup', { name: 'Compare models' });
+    const [original, a, b] = within(compare).getAllByRole('radio');
+    expect(original.textContent?.trim()).toBe('Original');
     expect(a.textContent).toMatch(/^\s*A .+/);
-    expect(b.textContent).toMatch(/B HAT-S ×4/);
-    expect(b.getAttribute('aria-pressed')).toBe('true');
-    expect(compare.getAttribute('title')).toBe('Press X to flip');
+    expect(b.textContent).toMatch(/B\s+HAT-S ×4/);
+    expect(b.getAttribute('aria-checked')).toBe('true');
+    expect(b.getAttribute('title')).toContain('HAT-S ×4');
   });
 
   it('the button is hidden without the engine feature and disabled without a photo or download', async () => {
@@ -19103,25 +19104,25 @@ describe('Patch, two models', () => {
     expect(button.title).toBe('');
   });
 
-  it('X flips the pressed side, but not while typing in a field', async () => {
+  it('X flips the checked side, but not while typing in a field', async () => {
     const user = await mountWith(pairSnapshot());
     const tab = await tryUpscalerOnPhoto(user, /^HAT-S ×4/);
-    const compare = within(tab).getByRole('group', { name: 'Compare models' });
-    const pressed = () =>
+    const compare = within(tab).getByRole('radiogroup', { name: 'Compare models' });
+    const checked = () =>
       within(compare)
-        .getAllByRole('button')
-        .map((button) => button.getAttribute('aria-pressed'));
-    expect(pressed()).toEqual(['false', 'true']);
+        .getAllByRole('radio')
+        .map((button) => button.getAttribute('aria-checked'));
+    expect(checked()).toEqual(['false', 'false', 'true']);
     await user.keyboard('x');
-    expect(pressed()).toEqual(['true', 'false']);
+    expect(checked()).toEqual(['false', 'true', 'false']);
     await user.keyboard('x');
-    expect(pressed()).toEqual(['false', 'true']);
+    expect(checked()).toEqual(['false', 'false', 'true']);
     const field = document.createElement('input');
     document.body.append(field);
     field.focus();
     await user.keyboard('x');
     field.remove();
-    expect(pressed()).toEqual(['false', 'true']);
+    expect(checked()).toEqual(['false', 'false', 'true']);
   });
 
   it('Use B applies the candidate like Use for this job and the second row goes', async () => {
@@ -19168,7 +19169,9 @@ describe('Patch, two models', () => {
         expect.objectContaining({ selected_model_id: 'hat_s_x4' }),
       ),
     );
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole('radiogroup', { name: 'Compare models' })).toBeNull(),
+    );
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
   });
 
@@ -19187,7 +19190,7 @@ describe('Patch, two models', () => {
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(api.requestPatchPreview).not.toHaveBeenCalled();
-    expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Compare models' })).toBeNull();
   });
 
   it('Close ends the model comparison, cancels both slots, and keeps A', async () => {
@@ -19197,7 +19200,7 @@ describe('Patch, two models', () => {
     api.saveSettings.mockClear();
     await user.click(within(tab).getByRole('button', { name: 'Close preview' }));
     await waitFor(
-      () => expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull(),
+      () => expect(screen.queryByRole('radiogroup', { name: 'Compare models' })).toBeNull(),
       { timeout: 4000 },
     );
     expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
@@ -19425,7 +19428,7 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     const library = await openUpscalerLibrary(user2);
     await user2.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
     await user2.click(within(library).getByRole('button', { name: 'Try on this photo' }));
-    await screen.findByRole('group', { name: 'Compare models' });
+    await screen.findByRole('radiogroup', { name: 'Compare models' });
     const lastB = sent()
       .filter((r) => r.slot === 'b')
       .at(-1)!;
@@ -25186,6 +25189,101 @@ describe('Square request answers', () => {
       await user.click(within(ask).getByRole('button', { name: /^Download .+, then preview$/ }));
       await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(1));
     });
+
+    it('keeps Preview on as a stable close toggle when an open square needs or runs a download, and auto-renders on completion', async () => {
+      const snapshot = squareSnapshot([image('photo', true)]);
+      const current = structuredClone(snapshot);
+      let finish: () => void = () => undefined;
+      api.downloadModel.mockImplementation(
+        (modelId: string) =>
+          new Promise<undefined>((resolve) => {
+            finish = () => {
+              current.catalog.models.find((model) => model.model_id === modelId)!.installed = true;
+              resolve(undefined);
+            };
+          }),
+      );
+      const user = await mountWith(snapshot);
+      api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+      await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+      await screen.findByRole('group', { name: 'Preview square controls' });
+
+      // Model becomes uninstalled while the square is open (e.g. switched to an uninstalled model).
+      current.catalog.models.forEach((model) => (model.installed = false));
+      stateChanged();
+
+      const inlineDl = await screen.findByRole('button', { name: /^Download \d+(?:\.\d+)? [A-Z]+$/ });
+      const footBtn = document.querySelector('.foot-preview-btn') as HTMLButtonElement;
+      expect(footBtn?.textContent?.trim()).toBe('Preview on');
+      expect(footBtn?.getAttribute('aria-pressed')).toBe('true');
+
+      // Clicking the inline Download button starts downloading while keeping Preview on in the footer.
+      api.requestPatchPreview.mockClear();
+      await user.click(inlineDl);
+      await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(1));
+      expect(
+        (document.querySelector('.foot-preview-btn') as HTMLButtonElement | null)?.textContent?.trim(),
+      ).toBe('Preview on');
+      expect(
+        document.querySelector('[role="progressbar"][aria-label="Preview download progress"]'),
+      ).toBeTruthy();
+
+      // Finishing the download automatically sends a forced preview request.
+      finish();
+      stateChanged();
+      await waitFor(() =>
+        expect(
+          api.requestPatchPreview.mock.calls.some(
+            ([req]) =>
+              (req as { mediaId: string; force: boolean }).mediaId === 'photo' &&
+              (req as { force: boolean }).force === true,
+          ),
+        ).toBe(true),
+      );
+
+      // Clicking Preview on closes the square cleanly.
+      await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+      await waitFor(() =>
+        expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull(),
+      );
+    });
+  });
+
+  it('persists preview_patch_size from the square size menu and re-requests the resized crop', async () => {
+    const bigPhoto = { ...image('photo', true), width: 1200, height: 900 };
+    const snapshot = squareSnapshot([bigPhoto]);
+    const current = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.setPreference.mockImplementation(async (name: string, value: unknown) => {
+      (current.settings as unknown as Record<string, unknown>)[name] = value;
+      stateChanged();
+    });
+
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+    expect(api.requestPatchPreview.mock.calls.at(-1)![0]).toMatchObject({
+      mediaId: 'photo',
+      region: expect.objectContaining({ width: 384, height: 384 }),
+    });
+
+    api.requestPatchPreview.mockClear();
+    await user.click(screen.getByRole('button', { name: 'Preview size, 384 pixels' }));
+    await user.click(screen.getByRole('menuitemradio', { name: /512 px/ }));
+    expect(api.setPreference).toHaveBeenCalledWith('preview_patch_size', 512);
+
+    await waitFor(() =>
+      expect(
+        api.requestPatchPreview.mock.calls.some(
+          ([req]) =>
+            (req as { region: { width: number; height: number }; force: boolean }).region.width ===
+              512 &&
+            (req as { region: { width: number; height: number }; force: boolean }).region.height ===
+              512 &&
+            (req as { force: boolean }).force === true,
+        ),
+      ).toBe(true),
+    );
   });
 
   it('asks again for an answer that was dropped while the plan was worked out again', async () => {

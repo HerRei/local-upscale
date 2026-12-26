@@ -12,6 +12,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 import threading
 import time
@@ -73,6 +74,40 @@ NO_PAINT_NOTE = "No paint in this square."
 ALPHA_NOTE = "This step changes transparency, which the preview patch cannot show."
 TEXT_NOTE = "Text is found on the whole photo, which the preview patch does not see."
 RAW_DENOISE_NOTE = "RAW denoise happens as the photo is opened, so it shows only after Start."
+PATCH_SIZE_PRESETS: tuple[int, ...] = (768, 512, 384, 256, 192)
+_MEMORY_STEP_DOWN_REASONS = frozenset({"busy_gpu", "busy_mac", "host_shortage"})
+
+
+def _centered_patch_region(
+    region: Mapping[str, int], target_side: int, image_width: int, image_height: int
+) -> dict[str, int]:
+    side = max(1, min(int(target_side), image_width, image_height))
+    cx = int(region["x"]) + int(region["width"]) / 2.0
+    cy = int(region["y"]) + int(region["height"]) / 2.0
+
+    def snap(val: float, extent: int) -> int:
+        room = max(0, extent - side)
+        snapped = int(math.floor(val / 16.0 + 0.5)) * 16
+        return max(0, min(snapped, (room // 16) * 16))
+
+    return {
+        "x": snap(cx - side / 2.0, image_width),
+        "y": snap(cy - side / 2.0, image_height),
+        "width": side,
+        "height": side,
+    }
+
+
+def _padded_crop_shape(
+    region: Mapping[str, int], padding: int, image_width: int, image_height: int
+) -> tuple[int, int]:
+    x = max(0, min(int(region["x"]), max(0, image_width - 1)))
+    y = max(0, min(int(region["y"]), max(0, image_height - 1)))
+    reg_w = max(1, min(int(region["width"]), image_width - x))
+    reg_h = max(1, min(int(region["height"]), image_height - y))
+    left, top = max(0, x - padding), max(0, y - padding)
+    right, bottom = min(image_width, x + reg_w + padding), min(image_height, y + reg_h + padding)
+    return max(1, bottom - top), max(1, right - left)
 
 
 def _strength_of(chip: PipelineStage) -> float:
@@ -569,8 +604,7 @@ class PatchRunner:
         self.fits_stretch = str(data.get("fits_stretch") or "auto")
         path = str(data["image_path"])
         frame = int(data.get("frame_index", -1))
-        region = data["region"]
-        region_key = tuple(int(region[name]) for name in ("x", "y", "width", "height"))
+        requested_region = {name: int(data["region"][name]) for name in ("x", "y", "width", "height")}
         padding = int(data.get("padding", 32))
         self.may_run_tiles = bool(data.get("may_run_tiles", True))
         self.may_run_remove = bool(data.get("may_run_remove", True))
@@ -579,6 +613,11 @@ class PatchRunner:
             dict(raw_expected_id) if isinstance(raw_expected_id, Mapping) else None
         )
         self.expected_source_id = expected_source_id
+        region, step_down_note = self._resolve_generative_region(
+            pipeline, job, path, frame, requested_region, padding, expected_source_id
+        )
+        stepped_down_region = region if region != requested_region else None
+        region_key = tuple(int(region[name]) for name in ("x", "y", "width", "height"))
         identity = _file_identity(path)
         expected_id_key = tuple(sorted(expected_source_id.items())) if expected_source_id else None
         base_key = (
@@ -604,6 +643,11 @@ class PatchRunner:
             done = self.cache.get((*base_key, tuple(keys[: index + 1])))
             if done is None:
                 break
+            if step_down_note and index == pipeline.primary_index and step_down_note not in done.note:
+                done = replace(
+                    done,
+                    note=f"{done.note} · {step_down_note}" if done.note else step_down_note,
+                )
             finished.append(done)
             self._announce(patch_id, index, stage_count, done, cached=True)
 
@@ -676,20 +720,131 @@ class PatchRunner:
                         geometry,
                         (identity, frame, path),
                     )
+                if step_down_note and index == pipeline.primary_index and step_down_note not in done.note:
+                    done = replace(
+                        done,
+                        note=f"{done.note} · {step_down_note}" if done.note else step_down_note,
+                    )
                 self.cache.put((*base_key, tuple(keys[: index + 1])), done)
                 finished.append(done)
                 self._announce(patch_id, index, stage_count, done, cached=not ran or done.reused)
         except PatchStale:
             self.emit(
                 PatchCompleted(
-                    patch_id=patch_id, elapsed_seconds=time.monotonic() - started_at, stale=True
+                    patch_id=patch_id,
+                    elapsed_seconds=time.monotonic() - started_at,
+                    stale=True,
+                    region=stepped_down_region,
                 )
             )
             return
         finally:
             self.source = None
             self.expected_source_id = None
-        self.emit(PatchCompleted(patch_id=patch_id, elapsed_seconds=time.monotonic() - started_at))
+        self.emit(
+            PatchCompleted(
+                patch_id=patch_id,
+                elapsed_seconds=time.monotonic() - started_at,
+                region=stepped_down_region,
+            )
+        )
+
+    def _source_dimensions(
+        self,
+        path: str,
+        frame: int,
+        expected_source_id: dict[str, int] | None,
+    ) -> tuple[int, int]:
+        kept = self.cache.source
+        if kept is not None and not is_video_input(path):
+            expected_id_key = (
+                tuple(sorted(expected_source_id.items())) if expected_source_id else None
+            )
+            key = (
+                _file_identity(path),
+                expected_id_key,
+                frame,
+                self.bit_depth,
+                *((getattr(self, "fits_stretch", "auto"),) if is_fits_input(path) else ()),
+            )
+            if kept[0] == key:
+                return kept[1].width, kept[1].height
+        if not is_video_input(path) and not is_fits_input(path):
+            try:
+                from PIL import ImageOps
+
+                with Image.open(path) as img:
+                    transposed = ImageOps.exif_transpose(img)
+                    size = transposed.size if transposed is not None else img.size
+                    if size[0] > 0 and size[1] > 0:
+                        return int(size[0]), int(size[1])
+            except (OSError, ValueError, Image.DecompressionBombError):
+                loaded = self._load(path, frame, expected_source_id)
+                return loaded.width, loaded.height
+        loaded = self._load(path, frame, expected_source_id)
+        return loaded.width, loaded.height
+
+    def _resolve_generative_region(
+        self,
+        pipeline: ImagePipeline,
+        job: Mapping[str, Any],
+        path: str,
+        frame: int,
+        region: dict[str, int],
+        padding: int,
+        expected_source_id: dict[str, int] | None,
+    ) -> tuple[dict[str, int], str]:
+        primary = pipeline.primary
+        if primary is None or primary.model_id not in PHOTO_CATALOG_BY_ID:
+            return region, ""
+        if max(region["width"], region["height"]) <= PATCH_SIZE_PRESETS[-1]:
+            return region, ""
+        model = PHOTO_CATALOG_BY_ID[primary.model_id]
+        raw_scale = int(job.get("output_scale") or 1)
+        if raw_scale <= 1 and 1 in model.scales:
+            factor = 1
+        elif raw_scale <= 2 and 2 in model.scales:
+            factor = 2
+        else:
+            factor = max(model.scales) if model.scales else max(1, raw_scale)
+
+        img_w, img_h = self._source_dimensions(path, frame, expected_source_id)
+        req_w = max(1, min(region["width"], img_w - min(region["x"], max(0, img_w - 1))))
+        req_h = max(1, min(region["height"], img_h - min(region["y"], max(0, img_h - 1))))
+        req_side = max(req_w, req_h)
+        if req_side <= PATCH_SIZE_PRESETS[-1]:
+            return region, ""
+
+        from localsr.core import kandinsky_sr
+
+        def check_crop(cand_region: Mapping[str, int]) -> dict[str, Any] | None:
+            crop_h, crop_w = _padded_crop_shape(cand_region, padding, img_w, img_h)
+            entries = kandinsky_sr.preview_photo_plans(
+                str(job["device"]),
+                precision=str(job["precision"]),
+                output_shape=(crop_h * factor, crop_w * factor),
+                model_ids=(primary.model_id,),
+                engine=self.engine,
+            )
+            return entries[0] if entries else None
+
+        initial = check_crop(region)
+        if (
+            initial is None
+            or initial.get("admitted", True)
+            or initial.get("reason_code") not in _MEMORY_STEP_DOWN_REASONS
+        ):
+            return region, ""
+
+        for candidate_side in PATCH_SIZE_PRESETS:
+            if candidate_side >= req_side:
+                continue
+            cand_region = _centered_patch_region(region, candidate_side, img_w, img_h)
+            verdict = check_crop(cand_region)
+            if verdict is not None and verdict.get("admitted"):
+                shown_side = min(cand_region["width"], cand_region["height"])
+                return cand_region, f"Preview reduced to {shown_side} px to fit memory."
+        return region, ""
 
     def _announce(
         self, patch_id: str, index: int, count: int, done: _Done, *, cached: bool
@@ -1322,15 +1477,46 @@ class PatchRunner:
                 )
 
         self._check_cancelled()
-        enhanced = engine.process_frames(
-            cropped_frames,
-            resolution=crop_res,
-            batch_size=len(cropped_frames),
-            temporal_overlap=0,
-            seed=42,
-            cancel_event=self.cancel_event,
-            progress_callback=on_progress,
-        )
+        stepped_down_region: dict[str, int] | None = None
+        temporal_note = ""
+        try:
+            enhanced = engine.process_frames(
+                cropped_frames,
+                resolution=crop_res,
+                batch_size=len(cropped_frames),
+                temporal_overlap=0,
+                seed=42,
+                cancel_event=self.cancel_event,
+                progress_callback=on_progress,
+            )
+        except (RuntimeError, MemoryError) as error:
+            from localsr.core import kandinsky_sr
+            from localsr.core.memory_errors import is_out_of_memory
+
+            req_side = max(geometry.size)
+            next_sides = [s for s in PATCH_SIZE_PRESETS if s < req_side]
+            if not is_out_of_memory(error) or not next_sides:
+                raise
+            kandinsky_sr.empty_device_cache(str(job["device"]))
+            smaller = _centered_patch_region(region, next_sides[0], src_w, src_h)
+            stepped_down_region = smaller
+            geometry = _geometry(dummy_source, smaller, padding)
+            left, top, right, bottom = geometry.box
+            crop_w = right - left
+            crop_h = bottom - top
+            cropped_frames = [np.ascontiguousarray(frm[top:bottom, left:right]) for frm in decoded]
+            crop_res = max(64, int(round(max(1, min(crop_w, crop_h)) * ratio)))
+            shown_side = min(smaller["width"], smaller["height"])
+            temporal_note = f"Preview reduced to {shown_side} px to fit memory."
+            enhanced = engine.process_frames(
+                cropped_frames,
+                resolution=crop_res,
+                batch_size=len(cropped_frames),
+                temporal_overlap=0,
+                seed=42,
+                cancel_event=self.cancel_event,
+                progress_callback=on_progress,
+            )
         if not enhanced:
             raise ValueError("Video AI returned no frames for the preview.")
         center_out = np.ascontiguousarray(enhanced[min(center_idx, len(enhanced) - 1)])
@@ -1354,10 +1540,18 @@ class PatchRunner:
             height=int(cut_chw.shape[1]),
             seconds=time.monotonic() - step_started,
             scale=max(1, int(round(ratio))),
+            note=temporal_note,
         )
-        self.cache.put(cache_key, done)
+        if stepped_down_region is None:
+            self.cache.put(cache_key, done)
         self._announce(patch_id, 0, 1, done, cached=False)
-        self.emit(PatchCompleted(patch_id=patch_id, elapsed_seconds=time.monotonic() - started_at))
+        self.emit(
+            PatchCompleted(
+                patch_id=patch_id,
+                elapsed_seconds=time.monotonic() - started_at,
+                region=stepped_down_region,
+            )
+        )
 
     def _colour(
         self,

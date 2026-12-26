@@ -112,7 +112,7 @@ export async function tryGreen2Candidate(user: User): Promise<HTMLElement> {
   await user.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
   await user.click(within(library).getByRole('button', { name: 'Try on this photo' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
-  await screen.findByRole('group', { name: 'Compare models' });
+  await screen.findByRole('radiogroup', { name: 'Compare models' });
   return screen.getByRole('group', { name: 'Preview square controls' });
 }
 

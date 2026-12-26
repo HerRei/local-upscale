@@ -4130,6 +4130,7 @@
   "viewer.patch.sideModelFallback": "Fallback subject when a missing model in a preview square comparison has no display name.",
   "viewer.patch.sideNotDownloaded": "Tooltip on an A/B comparison button when a required model is missing; {{name}} is the model or step name.",
   "viewer.patch.sideStale": "Tooltip on an A/B comparison button when that side is stale and awaits manual update.",
+  "viewer.patch.sideTitle": "Tooltip on the A or B model segment in the preview square pill, combining the side letter, full model name, and shortcut or status detail.",
   "viewer.patch.spaceKey": "Space keycap in the preview square's one-time shortcut hint: pressing the Space bar toggles the square between the result and the original. Use the name printed on the Space bar in your language.",
   "viewer.patch.squareAria": "Accessible group label for the preview square frame drawn on the photo.",
   "viewer.patch.stepHeadline": "Multi-step headline in the preview square long-run progress pill when percentage is unknown; {{step}} and {{total}} are step numbers.",

@@ -162,7 +162,7 @@ for (const [width, height] of SIZES)
     await openNoiseComparePill(page);
     const pill = page.getByRole('group', { name: 'Preview square controls' });
     await expect(pill).toBeVisible();
-    await expect(pill.getByRole('group', { name: 'Compare models' })).toBeVisible();
+    await expect(pill.getByRole('radiogroup', { name: 'Compare models' })).toBeVisible();
     const canvas = page.getByRole('application', { name: 'Media comparison canvas' });
     await canvas.hover();
     await expect(page.locator('.zoom-hud')).toHaveCSS('opacity', '1');

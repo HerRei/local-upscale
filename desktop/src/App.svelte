@@ -382,9 +382,11 @@
   import { combineEstimates } from './lib/timeText';
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
   import { measurementAnnouncement } from './lib/improveEstimate';
-  import { patchAnswer, patchPlanEntries } from './lib/previewPatch';
+  import { normalizePatchSize, patchAnswer, patchPlanEntries } from './lib/previewPatch';
   import {
     PreviewSquare,
+    TAEF1_MODEL_ID,
+    bundleUsesTaef1,
     draftSettingsFor,
     followAutopilotSuggestionPick,
     footPreviewTitleFor,
@@ -395,6 +397,7 @@
     isSectionSequence,
     isSquareDisabled,
     isSquareOffered,
+    memoryLimitedPatchSizeFor,
     patchActiveAnswerFor,
     patchBBundleFor,
     patchBModelFor,
@@ -451,6 +454,7 @@
     ModelDownloadStatus,
     PatchRegion,
     PatchReplace,
+    PreviewPatchSize,
     ModelMoveProgress,
     PairChoice,
     Quality,
@@ -7349,6 +7353,7 @@
       | NonNullable<UiSettings['contrast']>
       | NonNullable<UiSettings['viewer_background']>
       | NonNullable<UiSettings['preview_patch']>
+      | NonNullable<UiSettings['preview_patch_size']>
       | NonNullable<UiSettings['accent']>
       | NonNullable<UiSettings['accent_custom']>
       | NonNullable<UiSettings['interface_font']>
@@ -8875,6 +8880,7 @@
   $: patchDownloads = patchPendingDownloads({
     plan,
     snapshot,
+    primaryParams: settings.primary_params,
     patchBPick,
     suggestionPick,
     patchAnswerA,
@@ -8885,11 +8891,23 @@
   $: patchNeedsDownload =
     patchDownloads.targets.length > 0 && !patchDownloads.hasManualOrTermsMissing;
   $: patchDownloadSize = patchDownloads.sizeLabel;
+  $: patchPendingDownloadSummary = patchNeedsDownload
+    ? {
+        targetsCount: patchDownloads.targets.length,
+        fileCount: patchDownloads.fileCount,
+        onlyTaef1: patchDownloads.onlyTaef1,
+        resumable: patchDownloads.resumable,
+        singleName: patchDownloads.singleName,
+        sizeLabel: patchDownloads.sizeLabel,
+        tooltip: patchDownloads.tooltip,
+      }
+    : null;
   // The request belongs to the photo that owns the preview: browsing another file keeps it.
   $: patchDownloadRequestKey = JSON.stringify({
     mediaId: patchOwnerId,
     task: settings.task,
     plan: patchPlan.map((entry) => [entry.key, entry.modelId]),
+    taef1: Boolean(settings.primary_params?.fast_preview_decoder),
     b: patchBPick ? `${patchBPick.fix}|${patchBPick.model_id}` : '',
     s: suggestionPick ? `${suggestionPick.planId}|${(suggestionPick.offers ?? []).join(',')}` : '',
   });
@@ -8897,21 +8915,21 @@
     patchDownloadArmed = false;
     previewSquare.patchForceNext = false;
   }
-  $: patchDownloadProgress = (() => {
-    if (!patchOn) return null;
+  $: patchMatchingDownloads = (() => {
     const relevantIds = new Set<string>([
       ...patchDownloads.targets.map((target) => target.model_id),
       ...patchPreparingIds,
     ]);
-    const matching = activeDownloads.filter((item) => relevantIds.has(item.model_id));
-    if (!matching.length && !patchPreparing) return null;
-    const source = matching.length ? matching : activeDownloads;
+    return activeDownloads.filter((item) => relevantIds.has(item.model_id));
+  })();
+  $: patchDownloading = patchMatchingDownloads.length > 0 || patchPreparing;
+  $: patchDownloadProgress = (() => {
+    if (!patchOn || !patchDownloading) return null;
+    const source = patchMatchingDownloads;
     const verifying = source.length > 0 && source.every((item) => item.phase === 'verifying');
     const preparingOnly = source.length > 0 && source.every((item) => item.phase === 'preparing');
     let percent = 0;
-    if (patchPreparing && downloadStatus) {
-      percent = downloadStatus.percent;
-    } else if (source.length > 0) {
+    if (source.length > 0) {
       let done = 0;
       let total = 0;
       let pctSum = 0;
@@ -8927,16 +8945,83 @@
         pctSum += item.progress;
       }
       percent = !unknown && total > 0 ? (done / total) * 100 : pctSum / source.length;
+    } else if (patchPreparing && downloadStatus) {
+      percent = downloadStatus.percent;
     }
+    const rounded = Math.max(0, Math.min(100, Math.round(percent)));
+    const totalTargets = Math.max(
+      patchPreparingIds.length,
+      patchDownloads.targets.length,
+      source.length,
+      1,
+    );
+    const doneTargets =
+      patchPreparingIds.length > 1
+        ? patchPreparingIds.filter(
+            (id) =>
+              !patchDownloads.targets.some((target) => target.model_id === id) &&
+              !source.some((item) => item.model_id === id),
+          ).length
+        : 0;
+    const currentTarget = Math.min(totalTargets, doneTargets + 1);
+    const started =
+      rounded > 0 ||
+      verifying ||
+      preparingOnly ||
+      source.some((item) => (item.downloaded_bytes ?? 0) > 0 || item.progress > 0);
     return {
       phase: verifying
         ? ('verifying' as const)
         : preparingOnly
           ? ('preparing' as const)
           : ('downloading' as const),
-      percent: Math.max(0, Math.min(100, Math.round(percent))),
+      percent: rounded,
+      started,
+      current: currentTarget,
+      total: totalTargets,
     };
   })();
+  $: patchPreferredSize = normalizePatchSize(settings.preview_patch_size);
+  $: primaryPhotoBundle = plan.find((stage) => stage.role === 'primary')?.photoModel;
+  let heldPatchMemoryLimit: PreviewPatchSize | null = null;
+  $: patchIsRunningNow =
+    snapshot.runtime.patches?.a?.state === 'running' ||
+    snapshot.runtime.patches?.b?.state === 'running';
+  $: computedPatchMemoryLimit = (() => {
+    if (!patchMedia || patchMedia.width <= 0 || patchMedia.height <= 0) return null;
+    const models = [primaryPhotoBundle, patchBBundle].filter(
+      (model): model is CatalogVideoModel => Boolean(model),
+    );
+    if (!models.length) return null;
+    const limited = memoryLimitedPatchSizeFor({
+      preferredSize: patchPreferredSize,
+      imageWidth: patchMedia.width,
+      imageHeight: patchMedia.height,
+      outputScale: settings.output_scale || 4,
+      precision: settings.precision,
+      deviceId: activeDevice?.id ?? '',
+      capabilities: snapshot.capabilities,
+      liveAvailableRam: runBusy ? 0 : snapshot.runtime.live_system_ram_available,
+      models,
+    });
+    return limited < patchPreferredSize ? limited : null;
+  })();
+  $: if (!patchIsRunningNow) {
+    heldPatchMemoryLimit = computedPatchMemoryLimit;
+  }
+  $: patchMemoryLimitedSize =
+    heldPatchMemoryLimit !== null && heldPatchMemoryLimit < patchPreferredSize
+      ? heldPatchMemoryLimit
+      : null;
+  $: activePatchBundle =
+    patchCompare && patchSide === 'b' && patchBBundle ? patchBBundle : primaryPhotoBundle;
+  $: patchKandinskyTileScale =
+    activePatchBundle && activePatchBundle.family === 'kandinsky_imagesr_2'
+      ? settings.output_scale || 4
+      : null;
+  function selectPatchSize(size: PreviewPatchSize): void {
+    void setPreference('preview_patch_size', normalizePatchSize(size));
+  }
   $: patchRegion = patchMedia ? (patchRegions[patchMedia.id] ?? null) : null;
   $: patchFrame = patchMedia?.kind === 'video' ? (patchFrames[patchMedia.id] ?? 0) : -1;
   $: patchActive = isPatchActive({
@@ -8993,7 +9078,16 @@
     patchSuspended = true;
   } else if ($planState.status !== 'loading') {
     patchSuspended = false;
-    const installed = plan.map((stage) => (stage.installed ? '1' : '0')).join('');
+    const taef1Installed = (snapshot.catalog.step_downloads ?? []).some(
+      (entry) => entry.model_id === TAEF1_MODEL_ID && entry.installed,
+    );
+    const needsTaef1Bit =
+      bundleUsesTaef1(primaryPhotoBundle?.model_id, snapshot, draftSettings.primary_params) ||
+      (patchBPick?.fix === 'upscale' &&
+        bundleUsesTaef1(patchBPick.model_id, snapshot, draftSettings.primary_params));
+    const installed = `${plan.map((stage) => (stage.installed ? '1' : '0')).join('')}${
+      needsTaef1Bit ? (taef1Installed ? '1' : '0') : ''
+    }`;
     const sync = patchSyncPlanFor({
       installed,
       seenPick: patchSeen.pick,
@@ -9213,6 +9307,7 @@
     squareDisabled,
     sectionDisabled,
     patchNeedsDownload,
+    patchDownloading,
     offline,
   });
   $: footPreviewTitle = footPreviewTitleFor({
@@ -9232,6 +9327,7 @@
     sectionDisabled,
     sectionDisabledReason,
     patchNeedsDownload,
+    patchDownloading,
     patchDownloadSize,
     offline,
   });
@@ -9248,8 +9344,8 @@
   /** `tryOffline`: the user said yes to the download although the window thinks it is offline. */
   async function openSquarePreview(tryOffline = false): Promise<void> {
     if (!squareOffered || squareDisabled) return;
-    if (patchNeedsDownload && offline && !tryOffline) return;
-    const shouldDownload = patchNeedsDownload;
+    if (patchNeedsDownload && !patchDownloading && offline && !tryOffline) return;
+    const shouldDownload = patchNeedsDownload && !patchDownloading;
     const targets = shouldDownload ? [...patchDownloads.targets] : [];
     await ensurePreviewVisible();
     previewPane?.showPatch();
@@ -9285,11 +9381,6 @@
 
   async function clickFootPreview(): Promise<void> {
     if (anyPreviewOn) {
-      if (patchOn && patchNeedsDownload) {
-        if (offline) return;
-        await downloadPatchTargets();
-        return;
-      }
       if (patchOn) closePatch();
       if (sectionOn) {
         if (previewPane) previewPane.toggleSection();
@@ -12473,6 +12564,7 @@
     anyPreviewOn,
     patchOn,
     patchNeedsDownload,
+    patchDownloading,
     patchDownloadSize,
     offline,
     bothPreviewsOffered,
@@ -12886,6 +12978,11 @@
           {patchNeedsDownload}
           {patchDownloadSize}
           {patchDownloadProgress}
+          {patchPreferredSize}
+          {patchMemoryLimitedSize}
+          onSelectPatchSize={selectPatchSize}
+          {patchKandinskyTileScale}
+          patchPendingDownload={patchPendingDownloadSummary}
           {offline}
           {patchEstimateSeconds}
           patchEmptyReason={nothingToRunReason}

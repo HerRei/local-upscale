@@ -996,6 +996,7 @@ fn a_full_settings_save_never_changes_host_owned_preferences() {
         stopped_job_result: "discard".into(),
         preview_patch: "manual".into(),
         preview_patch_shown: true,
+        preview_patch_size: 512,
         hardware_video_encode: true,
         hardware_video_decode: true,
         ..UiSettings::default()
@@ -1022,6 +1023,7 @@ fn a_full_settings_save_never_changes_host_owned_preferences() {
     assert_eq!(incoming.stopped_job_result, "discard");
     assert_eq!(incoming.preview_patch, "manual");
     assert!(incoming.preview_patch_shown);
+    assert_eq!(incoming.preview_patch_size, 512);
     assert!(incoming.hardware_video_encode);
     assert!(incoming.hardware_video_decode);
     assert_eq!(incoming.tile_size, UiSettings::default().tile_size + 64);

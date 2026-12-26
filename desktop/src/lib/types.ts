@@ -818,6 +818,8 @@ export type OutputLocation = 'folder' | 'beside' | 'ask';
 
 export type LanguageSetting = 'system' | 'en' | 'zh-CN' | 'de';
 
+export type PreviewPatchSize = 192 | 256 | 384 | 512 | 768;
+
 export interface UiSettings {
   appearance: 'dark' | 'black' | 'light' | 'system' | 'christmas';
   colour_blind_palette: boolean;
@@ -833,6 +835,8 @@ export interface UiSettings {
   preview_patch?: PreviewPatchSetting;
   /** The remembered on/off of the viewer's Preview button. */
   preview_patch_shown?: boolean;
+  /** Preferred preview square side in source pixels (`192`, `256`, `384`, `512` or `768`). */
+  preview_patch_size?: PreviewPatchSize;
   /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
   suggestions?: boolean;
   /** Labs: Recover (SeedVR2-3B Q4) for single photos; off until the user turns it on. */
