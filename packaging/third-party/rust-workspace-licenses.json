@@ -693,9 +693,9 @@
         "servo-mpl-2.0"
       ]
     },
-    "serde_json@1.0.154": {
+    "serde_json@1.0.157": {
       "repository": "https://github.com/serde-rs/json",
-      "commit": "20572a6d066958542d79cdd6cf1a7cd9f0c8e1f8",
+      "commit": "fb0e0849a5f39efdf2847519d762fd130ec9f290",
       "copyrights": [],
       "authors": [
         "Erick Tryzelaar",
