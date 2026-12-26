@@ -816,7 +816,7 @@ export interface RecipeStage {
 
 export type OutputLocation = 'folder' | 'beside' | 'ask';
 
-export type LanguageSetting = 'system' | 'en' | 'zh-CN' | 'de';
+export type LanguageSetting = 'system' | 'en' | 'zh-CN' | 'de' | 'ja';
 
 export interface UiSettings {
   appearance: 'dark' | 'black' | 'light' | 'system' | 'christmas';

@@ -42,7 +42,7 @@ vi.mock('./lib/api', () => api);
 
 import SettingsSheet from './SettingsSheet.svelte';
 import { demoSnapshot } from './lib/demo';
-import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
+import { isLocaleComplete, resetLocaleForTests, setLocalePreference } from './lib/i18n';
 import type { CapabilityInfo, SettingsSection, UiSettings } from './lib/types';
 
 afterEach(() => {
@@ -1589,17 +1589,20 @@ describe('SettingsSheet', () => {
     const user = userEvent.setup();
     const { props } = renderSheet({ section: 'general' });
     const select = screen.getByLabelText('Language') as HTMLSelectElement;
+    const jaComplete = isLocaleComplete('ja');
     expect([...select.options].map((option) => option.textContent)).toEqual([
       'System default',
       'English',
       'Deutsch (maschinell übersetzt)',
       '简体中文（机器翻译）',
+      ...(jaComplete ? ['日本語（機械翻訳）'] : []),
     ]);
     expect([...select.options].map((option) => option.value)).toEqual([
       'system',
       'en',
       'de',
       'zh-CN',
+      ...(jaComplete ? ['ja'] : []),
     ]);
     expect(select.value).toBe('system');
     await user.selectOptions(select, 'en');
@@ -1608,6 +1611,10 @@ describe('SettingsSheet', () => {
     expect(props.setPreference).toHaveBeenCalledWith('language', 'zh-CN');
     await user.selectOptions(select, 'de');
     expect(props.setPreference).toHaveBeenCalledWith('language', 'de');
+    if (jaComplete) {
+      await user.selectOptions(select, 'ja');
+      expect(props.setPreference).toHaveBeenCalledWith('language', 'ja');
+    }
     await user.selectOptions(select, 'system');
     expect(props.setPreference).toHaveBeenCalledWith('language', 'system');
   });
@@ -1629,6 +1636,7 @@ describe('SettingsSheet', () => {
       'English',
       'Deutsch (maschinell übersetzt)',
       '简体中文（机器翻译）',
+      '日本語（機械翻訳）',
       'Pseudo [Þšëüðö]',
     ]);
     expect([...select.options].map((option) => option.value)).toEqual([
@@ -1636,12 +1644,15 @@ describe('SettingsSheet', () => {
       'en',
       'de',
       'zh-CN',
+      'ja',
       'pseudo',
     ]);
     await user.selectOptions(select, 'zh-CN');
     expect(props.setPreference).toHaveBeenCalledWith('language', 'zh-CN');
     await user.selectOptions(select, 'de');
     expect(props.setPreference).toHaveBeenCalledWith('language', 'de');
+    await user.selectOptions(select, 'ja');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'ja');
     await user.selectOptions(select, 'pseudo');
     expect(props.setPreference).not.toHaveBeenCalledWith('language', 'pseudo');
     expect(document.getElementById('settings-title')?.textContent).toMatch(/^\[.+\]$/);
@@ -1650,6 +1661,8 @@ describe('SettingsSheet', () => {
   it('shows machine-translated option labels in every UI language and shows the machineNote only when the resolved locale is machine translated', async () => {
     const user = userEvent.setup();
     const originalLanguages = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages');
+    const jaComplete = isLocaleComplete('ja');
+    const jaLabel = jaComplete ? ['日本語（機械翻訳）'] : [];
     try {
       // English active: no machineNote, aria-describedby only references main desc.
       setLocalePreference('en');
@@ -1663,6 +1676,7 @@ describe('SettingsSheet', () => {
         'English',
         'Deutsch (maschinell übersetzt)',
         '简体中文（机器翻译）',
+        ...jaLabel,
       ]);
       expect(document.getElementById('settings-language-machine-note')).toBeNull();
       expect(select.getAttribute('aria-describedby')).toBe('settings-language-desc');
@@ -1682,6 +1696,7 @@ describe('SettingsSheet', () => {
         'English',
         'Deutsch (maschinell übersetzt)',
         '简体中文（机器翻译）',
+        ...jaLabel,
       ]);
 
       // Explicit Simplified Chinese: shows Chinese machineNote, option labels stay native.
@@ -1696,6 +1711,7 @@ describe('SettingsSheet', () => {
         'English',
         'Deutsch (maschinell übersetzt)',
         '简体中文（机器翻译）',
+        ...jaLabel,
       ]);
       view.unmount();
 

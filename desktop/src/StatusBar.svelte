@@ -274,7 +274,12 @@
       const dlPrefix = dlParts[0] ?? '';
       const dlSuffix = dlParts[1] ?? '';
       const dlModelName = (title: string): string => {
-        if (dlPrefix && title.startsWith(dlPrefix) && (!dlSuffix || title.endsWith(dlSuffix))) {
+        if (
+          (dlPrefix || dlSuffix) &&
+          title.startsWith(dlPrefix) &&
+          title.endsWith(dlSuffix) &&
+          title.length >= dlPrefix.length + dlSuffix.length
+        ) {
           return title.slice(dlPrefix.length, dlSuffix ? -dlSuffix.length : undefined);
         }
         return title.startsWith('Downloading ') ? title.slice('Downloading '.length) : title;

@@ -576,10 +576,12 @@ def test_080_catalog_locales_and_docs_hardware_facts_stay_accurate() -> None:
     assert "under Linux only" not in _unsupported_backend_refusal(int8)
     assert "supported AMD graphics cards with ROCm only" in _unsupported_backend_refusal(int8)
 
-    for locale_name in ("en.json", "de.json", "zh-CN.json"):
+    for locale_name in ("en.json", "de.json", "zh-CN.json", "ja.json"):
         loc = json.loads(
             (ROOT / "desktop" / "src" / "locales" / locale_name).read_text(encoding="utf-8")
         )
+        if locale_name == "ja.json" and not loc:
+            continue
         assert "10 GB" in loc["settings.labs.photoFlash.desc"], locale_name
         assert "10 GB" in loc["modelCatalog.kandinsky_imagesr_2_flash_q8.description"], locale_name
         assert "Linux" not in loc["modelLibrary.photoBundle.unavail.amdOnlyReason"], locale_name

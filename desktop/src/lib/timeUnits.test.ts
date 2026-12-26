@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { suggestionView, type SuggestionContext } from './autopilot';
 import { formatEta } from './eta-display';
-import { formatDuration, formatRoughDuration, formatTimelineEnd } from './format';
-import { resetLocaleForTests, setLocalePreference } from './i18n';
+import { formatDuration, formatRoughDuration, formatTimelineEnd, localTimeUnits } from './format';
+import { resetLocaleForTests, setLocalePreference, type Translator } from './i18n';
 import { runCell } from './modelTime';
 import { queueSummary } from './queueRun';
 import type { AutopilotPlan } from './types';
@@ -60,6 +60,26 @@ describe('time units in Chinese', () => {
       expect(formatEta(40)).toBe('40 s');
       resetLocaleForTests();
     }
+  });
+
+  it('Japanese formats clock durations and localized time units cleanly', () => {
+    setLocalePreference('ja');
+    expect(formatDuration(125)).toBe('2:05');
+    const jaTr: Translator = (key) => {
+      const units: Record<string, string> = {
+        'estimate.time.unitSecond': '秒',
+        'estimate.time.unitMinute': '分',
+        'estimate.time.unitHour': '時間',
+        'estimate.time.unitDay': '日',
+        'modelLibrary.duration.underOneSecondShort': '1 秒未満',
+      };
+      return units[key] ?? key;
+    };
+    expect(formatRoughDuration(840, false, jaTr)).toBe('≈ 14 分');
+    expect(formatRoughDuration(30, false, jaTr)).toBe('≈ 30 秒');
+    expect(formatRoughDuration(4800, false, jaTr)).toBe('≈ 1 時間 20 分');
+    expect(formatRoughDuration(0.3, false, jaTr)).toBe('1 秒未満');
+    expect(localTimeUnits('2 d 5 h', jaTr)).toBe('2 日 5 時間');
   });
 });
 

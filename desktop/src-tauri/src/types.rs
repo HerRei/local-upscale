@@ -1166,7 +1166,7 @@ fn deserialize_language<'de, D: serde::Deserializer<'de>>(
 ) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
     Ok(
-        if matches!(value.as_str(), "system" | "en" | "zh-CN" | "de") {
+        if matches!(value.as_str(), "system" | "en" | "zh-CN" | "de" | "ja") {
             value
         } else {
             default_language()

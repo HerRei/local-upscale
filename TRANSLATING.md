@@ -8,7 +8,7 @@ Partial translations are welcome. Any key you leave out (or leave empty) automat
 
 1. Open [`translate/LocalSR-translate.html`](translate/LocalSR-translate.html) on GitHub and click **Download raw file** to save it to your computer.
 2. Double-click the downloaded `LocalSR-translate.html` file to open it in your browser (Chrome, Edge, Firefox, or Safari). It runs completely offline.
-3. Pick your language at the top (for example Simplified Chinese `zh-CN`, German `de`, or choose **Other language** and enter a BCP 47 tag). Start with the **Start here** group, which covers the main window, Settings, first launch, and errors.
+3. Pick your language at the top (for example Simplified Chinese `zh-CN`, German `de`, Japanese `ja`, or choose **Other language** and enter a BCP 47 tag). Start with the **Start here** group, which covers the main window, Settings, first launch, and errors.
 4. Your work autosaves in the browser. You can also click **Import a file** to continue from an existing JSON catalog.
 5. Click **Download `<lang>.json`** when you are ready (a partial translation is fine).
 6. Send the downloaded file in either of two ways:
@@ -25,6 +25,7 @@ All desktop app catalogs are in [`desktop/src/locales/`](desktop/src/locales/):
 | `en.context.json` | Plain-English description of where each key appears and what its placeholders mean |
 | `zh-CN.json` | Simplified Chinese (简体中文) |
 | `de.json` | German (Deutsch): standard German spelling with ß; impersonal UI text, and lowercase „du“ where the user is addressed |
+| `ja.json` | Japanese (日本語) |
 | `pseudo.json` | Auto-generated test file for developers (do not edit by hand) |
 
 Each catalog uses the **i18next JSON v4** format, so it can be edited directly in a text editor or imported into Weblate or Crowdin without conversion.
@@ -48,7 +49,7 @@ Example (`desktop/src/locales/de.json`):
 
 ## Starting a new language
 
-1. Create a new file in `desktop/src/locales/` named after the language's standard BCP 47 tag (for example `fr.json` for French, `ja.json` for Japanese, `pt-BR.json` for Brazilian Portuguese, or `zh-TW.json` for Traditional Chinese).
+1. Create a new file in `desktop/src/locales/` named after the language's standard BCP 47 tag (for example `fr.json` for French, `ko.json` for Korean, `pt-BR.json` for Brazilian Portuguese, or `zh-TW.json` for Traditional Chinese).
 2. Start with `{}` and add translated keys from `en.json`.
 3. To make the new language selectable in **Settings > General > Language**, register it in three small places (or mention it in your pull request and a maintainer will add it for you):
    - `desktop/src/lib/i18n/catalogs.ts` (`SHIPPED_LOCALES` and `CATALOGS`)
@@ -138,7 +139,7 @@ To see how many keys are translated in a file:
 node -e '
 const fs = require("fs");
 const en = Object.keys(JSON.parse(fs.readFileSync("desktop/src/locales/en.json", "utf8"))).length;
-for (const file of ["zh-CN.json", "de.json"]) {
+for (const file of ["zh-CN.json", "de.json", "ja.json"]) {
   const cur = JSON.parse(fs.readFileSync("desktop/src/locales/" + file, "utf8"));
   const done = Object.values(cur).filter(Boolean).length;
   console.log(file, `${done}/${en} (${Math.round((done / en) * 100)}%)`);
