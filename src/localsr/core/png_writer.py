@@ -225,9 +225,14 @@ def _without_native(lines: bytes, prime: bytes, last: bool, level: int) -> bytes
     return _python_deflate(lines, prime, last, level)
 
 
+_UINT32_MAX = 0xFFFF_FFFF
+
+
 def _raw_deflate(lines: bytes, prime: bytes, last: bool, level: int) -> bytes:
     """Raw deflate of ``lines`` with ``prime`` as the window before it, ended with a sync
     flush, or as the end of the stream when ``last``."""
+    if len(lines) > _UINT32_MAX:
+        return _python_deflate(lines, prime, last, level)
     library = _native()
     if library is None:
         return _python_deflate(lines, prime, last, level)
@@ -241,6 +246,8 @@ def _raw_deflate(lines: bytes, prime: bytes, last: bool, level: int) -> bytes:
         if prime and library.deflateSetDictionary(ctypes.byref(stream), prime, len(prime)):
             return _without_native(lines, prime, last, level)
         capacity = int(library.deflateBound(ctypes.byref(stream), len(lines))) + 64
+        if capacity > _UINT32_MAX:
+            return _python_deflate(lines, prime, last, level)
         output = ctypes.create_string_buffer(capacity)
         source = ctypes.c_char_p(lines)
         stream.next_in = ctypes.cast(source, ctypes.c_void_p)
@@ -403,6 +410,8 @@ def zlib_compress(data: bytes, level: int = 6) -> bytes:
     """Standard zlib-wrapped deflate using libdeflate (when available for TIFF strips),
     falling back to Pillow's zlib-ng library, then the zlib-ng binding and then Python's
     stdlib zlib."""
+    if len(data) > _UINT32_MAX:
+        return _zlib_ng_or_zlib(data, level)
     if fast_export_enabled("LOCALSR_LIBDEFLATE") and libdeflate_available():
         # libdeflate level 1 matches zlib-ng level 2-3 file sizes at 1.58-2.14x higher speed
         # on 8-bit and 16-bit predictor=2 TIFF strips.
@@ -411,6 +420,8 @@ def zlib_compress(data: bytes, level: int = 6) -> bytes:
         if module is not None:
             try:
                 return bytes(module.zlib_compress(data, ld_level))
+            except MemoryError:
+                raise
             except Exception:  # noqa: BLE001 - fall back to the other encoders
                 global _DEFLATE_MODULE
                 _DEFLATE_MODULE = None
@@ -433,6 +444,8 @@ def zlib_compress(data: bytes, level: int = 6) -> bytes:
         return _zlib_ng_or_zlib(data, level)
     try:
         capacity = int(library.deflateBound(ctypes.byref(stream), len(data))) + 64
+        if capacity > _UINT32_MAX:
+            return _zlib_ng_or_zlib(data, level)
         output = ctypes.create_string_buffer(capacity)
         source = ctypes.c_char_p(data)
         stream.next_in = ctypes.cast(source, ctypes.c_void_p)

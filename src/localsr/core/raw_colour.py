@@ -173,6 +173,8 @@ def measure_raw_colour(path: str | Path) -> RawColour:
     import rawpy
 
     with rawpy.imread(str(path)) as raw:
+        if raw.num_colors != 3:
+            raise RawColourError("Linear DNG output requires a three-colour RGB RAW photo.")
         # The matrix: half-size renders bin four photosites into one pixel with no demosaicing,
         # so the camera's values and linear sRGB differ by exactly a matrix. A demosaiced pair
         # does not (the interpolation sees different values), and fits worse.

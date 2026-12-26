@@ -2059,12 +2059,18 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 publish_kw["expected_staged_file_identity"] = staged_id
             try:
                 with staged_handle:
-                    staged_handle.write(result_bytes)
-                    staged_handle.flush()
-                    # FAT32 and exFAT number a file by its first cluster: pin it as written.
-                    staged_id = file_identity_of_open_file(staged_handle)
-                    if staged_id is not None:
-                        publish_kw["expected_staged_file_identity"] = staged_id
+                    try:
+                        staged_handle.write(result_bytes)
+                        staged_handle.flush()
+                    finally:
+                        # FAT32 and exFAT number a file by its first cluster: pin it as written
+                        # before closing, even if writing or flushing fails partway through.
+                        try:
+                            staged_id = file_identity_of_open_file(staged_handle) or staged_id
+                        except (OSError, ValueError):
+                            pass
+                        if staged_id is not None:
+                            publish_kw["expected_staged_file_identity"] = staged_id
                 published_sha256 = publish_output(staged_path, output, save_cancel, **publish_kw)
             except BaseException:
                 unlink_verified_child(

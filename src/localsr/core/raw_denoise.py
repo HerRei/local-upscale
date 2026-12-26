@@ -485,7 +485,7 @@ def develop(
         raise Unavailable("ONNX Runtime is missing from this LocalSR.")
     try:
         data = raw_develop.read_raw(path, source_bytes=source_bytes)
-    except ValueError as error:
+    except (ValueError, RuntimeError) as error:
         raise Unavailable(str(error)) from error
     meta = data.meta
     if meta.width * meta.height > MAX_PIXELS:
@@ -498,7 +498,10 @@ def develop(
             raise Unavailable("This model is for Fujifilm X-Trans RAW files.")
         model_path = verified_model_path(request.model_id, request.model_path)
         network = _Network(model_path, request.iso, conditioned=True)
-        picture, origin = bayer_input(data)
+        try:
+            picture, origin = bayer_input(data)
+        except (ValueError, RuntimeError) as error:
+            raise Unavailable(str(error)) from error
         del data
         result = _windows(request, network, picture)
         del picture
@@ -510,7 +513,10 @@ def develop(
         del data
         model_path = xtrans_model_path(request)
         network = _Network(model_path, request.iso, conditioned=False)
-        camera, meta = raw_develop.linear_camera_rgb(path, source_bytes=source_bytes)
+        try:
+            camera, meta = raw_develop.linear_camera_rgb(path, source_bytes=source_bytes)
+        except (ValueError, RuntimeError) as error:
+            raise Unavailable(str(error)) from error
         np.clip(camera, 0.0, 1.0, out=camera)
         picture = camera.astype(np.float16)
         del camera

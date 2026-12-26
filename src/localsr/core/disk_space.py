@@ -23,7 +23,12 @@ from pathlib import Path
 from typing import Any
 
 from localsr.core.batch_scheduler import max_open_photos
-from localsr.core.target_size import require_format_edges
+from localsr.core.target_size import (
+    MAX_EDGE,
+    MAX_OUTPUT_PIXELS,
+    TargetSizeError,
+    require_format_edges,
+)
 
 # Keep the measured swap headroom on non-Windows systems: a 12 MP photo at 4x peaks near
 # 5.8 GB of memory, the desktop app about 1 GB more, and macOS pages memory out to this volume.
@@ -467,6 +472,11 @@ def require_image_room(
                     "which the fallback TIFF writer cannot produce. Choose a smaller size "
                     "or enable the fast TIFF writer."
                 )
+    if out_width > MAX_EDGE or out_height > MAX_EDGE or out_width * out_height > MAX_OUTPUT_PIXELS:
+        raise TargetSizeError(
+            f"A photo of {width} \N{MULTIPLICATION SIGN} {height} px at "
+            f"{out_width} \N{MULTIPLICATION SIGN} {out_height} px is larger than LocalSR writes."
+        )
     require_save_memory(
         fmt,
         width * scale * height * scale,

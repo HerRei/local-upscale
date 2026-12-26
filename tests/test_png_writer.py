@@ -550,3 +550,88 @@ def test_the_zlib_ng_binding_joins_primed_sync_flushed_strips_into_one_stream(mo
     classic = io.BytesIO()
     png_writer.write_png(classic, picture.size, picture.rows, level=6, threads=3)
     assert len(ours.getvalue()) < len(classic.getvalue())
+
+
+def test_raw_deflate_and_zlib_compress_delegate_when_input_or_bound_exceeds_uint32(monkeypatch):
+    class _OversizedBytes(bytes):
+        def __new__(cls, payload: bytes, fake_len: int):
+            obj = super().__new__(cls, payload)
+            obj._fake_len = fake_len
+            return obj
+
+        def __len__(self) -> int:
+            return self._fake_len
+
+    class _FakeNativeOverflowBound:
+        def zlibVersion(self):
+            return b"1.3.1"
+
+        def deflateInit2_(self, *_args):
+            return 0
+
+        def deflateSetDictionary(self, *_args):
+            return 0
+
+        def deflateBound(self, _stream, _source_len):
+            return 0xFFFF_FFDF  # + 64 -> 0x1_0000_001F > 0xFFFF_FFFF
+
+        def deflate(self, *_args):
+            raise AssertionError("native deflate must not run with overflowed uint32 avail_out")
+
+        def deflateEnd(self, *_args):
+            return 0
+
+    payload = b"LocalSR large strip " * 256
+    monkeypatch.setattr(png_writer, "_NATIVE", _FakeNativeOverflowBound())
+    monkeypatch.setattr(png_writer, "_DEFLATE_MODULE", None)
+    monkeypatch.setattr(png_writer, "_LIBDEFLATE", None)
+
+    raw_out = png_writer._raw_deflate(payload, b"", True, 6)
+    assert zlib.decompressobj(-15).decompress(raw_out) == payload
+
+    zlib_out = png_writer.zlib_compress(payload, level=6)
+    assert zlib.decompress(zlib_out) == payload
+
+    py_calls: list[str] = []
+    monkeypatch.setattr(
+        png_writer,
+        "_python_deflate",
+        lambda _lines, _prime, _last, _level: py_calls.append("raw") or b"delegated-raw",
+    )
+    monkeypatch.setattr(
+        png_writer,
+        "_zlib_ng_or_zlib",
+        lambda _data, _level: py_calls.append("zlib") or b"delegated-zlib",
+    )
+    huge = _OversizedBytes(b"x", 0x1_0000_0000)
+    assert png_writer._raw_deflate(huge, b"", True, 6) == b"delegated-raw"
+    assert png_writer.zlib_compress(huge, level=6) == b"delegated-zlib"
+    assert py_calls == ["raw", "zlib"]
+
+
+def test_zlib_compress_memory_error_does_not_permanently_disable_deflate_module(monkeypatch):
+    calls = 0
+
+    class _TransientOomDeflate:
+        @staticmethod
+        def zlib_compress(data: bytes, level: int) -> bytes:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise MemoryError("transient strip allocation spike")
+            return zlib.compress(data, level)
+
+    fake_mod = _TransientOomDeflate()
+    monkeypatch.delenv("LOCALSR_LIBDEFLATE", raising=False)
+    monkeypatch.delenv("LOCALSR_FAST_EXPORT", raising=False)
+    monkeypatch.setattr(png_writer, "_DEFLATE_MODULE", fake_mod)
+    monkeypatch.setattr(png_writer, "_LIBDEFLATE", None)
+
+    payload = b"LocalSR strip " * 512
+    with pytest.raises(MemoryError):
+        png_writer.zlib_compress(payload, level=3)
+    assert png_writer._DEFLATE_MODULE is fake_mod
+
+    recovered = png_writer.zlib_compress(payload, level=3)
+    assert zlib.decompress(recovered) == payload
+    assert calls == 2

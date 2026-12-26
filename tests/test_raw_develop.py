@@ -388,3 +388,64 @@ def test_only_a_two_by_two_block_with_red_green_green_blue_is_bayer():
     assert cfa(np.array([[0, 1], [0, 1]])) == "other"
     assert cfa(np.zeros((4, 4), dtype=int)) == "other"
     assert cfa(np.zeros((6, 6), dtype=int)) == "xtrans"
+
+
+def test_cfa_kind_rejects_four_colour_sensors_and_non_diagonal_red_blue_patterns(tmp_path):
+    cfa = raw_develop._cfa_kind
+    bayer_pat = np.array([[0, 1], [3, 2]])
+    assert cfa(bayer_pat, num_colors=4, color_desc=b"RGBE") == "other"
+    assert cfa(bayer_pat, num_colors=4, color_desc=b"GMCY") == "other"
+    assert cfa(bayer_pat, num_colors=3, color_desc=b"CYGM") == "other"
+    # Adjacent red (0) and blue (2) cannot shift to R G / G B.
+    assert cfa(np.array([[0, 2], [1, 3]])) == "other"
+    assert cfa(np.array([[0, 2], [1, 1]])) == "other"
+
+    rgbe = tmp_path / "rgbe.dng"
+    cm4 = [0.8, -0.2, -0.05, -0.3, 1.1, 0.15, -0.05, 0.1, 0.65, -0.1, 0.8, 0.2]
+    rats = tuple(v for x in cm4 for v in (int(round(x * 10000)), 10000))
+    tifffile.imwrite(
+        rgbe,
+        np.full((64, 64), 1000, dtype=np.uint16),
+        photometric=32803,
+        extratags=[
+            (271, "s", 0, "Sony", True),
+            (272, "s", 0, "DSC-F828", True),
+            (50706, "B", 4, (1, 4, 0, 0), True),
+            (33421, "H", 2, (2, 2), True),
+            (33422, "B", 4, (0, 1, 3, 2), True),
+            (50710, "B", 4, (0, 1, 2, 6), True),
+            (50711, "H", 1, 1, True),
+            (50714, "H", 1, 64, True),
+            (50717, "H", 1, 4095, True),
+            (50721, 10, 12, rats, True),
+        ],
+        compression=None,
+        metadata=None,
+    )
+    assert raw_develop.read_raw(str(rgbe)).meta.cfa == "other"
+
+
+def test_read_raw_rejects_linear_dng_and_normalise_mosaic_guards_colour_index(tmp_path):
+    linear_dng = tmp_path / "linear.dng"
+    tifffile.imwrite(
+        linear_dng,
+        np.full((32, 48, 3), 12000, dtype=np.uint16),
+        photometric=34892,
+        planarconfig="contig",
+        extratags=[
+            (50706, "B", 4, (1, 4, 0, 0), True),
+            (50717, "I", 3, (65535, 65535, 65535), True),
+        ],
+        compression=None,
+    )
+    with pytest.raises(ValueError):
+        raw_develop.read_raw(str(linear_dng))
+
+    bayer_path = tmp_path / "bayer.dng"
+    write_dng(bayer_path, scene(32, 48))
+    data = raw_develop.read_raw(str(bayer_path))
+    bad_colours = data.colours.copy()
+    bad_colours[0, 0] = 6
+    bad_data = raw_develop.RawData(meta=data.meta, mosaic=data.mosaic, colours=bad_colours)
+    with pytest.raises(ValueError, match="colour"):
+        raw_develop.normalise_mosaic(bad_data)

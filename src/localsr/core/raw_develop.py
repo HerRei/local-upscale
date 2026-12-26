@@ -86,12 +86,40 @@ def _camera_wb(raw: Any) -> tuple[float, float, float]:
     return (red / green, 1.0, blue / green)
 
 
-def _cfa_kind(pattern: np.ndarray) -> str:
+def _find_bayer_offset(pattern: np.ndarray) -> tuple[int, int] | None:
+    """Rows and columns to drop so that the sites read R G / G B, or None if impossible."""
+    for row in range(2):
+        for col in range(2):
+            shifted = np.roll(np.roll(pattern, -row, axis=0), -col, axis=1)
+            if (
+                shifted[0, 0] == 0
+                and shifted[1, 1] == 2
+                and {int(shifted[0, 1]), int(shifted[1, 0])} <= {1, 3}
+            ):
+                return (row, col)
+    return None
+
+
+def _cfa_kind(
+    pattern: np.ndarray,
+    *,
+    num_colors: int = 3,
+    color_desc: bytes | str = b"RGBG",
+) -> str:
     """ "bayer" for a 2x2 repeat of one red, two green and one blue site (a monochrome or
     four-colour sensor is "other"), "xtrans" for the 6x6 repeat, else "other"."""
+    desc = (
+        color_desc.decode("ascii", errors="ignore")
+        if isinstance(color_desc, bytes | bytearray)
+        else str(color_desc)
+    ).rstrip("\x00")
+    if num_colors != 3 or desc not in ("RGBG", "RGB"):
+        return "other"
     if pattern.shape == (2, 2):
         colours = sorted(int(value) for value in pattern.flatten())
-        return "bayer" if colours in ([0, 1, 1, 2], [0, 1, 2, 3]) else "other"
+        if colours in ([0, 1, 1, 2], [0, 1, 2, 3]) and _find_bayer_offset(pattern) is not None:
+            return "bayer"
+        return "other"
     if pattern.shape == (6, 6):
         return "xtrans"
     return "other"
@@ -99,16 +127,7 @@ def _cfa_kind(pattern: np.ndarray) -> str:
 
 def _bayer_offset(pattern: np.ndarray) -> tuple[int, int]:
     """Rows and columns to drop so that the sites read R G / G B, or (0, 0) if impossible."""
-    for row in range(2):
-        for col in range(2):
-            shifted = np.roll(np.roll(pattern, -row, axis=0), -col, axis=1)
-            if (
-                shifted[0, 0] == 0
-                and shifted[1, 1] == 2
-                and {shifted[0, 1], shifted[1, 0]} <= {1, 3}
-            ):
-                return (row, col)
-    return (0, 0)
+    return _find_bayer_offset(pattern) or (0, 0)
 
 
 def _raw_source(path: str, source_bytes: bytes | None) -> str | io.BytesIO:
@@ -125,9 +144,19 @@ def read_raw(path: str, *, source_bytes: bytes | None = None) -> RawData:
     with rawpy.imread(_raw_source(path, source_bytes)) as raw:
         sizes = raw.sizes
         require_pixel_budget(sizes.raw_width, sizes.raw_height)
-        mosaic = np.array(raw.raw_image_visible, dtype=np.uint16, copy=True)
-        colours = np.array(raw.raw_colors_visible, dtype=np.uint8, copy=True)
-        pattern = np.asarray(raw.raw_pattern)
+        raw_pattern = raw.raw_pattern
+        if raw_pattern is None:
+            raise ValueError("This file is a linear DNG without a sensor mosaic.")
+        try:
+            mosaic = np.array(raw.raw_image_visible, dtype=np.uint16, copy=True)
+            colours = np.array(raw.raw_colors_visible, dtype=np.uint8, copy=True)
+        except RuntimeError as error:
+            raise ValueError(
+                "This file does not contain a single-channel sensor mosaic."
+            ) from error
+        pattern = np.asarray(raw_pattern)
+        if pattern.ndim != 2:
+            raise ValueError("This file has no 2D colour filter pattern.")
         black = [float(value) for value in raw.black_level_per_channel][:4]
         black += [black[-1]] * (4 - len(black))
         xyz_matrix = np.asarray(raw.rgb_xyz_matrix, dtype=np.float64)[:3]
@@ -139,8 +168,13 @@ def read_raw(path: str, *, source_bytes: bytes | None = None) -> RawData:
             xyz_to_camera = None
             if np.abs(to_srgb).sum() == 0:
                 raise ValueError("This RAW file has no colour matrix.")
+        cfa = _cfa_kind(
+            pattern,
+            num_colors=int(raw.num_colors),
+            color_desc=raw.color_desc,
+        )
         meta = RawMeta(
-            cfa=_cfa_kind(pattern),
+            cfa=cfa,
             pattern=tuple(tuple(int(v) for v in row) for row in pattern),
             black=(black[0], black[1], black[2], black[3]),
             white=float(raw.white_level),
@@ -150,7 +184,7 @@ def read_raw(path: str, *, source_bytes: bytes | None = None) -> RawData:
             flip=int(sizes.flip),
             width=int(mosaic.shape[1]),
             height=int(mosaic.shape[0]),
-            bayer_offset=_bayer_offset(pattern) if pattern.shape == (2, 2) else (0, 0),
+            bayer_offset=_bayer_offset(pattern) if cfa == "bayer" else (0, 0),
         )
     return RawData(meta=meta, mosaic=mosaic, colours=colours)
 
@@ -163,6 +197,10 @@ def normalise_mosaic(data: RawData) -> np.ndarray:
     """
     meta = data.meta
     black = np.asarray(meta.black, dtype=np.float32)
+    if int(data.colours.max(initial=0)) >= len(black):
+        raise ValueError(
+            "This RAW file uses colour indices outside the four-channel black level table."
+        )
     span = np.maximum(meta.white - black, 1.0).astype(np.float32)
     # Both lookups are indexed by colour index; fancy indexing keeps this one pass per band.
     result = np.empty(data.mosaic.shape, dtype=np.float32)

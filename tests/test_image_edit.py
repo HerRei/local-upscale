@@ -3774,3 +3774,96 @@ def test_edit_command_always_pins_conv_direct(device, backend, rocm):
     )
     assert command[command.index("--conv-direct") + 1] in {"on", "off"}
     assert command.count("--conv-direct") == 1
+
+
+def test_beside_edit_cleans_staged_temp_on_fat_when_flush_fails_after_allocating_clusters(
+    monkeypatch, tmp_path
+):
+    import errno
+    import os
+
+    if os.name != "posix":
+        return
+
+    from PIL import Image
+
+    from tests.test_output_publish import _beside_folder, _identity, _number_files_like_fat
+
+    folder, scratch = _beside_folder(tmp_path.resolve())
+    source = folder / "IMG_0002.JPG"
+    Image.new("RGB", (128, 96)).save(source, format="JPEG")
+    result = folder / "IMG_0002_localsr_edit.png"
+    request = {
+        "job_id": "beside-edit-enospc",
+        "model_id": model()["model_id"],
+        "prompt": "Change the background.",
+        "device": "mps",
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(source),
+        "output_path": str(result),
+        "scratch_directory": str(scratch),
+        "output_temporary_directory": str(scratch),
+        "expected_output_dir_identity": _identity(folder),
+        "expected_scratch_dir_identity": _identity(scratch),
+    }
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in model()["files"]},
+    )
+
+    class FixtureProcess:
+        def __init__(self, command, **_kwargs):
+            native = json.loads(Path(command[-1]).read_text())["command"]
+            Image.new("RGB", (128, 96), "blue").save(native[native.index("-o") + 1])
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+    real_open = image_edit.open_owned_temporary_verified
+
+    class _FlushFailsAfterClusterAlloc:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def fileno(self):
+            return self._inner.fileno()
+
+        def write(self, payload):
+            self._inner.write(payload[:64])
+            self._inner.flush()
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        def flush(self):
+            return self._inner.flush()
+
+        def close(self):
+            return self._inner.close()
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return self._inner.__exit__(exc_type, exc, tb)
+
+    def _open_failing_temp(*args, **kwargs):
+        staged_path, handle = real_open(*args, **kwargs)
+        return staged_path, _FlushFailsAfterClusterAlloc(handle)
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", FixtureProcess)
+    monkeypatch.setattr(image_edit, "open_owned_temporary_verified", _open_failing_temp)
+    memory = EditMemory(26 * GIB, 25 * GIB, unified=True)
+    _number_files_like_fat(monkeypatch)
+    with pytest.raises(OSError):
+        image_edit.run_edit_job(
+            request, threading.Event(), lambda _: None, sampler=lambda _: memory
+        )
+    monkeypatch.undo()
+    assert not result.exists()
+    assert not list(scratch.iterdir())
