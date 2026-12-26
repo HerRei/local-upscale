@@ -39,8 +39,6 @@ The connected Android test uses the `localsr_api36` emulator and takes about 10 
 
 Run `tools/export_models.py` to export models and `tools/export_models.py --check` to check them. See [tools/README.md](tools/README.md) for the required interpreter and dependencies.
 
-Model candidates for the next release and their on-device benchmark (iPhone and Android): [docs/model-candidates-2026-11.md](docs/model-candidates-2026-11.md).
-
 ## Known limits
 
 - Inputs up to 3 MP produce 4× output. Larger inputs produce 2× output after a 12 MP input cap, keeping output at or below 48 MP. An optional Full 4× mode requires sufficient memory and can produce up to 192 MP.

@@ -19,6 +19,7 @@ New here? Start with the [project README](../README.md) and the
 | [Automation](automation.md) | The `localsr` command line, watch folders and benchmarks |
 | [Lightroom and Photoshop plugins](adobe-plugins.md) | Sending photos from Adobe's apps to LocalSR and getting the results back |
 | [Benchmark](benchmark.md) | What the CPU and GPU benchmarks measure |
+| [Model cache cleanup](cache-cleanup.md) | Compiled model caches shown and cleared in Settings → Storage |
 | [Updates](updates.md) | How in-app updates and engine downloads work, backups and recovery |
 
 ## Building and contributing
