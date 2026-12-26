@@ -24,6 +24,7 @@
   import { ACCENT_SWATCHES, DEFAULT_ACCENT_HEX, normalizeAccentHex, onAccent } from './lib/accent';
   import * as api from './lib/api';
   import { isIntelMacEdition, isWindowsArmLabsEdition } from './lib/buildEdition';
+  import { labsVisibility } from './lib/labsAvailability';
   import { engineDisplayName } from './lib/engines';
   import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
   import { formatBytes } from './lib/format';
@@ -232,54 +233,22 @@
   let suggestionsKept = false;
   $: if (section === 'labs' && (suggestionsAvailable || settings.suggestions))
     suggestionsKept = true;
-  $: hardwareEncodeShown = Boolean(
-    snapshot?.engine?.features.includes('hardware_video_encode_labs') ||
-    settings.hardware_video_encode,
-  );
-  $: hardwareDecodeShown = Boolean(
-    snapshot?.engine?.features.includes('hardware_video_decode_labs') ||
-    settings.hardware_video_decode,
-  );
-  $: hardwareVideoShown = hardwareEncodeShown || hardwareDecodeShown;
-  // The host lists the marker wherever the engine runs Recover (SeedVR2-3B Q4 on photos).
-  $: photoRecoverShown = Boolean(
-    snapshot?.engine?.features.includes('image_seedvr2_recover_labs') || settings.photo_recover,
-  );
-  // The host lists the marker wherever the engine runs Kandinsky ImageSR 2.0 Flash.
-  $: photoFlashShown = Boolean(
-    snapshot?.engine?.features.includes('image_kandinsky_sr_flash_labs') || settings.photo_flash,
-  );
-  // The host lists the marker wherever the engine runs Live ×2 (Apple silicon with Core ML).
-  $: liveVideoShown = Boolean(
-    snapshot?.engine?.features.includes('video_live_ane_labs') || settings.live_video,
-  );
-  $: expandShown = Boolean(snapshot?.engine?.features.includes('edit_expand') || settings.expand);
+  $: labs = labsVisibility(snapshot?.engine?.features, settings, suggestionsAvailable);
+  $: hardwareEncodeShown = labs.hardwareEncodeShown;
+  $: hardwareDecodeShown = labs.hardwareDecodeShown;
+  $: hardwareVideoShown = labs.hardwareVideoShown;
+  $: photoRecoverShown = labs.photoRecoverShown;
+  $: photoFlashShown = labs.photoFlashShown;
+  $: liveVideoShown = labs.liveVideoShown;
+  $: expandShown = labs.expandShown;
   // Recover and Expand run on an Apple, NVIDIA or AMD GPU only: without one their switch says
   // so (GUI R2 C2-12). The hardware sentence names what this platform has.
   $: labsGpuHere = (capabilities?.devices ?? []).some(editGpuDevice);
   $: photoRecoverNeeds = isMac
     ? $t('settings.labs.photoRecover.needsMac')
     : $t('settings.labs.photoRecover.needsGpu');
-  $: if (
-    section === 'labs' &&
-    (suggestionsAvailable ||
-      settings.suggestions ||
-      hardwareVideoShown ||
-      photoRecoverShown ||
-      photoFlashShown ||
-      liveVideoShown ||
-      expandShown)
-  )
-    labsKept = true;
-  $: labsShown =
-    suggestionsAvailable ||
-    Boolean(settings.suggestions) ||
-    hardwareVideoShown ||
-    photoRecoverShown ||
-    photoFlashShown ||
-    liveVideoShown ||
-    expandShown ||
-    labsKept;
+  $: if (section === 'labs' && labs.labsAvailable) labsKept = true;
+  $: labsShown = labs.labsAvailable || labsKept;
   $: sections = [
     { id: 'general' as const, label: $t('settings.section.general') },
     { id: 'appearance' as const, label: $t('settings.section.appearance') },

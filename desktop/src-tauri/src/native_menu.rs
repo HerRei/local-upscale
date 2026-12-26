@@ -583,6 +583,11 @@ fn menu_layout_with(
             None,
         ),
         entry(
+            "help.whats-new",
+            strings.get("whatsNew.title", "What's new in 0.8.0"),
+            None,
+        ),
+        entry(
             REPORT_PROBLEM_ID,
             strings.get("native.menu.reportProblem", "Report a Problem…"),
             None,
@@ -1486,5 +1491,52 @@ mod tests {
         for preview_only in COMPARE_PREVIEW_ONLY_ITEMS {
             assert!(ids.contains(preview_only), "missing {preview_only}");
         }
+    }
+
+    #[test]
+    fn help_menu_places_whats_new_after_user_guide_on_every_platform() {
+        for platform in ["macos", "windows", "linux"] {
+            let layout = menu_layout_for_platform(&[], &[], platform);
+            let help = layout.iter().find(|s| s.title == "Help").unwrap();
+            let guide_index = help
+                .items
+                .iter()
+                .position(|item| matches!(item, LayoutEntry::Item { id, .. } if id == "help.guide"))
+                .expect("Help contains help.guide");
+            let whats_new_index = help
+                .items
+                .iter()
+                .position(
+                    |item| matches!(item, LayoutEntry::Item { id, .. } if id == "help.whats-new"),
+                )
+                .expect("Help contains help.whats-new");
+            let report_index = help
+                .items
+                .iter()
+                .position(
+                    |item| matches!(item, LayoutEntry::Item { id, .. } if id == REPORT_PROBLEM_ID),
+                )
+                .expect("Help contains help.report-problem");
+            assert_eq!(whats_new_index, guide_index + 1, "platform={platform}");
+            assert_eq!(report_index, whats_new_index + 1, "platform={platform}");
+            assert_eq!(
+                help.items[whats_new_index],
+                entry("help.whats-new", "What's new in 0.8.0", None),
+                "platform={platform}"
+            );
+        }
+
+        let strings = NativeStrings::from_pairs(&[
+            ("native.menu.help", "Hilfe"),
+            ("whatsNew.title", "Neu in 0.8.0"),
+        ]);
+        let localized = menu_layout_with(&[], &[], &strings, false, false, "macos");
+        let help = localized
+            .iter()
+            .find(|s| s.title == "Hilfe")
+            .expect("localized Help submenu");
+        assert!(help
+            .items
+            .contains(&entry("help.whats-new", "Neu in 0.8.0", None)));
     }
 }

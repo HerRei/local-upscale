@@ -8,10 +8,14 @@
   export let addFolder: (() => void) | undefined = undefined;
   export let dropping = false;
   export let openWorkflows: () => void = () => {};
+  export let openWhatsNew: (opener?: HTMLElement | null) => void = () => {};
 
+  let wellEl: HTMLDivElement;
   let shot: HTMLSpanElement;
   let canvas: HTMLCanvasElement;
   let dividerLeft = 50;
+  let bottomClearance = 0;
+  let canvasPainted = false;
 
   // A small dusk landscape: sharp on the right of the divider, pixelated on the left.
   function paintScene(context: CanvasRenderingContext2D, width: number, height: number): void {
@@ -46,8 +50,9 @@
     });
   }
 
-  onMount(() => {
-    const context = canvas?.getContext('2d');
+  function paintCanvas(): void {
+    if (canvasPainted || !canvas || !shot) return;
+    const context = canvas.getContext('2d');
     // Headless test environments may provide a canvas without 2D drawing.
     if (!context || typeof context.createLinearGradient !== 'function') return;
     const scale = Math.min(2, window.devicePixelRatio || 1);
@@ -80,6 +85,69 @@
     context.drawImage(sharp, 0, 0);
     context.restore();
     dividerLeft = phase * 100;
+    canvasPainted = true;
+  }
+
+  function measureWelcomeOverlap(): void {
+    if (!wellEl) return;
+    const notice = document.querySelector<HTMLElement>('.welcome-notice');
+    if (!notice) {
+      bottomClearance = 0;
+      return;
+    }
+    const wellRect = wellEl.getBoundingClientRect();
+    const noticeRect = notice.getBoundingClientRect();
+    if (wellRect.height <= 0 || noticeRect.height <= 0) {
+      bottomClearance = 0;
+      return;
+    }
+    const horizontalOverlap = noticeRect.right > wellRect.left && noticeRect.left < wellRect.right;
+    const overlap = Math.ceil(wellRect.bottom - noticeRect.top) + 12;
+    bottomClearance =
+      horizontalOverlap && overlap > 0
+        ? Math.min(overlap, Math.max(0, Math.floor(wellRect.height - 72)))
+        : 0;
+  }
+
+  onMount(() => {
+    paintCanvas();
+    measureWelcomeOverlap();
+
+    let observedNotice: HTMLElement | null = null;
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            measureWelcomeOverlap();
+            paintCanvas();
+          })
+        : null;
+    if (ro && wellEl) ro.observe(wellEl);
+
+    const syncNoticeObserver = (): void => {
+      const notice = document.querySelector<HTMLElement>('.welcome-notice');
+      if (notice !== observedNotice) {
+        if (ro && observedNotice) ro.unobserve(observedNotice);
+        observedNotice = notice;
+        if (ro && observedNotice) ro.observe(observedNotice);
+      }
+      measureWelcomeOverlap();
+      paintCanvas();
+    };
+    syncNoticeObserver();
+
+    const shell = wellEl?.closest('.app-shell');
+    const mo =
+      typeof MutationObserver !== 'undefined' && shell
+        ? new MutationObserver(syncNoticeObserver)
+        : null;
+    mo?.observe(shell!, { childList: true });
+    window.addEventListener('resize', measureWelcomeOverlap);
+
+    return () => {
+      ro?.disconnect();
+      mo?.disconnect();
+      window.removeEventListener('resize', measureWelcomeOverlap);
+    };
   });
 
   $: actions = [
@@ -89,24 +157,31 @@
 </script>
 
 <div class="empty-stage" class:dropping>
-  <div class="well">
+  <div class="well" bind:this={wellEl}>
     <svg class="edge" aria-hidden="true"><rect width="100%" height="100%" rx="4" /></svg>
-    <EmptyState
-      size="dropzone"
-      title={dropping ? $t('viewer.empty.dropToAdd') : $t('viewer.empty.dropHere')}
-      line={$t('viewer.empty.tagline')}
-      {actions}
-      quietAction={{ label: $t('viewer.empty.startFromWorkflow'), onClick: openWorkflows }}
-    >
-      {#snippet picture()}
-        <span class="shot" bind:this={shot}>
-          <canvas bind:this={canvas}></canvas>
-          <span class="divider" style={`left: ${dividerLeft}%`}></span>
-          <span class="chip before">{$t('modelExample.original')}</span>
-          <span class="chip after">4×</span>
-        </span>
-      {/snippet}
-    </EmptyState>
+    <div class="well-scroll" style={bottomClearance ? `bottom: ${bottomClearance}px` : undefined}>
+      <EmptyState
+        size="dropzone"
+        title={dropping ? $t('viewer.empty.dropToAdd') : $t('viewer.empty.dropHere')}
+        line={$t('viewer.empty.tagline')}
+        {actions}
+        quietAction={{ label: $t('viewer.empty.startFromWorkflow'), onClick: openWorkflows }}
+        secondaryQuietAction={{
+          label: $t('whatsNew.title'),
+          onClick: (event) =>
+            openWhatsNew(event?.currentTarget instanceof HTMLElement ? event.currentTarget : null),
+        }}
+      >
+        {#snippet picture()}
+          <span class="shot" bind:this={shot}>
+            <canvas bind:this={canvas}></canvas>
+            <span class="divider" style={`left: ${dividerLeft}%`}></span>
+            <span class="chip before">{$t('modelExample.original')}</span>
+            <span class="chip after">4×</span>
+          </span>
+        {/snippet}
+      </EmptyState>
+    </div>
   </div>
 </div>
 
@@ -122,8 +197,6 @@
   .well {
     position: absolute;
     inset: 22px;
-    display: grid;
-    place-items: center;
     padding: 0;
     border: 0;
     border-radius: var(--radius-surface);
@@ -131,6 +204,16 @@
     color: inherit;
     font: inherit;
     text-align: center;
+    overflow: hidden;
+  }
+  .well-scroll {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: safe center;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    container-type: size;
   }
   .edge {
     position: absolute;
@@ -207,6 +290,11 @@
   }
   .dropping .shot {
     box-shadow: 0 0 0 2px var(--accent);
+  }
+  @container (max-height: 390px) {
+    .well-scroll :global(.empty-state-picture) {
+      display: none;
+    }
   }
   @media (max-height: 520px) {
     .shot {

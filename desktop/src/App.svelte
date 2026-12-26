@@ -178,6 +178,8 @@
     type PatchStepId,
   } from './lib/enhancePanel';
   import AboutDialog from './AboutDialog.svelte';
+  import WhatsNewDialog from './WhatsNewDialog.svelte';
+  import { labsVisibility } from './lib/labsAvailability';
   import FFmpegNotice from './FFmpegNotice.svelte';
   import AppToolbar from './AppToolbar.svelte';
   import CrashNotice from './CrashNotice.svelte';
@@ -1109,7 +1111,117 @@
     },
   });
   let aboutOpen = false;
+  let whatsNewOpen = false;
+  let whatsNewOpener: HTMLElement | null = null;
+  let whatsNewReturnPane: WorkspacePane = 'viewer';
   let setupFinishedInSession = false;
+
+  $: whatsNewLabsAvailable = labsVisibility(
+    snapshot.engine?.features,
+    defaultSettings,
+  ).labsAvailable;
+
+  function hasBlockingOverlayForWhatsNew(): boolean {
+    return Boolean(
+      booting ||
+      settings.privacy_choice_made === false ||
+      modalTitle ||
+      detailsDialog ||
+      aboutOpen ||
+      stopPrompt ||
+      folderQuestion ||
+      $reportOpen ||
+      libraryOpen ||
+      recipesLibraryOpen ||
+      settingsOpen ||
+      customEditOpen ||
+      ffmpegNotice ||
+      patchDownloadAsk ||
+      $engineDialogOpen ||
+      $updateDialogOpen ||
+      ($crashNotice && settings.crash_reports && !$reportOpen),
+    );
+  }
+
+  // Dismiss What's new before any higher-priority dialog appears so two backdrops never stack.
+  $: if (
+    whatsNewOpen &&
+    (modalTitle ||
+      detailsDialog ||
+      aboutOpen ||
+      stopPrompt ||
+      folderQuestion ||
+      $reportOpen ||
+      libraryOpen ||
+      recipesLibraryOpen ||
+      settingsOpen ||
+      customEditOpen ||
+      ffmpegNotice ||
+      patchDownloadAsk ||
+      $engineDialogOpen ||
+      $updateDialogOpen ||
+      settings.privacy_choice_made === false ||
+      ($crashNotice && settings.crash_reports && !$reportOpen && !booting))
+  ) {
+    whatsNewOpen = false;
+    whatsNewOpener = null;
+    whatsNewReturnPane = 'viewer';
+  }
+
+  function canRestoreElementFocus(el: HTMLElement): boolean {
+    if (!el.isConnected || el.closest('[inert]') || el.matches(':disabled')) return false;
+    let cursor: HTMLElement | null = el;
+    while (cursor) {
+      if (cursor.hasAttribute('hidden')) return false;
+      const style = getComputedStyle(cursor);
+      if (style.display === 'none') return false;
+      if (cursor === el && (style.visibility === 'hidden' || style.visibility === 'collapse')) {
+        return false;
+      }
+      cursor = cursor.parentElement;
+    }
+    return true;
+  }
+
+  function currentWorkspacePane(): WorkspacePane {
+    if (compactLayout) {
+      if (page === 'media') return 'media';
+      if (page === 'enhance') return 'enhance';
+    }
+    return activeWorkspacePane() ?? 'viewer';
+  }
+
+  function openWhatsNew(opener?: HTMLElement | null): void {
+    if (whatsNewOpen || hasBlockingOverlayForWhatsNew()) return;
+    const active =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    whatsNewOpener = opener ?? (active && active !== document.body ? active : null);
+    whatsNewReturnPane = currentWorkspacePane();
+    whatsNewOpen = true;
+  }
+
+  async function closeWhatsNew(): Promise<void> {
+    if (!whatsNewOpen) return;
+    const target = whatsNewOpener;
+    const fallbackPane = whatsNewReturnPane;
+    whatsNewOpener = null;
+    whatsNewReturnPane = 'viewer';
+    whatsNewOpen = false;
+    await tick();
+    if (target && canRestoreElementFocus(target)) {
+      target.focus();
+      if (document.activeElement === target) return;
+    }
+    if (await focusWorkspacePane(fallbackPane)) return;
+    if (fallbackPane === 'media') {
+      const fallback =
+        document.querySelector<HTMLElement>('.media-pane button:not(:disabled)') ??
+        document.querySelector<HTMLElement>('.compact-nav button.active');
+      fallback?.focus();
+    }
+  }
   let resultOpenerError: { jobId?: string; path?: string; error: unknown } | null = null;
   let resultOpenerTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -5462,6 +5574,12 @@
           subscribe(() =>
             api.listenForFileDrops({
               hover: (active, position, paths) => {
+                if (whatsNewOpen) {
+                  filesDragging = false;
+                  dropPathsCount = 0;
+                  droppingOverComposer = false;
+                  return;
+                }
                 filesDragging = active;
                 if (!active) {
                   dropPathsCount = 0;
@@ -5472,7 +5590,10 @@
                   droppingOverComposer = pointOverComposer(position);
                 }
               },
-              drop: (paths, position) => void addDroppedMedia(paths, position),
+              drop: (paths, position) => {
+                if (whatsNewOpen) return;
+                void addDroppedMedia(paths, position);
+              },
             }),
           ),
         ]);
@@ -7689,6 +7810,7 @@
   }
 
   async function addDroppedMedia(paths: string[], position?: api.FileDropPosition): Promise<void> {
+    if (whatsNewOpen) return;
     clearActionError();
     // A drop answers an open question with Cancel first: a Clear asked about the list as it
     // was must not take the files just dropped with it (A2-15).
@@ -10765,6 +10887,7 @@
       (modalTitle ||
         detailsDialog ||
         aboutOpen ||
+        whatsNewOpen ||
         stopPrompt ||
         folderQuestion ||
         $reportOpen ||
@@ -10879,6 +11002,9 @@
           break;
         case 'view.models':
           openLibrary('browse');
+          break;
+        case 'help.whats-new':
+          openWhatsNew();
           break;
         case 'help.report-problem':
           await showReport();
@@ -12413,7 +12539,8 @@
   class="app-shell"
   class:booting
   class:mac={isMac}
-  style={`--ui-scale:${settings.interface_scale / 100}`}
+  inert={whatsNewOpen}
+  style={`--ui-scale:${(settings.interface_scale ?? 100) / 100}`}
 >
   <span
     class="visually-hidden"
@@ -12722,6 +12849,7 @@
           addFiles={() => void addFiles()}
           addFolder={() => void addFolder()}
           {openWorkflows}
+          {openWhatsNew}
           dropping={filesDragging && !(canDropEditReference && droppingOverComposer)}
           {sectionOffered}
           sectionBlocked={otherJobBusy}
@@ -13047,6 +13175,17 @@
     onOpenSource={() => api.openSourcePage()}
     onClose={() => (aboutOpen = false)}
   />
+{/if}
+
+{#if whatsNewOpen}
+  <div class="whats-new-host" style={`--ui-scale:${(settings.interface_scale ?? 100) / 100}`}>
+    <WhatsNewDialog
+      interfaceScale={settings.interface_scale ?? 100}
+      labsAvailable={whatsNewLabsAvailable}
+      onOpenNotes={api.openReleaseNotesPage}
+      onClose={() => void closeWhatsNew()}
+    />
+  </div>
 {/if}
 
 {#if $engineDialogOpen && snapshot.engines?.supported && !snapshot.engines.managed_by_store}

@@ -11505,6 +11505,18 @@ pub fn open_source_page() -> AppResult<()> {
     )
 }
 
+pub(crate) const RELEASE_NOTES_URL: &str =
+    "https://localsr.com/release-notes/#release-v0.8.0-beta";
+
+#[tauri::command]
+pub fn open_release_notes_page() -> AppResult<()> {
+    open_detached_coded(
+        RELEASE_NOTES_URL,
+        RELEASE_NOTES_URL,
+        "could not open the release notes",
+    )
+}
+
 /// FFmpeg stays the user's own action: LocalSR never downloads or bundles it.
 #[tauri::command]
 pub fn open_ffmpeg_download_page() -> AppResult<()> {
@@ -16572,4 +16584,18 @@ pub fn record_frontend_error(state: State<'_, Arc<AppState>>, message: String, s
 #[cfg(test)]
 pub(crate) fn test_crash_switch(state: &AppState, value: bool) -> AppResult<()> {
     apply_preference(state, "crash_reports", &Value::Bool(value))
+}
+
+#[cfg(test)]
+mod release_notes_tests {
+    use super::{open_release_notes_page, AppResult, RELEASE_NOTES_URL};
+
+    #[test]
+    fn release_notes_command_uses_fixed_beta_anchor_and_takes_no_parameters() {
+        assert_eq!(
+            RELEASE_NOTES_URL,
+            "https://localsr.com/release-notes/#release-v0.8.0-beta"
+        );
+        let _: fn() -> AppResult<()> = open_release_notes_page;
+    }
 }

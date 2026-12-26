@@ -5,6 +5,7 @@ const PLAIN_NATIVE_KEYS: readonly MessageKey[] = [
   // Shared keys reused in native menus, dialogs, and About panel.
   'about.defaultLicenceLine',
   'about.title',
+  'whatsNew.title',
   'settings.privacy.softwareUpdate.checkButton',
   'statusBar.action.cancel',
   'statusBar.action.edit',

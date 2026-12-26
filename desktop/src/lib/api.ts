@@ -676,6 +676,10 @@ export async function openSourcePage(): Promise<void> {
   if (isTauri()) await invoke('open_source_page');
 }
 
+export async function openReleaseNotesPage(): Promise<void> {
+  if (isTauri()) await invoke('open_release_notes_page');
+}
+
 /** Opens the public board's own page; the host refuses any other address. */
 export async function openLeaderboardPage(url: string): Promise<void> {
   if (isTauri()) await invoke('open_leaderboard_page', { url });
