@@ -858,7 +858,7 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
     expect(label()).toBe('Original');
   });
 
-  it('Space does not toggle while painting, in a text field, outside the viewer or on the radio', async () => {
+  it('Space does not toggle while painting, in a text field, outside the viewer or on Close', async () => {
     wide(1440);
     const { rerender } = renderPatch({ painting: true });
     expect(resultRadio().getAttribute('aria-keyshortcuts')).toBeNull();
@@ -873,8 +873,8 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
     } finally {
       field.remove();
     }
-    // The radio answers Space itself: no second toggle from the window.
-    await fireEvent.keyDown(resultRadio(), { key: ' ' });
+    // Other buttons (such as Close) answer Space themselves: no toggle from the window.
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Close preview' }), { key: ' ' });
     expect(label()).toBe('Result');
     // Focus outside the viewer (the viewer's own rule says no).
     await rerender({ keyInViewer: () => false });
@@ -1078,5 +1078,42 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
     expect(radios[0].getAttribute('aria-checked')).toBe('false');
     expect(radios[1].getAttribute('aria-checked')).toBe('true');
     expect(screen.getByTestId('patch-frame').querySelector('img')).toBeTruthy();
+  });
+
+  it('toggles Original and Result with Space while a patch-view-btn radio is focused and syncs roving focus', async () => {
+    renderPatch();
+    const group = screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+    const [originalBtn, resultBtn] = [
+      ...group.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ];
+
+    resultBtn.focus();
+    expect(document.activeElement).toBe(resultBtn);
+    expect(resultBtn.getAttribute('aria-checked')).toBe('true');
+
+    const spaceOnResult = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    });
+    resultBtn.dispatchEvent(spaceOnResult);
+    await Promise.resolve();
+
+    expect(spaceOnResult.defaultPrevented).toBe(true);
+    expect(originalBtn.getAttribute('aria-checked')).toBe('true');
+    expect(resultBtn.getAttribute('aria-checked')).toBe('false');
+    expect(document.activeElement).toBe(originalBtn);
+
+    const spaceOnOriginal = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    });
+    originalBtn.dispatchEvent(spaceOnOriginal);
+    await Promise.resolve();
+
+    expect(spaceOnOriginal.defaultPrevented).toBe(true);
+    expect(resultBtn.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(resultBtn);
   });
 });

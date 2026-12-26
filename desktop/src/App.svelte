@@ -81,7 +81,7 @@
     recipeMatches,
     recipeSettingsPatch,
   } from './lib/recipes';
-  import { normalizedSettingsPatch } from './lib/settingsMigration';
+  import { normalizedSettingsPatch, scrubbedOwnSettings } from './lib/settingsMigration';
   import { createLaunchIntentsController } from './lib/launchIntents';
   import { insertPrompt, keepForUndo } from './lib/promptExamples';
   import { WORKFLOWS, workflowRecipe, workflowSettings, type Workflow } from './lib/workflows';
@@ -99,7 +99,7 @@
   } from './lib/plan';
   import { onMount, tick } from 'svelte';
   import { get, writable } from 'svelte/store';
-  import { toRequest } from './lib/expand';
+  import { toRequest, tooSmall as expandPhotoIsTooSmall } from './lib/expand';
   import {
     expandAvailable,
     expandMode,
@@ -2026,8 +2026,15 @@
     expandAvailable(snapshot.engine?.features, Boolean(settings.expand)) &&
     $expandMode;
   $: expandAddon = expandAddonOf(snapshot.edit.addons, snapshot.engine?.features);
+  $: expandPhotoTooSmall = Boolean(
+    expandModeNow &&
+    selectedMedia?.kind === 'image' &&
+    selectedMedia.width > 0 &&
+    selectedMedia.height > 0 &&
+    expandPhotoIsTooSmall(selectedMedia),
+  );
   $: editExpandNow =
-    expandModeNow && selectedMedia?.kind === 'image'
+    expandModeNow && selectedMedia?.kind === 'image' && !expandPhotoTooSmall
       ? toRequest($expandSides[selectedMedia.id])
       : undefined;
   // The prompt Start sends: Expand has its own (optional), Change the one of What to change.
@@ -2074,6 +2081,7 @@
   // References stay for Change and are not sent with an expand: they block nothing there.
   $: editReferenceReason = expandModeNow
     ? (expandModelBlocked || expandDeviceBlocked ? (expandNeedsModel?.text ?? '') : '') ||
+      (expandPhotoTooSmall ? $t('expand.panel.tooSmall') : '') ||
       (expandMaskBlock ? $t('expand.panel.maskBlocks') : '')
     : editReferenceReasonBase;
   $: editInstructionReady = expandModeNow
@@ -2105,10 +2113,33 @@
       expandKeyNow,
     );
   $: expandNextSeed = (settings.edit_seed + 1) % 2_147_483_648;
+  let tryAnotherInFlight = false;
+  let prepareInFlight = false;
+  let editRestInFlight = false;
+  let trialsInFlight = false;
+  let inFlightScopeToken: { attempt: StartAttempt | null } | null = null;
+  let inFlightStartToken: { attempt: StartAttempt | null } | null = null;
+
+  function hasLiveStartInFlight(): boolean {
+    return (
+      Boolean(inFlightStartToken && !inFlightStartToken.attempt?.cancelled) ||
+      Boolean(inFlightScopeToken && !inFlightScopeToken.attempt?.cancelled) ||
+      editRestInFlight
+    );
+  }
+
   async function expandTryAnotherRun(): Promise<boolean> {
-    updateSettings({ edit_seed: expandNextSeed });
-    await tick();
-    return start();
+    if (tryAnotherInFlight || hasLiveStartInFlight() || prepareInFlight || startingJob) {
+      return false;
+    }
+    tryAnotherInFlight = true;
+    try {
+      updateSettings({ edit_seed: expandNextSeed });
+      await tick();
+      return await start();
+    } finally {
+      tryAnotherInFlight = false;
+    }
   }
   $: editReady =
     settings.task !== 'edit' ||
@@ -2985,6 +3016,7 @@
         settings.edit_seed,
         Boolean(settings.then_upscale),
         settings.then_upscale ? thenScaleFor(settings.then_scale) : 0,
+        expandModeNow ? [] : editReferences.map((ref) => ref.id),
       ])
     : '';
   $: mediaListKey = snapshot.media.map((media) => media.id).join('\n');
@@ -3049,9 +3081,10 @@
           ? 'restore'
           : 'upscale'
   ) as QueueTask;
-  /** The recipe keys of the jobs this window queued, by picture, to tell the same job from
-   *  another one of the same photo. Not reactive: `queueMatches` reads it when the jobs change. */
-  const queuedKeys = new Map<string, Set<string>>();
+  /** The recipe keys of the jobs this window queued, keyed by job id, so removing one queued job
+   *  for a file with several queued jobs never leaves a phantom duplicate key behind. */
+  const queuedJobKeys = new Map<string, string>();
+  const fallbackMediaQueuedKeys = new Map<string, Set<string>>();
   let queuedKeysVersion = 0;
   function recipeKey(): string {
     try {
@@ -3075,16 +3108,56 @@
       return '';
     }
   }
-  function rememberQueued(ids: string[], key: string): void {
-    const open = new Set(
-      snapshot.jobs
-        .filter((job) => ['queued', 'starting', 'running'].includes(job.status))
-        .map((job) => job.media_id),
-    );
-    for (const id of [...queuedKeys.keys()]) if (!open.has(id)) queuedKeys.delete(id);
-    for (const id of ids) queuedKeys.set(id, new Set([...(queuedKeys.get(id) ?? []), key]));
+  function rememberQueued(ids: string[], before: ReadonlySet<string>, key: string): void {
+    if (!key) return;
+    const idSet = new Set(ids);
+    const matchedMedia = new Set<string>();
+    for (const job of snapshot.jobs) {
+      if (
+        !before.has(job.id) &&
+        idSet.has(job.media_id) &&
+        ['queued', 'starting', 'running'].includes(job.status)
+      ) {
+        queuedJobKeys.set(job.id, key);
+        matchedMedia.add(job.media_id);
+        fallbackMediaQueuedKeys.delete(job.media_id);
+      }
+    }
+    for (const id of ids) {
+      if (!matchedMedia.has(id)) {
+        fallbackMediaQueuedKeys.set(id, new Set([...(fallbackMediaQueuedKeys.get(id) ?? []), key]));
+      }
+    }
     queuedKeysVersion += 1;
   }
+  $: recordedQueuedKeys = (() => {
+    void queuedKeysVersion;
+    const openJobIds = new Set<string>();
+    const openMediaIds = new Set<string>();
+    const byMedia = new Map<string, Set<string>>();
+    for (const job of snapshot.jobs) {
+      if (!['queued', 'starting', 'running'].includes(job.status)) continue;
+      openJobIds.add(job.id);
+      openMediaIds.add(job.media_id);
+      const jobKey = queuedJobKeys.get(job.id);
+      if (jobKey) {
+        const set = byMedia.get(job.media_id) ?? new Set<string>();
+        set.add(jobKey);
+        byMedia.set(job.media_id, set);
+      }
+    }
+    for (const jobId of [...queuedJobKeys.keys()]) {
+      if (!openJobIds.has(jobId)) queuedJobKeys.delete(jobId);
+    }
+    for (const [mediaId, keys] of [...fallbackMediaQueuedKeys.entries()]) {
+      if (!openMediaIds.has(mediaId)) {
+        fallbackMediaQueuedKeys.delete(mediaId);
+      } else if (!byMedia.has(mediaId)) {
+        byMedia.set(mediaId, new Set(keys));
+      }
+    }
+    return byMedia;
+  })();
   $: currentKey =
     (void [
       settings,
@@ -3114,14 +3187,12 @@
             queueTask === 'video' ? settings.selected_video_model_id : settings.selected_model_id,
           ),
   } satisfies WantedJob;
-  $: queueMatches =
-    (void queuedKeysVersion,
-    new Map(
-      snapshot.media.map((media) => [
-        media.id,
-        queueMatch(media.id, snapshot.jobs, queuedKeys, currentKey, queueTask, wantedJob),
-      ]),
-    ));
+  $: queueMatches = new Map(
+    snapshot.media.map((media) => [
+      media.id,
+      queueMatch(media.id, snapshot.jobs, recordedQueuedKeys, currentKey, queueTask, wantedJob),
+    ]),
+  );
   // Another job of the file is no obstacle; a job that equals the one the panel would queue is.
   $: addCandidates = cancelling
     ? []
@@ -3148,17 +3219,36 @@
           : !modelReady || !fixesReady || !interpolationReady || !stepsReady
             ? $t('app.queue.needsDownload')
             : '');
-  $: addSizeProblem = targetSizeProblemFor(
-    sizeTarget,
-    $targetSizeDraftProblem,
-    savedFormatForSize,
-    addCandidates,
-    settings.task,
-    restoring,
-    settings.output_scale,
-    $t,
-  );
-  $: addReady = queueReady && !addSizeProblem && allReady(addCandidates);
+  $: addOpenSizeProblem = (() => {
+    if (!addOpen) return '';
+    const itemSettings = effectiveSettings(sharedSettings, addOpen);
+    return targetSizeProblemFor(
+      itemSettings.task === 'upscale' ? itemSettings.target_size : null,
+      $targetSizeDraftProblem,
+      savedPhotoFormat(itemSettings),
+      [addOpen],
+      itemSettings.task,
+      isRestoreTask(itemSettings),
+      itemSettings.output_scale,
+      $t,
+    );
+  })();
+  $: addMoreSizeProblem = (() => {
+    if (!addCandidates.length) return '';
+    if (sizeTarget && $targetSizeDraftProblem) return $targetSizeDraftProblem;
+    for (const media of addCandidates) {
+      const itemSettings = effectiveSettings(sharedSettings, media);
+      const hit = photoSizeRefusal(
+        media,
+        itemSettings,
+        media.id === selectedMedia?.id ? $targetSizeDraftProblem : '',
+      );
+      if (hit) return hit.full;
+    }
+    return '';
+  })();
+  $: addOpenReady = queueReady && !addOpenSizeProblem && addOpen !== null && allReady([addOpen]);
+  $: addMoreReady = queueReady && !addMoreSizeProblem && allReady(addCandidates);
   $: addEnabledTitle = $t('app.queue.addEnabledTitle');
   /** Why a press would add nothing; `forOpen` for the open file's button. First match wins. */
   function addReason(forOpen: boolean): string {
@@ -3177,16 +3267,18 @@
     if (addNeeds === $t('app.queue.needsDownload')) return addNeeds;
     if (!addOpen && !forOpen && addCandidates.length)
       return startBlockReason || $t('startReasons.notReady');
-    return addSizeProblem || addNeeds || startBlockReason || $t('startReasons.notReady');
+    const sizeIssue = forOpen ? addOpenSizeProblem : addMoreSizeProblem;
+    return sizeIssue || addNeeds || startBlockReason || $t('startReasons.notReady');
   }
-  $: canAddOpen = Boolean(addOpen) && addReady && !startingJob;
-  $: canAddMore = addCandidates.length > 0 && addReady && !startingJob;
+  $: canAddOpen = Boolean(addOpen) && addOpenReady && !startingJob;
+  $: canAddMore = addCandidates.length > 0 && addMoreReady && !startingJob;
   // The single button adds the open file, or the one new file when the open file is that one.
   $: addReasonDeps = [
     queueMatches,
     addCandidates,
     addNeeds,
-    addSizeProblem,
+    addOpenSizeProblem,
+    addMoreSizeProblem,
     editInstructionReady,
     cancelling,
     stoppingOne,
@@ -3220,11 +3312,17 @@
     panelNoteTimer = setTimeout(() => (panelNote = ''), milliseconds);
   }
   let settingsHistory: SettingsHistory = createHistory();
-  $: if (
-    snapshot.runtime.active_job_id &&
-    (settingsHistory.past.length > 0 || settingsHistory.future.length > 0)
-  ) {
-    settingsHistory = createHistory();
+  let wasJobActive = false;
+  $: {
+    const jobActive = Boolean(snapshot.runtime.active_job_id);
+    if (
+      jobActive &&
+      !wasJobActive &&
+      (settingsHistory.past.length > 0 || settingsHistory.future.length > 0)
+    ) {
+      settingsHistory = createHistory();
+    }
+    wasJobActive = jobActive;
   }
   /** Ctrl+R / ⌘R during a run: add the open file, or name why not for four seconds. */
   async function addFromKeyboard(): Promise<void> {
@@ -3335,7 +3433,8 @@
             thenScale: currentSettings.then_upscale
               ? thenScaleFor(currentSettings.then_scale)
               : null,
-            referenceIds: editReferences.map((ref) => ref.id),
+            referenceIds: expandModeNow ? [] : editReferences.map((ref) => ref.id),
+            expand: editExpandNow ?? null,
             textEncoder: editExpertState.textEncoder,
             vae: editExpertState.vae,
             vramLimitMb: editExpertState.vramLimitMb,
@@ -4304,7 +4403,7 @@
   })();
   $: chainedUpscaleStages =
     settings.task === 'edit' && settings.then_upscale
-      ? resolvePlan(snapshot, chainedUpscaleSettings(settings), {
+      ? resolvePlan(snapshot, chainedUpscaleSettings(sharedSettings), {
           usingTemporalVideo: false,
           features: snapshot.engine?.features ?? [],
           stepModels: snapshot.edit.step_models ?? [],
@@ -4366,21 +4465,30 @@
           mediaIds: estimateSelection.map((media) => media.id),
           input:
             settings.task === 'edit'
-              ? buildChainedUpscaleInput(settings, {
+              ? buildChainedUpscaleInput(sharedSettings, {
                   mediaIds: estimateSelection.map((media) => media.id),
                   batchMode: settings.batch_mode,
                   recipes: snapshot.recipes,
                   catalog: snapshot.catalog,
                   capabilities: snapshot.capabilities,
                 })
-              : makeStartInput(
-                  estimateSelection.map((media) => media.id),
-                  settings.task,
-                  settings.batch_mode,
-                  null,
-                  settings.batch_mode || estimateSelection.length > 1 ? sharedSettings : settings,
-                ),
-          stamp: `${$planState.stages.map((stage) => (stage.installed ? '1' : '0')).join('')}${chainedUpscaleStages
+              : (() => {
+                  const useShared = estimateSelection.length > 1;
+                  const targetSettings = useShared
+                    ? sharedSettings
+                    : effectiveSettings(sharedSettings, estimateSelection[0]);
+                  return makeStartInput(
+                    estimateSelection.map((media) => media.id),
+                    targetSettings.task || settings.task,
+                    settings.batch_mode,
+                    null,
+                    targetSettings,
+                    useShared,
+                  );
+                })(),
+          stamp: `${$planState.stages.map((stage) => (stage.installed ? '1' : '0')).join('')}${allQueuePlanInfo.stages
+            .map((stage) => (stage.installed ? '1' : '0'))
+            .join('')}${chainedUpscaleStages
             .map((stage) => (stage.installed ? '1' : '0'))
             .join('')}${startRepairDownload ? '0' : ''}|${
             snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length
@@ -5885,7 +5993,15 @@
   /** Migrate loaded Upscale 1×, no-chip video Restore, and Faces settings. */
   function normalizeLoadedSettings(): void {
     const patch = normalizedSettingsPatch(snapshot);
-    if (patch) updateSettings(patch);
+    if (patch) updateSettings(patch, { recordHistory: false });
+    const device =
+      (snapshot.settings.hardware_aware_presets ?? true)
+        ? snapshot.capabilities.devices.find((d) => d.id === snapshot.settings.device_id)
+        : undefined;
+    for (const item of snapshot.media) {
+      const cleaned = scrubbedOwnSettings(item, snapshot, device);
+      if (cleaned) persistMediaSettings(item.id, cleaned);
+    }
   }
 
   function chooseInitialModel(): void {
@@ -5894,12 +6010,19 @@
       ensureEditModel();
       return;
     }
-    if (!task || snapshot.settings.selected_model_id) return;
-    if (isRestoreTask(snapshot.settings)) return;
+    if (!task) return;
+    const hasEmptyFix = snapshot.settings.fix_stages.some((stage) => !stage.model_id);
+    const needsPrimary = !isRestoreTask(snapshot.settings) && !snapshot.settings.selected_model_id;
+    if (!needsPrimary && !hasEmptyFix) return;
     const shared = Boolean(currentOpenMedia()?.own_settings);
     resolveRecipe(
       { quality: snapshot.settings.quality || 'quick' },
-      { keepVideoEngine: true, keepScale: shared, shared, recordHistory: false },
+      {
+        keepVideoEngine: true,
+        keepScale: shared || snapshot.settings.quality === 'custom',
+        shared,
+        recordHistory: false,
+      },
     );
   }
 
@@ -6014,7 +6137,15 @@
       if (task === 'video') patchSettings.selected_video_model_id = 'frame_by_frame';
       patchSettings.output_scale = 1;
     } else {
-      const primary = keepPrimary
+      const hasValidCustomPrimary =
+        keepPrimary &&
+        (current.selected_model_id === '__custom__' ||
+          Boolean(byId(current.selected_model_id)) ||
+          Boolean(photoModel(snapshot, current.selected_model_id)) ||
+          (task === 'video' &&
+            current.selected_video_model_id !== 'frame_by_frame' &&
+            Boolean(chosenVideo)));
+      const primary = hasValidCustomPrimary
         ? undefined
         : choosePresetModel(
             snapshot,
@@ -6026,6 +6157,7 @@
             presetDevice,
           );
       if (primary) {
+        if (keepPrimary && !hasValidCustomPrimary) patchSettings.quality = quality;
         patchSettings.selected_model_id = primary.model_id;
         // Quick and Best are frame-by-frame recipes; a saved SeedVR2 or FlashVSR
         // choice survives only the initial resolution and task changes.
@@ -6444,14 +6576,24 @@
 
   /** One ordinary job per model for the image, admitted together by the host. */
   async function runTrials(modelIds: string[]): Promise<void> {
-    if (!trialBase || !trialMedia) return;
-    const media = trialMedia;
-    clearSavedCopyNote();
-    startingJob = true;
+    if (!trialBase || !trialMedia || startingJob || hasLiveStartInFlight() || trialsInFlight)
+      return;
+    trialsInFlight = true;
     try {
+      const media = trialMedia;
+      const base: StartBatchInput = { ...trialBase };
+      const chosen = await pickStartFolder();
+      if (chosen === null) return;
+      if (chosen) {
+        base.output_directory = chosen;
+        base.ask_output_directory = chosen;
+      }
+      if (!trialBase || !trialMedia || startingJob || hasLiveStartInFlight()) return;
+      clearSavedCopyNote();
+      startingJob = true;
       measurementAnnouncement.set('');
       settingsHistory = createHistory();
-      await api.startModelTrials(media.id, modelIds, trialBase);
+      await api.startModelTrials(media.id, modelIds, base);
       keepBenchmarkModelsUsed(modelIds);
       unpinResults([media.id]);
       closeLibrary();
@@ -6459,6 +6601,7 @@
     } catch (error) {
       reportError($t('app.error.runModels'), error);
     } finally {
+      trialsInFlight = false;
       startingJob = false;
     }
   }
@@ -6533,79 +6676,94 @@
     pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
     batchOverride?: boolean,
   ): Promise<void> {
-    if (!flushTargetSizeDraft()) return;
-    dismissQueueEndSummary();
-    await tick();
-    const settled = await planClient.settled();
-    if (settled.status === 'error') return;
-    await tick();
-    const forBatch = batchOverride ?? (scopeChoice && settings.batch_mode);
-    const prepareAllowed = forBatch ? canPrepareAll : canPrepare;
-    if (!prepareAllowed) return;
-    if (hasEditPreview && settings.task === 'edit') {
-      const wanted = startIntent();
-      const results = await refreshEditMemory();
-      const checked = editPreviewChoice(results ?? [], settings.edit_model_id ?? '');
-      if (
-        !checked?.plan ||
-        wanted !== startIntent() ||
-        checked.model_id !== editModel?.model_id ||
-        checked.plan.max_dimension !== editSizeShown
-      )
+    if (prepareInFlight || hasLiveStartInFlight() || startingJob) return;
+    prepareInFlight = true;
+    try {
+      if (!flushTargetSizeDraft()) return;
+      dismissQueueEndSummary();
+      await tick();
+      const settled = await planClient.settled();
+      if (settled.status === 'error') return;
+      await tick();
+      const forBatch = batchOverride ?? (scopeChoice && settings.batch_mode);
+      const prepareAllowed = forBatch ? canPrepareAll : canPrepare;
+      if (!prepareAllowed) return;
+      if (hasEditPreview && settings.task === 'edit') {
+        const wanted = startIntent(forBatch);
+        const results = await refreshEditMemory();
+        const checked = editPreviewChoice(results ?? [], settings.edit_model_id ?? '');
+        if (
+          !checked?.plan ||
+          wanted !== startIntent(forBatch) ||
+          checked.model_id !== editModel?.model_id ||
+          checked.plan.max_dimension !== editSizeShown
+        )
+          return;
+      }
+      const chosen = await pickStartFolder(forBatch);
+      if (chosen === null) return;
+      const targetStages = forBatch ? allDownloads.stages : downloads.stages;
+      const targets = targetStages.flatMap((stage) => stageTargets(stage));
+      const label = thenText ?? (scopeChoice && settings.batch_mode ? allPhrase : prepareVerb);
+      // What the click was for. The panel stays open during the download (another model may be
+      // chosen), so the start afterwards runs only if the task, the scope and the pictures are
+      // still these; otherwise the status line asks for Start.
+      const pressedFor = startIntent(forBatch);
+      if (!(await downloadModels(targets, label))) return;
+      // The plan the downloads changed (an installed add-on or step model is a stage of it)
+      // must be the one `canStart` reads, or the job that was waiting for the last file never
+      // starts.
+      await tick();
+      await planClient.settled();
+      await tick();
+      if (startIntent(forBatch) !== pressedFor) {
+        downloadedNote = $t('app.status.downloadedPressStart');
         return;
-    }
-    const chosen = await pickStartFolder();
-    if (chosen === null) return;
-    const targetStages = forBatch ? allDownloads.stages : downloads.stages;
-    const targets = targetStages.flatMap((stage) => stageTargets(stage));
-    const label = thenText ?? (scopeChoice && settings.batch_mode ? allPhrase : prepareVerb);
-    // What the click was for. The panel stays open during the download (another model may be
-    // chosen), so the start afterwards runs only if the task, the scope and the pictures are
-    // still these; otherwise the status line asks for Start.
-    const pressedFor = startIntent();
-    if (!(await downloadModels(targets, label))) return;
-    // The plan the downloads changed (an installed add-on or step model is a stage of it)
-    // must be the one `canStart` reads, or the job that was waiting for the last file never
-    // starts.
-    await tick();
-    await planClient.settled();
-    await tick();
-    if (startIntent() !== pressedFor) {
-      downloadedNote = $t('app.status.downloadedPressStart');
-      return;
-    }
-    if (forBatch ? canStartAll : canStart) {
-      await start(undefined, [], undefined, undefined, false, chosen, pressedAt);
+      }
+      if (forBatch ? canStartAll : canStart) {
+        await start(undefined, [], undefined, undefined, false, chosen, pressedAt);
+      }
+    } finally {
+      prepareInFlight = false;
     }
   }
 
-  /** The task, scope and pictures a start would take now, as one comparable key. */
-  function startIntent(): string {
+  /** The job-relevant intent a start after download waits for. Non-Edit tasks allow switching
+   *  models during the download, while Edit locks all edit and chained-upscale settings. */
+  function startIntent(forBatch = scopeChoice && settings.batch_mode): string {
+    if (settings.task === 'edit') {
+      return JSON.stringify(captureCurrentStartIntent(forBatch, targetIdsForScope(forBatch)));
+    }
     return JSON.stringify([
       settings.task,
-      settings.batch_mode,
-      queueSelection.map((media) => media.id).sort(),
-      ...(hasEditPreview && settings.task === 'edit'
-        ? [
-            editModel?.model_id,
-            editSizeShown,
-            editSpeedNow,
-            editPromptNow,
-            expandModeNow ? editExpandNow : editReferences.map((reference) => reference.id),
-          ]
-        : []),
+      forBatch,
+      [...targetIdsForScope(forBatch)].sort(),
+      settings.task === 'video' ? settings.video_task : '',
     ]);
   }
 
   /** `Edit the other 3`: the photos of the last Edit batch that have no result yet. */
   async function startEditRest(): Promise<void> {
-    const settled = await planClient.settled();
-    if (settled.status === 'error') return;
-    await tick();
-    const ids = editBatchLeft.map((media) => media.id);
-    if (!canStartRest || !ids.length) return;
-    const chosen = await pickStartFolder();
-    if (chosen !== null) await startEdit(ids, true, [], undefined, false, chosen);
+    if (hasLiveStartInFlight() || prepareInFlight || startingJob) return;
+    editRestInFlight = true;
+    try {
+      const settled = await planClient.settled();
+      if (settled.status === 'error') return;
+      await tick();
+      const key = editBatchKey;
+      const ids = editBatchLeft.map((media) => media.id);
+      if (!canStartRest || !ids.length || editBatch?.key !== key) return;
+      const chosen = await pickStartFolder();
+      if (chosen === null) return;
+      await tick();
+      const nextIds = editBatchLeft.map((media) => media.id);
+      if (!canStartRest || !nextIds.length || editBatch?.key !== key || editBatchKey !== key) {
+        return;
+      }
+      await startEdit(nextIds, true, [], undefined, false, chosen);
+    } finally {
+      editRestInFlight = false;
+    }
   }
 
   /** The status bar's two start buttons. The scope used is kept in the settings, so File > Start
@@ -6617,51 +6775,59 @@
   ): Promise<void> {
     if (
       !resumed &&
-      (isAttemptSettling(activeStartAttempt) ||
+      (hasLiveStartInFlight() ||
+        prepareInFlight ||
+        startingJob ||
+        isAttemptSettling(activeStartAttempt) ||
         (activeStartAttempt && !activeStartAttempt.cancelled))
     ) {
       return;
     }
-    const pressedAt =
-      pressedAtOverride ?? (snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined);
-    if (!flushTargetSizeDraft()) {
-      finishStartAttempt(resumed?.attempt ?? null);
-      return;
-    }
-    const chainMultiplier = settings.task === 'edit' && settings.then_upscale ? 2 : 1;
-    const targetIds = targetIdsForScope(batch);
-    const intent = resumed?.intent ?? captureCurrentStartIntent(batch, targetIds);
-    if (isEngineBootingWorker(snapshot.runtime.worker, snapshot.capabilities)) {
-      if (!intent.targetIds.length) {
-        finishStartAttempt(resumed?.attempt ?? null);
-        return;
-      }
-      downloadedNote = '';
-      const attempt =
-        resumed?.attempt ??
-        beginOptimisticAttempt(
-          (batch ? Math.max(2, intent.targetIds.length) : 1) * chainMultiplier,
-          intent,
-          false,
-        );
-      pendingEngineStart = { kind: 'scope', batch, pressedAt, intent, attempt };
-      return;
-    }
-    const immediateSwap =
-      !(batch ? canPrepareAll : canPrepareOne) &&
-      settings.output_location !== 'ask' &&
-      (batch ? canStartAll : canStartOne);
-    const attempt =
-      resumed?.attempt ??
-      (immediateSwap
-        ? beginOptimisticAttempt(
-            (batch ? Math.max(2, queueableMedia.length) : 1) * chainMultiplier,
-            intent,
-            true,
-          )
-        : null);
+    const myScopeToken: { attempt: StartAttempt | null } = { attempt: resumed?.attempt ?? null };
+    inFlightScopeToken = myScopeToken;
+    let attempt: StartAttempt | null = resumed?.attempt ?? null;
     let handedOffToStart = false;
     try {
+      const pressedAt =
+        pressedAtOverride ??
+        (snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined);
+      if (!flushTargetSizeDraft()) {
+        return;
+      }
+      const chainMultiplier = settings.task === 'edit' && settings.then_upscale ? 2 : 1;
+      const targetIds = targetIdsForScope(batch);
+      const intent = resumed?.intent ?? captureCurrentStartIntent(batch, targetIds);
+      if (isEngineBootingWorker(snapshot.runtime.worker, snapshot.capabilities)) {
+        if (!intent.targetIds.length) {
+          return;
+        }
+        downloadedNote = '';
+        const bootAttempt =
+          attempt ??
+          beginOptimisticAttempt(
+            (batch ? Math.max(2, intent.targetIds.length) : 1) * chainMultiplier,
+            intent,
+            false,
+          );
+        myScopeToken.attempt = bootAttempt;
+        handedOffToStart = true;
+        pendingEngineStart = { kind: 'scope', batch, pressedAt, intent, attempt: bootAttempt };
+        return;
+      }
+      const immediateSwap =
+        !(batch ? canPrepareAll : canPrepareOne) &&
+        settings.output_location !== 'ask' &&
+        (batch ? canStartAll : canStartOne);
+      attempt =
+        attempt ??
+        (immediateSwap
+          ? beginOptimisticAttempt(
+              (batch ? Math.max(2, queueableMedia.length) : 1) * chainMultiplier,
+              intent,
+              true,
+            )
+          : null);
+      myScopeToken.attempt = attempt;
       if (attempt?.cancelled) return;
       await tick();
       const settled = await planClient.settled();
@@ -6680,15 +6846,19 @@
       }
       if (batch ? canPrepareAll : canPrepareOne) {
         finishStartAttempt(attempt);
+        attempt = null;
+        if (inFlightScopeToken === myScopeToken) inFlightScopeToken = null;
         await prepareAndStart(batch ? allPhrase : prepareVerb, pressedAt, batch);
       } else {
         handedOffToStart = true;
+        if (inFlightScopeToken === myScopeToken) inFlightScopeToken = null;
         await start(undefined, [], undefined, undefined, false, undefined, pressedAt, {
           attempt,
           intent,
         });
       }
     } finally {
+      if (inFlightScopeToken === myScopeToken) inFlightScopeToken = null;
       if (!handedOffToStart) finishStartAttempt(attempt);
     }
   }
@@ -6817,12 +6987,8 @@
     const open = currentOpenMedia();
     if (rejectIncompatibleOwnSettings(patch, open)) return false;
     if (!booting) dismissQueueEndSummary();
-    if (
-      open?.own_settings &&
-      snapshot.settings.task !== 'edit' &&
-      patch.task !== 'edit' &&
-      hasEnhanceKeys(patch)
-    ) {
+    if (open?.own_settings && snapshot.settings.task !== 'edit' && patch.task !== 'edit') {
+      if (!hasEnhanceKeys(patch)) return false;
       const { enhance } = splitEnhancePatch(patch);
       const before = enhancePart(effectiveSettings(snapshot.settings, open));
       const nextOwn = enhancePart({ ...effectiveSettings(snapshot.settings, open), ...enhance });
@@ -7119,13 +7285,12 @@
       return;
     }
     if (scale === 1) {
-      if (selectedMedia?.own_settings && settings.task !== 'edit' && !restoring) {
-        if (settings.output_scale !== 1 || settings.target_size) {
-          applyEnhance({ ...clearTarget, output_scale: 1 });
-        }
+      if (restoring) return;
+      const open = currentOpenMedia();
+      if (open?.own_settings && settings.task !== 'edit') {
+        reportIncompatibleOwnSettings(settings.task === 'video' ? 'video_task' : 'task', open);
         return;
       }
-      if (restoring) return;
       const clearedTarget = Boolean(settings.target_size);
       if (clearedTarget) applyEnhance({ target_size: null });
       const remembered = activeQuality === 'custom' ? settings.selected_model_id : '';
@@ -9561,13 +9726,15 @@
 
   let pickingStartFolder = false;
   /** Undefined means no picker is needed; null means the action was cancelled. */
-  async function pickStartFolder(): Promise<string | undefined | null> {
+  async function pickStartFolder(
+    forBatch = scopeChoice && settings.batch_mode,
+  ): Promise<string | undefined | null> {
     if (settings.output_location !== 'ask' || runBusy) return undefined;
     if (pickingStartFolder) return null;
     pickingStartFolder = true;
     try {
       const sourceFolder = inputFolder(selectedMedia?.path ?? '') || settings.output_directory;
-      const intent = startIntent();
+      const intent = startIntent(forBatch);
       let lastAskFolder = '';
       try {
         lastAskFolder = localStorage.getItem('localsr.lastAskFolder') ?? '';
@@ -9575,7 +9742,8 @@
         /* Storage may be unavailable. */
       }
       const picked = await api.chooseOutputDirectory(lastAskFolder || sourceFolder, true);
-      if (settings.output_location !== 'ask' || runBusy || startIntent() !== intent) return null;
+      if (settings.output_location !== 'ask' || runBusy || startIntent(forBatch) !== intent)
+        return null;
       if (picked) {
         // Keep the pick even if a later download is cancelled or fails.
         await settleSettingsForDestination();
@@ -9608,6 +9776,9 @@
     pressedAt = snapshot.runtime.timing_stamps_enabled ? performance.now() : undefined,
     resumed?: StartAdmissionContext,
   ): Promise<boolean> {
+    if (hasLiveStartInFlight() || startingJob) {
+      return false;
+    }
     if (
       !adding &&
       !resumed &&
@@ -9616,56 +9787,65 @@
     ) {
       return false;
     }
-    if (!mediaIds && !flushTargetSizeDraft()) {
-      finishStartAttempt(resumed?.attempt ?? null);
-      return false;
-    }
-    const intent =
-      !mediaIds && !adding
-        ? (resumed?.intent ??
-          captureCurrentStartIntent(batchScope, targetIdsForScope(batchScope), editPromptOverride))
-        : null;
-    if (
-      !mediaIds &&
-      !adding &&
-      isEngineBootingWorker(snapshot.runtime.worker, snapshot.capabilities)
-    ) {
-      if (!intent?.targetIds.length) {
-        finishStartAttempt(resumed?.attempt ?? null);
+    const myStartToken: { attempt: StartAttempt | null } = { attempt: resumed?.attempt ?? null };
+    inFlightStartToken = myStartToken;
+    let attempt: StartAttempt | null = resumed?.attempt ?? null;
+    try {
+      if (!mediaIds && !flushTargetSizeDraft()) {
+        finishStartAttempt(attempt);
         return false;
       }
-      downloadedNote = '';
-      const attempt =
+      const intent =
+        !mediaIds && !adding
+          ? (resumed?.intent ??
+            captureCurrentStartIntent(
+              batchScope,
+              targetIdsForScope(batchScope),
+              editPromptOverride,
+            ))
+          : null;
+      if (
+        !mediaIds &&
+        !adding &&
+        isEngineBootingWorker(snapshot.runtime.worker, snapshot.capabilities)
+      ) {
+        if (!intent?.targetIds.length) {
+          finishStartAttempt(attempt);
+          return false;
+        }
+        downloadedNote = '';
+        const bootAttempt =
+          attempt ?? beginOptimisticAttempt(Math.max(1, intent.targetIds.length), intent, false);
+        myStartToken.attempt = bootAttempt;
+        attempt = null;
+        pendingEngineStart = {
+          kind: 'start',
+          mediaIds,
+          launchIds,
+          editPromptOverride,
+          chosenFolder,
+          pressedAt,
+          intent,
+          attempt: bootAttempt,
+        };
+        return true;
+      }
+      const ownsOptimistic =
+        !resumed?.attempt &&
+        !activeStartAttempt &&
+        !adding &&
+        !mediaIds &&
+        chosenFolder === undefined &&
+        settings.output_location !== 'ask' &&
+        !movingModels &&
+        canQueue &&
+        Boolean(selectedMedia) &&
+        Boolean(settings.task) &&
+        queueSelection.length > 0;
+      attempt =
         resumed?.attempt ??
-        beginOptimisticAttempt(Math.max(1, intent.targetIds.length), intent, false);
-      pendingEngineStart = {
-        kind: 'start',
-        mediaIds,
-        launchIds,
-        editPromptOverride,
-        chosenFolder,
-        pressedAt,
-        intent,
-        attempt,
-      };
-      return true;
-    }
-    const ownsOptimistic =
-      !resumed?.attempt &&
-      !activeStartAttempt &&
-      !adding &&
-      !mediaIds &&
-      chosenFolder === undefined &&
-      settings.output_location !== 'ask' &&
-      !movingModels &&
-      canQueue &&
-      Boolean(selectedMedia) &&
-      Boolean(settings.task) &&
-      queueSelection.length > 0;
-    const attempt =
-      resumed?.attempt ??
-      (ownsOptimistic ? beginOptimisticAttempt(queueSelection.length, intent, true) : null);
-    try {
+        (ownsOptimistic ? beginOptimisticAttempt(queueSelection.length, intent, true) : null);
+      myStartToken.attempt = attempt;
       if (attempt?.cancelled) return false;
       const settled = await planClient.settled();
       if (settled.status === 'error' || attempt?.cancelled) return false;
@@ -9789,6 +9969,7 @@
       closeSection();
       startingJob = true;
       const key = currentKey;
+      const before = new Set(snapshot.jobs.map((job) => job.id));
       try {
         measurementAnnouncement.set('');
         settingsHistory = createHistory();
@@ -9820,8 +10001,8 @@
         if (!adding) {
           page = 'preview';
         }
-        rememberQueued(ids, key);
         await refresh();
+        rememberQueued(ids, before, key);
         if (attempt?.cancelled) {
           await forwardAttemptCancellation(attempt);
           return false;
@@ -9863,6 +10044,7 @@
         startingJob = false;
       }
     } finally {
+      if (inFlightStartToken === myStartToken) inFlightStartToken = null;
       finishStartAttempt(attempt);
     }
   }
@@ -9988,7 +10170,6 @@
       if (!adding) {
         page = 'preview';
       }
-      rememberQueued(ids, key);
       const expandKeyAtStart = expandKeyNow;
       const expandSizeAtStart =
         sentExpand && selectedMedia?.id === ids[0]
@@ -9998,6 +10179,7 @@
             }
           : null;
       await refresh();
+      rememberQueued(ids, before, key);
       if (sentExpand && ids.length === 1) {
         const started = snapshot.jobs.find(
           (job) => !before.has(job.id) && job.media_id === ids[0] && job.kind === 'edit',
@@ -10339,10 +10521,14 @@
   }
 
   // The recipe applied last in this session; Update offers to save the changes back to it.
+  // Suppressed while item-scoped settings are active because `own_settings` omits shared output/tiling fields.
   let lastAppliedRecipeId = '';
-  $: updatableRecipe = snapshot.recipes.find(
-    (recipe) => recipe.id === lastAppliedRecipeId && !activeRecipeIds.has(recipe.id),
-  );
+  $: itemScopedRecipeView = Boolean(selectedMedia?.own_settings && settings.task !== 'edit');
+  $: updatableRecipe = itemScopedRecipeView
+    ? undefined
+    : snapshot.recipes.find(
+        (recipe) => recipe.id === lastAppliedRecipeId && !activeRecipeIds.has(recipe.id),
+      );
 
   async function updateRecipe(): Promise<void> {
     const target = updatableRecipe;
@@ -10383,6 +10569,7 @@
           editSpeedNow ? { ...settings, edit_speed: editSpeedNow } : settings,
           snapshot.catalog,
           editPrompt,
+          { itemScoped: itemScopedRecipeView },
         ),
       )
       .map((recipe) => recipe.id),
@@ -10406,9 +10593,11 @@
       ...patch,
       recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
     };
-    if (rejectIncompatibleOwnSettings(fullPatch)) return false;
+    const open = currentOpenMedia();
+    if (rejectIncompatibleOwnSettings(fullPatch, open)) return false;
     upscalerBeforeSameSize = '';
-    lastAppliedRecipeId = recipe.id;
+    const itemScopedApply = Boolean(open?.own_settings && recipe.task !== 'edit');
+    lastAppliedRecipeId = itemScopedApply ? '' : recipe.id;
     if (patch.task && patch.task !== 'video') lastImageTask = patch.task;
     sessionPicks = picksOfRecipe({ applied: { ...settings, ...patch }, snapshot, presetDevice });
     if (!applyEnhance(fullPatch, { label: $t('recipes.defaultBaseName') })) return false;
@@ -10609,9 +10798,14 @@
             break;
           }
           if (settingsWrites !== writesBefore) await tick();
-          if (canStart) await start();
-          else if (canPrepare) await prepareAndStart();
-          else reportError($t('app.error.cannotStartYet'), '', { message: startBlockReason });
+          const forBatch = scopeChoice && settings.batch_mode;
+          if (forBatch ? canStartAll : canStart) await start();
+          else if (forBatch ? canPrepareAll : canPrepare)
+            await prepareAndStart(undefined, undefined, forBatch);
+          else
+            reportError($t('app.error.cannotStartYet'), '', {
+              message: (forBatch ? allBlockReason : startBlockReason) || startBlockReason,
+            });
           break;
         }
         case 'file.cancel':
@@ -11135,10 +11329,13 @@
     }
   }
 
-  async function removeQueuedJob(jobId: string, _mediaId: string): Promise<void> {
+  async function removeQueuedJob(jobId: string, mediaId: string): Promise<void> {
     clearActionError();
     try {
       await api.removeQueued(jobId);
+      queuedJobKeys.delete(jobId);
+      fallbackMediaQueuedKeys.delete(mediaId);
+      queuedKeysVersion += 1;
       queueMutationVersion += 1;
       await refresh();
     } catch (error) {
@@ -11241,6 +11438,10 @@
       setComparePicks(
         comparePicks.filter((pick) => !(pick.kind === 'output' && pick.job_id === jobId)),
       );
+    }
+    if (rememberedResults[jobId]) {
+      const { [jobId]: _dropped, ...restRemembered } = rememberedResults;
+      rememberedResults = restRemembered;
     }
     if (showingThis) {
       pairChoices = {
@@ -11454,12 +11655,56 @@
           if (nextPicks.length !== comparePicks.length) {
             setComparePicks(nextPicks);
           }
-          if (shownMediaId && shownJobId && !remainingIds.has(shownJobId)) {
-            pairChoices = {
-              ...pairChoices,
-              [shownMediaId]: { showing: ORIGINAL, against: ORIGINAL, pinned: true },
-            };
+          const trashedIdSet = new Set(jobIds.filter((id) => !remainingIds.has(id)));
+          if (trashedIdSet.size > 0) {
+            const nextRemembered: Record<string, ResultSummary> = {};
+            for (const [id, entry] of Object.entries(rememberedResults)) {
+              if (!trashedIdSet.has(id) && remainingIds.has(id)) nextRemembered[id] = entry;
+            }
+            rememberedResults = nextRemembered;
+            const nextHistories: Record<string, MediaResults> = {};
+            for (const [mId, hist] of Object.entries(histories)) {
+              const filtered = hist.results.filter((row) => !trashedIdSet.has(row.job_id));
+              nextHistories[mId] =
+                filtered.length === hist.results.length
+                  ? hist
+                  : {
+                      ...hist,
+                      results: filtered,
+                      total_count: filtered.length,
+                      completed_count: filtered.filter((r) => r.status === 'completed').length,
+                      available_count: filtered.filter((r) => r.available).length,
+                      default_result_id: filtered.find((r) => r.available)?.job_id ?? null,
+                    };
+            }
+            histories = nextHistories;
           }
+          let nextChoices = { ...pairChoices };
+          let choicesChanged = false;
+          for (const [mId, currentChoice] of Object.entries(nextChoices)) {
+            const showingGone =
+              currentChoice.showing !== ORIGINAL && !remainingIds.has(currentChoice.showing);
+            const againstGone =
+              currentChoice.against !== ORIGINAL && !remainingIds.has(currentChoice.against);
+            if (showingGone || againstGone) {
+              nextChoices[mId] = {
+                showing: showingGone ? ORIGINAL : currentChoice.showing,
+                against: showingGone || againstGone ? ORIGINAL : currentChoice.against,
+                pinned: true,
+              };
+              choicesChanged = true;
+            }
+          }
+          if (
+            shownMediaId &&
+            shownJobId &&
+            !remainingIds.has(shownJobId) &&
+            !nextChoices[shownMediaId]
+          ) {
+            nextChoices[shownMediaId] = { showing: ORIGINAL, against: ORIGINAL, pinned: true };
+            choicesChanged = true;
+          }
+          if (choicesChanged) pairChoices = nextChoices;
           const line = trashMoveAllStatus(
             summary.moved,
             summary.stayed,
@@ -11949,7 +12194,10 @@
     costCount:
       settings.task === 'edit'
         ? estimateSelection.length
-        : ($startAnswer?.jobs ?? estimateSelection.length),
+        : ($startAnswer?.jobs ??
+          (allHasOwnSettings && settings.batch_mode && estimateSelection.length > 1
+            ? allQueuePlanInfo.runnableCount
+            : estimateSelection.length)),
     repairFacts,
     removeFacts,
     textFacts,

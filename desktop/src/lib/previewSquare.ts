@@ -912,6 +912,7 @@ export class PreviewSquare {
   // Per slot: the last request's key and place, its pending timer, and the request itself.
   private readonly patchKeys: Record<PatchSlot, string> = { a: '', b: '' };
   private readonly patchPlaces: Record<PatchSlot, string> = { a: '', b: '' };
+  private readonly patchActiveOnHost: Record<PatchSlot, boolean> = { a: false, b: false };
   private readonly patchTimers: Record<PatchSlot, ReturnType<typeof setTimeout> | undefined> = {
     a: undefined,
     b: undefined,
@@ -988,6 +989,7 @@ export class PreviewSquare {
     const forced = force || this.patchForceNext;
     this.patchForceNext = false;
     const sentAt = ++this.patchSentCount[slot];
+    this.patchActiveOnHost[slot] = true;
     this.patchInFlight[slot] = { force: forced };
     this.patchRedo[slot] = null;
     const sentKey = patchRequestKey(request);
@@ -1069,9 +1071,10 @@ export class PreviewSquare {
       if (this.patchErrors[slot]) this.setPatchError(slot, '');
       if (this.patchTimers[slot]) clearTimeout(this.patchTimers[slot]);
       this.patchTimers[slot] = undefined;
-      if (this.patchKeys[slot] && api.isTauri()) {
-        void api.cancelPatchPreview(slot).catch(() => undefined);
+      if ((this.patchKeys[slot] || this.patchActiveOnHost[slot]) && api.isTauri()) {
+        void Promise.resolve(api.cancelPatchPreview(slot)).catch(() => undefined);
       }
+      this.patchActiveOnHost[slot] = false;
       this.patchKeys[slot] = '';
       this.patchPlaces[slot] = '';
       return;
@@ -1086,7 +1089,8 @@ export class PreviewSquare {
       // once the photo has been analysed (the step is done), so the model runs no more.
       if (!dragReady) return;
       this.patchKeys[slot] = key;
-      this.patchPlaces[slot] = `${request.mediaId}|${request.region.x}|${request.region.y}`;
+      this.patchPlaces[slot] =
+        `${request.mediaId}|${request.frameIndex ?? -1}|${request.region.x}|${request.region.y}`;
       if (this.patchTimers[slot]) clearTimeout(this.patchTimers[slot]);
       const wait = Math.max(0, PATCH_DRAG_INTERVAL - (Date.now() - this.patchDragSent[slot]));
       const fire = (): void => {

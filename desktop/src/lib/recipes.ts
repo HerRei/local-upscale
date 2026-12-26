@@ -612,6 +612,7 @@ export function recipeMatches(
   current: UiSettings,
   catalog: AppSnapshot['catalog'],
   prompt = '',
+  options?: { itemScoped?: boolean },
 ): boolean {
   if (recipe.task === 'edit') {
     return (
@@ -686,24 +687,27 @@ export function recipeMatches(
   );
   const expectedSteps = recipeStepStages(recipe);
   const expectedDepth = recipePhotoBitDepth(recipe);
+  const itemScoped = Boolean(options?.itemScoped);
   return (
     current.selected_model_id === expectedModelId &&
     (!bundleRecipe ||
       creativityOf(current.primary_params) === (recipeCreativity(recipe) ?? CREATIVITY_DEFAULT)) &&
     current.output_scale === scale &&
     sameTargetSize(current.target_size, restoring ? null : recipe.target_size) &&
-    current.precision === recipe.precision &&
-    current.tile_size === recipe.tile_size &&
-    current.halo === recipe.halo &&
-    current.safe_memory === recipe.safe_memory &&
-    // Older recipes did not record the output; they match whatever it is.
-    (!recipe.output_format || current.output_format === recipe.output_format) &&
-    (expectedDepth === undefined || settingsPhotoBitDepth(current) === expectedDepth) &&
+    (itemScoped ||
+      (current.precision === recipe.precision &&
+        current.tile_size === recipe.tile_size &&
+        current.halo === recipe.halo &&
+        current.safe_memory === recipe.safe_memory &&
+        // Older recipes did not record the output; they match whatever it is.
+        (!recipe.output_format || current.output_format === recipe.output_format) &&
+        (expectedDepth === undefined || settingsPhotoBitDepth(current) === expectedDepth))) &&
     sameFixStages(current.fix_stages, fixes) &&
     sameStepStages(currentSteps, expectedSteps) &&
     (current.quality || 'custom') === (recipe.quality || 'custom') &&
     (effectiveTask !== 'video' ||
-      ((current.video_interpolation || 'off') === (recipe.video_interpolation || 'off') &&
+      (Boolean(current.deflicker) === Boolean(recipe.deflicker ?? current.deflicker) &&
+        (current.video_interpolation || 'off') === (recipe.video_interpolation || 'off') &&
         (current.video_interpolation_order || 'after_upscale') ===
           (recipe.video_interpolation_order || 'after_upscale') &&
         Boolean(current.video_slow_motion) === Boolean(recipe.video_slow_motion) &&

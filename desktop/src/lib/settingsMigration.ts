@@ -1,9 +1,108 @@
 import { available, withStoredModels } from './comingSoon';
 import { chooseFixModel, fitsFix } from './fixStages';
-import { choosePresetModel, photoModel, photoModelRunsAt1x } from './plan';
+import { effectiveSettings, enhancePart } from './ownSettings';
+import { choosePresetModel, isRestoreTask, photoModel, photoModelRunsAt1x } from './plan';
 import { qualitySlot } from './recipes';
 import { DEFAULT_FIX_ORDER } from './steps';
-import type { AppSnapshot, CatalogModel, UiSettings } from './types';
+import type {
+  AppSnapshot,
+  CatalogModel,
+  DeviceInfo,
+  EnhanceSettings,
+  MediaItem,
+  UiSettings,
+} from './types';
+
+/**
+ * Scrubs a single item's `own_settings` against available models and refills any empty/coming-soon
+ * fix or primary model slots so loaded per-item settings never stay stuck with missing models.
+ */
+export function scrubbedOwnSettings(
+  item: MediaItem,
+  snapshot: AppSnapshot,
+  presetDevice?: DeviceInfo,
+): EnhanceSettings | null {
+  const own = item.own_settings;
+  if (!own) return null;
+  const baseTask =
+    item.kind === 'video' ? 'video' : snapshot.settings.task === 'denoise' ? 'denoise' : 'upscale';
+  const effBefore = effectiveSettings({ ...snapshot.settings, task: baseTask }, item);
+  const scrubbed = withStoredModels(effBefore, snapshot.catalog, snapshot.edit);
+  let changed = scrubbed !== effBefore;
+  const byId = (id: string): CatalogModel | undefined =>
+    available(snapshot.catalog.models).find((model) => model.model_id === id);
+  const quality = qualitySlot(scrubbed.quality);
+  let nextQuality = scrubbed.quality;
+  let nextSelectedModelId = scrubbed.selected_model_id;
+  const nextFixes = scrubbed.fixes.filter((fix) => fix !== 'faces');
+  if (nextFixes.length !== scrubbed.fixes.length) changed = true;
+
+  let fixRefilled = false;
+  const nextFixStages = scrubbed.fix_stages.map((stage) => {
+    const model = byId(stage.model_id);
+    if (model && fitsFix(model, stage.fix)) return stage;
+    const fallback =
+      chooseFixModel(
+        snapshot,
+        stage.fix,
+        quality,
+        scrubbed.preset_pins,
+        presetDevice,
+        scrubbed.content,
+      )?.model_id ?? '';
+    if (fallback !== stage.model_id) {
+      changed = true;
+      fixRefilled = true;
+    }
+    return { ...stage, model_id: fallback };
+  });
+
+  if (isRestoreTask(scrubbed)) {
+    const last = nextFixStages.at(-1);
+    if (last && nextSelectedModelId !== '__custom__' && nextSelectedModelId !== last.model_id) {
+      nextSelectedModelId = last.model_id;
+      if (nextQuality === 'custom' && fixRefilled) nextQuality = quality;
+      changed = true;
+    }
+  } else {
+    const hasTemporalVideo =
+      baseTask === 'video' &&
+      scrubbed.selected_video_model_id !== 'frame_by_frame' &&
+      available(snapshot.catalog.video_models).some(
+        (m) => m.model_id === scrubbed.selected_video_model_id,
+      );
+    const hasPrimary =
+      nextSelectedModelId === '__custom__' ||
+      Boolean(byId(nextSelectedModelId)) ||
+      Boolean(photoModel(snapshot, nextSelectedModelId)) ||
+      hasTemporalVideo;
+    if (!hasPrimary) {
+      const fallback = choosePresetModel(
+        snapshot,
+        baseTask,
+        quality,
+        scrubbed.content,
+        scrubbed.preset_pins,
+        scrubbed.video_task === 'denoise' ? 'denoise' : 'upscale',
+        presetDevice,
+      );
+      if (fallback) {
+        nextSelectedModelId = fallback.model_id;
+        if (nextQuality === 'custom') nextQuality = quality;
+        changed = true;
+      }
+    }
+  }
+
+  if (!changed) return null;
+  return enhancePart({
+    ...scrubbed,
+    quality: nextQuality,
+    selected_model_id: nextSelectedModelId,
+    fixes: nextFixStages.map((s) => s.fix),
+    fix_stages: nextFixStages,
+  });
+}
 
 /** Migrate loaded Upscale 1×, no-chip video Restore, and Faces settings. */
 export function normalizedSettingsPatch(snapshot: AppSnapshot): Partial<UiSettings> | null {

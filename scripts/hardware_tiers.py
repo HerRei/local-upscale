@@ -886,6 +886,7 @@ def _photo_features(profile: MachineProfile) -> list[str]:
     features = []
     if profile.has_torch_25 and profile.has_diffusers_42:
         features.append("image_kandinsky_sr")
+        features.append("image_kandinsky_sr_flash")
     if profile.has_torch_25:
         features.append("image_vosr")
     return features

@@ -418,7 +418,7 @@
             {#if settings.video_interpolation_order === 'before_upscale'}<button
                 class="move-button"
                 type="button"
-                disabled={settingsLocked}
+                disabled={settingsLocked || Boolean(selectedMedia?.own_settings)}
                 title={$t('plan.sheet.interpAfterTitle')}
                 aria-label={$t('plan.sheet.interpAfterAria')}
                 on:click={() => updateSettings({ video_interpolation_order: 'after_upscale' })}
@@ -427,7 +427,7 @@
               </button>{:else}<button
                 class="move-button"
                 type="button"
-                disabled={settingsLocked}
+                disabled={settingsLocked || Boolean(selectedMedia?.own_settings)}
                 title={$t('plan.sheet.interpBeforeTitle')}
                 aria-label={$t('plan.sheet.interpBeforeAria')}
                 on:click={() => updateSettings({ video_interpolation_order: 'before_upscale' })}

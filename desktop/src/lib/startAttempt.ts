@@ -11,6 +11,7 @@ export interface EditStartIdentity {
   thenUpscale: boolean;
   thenScale: 2 | 3 | 4 | null;
   referenceIds: string[];
+  expand?: { left: number; top: number; right: number; bottom: number } | null;
   textEncoder: EditPlacement;
   vae: EditPlacement;
   vramLimitMb: number;
@@ -102,6 +103,7 @@ export function captureStartIntent(args: CaptureStartIntentArgs): CapturedStartI
             thenUpscale: edit.thenUpscale,
             thenScale: edit.thenScale,
             referenceIds: [...edit.referenceIds],
+            ...(edit.expand ? { expand: edit.expand } : {}),
             textEncoder: edit.textEncoder,
             vae: edit.vae,
             vramLimitMb: edit.vramLimitMb,

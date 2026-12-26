@@ -652,4 +652,73 @@ describe('VOSR 2.0', () => {
       tag: 'Unavailable',
     });
   });
+
+  it('rejects Kandinsky Flash synchronously on ROCm below 9.75 GiB and at 4096x4096 reference below 9.88 GiB, while admitting small photos via worker plan on 8 GB CUDA', () => {
+    const flash = catalog.photo_models!.find(
+      (model) => model.model_id === 'kandinsky_imagesr_2_flash_q8',
+    )!;
+    const flashEngine = {
+      features: [PHOTO_BUNDLE_FEATURE, FLASH_LABS_FEATURE, FLASH_FEATURE],
+    };
+    const rocm8: DeviceInfo = {
+      ...device('cuda:0', 8),
+      type: 'rocm',
+      name: 'AMD Radeon RX 7600 (ROCm)',
+      total_memory: 8 * GIB,
+      free_memory: 7.4 * GIB,
+    };
+    const rocm10Busy: DeviceInfo = {
+      ...device('cuda:0', 10),
+      type: 'rocm',
+      name: 'AMD Radeon RX 6700 (ROCm)',
+      total_memory: 10 * GIB,
+      free_memory: 9.1 * GIB,
+    };
+    const rocm16: DeviceInfo = {
+      ...device('cuda:0', 16),
+      type: 'rocm',
+      name: 'AMD Radeon RX 9060 XT (ROCm)',
+      total_memory: 16 * GIB,
+      free_memory: 15.1 * GIB,
+    };
+    const cuda8: DeviceInfo = {
+      ...device('cuda:0', 8),
+      type: 'cuda',
+      name: 'NVIDIA GeForce RTX 3070',
+      total_memory: 8 * GIB,
+      free_memory: 7.2 * GIB,
+    };
+
+    expect(
+      photoModelUnavailable(flash, flashEngine, capabilities(16, [rocm8]), 'cuda:0')?.tag,
+    ).toBe('Needs 9.8 GB GPU');
+    expect(
+      photoModelUnavailable(flash, flashEngine, capabilities(16, [rocm10Busy]), 'cuda:0'),
+    ).toBeDefined();
+    expect(
+      photoModelUnavailable(flash, flashEngine, capabilities(16, [rocm16]), 'cuda:0'),
+    ).toBeUndefined();
+    expect(
+      photoModelUnavailable(flash, flashEngine, capabilities(16, [cuda8]), 'cuda:0'),
+    ).toBeDefined();
+    expect(
+      photoModelUnavailable(flash, flashEngine, capabilities(16, [cuda8]), 'cuda:0', {
+        plan: {
+          model_id: flash.model_id,
+          admitted: true,
+          execution_unit: 'whole_image',
+          plan: 'resident',
+          runs_in_parts: false,
+          uses_host_ram: false,
+          may_change_seams: false,
+          reason_code: '',
+          pool: 'gpu',
+          required_bytes: Math.floor(6.6 * GIB),
+          available_bytes: Math.floor(7.2 * GIB),
+          host_required_bytes: 0,
+          host_available_bytes: 12 * GIB,
+        },
+      }),
+    ).toBeUndefined();
+  });
 });

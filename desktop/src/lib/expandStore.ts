@@ -11,7 +11,7 @@ import { isEmpty, NO_SIDES, type Shape, type Sides } from './expand';
  * Change too, but only Mode = Expand sends them.
  */
 export const expandSides = writable<Record<string, Sides>>({});
-export const expandShape = writable<Shape>('free');
+export const expandShape = writable<Record<string, Shape>>({});
 /** Edit › Mode: false = Change, true = Expand. */
 export const expandMode = writable(false);
 /** What the new area should show: Expand's own, optional prompt (never the Change prompt). */
@@ -32,8 +32,18 @@ export function setExpand(mediaId: string, sides: Sides): void {
   });
 }
 
+export function setExpandShape(mediaId: string, shape: Shape): void {
+  expandShape.update((all) => {
+    const next = { ...all };
+    if (shape === 'free') delete next[mediaId];
+    else next[mediaId] = shape;
+    return next;
+  });
+}
+
 export function clearExpand(mediaId: string): void {
   setExpand(mediaId, NO_SIDES);
+  setExpandShape(mediaId, 'free');
 }
 
 /**

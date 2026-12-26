@@ -1,5 +1,22 @@
+import rawCatalog from '../../src-tauri/resources/model-catalog.json';
 import { translate, type Translator } from './i18n';
 import type { EnhanceSettings, MediaItem, MediaKind, UiSettings } from './types';
+
+const PHOTO_1X_BUNDLE_IDS = new Set<string>(
+  (
+    (
+      rawCatalog as {
+        photo_models?: readonly { model_id: string; scales?: readonly number[] }[];
+      }
+    ).photo_models ?? []
+  )
+    .filter((model) => model.scales?.includes(1))
+    .map((model) => model.model_id),
+);
+
+function photoModelRunsAt1xId(modelId: string): boolean {
+  return PHOTO_1X_BUNDLE_IDS.has(modelId);
+}
 
 /** The exact fields of `UiSettings` that a single photo or video can keep as its own (C18). */
 export const ENHANCE_SETTING_KEYS = [
@@ -28,7 +45,7 @@ export interface ScopeLabels {
 }
 
 export type OwnSettingsIncompatibleReason =
-  'custom_model' | 'task' | 'video_task' | 'video_target_resolution';
+  'custom_model' | 'task' | 'video_task' | 'video_target_resolution' | 'shared_video_options';
 
 /**
  * Returns the reason `patch` cannot be committed while `media` uses item-scoped settings, or
@@ -40,17 +57,18 @@ export function incompatibleOwnSettingsReason(
   patch: Partial<UiSettings>,
 ): OwnSettingsIncompatibleReason | null {
   if (!media?.own_settings || shared.task === 'edit') return null;
-  if (patch.task !== undefined && patch.task !== shared.task) {
+  const current = effectiveSettings(shared, media);
+  if (patch.task !== undefined && patch.task !== current.task) {
     return 'task';
   }
-  const effectiveTask = patch.task ?? shared.task;
-  const sharedVideoTask = shared.video_task === 'denoise' ? 'denoise' : 'upscale';
+  const effectiveTask = patch.task ?? current.task;
+  const currentVideoTask = current.video_task === 'denoise' ? 'denoise' : 'upscale';
   if (effectiveTask === 'video') {
-    if (patch.video_task !== undefined && patch.video_task !== sharedVideoTask) {
+    if (patch.video_task !== undefined && patch.video_task !== currentVideoTask) {
       return 'video_task';
     }
     if (
-      sharedVideoTask === 'denoise' &&
+      currentVideoTask === 'denoise' &&
       patch.selected_video_model_id !== undefined &&
       patch.selected_video_model_id !== 'frame_by_frame'
     ) {
@@ -58,12 +76,33 @@ export function incompatibleOwnSettingsReason(
     }
     if (
       patch.video_target_resolution !== undefined &&
-      (patch.video_target_resolution ?? 0) !== (shared.video_target_resolution ?? 0)
+      (patch.video_target_resolution ?? 0) !== (current.video_target_resolution ?? 0)
     ) {
       return 'video_target_resolution';
     }
+    if (
+      (patch.deflicker !== undefined && Boolean(patch.deflicker) !== Boolean(shared.deflicker)) ||
+      (patch.deflicker_window !== undefined &&
+        patch.deflicker_window !== shared.deflicker_window) ||
+      (patch.video_interpolation !== undefined &&
+        (patch.video_interpolation || 'off') !== (shared.video_interpolation || 'off')) ||
+      (patch.video_interpolation_order !== undefined &&
+        (patch.video_interpolation ?? shared.video_interpolation ?? 'off') !== 'off' &&
+        (patch.video_interpolation_order || 'after_upscale') !==
+          (shared.video_interpolation_order || 'after_upscale')) ||
+      (patch.video_slow_motion !== undefined &&
+        Boolean(patch.video_slow_motion) !== Boolean(shared.video_slow_motion)) ||
+      (patch.video_clean_audio !== undefined &&
+        Boolean(patch.video_clean_audio) !== Boolean(shared.video_clean_audio)) ||
+      (patch.video_audio_model !== undefined &&
+        Boolean(patch.video_clean_audio ?? shared.video_clean_audio) &&
+        (patch.video_audio_model || '') !== (shared.video_audio_model || '')) ||
+      (patch.video_low_memory !== undefined &&
+        (patch.video_low_memory ?? true) !== (shared.video_low_memory ?? true))
+    ) {
+      return 'shared_video_options';
+    }
   }
-  const current = effectiveSettings(shared, media);
   const nextModelId = patch.selected_model_id ?? current.selected_model_id;
   if (
     nextModelId === '__custom__' &&
@@ -81,6 +120,12 @@ export function incompatibleOwnSettingsError(
   labels: ScopeLabels,
   tr: Translator = translate,
 ): { title: string; message: string } {
+  if (reason === 'shared_video_options') {
+    return {
+      title: tr('enhance.scope.requiresSharedTitle', { all: labels.all }),
+      message: scopeHelpText(labels, tr),
+    };
+  }
   const bodyKey =
     reason === 'custom_model'
       ? 'enhance.scope.requiresSharedCustomModel'
@@ -125,8 +170,29 @@ export function enhancePart(settings: UiSettings): EnhanceSettings {
 export function effectiveSettings(shared: UiSettings, media: MediaItem | undefined): UiSettings {
   const own = media?.own_settings;
   if (!own) return shared;
+  let derivedTask = shared.task;
+  let derivedVideoTask = shared.video_task;
+  let derivedVideoTargetRes = shared.video_target_resolution;
+  if (shared.task === 'upscale' || shared.task === 'denoise') {
+    const runsUpscale =
+      own.output_scale > 1 ||
+      Boolean(own.target_size) ||
+      photoModelRunsAt1xId(own.selected_model_id);
+    derivedTask = runsUpscale ? 'upscale' : 'denoise';
+  } else if (shared.task === 'video') {
+    const runsVideoUpscale =
+      own.output_scale > 1 ||
+      (Boolean(own.selected_video_model_id) && own.selected_video_model_id !== 'frame_by_frame');
+    derivedVideoTask = runsVideoUpscale ? 'upscale' : 'denoise';
+    if (!runsVideoUpscale) derivedVideoTargetRes = 0;
+  }
   return {
     ...shared,
+    task: derivedTask,
+    ...(derivedVideoTask !== undefined ? { video_task: derivedVideoTask } : {}),
+    ...(derivedVideoTargetRes !== undefined
+      ? { video_target_resolution: derivedVideoTargetRes }
+      : {}),
     quality: own.quality,
     content: own.content,
     fixes: own.fixes,

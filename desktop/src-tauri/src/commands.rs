@@ -6968,32 +6968,92 @@ pub(crate) fn start_estimate_items(
         return Ok(Vec::new());
     }
     input.media_ids.clone_from(&media_ids);
-    omit_raw_denoise_for_non_raw_batch(state, &mut input)?;
-    prepare_start_input(state, &mut input, StartScope::Job)?;
-    let mut missing = Vec::new();
-    let selection =
-        resolve_model_selection_with(state, &input, allow_missing.then_some(&mut missing))?;
-    validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
-    let engine = lock(&state.engine)?.clone();
-    let features = engine_features(state)?;
-    let mut media = Vec::with_capacity(media_ids.len());
+    let use_own = lock(&state.settings)?.task != "edit"
+        && (media_ids.len() > 1 || (input.batch_mode && input.ui.is_some()));
+    let mut loaded_media = Vec::with_capacity(media_ids.len());
+    let mut any_own = false;
+    let mut all_ready = true;
     {
         let database = lock(&state.database)?;
         for id in &media_ids {
-            let Some(item) = database.get_media(id)? else {
-                return Ok(Vec::new());
-            };
-            if item.probe_status != "ready" {
-                return Ok(Vec::new());
+            match database.get_media(id)? {
+                Some(item) if item.probe_status == "ready" => {
+                    if use_own && item.own_settings.is_some() {
+                        any_own = true;
+                    }
+                    loaded_media.push(item);
+                }
+                _ => {
+                    all_ready = false;
+                    break;
+                }
             }
-            media.push(item);
         }
     }
-    let mut items = Vec::with_capacity(media_ids.len());
-    for media in media {
+    let engine = lock(&state.engine)?.clone();
+    let needs_shared =
+        !any_own || !all_ready || loaded_media.iter().any(|item| item.own_settings.is_none());
+    let shared = if needs_shared {
+        let mut shared_input = input.clone();
+        omit_raw_denoise_for_non_raw_batch(state, &mut shared_input)?;
+        prepare_start_input(state, &mut shared_input, StartScope::Job)?;
+        let mut missing = Vec::new();
+        let selection = resolve_model_selection_with(
+            state,
+            &shared_input,
+            allow_missing.then_some(&mut missing),
+        )?;
+        validate_checkpoint_engine(&selection, engine.as_ref())?;
+        Some((shared_input, selection))
+    } else {
+        None
+    };
+    if !all_ready {
+        return Ok(Vec::new());
+    }
+    let features = engine_features(state)?;
+    let single_item = loaded_media.len() == 1;
+    let mut items = Vec::with_capacity(loaded_media.len());
+    for media in loaded_media {
+        let own_prepared = match (&media.own_settings, use_own) {
+            (Some(own), true) => {
+                let mut own_input = own.over_input(&input);
+                own_input.media_ids = vec![media.id.clone()];
+                let prepared = (|| -> AppResult<(StartBatchInput, ModelSelection)> {
+                    omit_raw_denoise_for_non_raw_batch(state, &mut own_input)?;
+                    prepare_start_input(state, &mut own_input, StartScope::Job)?;
+                    let mut missing = Vec::new();
+                    let sel = resolve_model_selection_with(
+                        state,
+                        &own_input,
+                        allow_missing.then_some(&mut missing),
+                    )?;
+                    validate_checkpoint_engine(&sel, engine.as_ref())?;
+                    Ok((own_input, sel))
+                })();
+                match prepared {
+                    Ok(pair) => Some(pair),
+                    Err(err) => {
+                        if single_item {
+                            return Err(err);
+                        }
+                        continue;
+                    }
+                }
+            }
+            _ => None,
+        };
+        let (base_input, base_selection) = match own_prepared.as_ref() {
+            Some((own_input, own_sel)) => (own_input, own_sel),
+            None => {
+                let (shared_input, shared_sel) =
+                    shared.as_ref().expect("shared settings prepared when used");
+                (shared_input, shared_sel)
+            }
+        };
         // As Start queues it: a step that needs paint only on a painted photo, and a photo
         // left with nothing to run is not queued. Reading the paint takes the database lock.
-        let mut photo_input = input_for_photo(state, &input, &media, false)?;
+        let mut photo_input = input_for_photo(state, base_input, &media, false)?;
         // As Start: a photo it leaves out at this size and format is not in the time.
         if !photo_has_work(&photo_input) || photo_size_refusal(&photo_input, &media).is_some() {
             continue;
@@ -7008,7 +7068,7 @@ pub(crate) fn start_estimate_items(
                 &photo_input,
                 Some(&mut Vec::new()),
             )?;
-            selection_with_step_models(&selection, extra)
+            selection_with_step_models(base_selection, extra)
         };
         apply_effective_tile_size(state, &mut photo_input, &photo_selection)?;
         // The work profile ignores paths and ids; these placeholders never run.
