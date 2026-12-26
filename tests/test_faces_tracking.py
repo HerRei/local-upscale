@@ -642,3 +642,57 @@ def test_faces_on_a_video_says_when_no_face_was_restored(monkeypatch, seen, rest
     ]
     assert len(list(_faces_stage(ctx)(iter(frames)))) == 3
     assert notes == ([note] if note else [])
+
+
+def test_video_face_restorer_routes_below_48px_tracks_from_source_frame():
+    from localsr.core.faces.align import TEMPLATE_EYE_DISTANCE
+    from localsr.core.faces.paste import PasteOptions
+
+    # Source frame is 320x240, upscaled 2x to 640x480; face has 30 px eye distance in source (<48 px).
+    five_src = five_from(np.array([160.0, 120.0, math.log(30.0 / TEMPLATE_EYE_DISTANCE), 0.0]))
+    five_up = (five_src + 0.5) * 2.0 - 0.5
+
+    class _FixedLandmarker(FaceLandmarker):
+        def __init__(self) -> None:
+            pass
+
+        def detect(self, rgb, *, min_face=32.0, threshold=0.5, refine=True):
+            return [
+                DetectedFace(
+                    box=(260.0, 180.0, 120.0, 120.0),
+                    score=0.95,
+                    five=five_up,
+                    mesh=_mesh_for(five_up),
+                )
+            ]
+
+        def mesh_at(self, rgb, crop_to_photo):
+            return _mesh_for(five_up), 6.0
+
+    source_frame = np.full((240, 320, 3), 0.4, dtype=np.float32)
+    upscaled_frame = np.full((480, 640, 3), 0.4, dtype=np.float32)
+    texture = (0.08 * np.sign(np.sin(np.arange(512) * 1.3))[None, :, None]).astype(np.float32)
+    large_calls = 0
+    small_calls = 0
+
+    def large_runner(crops: np.ndarray) -> np.ndarray:
+        nonlocal large_calls
+        large_calls += 1
+        return crops
+
+    def small_runner(crops: np.ndarray) -> np.ndarray:
+        nonlocal small_calls
+        small_calls += 1
+        return crops + texture
+
+    restorer = VideoFaceRestorer(
+        _FixedLandmarker(),
+        large_runner,
+        FaceSettings(min_source_eye_distance=16.0, paste=PasteOptions(tone=0.0)),
+        small_restore=small_runner,
+        fade_frames=1,
+    )
+    out = restorer.process(upscaled_frame, source_frame=source_frame)
+    assert (large_calls, small_calls) == (0, 1)
+    assert (restorer.faces_restored, restorer.small_faces_restored) == (1, 1)
+    assert float(np.abs(out - upscaled_frame).max()) > 0.02

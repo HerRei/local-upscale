@@ -334,6 +334,46 @@ STEP_DOWNLOADS: dict[str, CatalogModel] = {
 # Release tag on HerRei/localsr-app-models holding LocalSR Faces and Photo Check v2 (`v1`).
 UNSET_REVISION = "revision-not-set"
 FACES_MODEL_REVISION = "v1"
+# Release tag on HerRei/localsr-models for the <48 px original-pixel face checkpoint
+# (faces2_small_main_best, NAFNet-w32, CC BY 4.0 with CommonCatalog + Open Images credits).
+# Held at UNSET_REVISION until the <48 px badly-damaged faces blind test passes.
+SMALL_FACES_MODEL_REVISION = UNSET_REVISION
+HELD_SMALL_FACE_MODEL = CatalogModel(
+    model_id="localsr_faces_small_x1",
+    detail=ModelDetail.FAITHFUL,
+    name="LocalSR Faces (Small)",
+    filename="localsr_faces_small_x1.safetensors",
+    stage="face_recovery",
+    role="Restores small (<48 px eye distance) faces from pre-upscale pixels",
+    description=(
+        "Restores small faces (under 48 px between the eyes in the source photo) directly from "
+        "the cleaned original pixels before upscaling, then pastes the high-frequency change onto "
+        "the upscaled photo (NAFNet width 32, trained on CC BY, CC0 and public-domain photographs "
+        "and Z-Image-Turbo synthetic faces with a DINOv2 token discriminator and 16 px tile loss)."
+    ),
+    size_bytes=68_510_212,
+    sha256="24c231023a8827bceea17c0aff469059a29a5c9d2f5ff3573991b51e6b1856e6",
+    download_url=(
+        "https://github.com/HerRei/localsr-models/releases/download/"
+        f"{SMALL_FACES_MODEL_REVISION}/localsr_faces_small_x1.safetensors"
+    ),
+    architecture="NAFNet",
+    native_scale=1,
+    purposes=(ModelPurpose.FACE_RECOVERY,),
+    speed_tier=SpeedTier.MEDIUM,
+    recommended_halo=0,
+    source_url="https://github.com/HerRei/localsr-models",
+    license_name="CC BY 4.0",
+    author="Hermes Reisner",
+    vram_estimate_mb=1500,
+    preset_eligible=False,
+    commercial_use_status="allowed",
+)
+SMALL_FACE_MODEL: CatalogModel | None = (
+    HELD_SMALL_FACE_MODEL if SMALL_FACES_MODEL_REVISION != UNSET_REVISION else None
+)
+if SMALL_FACE_MODEL is not None:
+    STEP_DOWNLOADS[SMALL_FACE_MODEL.model_id] = SMALL_FACE_MODEL
 # Release tag on HerRei/localsr-app-models that will hold LocalSR Live ×2 (Labs). Not published
 # yet: the coordinator uploads the folder prepared in lane 442 before the release.
 LIVE_MODEL_REVISION = "v2"
@@ -1919,6 +1959,9 @@ COMING_SOON_BY_ID = {model.model_id: model for model in COMING_SOON_MODELS}
 # The model Dust & scratches uses for wide marks when it is installed (core/repair.py).
 INPAINT_MODEL = CATALOG_BY_ID["migan"]
 CATALOG_BY_FILENAME = {model.filename: model for model in MODEL_CATALOG}
+if SMALL_FACE_MODEL is not None:
+    CATALOG_BY_ID[SMALL_FACE_MODEL.model_id] = SMALL_FACE_MODEL
+    CATALOG_BY_FILENAME[SMALL_FACE_MODEL.filename] = SMALL_FACE_MODEL
 
 
 def default_model_directory() -> Path:

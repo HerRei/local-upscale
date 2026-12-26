@@ -186,6 +186,9 @@ class VideoFacesConfig:
     # landmarker for tests; None builds the real one from the downloaded bundle.
     detect_every: int = 6
     landmarker: object | None = None
+    # Optional <48 px source-eye-distance companion checkpoint (dormant while None).
+    small_model_path: str | None = None
+    small_model_info: object | None = None
 
 
 # Keyframe spacing of the temporal video colour (see video_colour.colour_frames).
@@ -994,6 +997,8 @@ def _config_model_paths(config: VideoJobConfig, *, skip_primary_sr: bool) -> set
         paths.add(config.model_path)
     if config.faces is not None and config.faces.model_path:
         paths.add(config.faces.model_path)
+    if config.faces is not None and config.faces.small_model_path:
+        paths.add(config.faces.small_model_path)
     if not skip_primary_sr and config.face_model_path:
         paths.add(config.face_model_path)
     return paths
@@ -1305,6 +1310,16 @@ def _run_video_frames(
                 precision_str,
                 _SafeModelInfo(active_config.faces.model_info, active_config.safe_memory),
             )
+            if (
+                active_config.faces.small_model_path
+                and active_config.faces.small_model_info is not None
+            ):
+                engine.load_model(
+                    active_config.faces.small_model_path,
+                    active_config.device_str,
+                    precision_str,
+                    _SafeModelInfo(active_config.faces.small_model_info, active_config.safe_memory),
+                )
         # If face-aware mode is enabled, also pre-load the companion face model.
         if active_ctx.use_face_aware:
             engine.load_model(

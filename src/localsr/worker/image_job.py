@@ -1726,6 +1726,29 @@ STAGE_PREVIEW_SIDE = 1024
 TEXT_SECONDS_PER_WINDOW = 0.05
 
 
+def _source_photo_for_faces(
+    runner, image: Mapping[str, Any], photo: np.ndarray
+) -> np.ndarray | None:
+    """The cleaned pre-upscale RGB photo (0..1) when the primary stage enlarged it, else None."""
+    import torch
+
+    source = runner._text_source
+    if source is None:
+        return None
+    if source.get("grayscale") and not image.get("grayscale"):
+        return None
+    src_tensor = source["tensor"]
+    src_h, src_w = (int(size) for size in src_tensor.shape[-2:])
+    out_h, out_w = photo.shape[:2]
+    if (src_h, src_w) == (out_h, out_w) or src_h <= 0 or src_w <= 0:
+        return None
+    scale_x, scale_y = out_w / src_w, out_h / src_h
+    if abs(scale_x - scale_y) > 0.05 * max(scale_x, scale_y):
+        return None
+    cpu = src_tensor[:3].detach().to("cpu", torch.float32)
+    return np.ascontiguousarray(cpu.permute(1, 2, 0).numpy())
+
+
 def _run_faces_stage(runner, image, stage, _index, data, progress, notes, model):
     """Restore the faces of the picture with LocalSR's face model (core/faces).
 
@@ -1739,6 +1762,7 @@ def _run_faces_stage(runner, image, stage, _index, data, progress, notes, model)
 
     from localsr.core import face_detection
     from localsr.core.faces import restore as faces
+    from localsr.core.faces.align import source_eye_distance
     from localsr.core.faces.model import torch_restorer
 
     if stage_strength(stage) <= 0.0:
@@ -1770,15 +1794,68 @@ def _run_faces_stage(runner, image, stage, _index, data, progress, notes, model)
     one_at_a_time = hasattr(model.module, "export_state") or hasattr(model.module, "input_device")
     face_batch = 1 if one_at_a_time else select_cuda_face_batch(model.device)
     restore = torch_restorer(model.module, model.device, model.precision, batch=face_batch)
-    result, report = faces.restore_faces(
-        photo,
-        found,
-        restore,
-        faces.FaceSettings(batch=face_batch),
-        check_cancelled=runner._check_cancelled,
-        progress=step,
-        on_region=_region_reporter(progress, photo.shape[1], photo.shape[0]),
+    small_path = face_detection.small_face_model_path(
+        store=None, cancel_event=runner.cancel_event, allow_download=True
     )
+    if small_path is None:
+        result, report = faces.restore_faces(
+            photo,
+            found,
+            restore,
+            faces.FaceSettings(batch=face_batch),
+            check_cancelled=runner._check_cancelled,
+            progress=step,
+            on_region=_region_reporter(progress, photo.shape[1], photo.shape[0]),
+        )
+    else:
+        source_photo = _source_photo_for_faces(runner, image, photo)
+        source_shape = source_photo.shape[:2] if source_photo is not None else photo.shape[:2]
+        settings = faces.FaceSettings(
+            batch=face_batch,
+            min_source_eye_distance=faces.MIN_SOURCE_EYE_DISTANCE,
+        )
+        needs_small = any(
+            face.eye_distance >= settings.min_eye_distance
+            and settings.min_source_eye_distance
+            <= source_eye_distance(face.five, photo.shape[:2], source_shape)
+            < settings.small_eye_distance
+            for face in found
+        )
+        loaded_small: str | None = None
+        try:
+            small_restore = None
+            if needs_small:
+                loaded_small = str(small_path)
+                small_info = runner.model_adapter.inspect(loaded_small)
+                small_device, small_precision = runner.engine.load_model(
+                    loaded_small,
+                    data["device"],
+                    data["precision"],
+                    small_info,
+                    safe_memory=bool(data["safe_memory"]),
+                )
+                small_module, _, _ = runner.engine.loaded_model(loaded_small)
+                small_single = hasattr(small_module, "export_state") or hasattr(
+                    small_module, "input_device"
+                )
+                small_batch = 1 if small_single else select_cuda_face_batch(small_device)
+                small_restore = torch_restorer(
+                    small_module, small_device, small_precision, batch=small_batch
+                )
+            result, report = faces.restore_faces(
+                photo,
+                found,
+                restore,
+                settings,
+                source_photo=source_photo,
+                small_restore=small_restore,
+                check_cancelled=runner._check_cancelled,
+                progress=step,
+                on_region=_region_reporter(progress, photo.shape[1], photo.shape[0]),
+            )
+        finally:
+            if loaded_small is not None and loaded_small != stage.model_path:
+                runner.engine.release_model(loaded_small)
     runner._log(f"Faces: {report.note()} {time.monotonic() - started_at:.1f} s.")
     notes.append(report.note())
     merged = tensor.clone()
