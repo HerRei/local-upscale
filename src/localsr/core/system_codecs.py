@@ -1509,6 +1509,17 @@ class SystemCodecs:
                 if max_seconds is not None and max_seconds > 0
                 else None
             )
+            pad_cap_bytes = max_bytes
+            if pad_cap_bytes is None and master.streams.video:
+                video = master.streams.video[0]
+                if video.duration and video.time_base:
+                    vid_secs = float(video.duration * video.time_base)
+                    if vid_secs > 0:
+                        pad_cap_bytes = round(vid_secs * rate) * sample_bytes
+                elif master.duration and master.duration > 0:
+                    pad_cap_bytes = (
+                        round((float(master.duration) / 1_000_000) * rate) * sample_bytes
+                    )
             resampler = av.AudioResampler(format="s16", layout=name, rate=rate)
             skip = 0
             written = 0
@@ -1535,6 +1546,8 @@ class SystemCodecs:
             with _WavWriter(wav, rate, name) as output:
                 held = None
                 first = True
+                skip_track = False
+                silence_chunk_size = max(sample_bytes, ((1 << 20) // sample_bytes) * sample_bytes)
 
                 def frame_start(frame) -> Fraction:
                     return (
@@ -1544,22 +1557,33 @@ class SystemCodecs:
                     )
 
                 def start_at(audio_start: Fraction) -> None:
-                    nonlocal skip, written
+                    nonlocal skip_track, skip, written
                     gap = audio_start - video_start
                     if gap > Fraction(1, 1000):
                         pad_bytes = round(gap * rate) * sample_bytes
-                        if max_bytes is not None:
-                            pad_bytes = min(pad_bytes, max(0, max_bytes - written))
+                        if pad_cap_bytes is not None and pad_bytes >= pad_cap_bytes - written:
+                            # Track begins at or beyond the video's end: skip it completely.
+                            skip_track = True
+                            return
+                        if pad_cap_bytes is not None:
+                            pad_bytes = min(pad_bytes, max(0, pad_cap_bytes - written))
                         if pad_bytes > 0:
-                            output.writeframes(bytes(pad_bytes))
-                            written += pad_bytes
+                            zeros = bytes(min(pad_bytes, silence_chunk_size))
+                            remaining = pad_bytes
+                            while remaining > 0:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise InterruptedError("video job cancelled")
+                                piece = min(remaining, len(zeros))
+                                output.writeframes(zeros if piece == len(zeros) else zeros[:piece])
+                                written += piece
+                                remaining -= piece
                     elif gap < 0:
                         skip = round(-gap * rate)
 
                 for frame in master.decode(audio):
                     if cancel_event is not None and cancel_event.is_set():
                         raise InterruptedError("video job cancelled")
-                    if max_bytes is not None and written >= max_bytes:
+                    if skip_track or (max_bytes is not None and written >= max_bytes):
                         break
                     if first:
                         # Hold the first frame until the second shows where it really ends.
@@ -1577,17 +1601,26 @@ class SystemCodecs:
                             if began < audio_start - Fraction(1, 1000):
                                 audio_start = began
                         start_at(audio_start)
+                        if skip_track:
+                            held = None
+                            break
                         for converted in resampler.resample(held):
                             write_converted(converted, output)
                         held = None
                     for converted in resampler.resample(frame):
                         write_converted(converted, output)
-                if held is not None and (max_bytes is None or written < max_bytes):
+                if (
+                    held is not None
+                    and not skip_track
+                    and (max_bytes is None or written < max_bytes)
+                ):
                     start_at(frame_start(held))
-                    for converted in resampler.resample(held):
+                    if not skip_track:
+                        for converted in resampler.resample(held):
+                            write_converted(converted, output)
+                if not skip_track:
+                    for converted in resampler.resample(None):
                         write_converted(converted, output)
-                for converted in resampler.resample(None):
-                    write_converted(converted, output)
         if written == 0:
             wav.unlink(missing_ok=True)
             return None

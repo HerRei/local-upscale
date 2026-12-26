@@ -492,6 +492,25 @@ def _system_pressure_snapshot(total_ram: int, available_ram: int) -> dict:
     }
 
 
+def cuda_memory_info(device: Any = 0) -> tuple[int, int]:
+    """Return ``(free_bytes, total_bytes)`` for a CUDA/ROCm device.
+
+    Integrated APUs report their small BIOS UMA carve-out from ``mem_get_info``; when
+    ``is_integrated`` is true, report system RAM as total and ``max(free, available // 2)``
+    as free.
+    """
+    free, total = torch.cuda.mem_get_info(device)
+    free_bytes, total_bytes = int(free), int(total)
+    try:
+        props = torch.cuda.get_device_properties(device)
+    except Exception:  # noqa: BLE001
+        return free_bytes, total_bytes
+    if bool(getattr(props, "is_integrated", False)):
+        total_ram, available_ram = _system_memory()
+        return max(free_bytes, available_ram // 2), int(total_ram)
+    return free_bytes, total_bytes
+
+
 def get_memory_snapshot(device_id: str) -> dict:
     """Return live memory values for the active device without loading a model."""
     total_ram, available_ram = _system_memory()
@@ -514,7 +533,7 @@ def get_memory_snapshot(device_id: str) -> dict:
     elif device_id.startswith("cuda") and torch.cuda.is_available():
         _, _, raw_index = device_id.partition(":")
         index = int(raw_index or 0)
-        free, total = torch.cuda.mem_get_info(index)
+        free, total = cuda_memory_info(index)
         device_total, device_free = int(total), int(free)
         device_allocated = max(0, device_total - device_free)
     elif device_id.startswith("xpu") and hasattr(torch, "xpu") and torch.xpu.is_available():
@@ -836,8 +855,8 @@ def get_capability_report() -> dict:
                         _ROCM_SKIPPED.append({"arch": arch or "", "reason": reason})
                         continue
                 with torch.cuda.device(index):
-                    free, total = torch.cuda.mem_get_info(index)
                     properties = torch.cuda.get_device_properties(index)
+                    free, total = cuda_memory_info(index)
                 major, minor = properties.major, properties.minor
                 if cuda_arch_list is not None and not _cuda_arch_supported(
                     (major, minor), cuda_arch_list
@@ -854,9 +873,6 @@ def get_capability_report() -> dict:
                     )
                     continue
                 integrated = bool(getattr(properties, "is_integrated", False))
-                if integrated:
-                    # The device reports its BIOS carve-out; it really uses shared memory.
-                    total, free = total_ram, max(int(free), available_ram // 2)
                 raw_name = _resolve_rocm_device_name(properties) if is_rocm else properties.name
             except Exception as error:
                 if not windows_rocm:
@@ -1547,7 +1563,8 @@ def select_automatic_device(
             for device in usable
             if _device_timings(device, resolved_verdicts)
             or clean_device_name(device["name"]) in slower_names
-            # A discrete Arc card is never timed (xpu_speed): a slower iGPU leaves it eligible.
+            # Discrete GPUs and Apple GPUs are never timed in verdicts.json: a slower iGPU leaves them eligible.
+            or device["type"] in {"cuda", "rocm", "mps"}
             or (device["type"] == "xpu" and not device.get("is_integrated"))
         ]
 

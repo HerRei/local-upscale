@@ -157,6 +157,20 @@ class LiveUpscaler:
         self._descriptor = None
 
 
+class _AnyEvent:
+    """View over a local stage-stop event and an optional job cancel event."""
+
+    def __init__(self, stop: threading.Event, cancel: threading.Event | None) -> None:
+        self._stop = stop
+        self._cancel = cancel
+
+    def is_set(self) -> bool:
+        return self._stop.is_set() or (self._cancel is not None and self._cancel.is_set())
+
+    def set(self) -> None:
+        self._stop.set()
+
+
 def stream(
     frames: Iterable,
     upscale: Callable[[np.ndarray], np.ndarray],
@@ -172,20 +186,34 @@ def stream(
     """
     from .hw_video import overlap_iterator
 
+    stop_stages = threading.Event()
+    stage_cancel = _AnyEvent(stop_stages, cancel_event)
     decoded = overlap_iterator(
-        iter(frames), max_items=depth, cancel_event=cancel_event, thread_name="localsr-live-decode"
+        iter(frames), max_items=depth, cancel_event=stage_cancel, thread_name="localsr-live-decode"
     )
 
     def upscaled() -> Iterator:
         try:
             for frame in decoded:
                 yield frame.with_pixels(upscale(frame.rgb))
+        except BaseException:
+            stop_stages.set()
+            raise
         finally:
             decoded.close()
 
-    return overlap_iterator(
-        upscaled(), max_items=depth, cancel_event=cancel_event, thread_name="localsr-live-ane"
+    outer = overlap_iterator(
+        upscaled(), max_items=depth, cancel_event=stage_cancel, thread_name="localsr-live-ane"
     )
+
+    def pipeline() -> Iterator:
+        try:
+            yield from outer
+        finally:
+            stop_stages.set()
+            outer.close()
+
+    return pipeline()
 
 
 class LiveEngine:

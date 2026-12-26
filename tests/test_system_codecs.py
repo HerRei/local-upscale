@@ -1700,16 +1700,11 @@ def test_plan_matches_route(request, tmp_path, runtime, audio, route, container)
     source = tone_source(tmp_path, audio)
     warnings: list[str] = []
     output = route_export(request, tmp_path, route, container, source, warnings)
-    # Only a track no program of the route can keep is left out: the system codecs cannot
-    # read Matroska. The bundled and streamed-system routes copy AAC into the output
-    # container without decoding it (stream-cli copies native MP4/MOV audio losslessly).
-    lost = not aac_decodable(source) and route == "master-system" and audio == "aac-mkv"
+    # Native MP4/MOV audio (including AAC from Matroska) now travels unchanged across
+    # bundled, streamed-system, master-system, and user-FFmpeg routes without a decoder.
     tracks = audio_tracks(output)
-    if lost:
-        assert tracks == [] and warned_no_sound(warnings)
-    else:
-        assert [rate for _, rate in tracks] == [44100], tracks
-        assert not warned_no_sound(warnings)
+    assert [rate for _, rate in tracks] == [44100], tracks
+    assert not warned_no_sound(warnings)
 
 
 @pytest.mark.parametrize(("kind", "trimmed"), [("user", False), ("system", True)])
@@ -2477,7 +2472,8 @@ def test_system_export_handles_hires_88200_and_96000_audio(tmp_path, bridge):
             threading.Event(),
         )
         control_audio = _ffprobe_stream(control_dst, "audio")
-        assert control_audio["codec_name"] == "aac"
+        expected_codec = "pcm_s24le" if container == "mov" else "aac"
+        assert control_audio["codec_name"] == expected_codec
         assert int(control_audio["sample_rate"]) == 48000
         control_duration = float(control_audio["duration"])
 
@@ -2504,13 +2500,14 @@ def test_system_export_handles_hires_88200_and_96000_audio(tmp_path, bridge):
                 threading.Event(),
             )
             audio = _ffprobe_stream(dst, "audio")
-            assert audio["codec_name"] == "aac", f"{codec} {rate}: {audio}"
-            assert int(audio["sample_rate"]) == 48000, f"{codec} {rate}: {audio}"
+            assert audio["codec_name"] == expected_codec, f"{codec} {rate}: {audio}"
+            expected_hires_rate = rate if container == "mov" else 48000
+            assert int(audio["sample_rate"]) == expected_hires_rate, f"{codec} {rate}: {audio}"
             assert float(audio["duration"]) == pytest.approx(control_duration, abs=0.05), (
                 f"{codec} {rate}: got {audio['duration']} vs control {control_duration}"
             )
 
-        # Confirm <=48 kHz (44.1 kHz) stays unchanged through the same AAC route.
+        # Confirm <=48 kHz (44.1 kHz) stays unchanged through the same route.
         dst_441 = tmp_path / f"out_{codec}_44100.{container}"
         run_video_job(
             VideoJobConfig(
@@ -2533,7 +2530,7 @@ def test_system_export_handles_hires_88200_and_96000_audio(tmp_path, bridge):
             threading.Event(),
         )
         audio_441 = _ffprobe_stream(dst_441, "audio")
-        assert audio_441["codec_name"] == "aac"
+        assert audio_441["codec_name"] == expected_codec
         assert int(audio_441["sample_rate"]) == 44100
 
     # Direct WAV extraction clamps >48 kHz to 48 kHz and leaves <=48 kHz unchanged.

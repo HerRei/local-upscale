@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -280,7 +281,14 @@ def _run(server, job_id, data, upscaler_factory):
 
         published = False
         written_path = None
-        upscaled = stream(sources(decoded), upscaler, cancel_event=cancel_event)
+        stage_stop = threading.Event()
+
+        class _StageCancel:
+            @staticmethod
+            def is_set() -> bool:
+                return stage_stop.is_set() or cancel_event.is_set()
+
+        upscaled = stream(sources(decoded), upscaler, cancel_event=_StageCancel())
         try:
             written_path = video_io.encode_video(
                 counted(upscaled),
@@ -314,6 +322,8 @@ def _run(server, job_id, data, upscaler_factory):
             # Report the stop only after the decoder, encoder and model are released below.
             cancel_event.set()
         finally:
+            # Signal both producer stages to stop before joining them via close().
+            stage_stop.set()
             # The stages first: closing them joins their threads, so the decoder is no longer
             # being read when it closes (else "generator already executing" replaces the error).
             upscaled.close()

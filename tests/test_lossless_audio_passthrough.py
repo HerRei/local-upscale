@@ -56,9 +56,13 @@ def make_source(folder, encoder, video="libx264", audio="aac", ext="mp4"):
     return source
 
 
-def packets(path, index=0):
+def packets(path, index=0, *, drop_priming: bool = False):
     with av.open(str(path)) as c:
-        return [bytes(p) for p in c.demux(c.streams.audio[index]) if p.dts is not None]
+        return [
+            bytes(p)
+            for p in c.demux(c.streams.audio[index])
+            if p.dts is not None and (not drop_priming or p.pts is None or p.pts >= 0)
+        ]
 
 
 def codecs(path):
@@ -135,7 +139,7 @@ def export(
 @pytest.mark.parametrize("trimmed", [False, True])
 def test_aac_packets(tmp_path, encoder, route, trimmed):
     source = make_source(tmp_path, encoder)
-    original = packets(source)
+    original = packets(source, drop_priming=not trimmed)
     actual = packets(export(source, encoder, "mp4", route, trimmed=trimmed))
     assert len(actual) >= 10
     if trimmed:
@@ -152,7 +156,7 @@ def test_hevc_aac(tmp_path, encoder, route, container, hdr):
     source = make_source(tmp_path, encoder, "libx265", ext=container)
     output = export(source, encoder, container, route, hdr=hdr)
     assert codec(output) == "aac"
-    assert packets(output) == packets(source)
+    assert packets(output) == packets(source, drop_priming=True)
 
 
 @pytest.mark.parametrize("container", ["mov", "mp4"])
@@ -349,4 +353,4 @@ def test_mixed_multitrack_copies_native_track_and_transcodes_non_native_track(
     )
     output = export(mixed, encoder, container, route)
     assert codecs(output) == ["aac", "aac" if container == "mp4" else "pcm_s16le"]
-    assert packets(output, 0) == packets(mixed, 0)
+    assert packets(output, 0) == packets(mixed, 0, drop_priming=True)

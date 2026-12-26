@@ -755,6 +755,14 @@ def overlap_iterator(
                         buffer.get_nowait()
                     except queue.Empty:
                         pass
+        finally:
+            if stopped.is_set() or (cancel_event is not None and cancel_event.is_set()):
+                close = getattr(items, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except ValueError:
+                        pass
 
     worker = threading.Thread(target=_produce, name=thread_name, daemon=True)
     worker.start()
@@ -766,8 +774,12 @@ def overlap_iterator(
                 item, error = buffer.get(timeout=0.05)
             except queue.Empty:
                 if not worker.is_alive():
-                    return
-                continue
+                    try:
+                        item, error = buffer.get_nowait()
+                    except queue.Empty:
+                        return
+                else:
+                    continue
             if item is finished:
                 if error is not None:
                     raise error

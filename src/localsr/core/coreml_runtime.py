@@ -1714,9 +1714,9 @@ class _CoreMLImage(torch.nn.Module):
 
     def _convert(self, state: dict, unit: str) -> None:
         program: _Program = state["program"]
+        raw = self._export_copy()
 
         def convert() -> None:
-            raw = self._export_copy()
             program.ensure_compiled(raw, self.input_channels)
 
         def finished_late(kind: str, _value) -> None:

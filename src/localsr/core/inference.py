@@ -1886,10 +1886,7 @@ class InferenceEngine:
 
             notes = gpu_guard.CrashNotes(gpu_guard.gate_cache_directory())
             family_crash = notes.active_crash(device_str, family=architecture or None)
-            if family_crash is not None and (
-                family_crash.get("family") is not None
-                or not device_str.startswith(("directml:", "openvino:", "qnn:"))
-            ):
+            if family_crash is not None:
                 choice = hardware.select_automatic_device(
                     self.available_devices,
                     family=architecture or None,
@@ -2119,37 +2116,43 @@ class InferenceEngine:
             if callable(setter):
                 setter(torch_precision)
         else:
-            model, _ = self.model_adapter.load(model_path, device, precision)
-            if architecture == "SPAN":
-                _fuse_span_once(model)
-            else:
-                from .restore_kernels import accelerate_restoration_model
+            try:
+                model, _ = self.model_adapter.load(model_path, device, precision)
+                if architecture == "SPAN":
+                    _fuse_span_once(model)
+                else:
+                    from .restore_kernels import accelerate_restoration_model
 
-                accelerate_restoration_model(model, architecture)
-            fast_cnn.optimize_model(model, architecture)
-            from .xpu_group_norm import configure_xpu_group_norm
+                    accelerate_restoration_model(model, architecture)
+                fast_cnn.optimize_model(model, architecture)
+                from .xpu_group_norm import configure_xpu_group_norm
 
-            configure_xpu_group_norm(model, enabled=(device.type == "xpu"))
-            if use_tensorrt:
-                from . import nvidia_pack
+                configure_xpu_group_norm(model, enabled=(device.type == "xpu"))
+                if use_tensorrt:
+                    from . import nvidia_pack
 
-                model = pulse_tensorrt.PulseTensorRT(model, nvidia_pack.pack_root())
-            if xpu_device is not None and xpu_key is not None and device.type == "xpu":
-                timing = self._time_xpu_against_cpu(
-                    model, model_path, model_info, device, precision, architecture
-                )
-                if timing is not None:
-                    xpu_speed.record(
-                        self._xpu_verdicts(), xpu_key, xpu_device, architecture, *timing
+                    model = pulse_tensorrt.PulseTensorRT(model, nvidia_pack.pack_root())
+                if xpu_device is not None and xpu_key is not None and device.type == "xpu":
+                    timing = self._time_xpu_against_cpu(
+                        model, model_path, model_info, device, precision, architecture
                     )
-                    if timing[0] > timing[1]:
-                        del model
-                        _clear_device_cache(device)
-                        gc.collect()
-                        self._use_cpu_for_xpu(xpu_device, architecture, *timing)
-                        return self.load_model(
-                            model_path, "cpu", "fp32", model_info, safe_memory=safe_memory
+                    if timing is not None:
+                        xpu_speed.record(
+                            self._xpu_verdicts(), xpu_key, xpu_device, architecture, *timing
                         )
+                        if timing[0] > timing[1]:
+                            del model
+                            _clear_device_cache(device)
+                            gc.collect()
+                            self._use_cpu_for_xpu(xpu_device, architecture, *timing)
+                            return self.load_model(
+                                model_path, "cpu", "fp32", model_info, safe_memory=safe_memory
+                            )
+            except Exception as error:
+                failure = self._route_failure(device, error, device_id=device_str)
+                if failure is not None:
+                    raise failure from error
+                raise
 
         backend_key = (normalized_path, backend_id, precision)
         cached_backend = self._prepared_backends.get(backend_key)
@@ -3188,7 +3191,9 @@ class InferenceEngine:
             app_version=gpu_guard.current_app_version(),
         )
 
-    def _route_failure(self, device: torch.device, error: BaseException) -> Exception | None:
+    def _route_failure(
+        self, device: torch.device, error: BaseException, *, device_id: str | None = None
+    ) -> Exception | None:
         """On a Windows XPU or ROCm engine, a native runtime error on that route is recorded
         for the GPU, so Automatic takes its DirectML device from the next run, and the job's
         error says so (core/gpu_fallback.py). None for every other error and route."""
@@ -3196,23 +3201,29 @@ class InferenceEngine:
 
         if not self._torch_route or device.type == "cpu" or not gpu_fallback.applies():
             return None
-        device_id = (self.active_backend_id or str(device)).split("+", 1)[0]
+        resolved_id = (device_id or self.active_backend_id or str(device)).split("+", 1)[0]
         matched = next(
-            (entry for entry in self.available_devices if entry.get("id") == device_id), None
+            (entry for entry in self.available_devices if entry.get("id") == resolved_id), None
         )
-        route = str(matched.get("type") or device.type) if matched else device.type
+        route = str(matched.get("type") or "") if matched else ""
+        if route not in gpu_fallback.FALLBACK_ROUTES:
+            route = gpu_fallback.job_route(resolved_id) or device.type
         if route not in gpu_fallback.FALLBACK_ROUTES:
             return None
-        name = str(matched.get("name") or device_id) if matched else device_id
-        driver = hardware.device_driver_fingerprint(matched or {"id": device_id, "type": route})
-        if not gpu_fallback.record_runtime_failure(route, device_id, name, error, driver=driver):
+        name = str(matched.get("name") or resolved_id) if matched else resolved_id
+        driver = hardware.device_driver_fingerprint(matched or {"id": resolved_id, "type": route})
+        from localsr.worker.server import _sticky_gpu_error
+
+        if not gpu_fallback.record_runtime_failure(
+            route, resolved_id, name, error, driver=driver, sticky=_sticky_gpu_error
+        ):
             return None
         return gpu_fallback.RouteFailure(
             gpu_fallback.runtime_failure_message(
                 route,
                 name,
                 error,
-                device_id=device_id,
+                device_id=resolved_id,
                 devices=self.available_devices or None,
             )
         )

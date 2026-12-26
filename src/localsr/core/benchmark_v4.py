@@ -447,7 +447,13 @@ def scores_for(rows: Iterable[dict]) -> dict[str, int | None]:
 
     overall: the best row of each part, all three parts required. A bucket: the best single
     device that ran every part frozen for that bucket; rows of two devices are never mixed."""
-    usable = [r for r in rows if r.get("part_score")]
+    usable = [
+        r
+        for r in rows
+        if isinstance(r.get("part_score"), (int, float))
+        and not isinstance(r.get("part_score"), bool)
+        and r["part_score"] > 0
+    ]
     best: dict[str, int] = {}
     for row in usable:
         best[row["preset"]] = max(best.get(row["preset"], 0), int(row["part_score"]))

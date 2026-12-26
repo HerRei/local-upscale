@@ -383,6 +383,22 @@ def hdr_metadata_from_frame(frame) -> HdrMetadata | None:
 SDR_TO_HDR_CHUNK_PIXELS = 4_194_304
 
 
+def _mul_3x3(pixels: torch.Tensor, matrix: torch.Tensor) -> torch.Tensor:
+    """Multiply RGB/XYZ triples (last axis) by a 3x3 matrix using elementwise ops.
+
+    Avoids tall ``[N, 3] @ [3, 3]`` GEMMs, which ROCm 7.2 ``gfx1200`` (RX 9060) corrupts
+    past row 524,288.
+    """
+    c0, c1, c2 = pixels[..., 0], pixels[..., 1], pixels[..., 2]
+    out = torch.empty_like(pixels)
+    for col in range(3):
+        channel = c0 * matrix[0, col]
+        channel.addcmul_(c1, matrix[1, col])
+        channel.addcmul_(c2, matrix[2, col])
+        out[..., col] = channel
+    return out
+
+
 @dataclass
 class SdrToHdr:
     """Converts SDR BT.709 RGB frames to BT.2020 HDR R'G'B' (float32 in [0, 1]).
@@ -452,7 +468,7 @@ class SdrToHdr:
         # desaturation, and none is needed, as no channel can pass the peak: each channel
         # is scaled by the luminance ratio, which is largest at white. Yxy keeps x and y,
         # so eqs. (3), (4), (11)-(13) reduce to scaling XYZ by that ratio.
-        xyz = light @ self._to_xyz
+        xyz = _mul_3x3(light, self._to_xyz)
         del light
         y_sdr = xyz[..., 1]
         y_hdr = self.curve.inverse(y_sdr)
@@ -464,7 +480,7 @@ class SdrToHdr:
         del y_hdr
         xyz.mul_(ratio[..., None])
         del ratio
-        out = xyz @ self._to_rgb
+        out = _mul_3x3(xyz, self._to_rgb)
         del xyz
         return out.clamp_min_(0.0)
 

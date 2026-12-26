@@ -345,12 +345,15 @@ class CapabilitiesInfo:
     media: dict = field(default_factory=dict)
     # A GPU this edition cannot use and the download (or driver) that would use it.
     gpu_suggestion: dict | None = None
+    gpu_fallback: dict | None = None
     npu_hint: dict | None = None
     npu_architectures: list[str] | None = None
     device_choice: dict | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
+        if data["gpu_fallback"] is None:
+            del data["gpu_fallback"]
         if data["npu_architectures"] is None:
             del data["npu_architectures"]
         if data["device_choice"] is None:

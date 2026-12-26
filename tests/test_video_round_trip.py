@@ -519,7 +519,8 @@ def test_round_trip_macos_prores_hq_and_prores_422_mov(tmp_path: Path, macos_bri
     _assert_bt709_limited(hq_video, allow_missing_range=True)
     _assert_frame_count(hq_video)
     hq_audio = _stream_of(hq_info, "audio")
-    assert hq_audio["codec_name"] == "aac"
+    # ProRes HQ MOV copies native MOV PCM unchanged (native_player_audio_copy_supported).
+    assert hq_audio["codec_name"] == "pcm_s16le"
     assert hq_audio["sample_rate"] == str(SAMPLE_RATE)
 
     if not macos_bridge.system.can_encode("prores", WIDTH, HEIGHT, fps=float(FPS_FRACTION)):
@@ -567,7 +568,7 @@ def test_round_trip_macos_hevc_10bit_sdr(tmp_path: Path, macos_bridge: MediaBrid
     _assert_bt709_limited(video)
     _assert_frame_count(video)
     audio = _stream_of(info, "audio")
-    assert audio["codec_name"] == "aac"
+    assert audio["codec_name"] == ("pcm_s16le" if container == "mov" else "aac")
     assert audio["sample_rate"] == str(SAMPLE_RATE)
 
 
@@ -602,7 +603,7 @@ def test_round_trip_macos_hevc_10bit_hdr(
     _assert_bt2020_hdr(video, expected_transfer)
     _assert_frame_count(video)
     audio = _stream_of(info, "audio")
-    assert audio["codec_name"] == "aac"
+    assert audio["codec_name"] == ("pcm_s16le" if container == "mov" else "aac")
     assert audio["sample_rate"] == str(SAMPLE_RATE)
 
 

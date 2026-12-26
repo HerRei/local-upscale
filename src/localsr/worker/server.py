@@ -2235,7 +2235,13 @@ class WorkerServer:
             if str(data.get("interpolation") or "off") != "off":
                 models.append("rife")
             return device, models
-        if req_type in {"job_request", "prepare_request"}:
+        if req_type == "prepare_request":
+            device = str(data.get("device") or "")
+            model_kind = str(data.get("model_kind") or "").strip().lower()
+            if model_kind in {"flashvsr", "seedvr2"}:
+                return device, [model_kind]
+            return device, self._models_from_image_data(data)
+        if req_type == "job_request":
             return str(data.get("device") or ""), self._models_from_image_data(data)
         if req_type == "image_batch_request":
             jobs = data.get("jobs")
@@ -2993,6 +2999,7 @@ class WorkerServer:
                         elif torch.backends.mps.is_available():
                             torch.mps.empty_cache()
                         send_message(JobStarted(job_id=job_id))
+                        data = self._resolve_automatic_request_device(data)
                         run_edit_job(data, self.cancel_event, send_message)
                     except EditPlanChanged as error:
                         send_message(
@@ -3046,7 +3053,9 @@ class WorkerServer:
                         send_message(BenchmarkCancelled(job_id=job_id))
                     except Exception as error:  # noqa: BLE001
                         traceback.print_exc(file=sys.stderr)
-                        self.restart_after_job = _note_device_lost(error, data.get("device"))
+                        self.restart_after_job = _note_device_lost(
+                            error, self._active_execution_device(data.get("device"))
+                        )
                         send_message(
                             BenchmarkFailed(
                                 job_id=job_id,
@@ -3189,6 +3198,7 @@ class WorkerServer:
             engine = self.engine
             engine.speed_mode = speed_mode_of(data)
             try:
+                data = self._resolve_automatic_request_device(data)
                 self._run_video_job(job_id, data)
             finally:
                 engine.speed_mode = BALANCED
@@ -3196,7 +3206,9 @@ class WorkerServer:
             send_message(JobCancelled(job_id=job_id))
         except Exception as e:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _note_device_lost(e, data.get("device"))
+            self.restart_after_job = _note_device_lost(
+                e, self._active_execution_device(data.get("device"))
+            )
             if self._engine is not None:
                 _release_engine_under_pressure(self._engine)
             send_message(
@@ -3292,7 +3304,9 @@ class WorkerServer:
             WorkerServer._run_speed_probe(self, job_id, data)
         except Exception as error:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _note_device_lost(error, data.get("device"))
+            self.restart_after_job = _note_device_lost(
+                error, self._active_execution_device(data.get("device"))
+            )
             send_message(
                 SpeedProbeDone(
                     job_id=job_id,
@@ -3813,12 +3827,15 @@ class WorkerServer:
                 send_message(JobStarted(job_id=job_id))
             if not self.cancel_event.is_set():
                 self._check_approved_checkpoint(data)
+            data = self._resolve_automatic_request_device(data)
             self._run_job(job_id, data)
         # The process boundary must turn any inference/I/O failure
         # into a job_failed message instead of killing the worker.
         except Exception as e:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _note_device_lost(e, data.get("device"))
+            self.restart_after_job = _note_device_lost(
+                e, self._active_execution_device(data.get("device"))
+            )
             send_message(
                 JobFailed(
                     job_id=job_id,
@@ -3836,6 +3853,47 @@ class WorkerServer:
             self.model_adapter.allow_unverified_checkpoints = previous_checkpoint_policy
             self.model_adapter.approved_checkpoint = previous_approved_checkpoint
             _flush_cuda_cache_if_loaded()
+
+    def _active_execution_device(self, requested: object) -> object:
+        """Resolved execution device for crash reporting when Automatic rerouted a job."""
+        engine = getattr(self, "_engine", None)
+        if engine is not None:
+            backend = getattr(engine, "active_backend_id", None)
+            if isinstance(backend, str) and backend:
+                return backend.split("+", 1)[0]
+        return requested
+
+    def _resolve_automatic_request_device(
+        self, data: dict[str, Any], *, family: str | None = None
+    ) -> dict[str, Any]:
+        """Re-resolve ``data['device']`` for queued Automatic jobs after a GPU crash."""
+        if not isinstance(data, dict) or not data.get("automatic_device"):
+            return data
+        requested = data.get("device")
+        if not isinstance(requested, str) or not requested:
+            return data
+        devices: list[dict] = []
+        engine = getattr(self, "_engine", None)
+        if engine is not None and getattr(engine, "available_devices", None):
+            devices = list(engine.available_devices)
+        elif isinstance(getattr(self, "last_capabilities", None), dict):
+            raw = self.last_capabilities.get("devices")
+            if isinstance(raw, list):
+                devices = list(raw)
+        if len(devices) <= 1:
+            return data
+        from localsr.core import hardware
+
+        choice = hardware.resolve_device_for_family(
+            devices,
+            requested_device=requested,
+            automatic=True,
+            family=family,
+        )
+        picked = choice.get("device_id")
+        if isinstance(picked, str) and picked and picked != requested:
+            return {**data, "device": picked}
+        return data
 
     def _refresh_device_choice_if_changed(self) -> None:
         """Re-publish capabilities when a job changed the automatic device choice (crash or clear)."""
@@ -3929,7 +3987,9 @@ class WorkerServer:
             )
         except Exception as error:  # noqa: BLE001 - the process boundary, as for one job
             traceback.print_exc(file=sys.stderr)
-            self.restart_after_job = _note_device_lost(error, jobs[0].get("device"))
+            self.restart_after_job = _note_device_lost(
+                error, self._active_execution_device(jobs[0].get("device"))
+            )
             for job in remaining:
                 job_id = str(job["job_id"])
                 if job_id in started and job_id not in terminal:

@@ -514,12 +514,45 @@ def stop_process(process: subprocess.Popen, grace: float = 1.0) -> None:
     """Stop just the given process, allowing it time to handle termination on POSIX."""
     if process.poll() is not None:
         return
-    process.terminate()
+    with suppress(OSError):
+        process.terminate()
     try:
         process.wait(timeout=grace)
     except subprocess.TimeoutExpired:
-        process.kill()
+        with suppress(OSError):
+            process.kill()
         process.wait(timeout=2)
+
+
+def _signal_tracked_posix(sig: int) -> None:
+    """Signal tracked live child processes directly from a POSIX signal handler.
+
+    Avoids ``Popen.wait()`` and ``psutil`` tree walks: if the main thread was
+    interrupted inside ``Popen.wait()``, ``Popen._waitpid_lock`` is already held
+    and a re-entrant wait would deadlock.
+    """
+    if _lock.acquire(blocking=False):
+        try:
+            remaining = list(_running)
+        finally:
+            _lock.release()
+    else:
+        remaining = [proc for ref in _snapshot if (proc := ref()) is not None]
+    my_pgid = None
+    with suppress(OSError):
+        my_pgid = os.getpgrp()
+    for process in remaining:
+        if getattr(process, "returncode", None) is not None:
+            continue
+        pid = getattr(process, "pid", None)
+        if not pid:
+            continue
+        with suppress(OSError):
+            pgid = os.getpgid(pid)
+            if pgid == pid and (my_pgid is None or pgid != my_pgid):
+                os.killpg(pgid, sig)
+        with suppress(OSError):
+            os.kill(pid, sig)
 
 
 def stop_all(*, _nonblocking: bool = False) -> None:
@@ -537,7 +570,7 @@ def stop_all(*, _nonblocking: bool = False) -> None:
     for process in remaining:
         try:
             stop(process, grace=2.0, _nonblocking=_nonblocking)
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             pass
 
 
@@ -553,9 +586,13 @@ def stop_children_on_termination() -> None:
     if os.name == "posix":
 
         def handler(number: int, _frame) -> None:
-            stop_all(_nonblocking=True)
-            signal.signal(number, signal.SIG_DFL)
-            os.kill(os.getpid(), number)
+            try:
+                _signal_tracked_posix(signal.SIGTERM)
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                signal.signal(number, signal.SIG_DFL)
+                os.kill(os.getpid(), number)
 
         signal.signal(signal.SIGTERM, handler)
         signal.signal(signal.SIGHUP, handler)

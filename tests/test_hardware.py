@@ -1549,7 +1549,9 @@ def test_windows_rocm_query_failure_preserves_directml(monkeypatch, tmp_path, qu
     monkeypatch.setattr(hardware.sys, "platform", "win32")
     monkeypatch.setattr(hardware.torch.version, "hip", "7.17")
     monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: False)
-    monkeypatch.setattr(hardware.torch, "xpu", SimpleNamespace(is_available=lambda: False))
+    monkeypatch.setattr(
+        hardware.torch, "xpu", SimpleNamespace(is_available=lambda: False), raising=False
+    )
     monkeypatch.setattr(hardware, "cpu_brand", lambda: "CPU")
     monkeypatch.setattr(hardware, "_detect_qnn", lambda *_: None)
     monkeypatch.setattr(hardware, "_detect_openvino", lambda *_: None)
@@ -1594,6 +1596,10 @@ def test_windows_rocm_query_failure_preserves_directml(monkeypatch, tmp_path, qu
 
     monkeypatch.setattr(hardware, "_detect_directml", detect)
     report = hardware.get_capability_report()
+    from localsr.protocol.messages import CapabilitiesInfo
+
+    info = CapabilitiesInfo(**report)
+    assert info.gpu_fallback == report["gpu_fallback"]
     assert [d["id"] for d in report["devices"]] == ["directml:0", "cpu"]
     assert report["device_choice"]["device_id"] == "directml:0"
     notice = report["gpu_fallback"]
@@ -1612,3 +1618,32 @@ def test_xpu_display_label_retains_route(name):
     raw = name.replace("Intel", "Intel(R)", 1)
     assert hardware.clean_device_name(raw) == name.split(" (Intel XPU")[0]
     assert hardware._device_display_label(raw) == name
+
+
+def test_cuda_memory_info_and_snapshot_for_integrated_apu(monkeypatch):
+    monkeypatch.setattr(hardware.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        hardware.torch.cuda,
+        "mem_get_info",
+        lambda device=0: (256 * 1024**2, 512 * 1024**2),
+    )
+    monkeypatch.setattr(
+        hardware.torch.cuda,
+        "get_device_properties",
+        lambda device=0: SimpleNamespace(is_integrated=True),
+    )
+    monkeypatch.setattr(hardware, "_system_memory", lambda: (32 * 1024**3, 18 * 1024**3))
+    monkeypatch.setattr(hardware, "_system_pressure_snapshot", lambda *_: {})
+
+    assert hardware.cuda_memory_info(0) == (9 * 1024**3, 32 * 1024**3)
+    snapshot = hardware.get_memory_snapshot("cuda:0")
+    assert snapshot["device_total_memory"] == 32 * 1024**3
+    assert snapshot["device_free_memory"] == 9 * 1024**3
+
+    # Non-integrated or failing get_device_properties falls back cleanly to raw mem_get_info.
+    monkeypatch.setattr(
+        hardware.torch.cuda,
+        "get_device_properties",
+        lambda device=0: (_ for _ in ()).throw(RuntimeError("no props")),
+    )
+    assert hardware.cuda_memory_info(0) == (256 * 1024**2, 512 * 1024**2)
