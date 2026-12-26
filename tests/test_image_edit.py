@@ -158,25 +158,64 @@ def test_measured_flux_klein_run_does_not_trip_the_supervisor():
 
 
 def test_host_memory_reads_the_macos_free_level(monkeypatch):
-    from localsr.core import edit_memory
+    from localsr.core import edit_memory, hardware
 
-    values = {"kern.memorystatus_vm_pressure_level": 2, "kern.memorystatus_level": 71}
-    monkeypatch.setattr(edit_memory, "_sysctl_int", values.get)
+    monkeypatch.setattr(hardware, "macos_vm_pressure_level", lambda: 2)
+    monkeypatch.setattr(hardware, "macos_obtainable_memory", lambda: 7 * GIB)
     memory = edit_memory.read_host_memory(unified=True)
     assert memory.pressure == "warning"
-    assert memory.obtainable_ram == memory.total_ram * 71 // 100 == memory.free_ram
+    assert memory.obtainable_ram == 7 * GIB == memory.free_ram
 
-    monkeypatch.setattr(edit_memory, "_sysctl_int", lambda _: None)
+    monkeypatch.setattr(hardware, "macos_vm_pressure_level", lambda: None)
+    monkeypatch.setattr(hardware, "macos_obtainable_memory", lambda: None)
     memory = edit_memory.read_host_memory(unified=True)
+    assert memory.pressure == "unknown"
     assert memory.obtainable_ram is None and memory.free_ram == memory.available_ram
+
+
+@pytest.mark.parametrize("ram_gb,expected_ceiling_gb", [(8, 3), (16, 6), (32, 12), (64, 24)])
+def test_unified_edit_memory_shares_hardware_obtainable_and_scaled_swap_ceiling(
+    monkeypatch, ram_gb, expected_ceiling_gb
+):
+    from types import SimpleNamespace
+
+    import psutil
+
+    from localsr.core import edit_memory, hardware
+
+    total = ram_gb * GIB
+    reclaimable = total // 4
+    app_bytes = total // 2
+    swap_used = 2 * GIB
+    expected = hardware.macos_obtainable(
+        reclaimable=reclaimable,
+        app_bytes=app_bytes,
+        swap_used=swap_used,
+        pressure_level=1,
+        disk_free=80 * GIB,
+        total_ram=total,
+    )
+    assert hardware.macos_swap_ceiling(total) == expected_ceiling_gb * GIB
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(total=total, available=reclaimable),
+    )
+    monkeypatch.setattr(psutil, "swap_memory", lambda: SimpleNamespace(used=swap_used))
+    monkeypatch.setattr(hardware, "macos_vm_pressure_level", lambda: 1)
+    monkeypatch.setattr(hardware, "macos_obtainable_memory", lambda: expected)
+    memory = edit_memory.read_host_memory(unified=True)
+    assert memory.pressure == "low"
+    assert memory.free_ram == expected > reclaimable
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS sysctl")
 def test_sysctl_reads_the_real_free_level():
-    from localsr.core import edit_memory
+    from localsr.core import hardware
 
-    assert 0 <= edit_memory._sysctl_int("kern.memorystatus_level") <= 100
-    assert edit_memory._sysctl_int("kern.memorystatus_vm_pressure_level") in {1, 2, 4}
+    assert hardware.macos_vm_pressure_level() in {1, 2, 4}
+    obtainable = hardware.macos_obtainable_memory()
+    assert obtainable is not None and obtainable > 0
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS footprint")

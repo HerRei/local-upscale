@@ -363,6 +363,26 @@ def test_recover_still_stops_when_the_job_grows_swap_from_a_high_start(monkeypat
     assert made[0]["frames"] == 1 and made[0]["closed"]
 
 
+def test_recover_swap_ceiling_scales_with_mac_ram(monkeypatch):
+    """M13: 16 GB Macs stop past 6 GiB swap (mac-mem-guard), while 32/64 GB Macs allow
+    scaled swap up to 12/24 GiB before stopping between passes."""
+    from localsr.core import hardware
+
+    made_32: list[dict] = []
+    # Start at 5 GiB, grow to 8 GiB mid-run: past 6 GiB, still well under 32 GB's 12 GiB ceiling.
+    readings_32 = iter([5 * GIB, 5 * GIB, 8 * GIB, 8 * GIB, 8 * GIB])
+    monkeypatch.setattr(hardware, "macos_swap_used", lambda: next(readings_32, 8 * GIB))
+    out = sp.recover_photo(
+        _photo(1200, 1200),
+        2,
+        bundle_dir="/b",
+        device="mps",
+        engine_factory=_counting_engine(made_32),
+        memory=(32 * GIB, 8 * GIB),
+    )
+    assert out.shape == (2400, 2400, 3) and made_32[0]["frames"] >= 2
+
+
 def test_recover_photo_refuses_before_loading_anything():
     def never(*_args, **_kwargs):
         raise AssertionError("the model must not load when the gate refuses")

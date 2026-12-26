@@ -180,9 +180,13 @@ class _FakeEngine:
     """SeedVR2Engine's photo surface: nearest-neighbour enlargement, one frame per call."""
 
     made: list[dict] = []
+    instances: list[_FakeEngine] = []
 
     def __init__(self, bundle_dir, device, precision, **kwargs):
-        _FakeEngine.made.append({"bundle_dir": bundle_dir, "device": device, **kwargs})
+        _FakeEngine.made.append(
+            {"bundle_dir": bundle_dir, "device": device, "precision": precision, **kwargs}
+        )
+        _FakeEngine.instances.append(self)
         self.closed = False
 
     def process_frames(self, frames, *, resolution, batch_size, seed, **_):
@@ -214,6 +218,7 @@ def _job(tmp_path, monkeypatch, *, scale=4, bit_depth=8, memory=(16 * GIB, 12 * 
     monkeypatch.setattr(sp, "backend_for", lambda device: "cuda")
     monkeypatch.setattr(sp, "_engine_class", lambda: _FakeEngine)
     _FakeEngine.made.clear()
+    _FakeEngine.instances.clear()
     return runner, messages, data, pixels
 
 
@@ -270,18 +275,256 @@ def test_recover_writes_16_bit_outputs(tmp_path, monkeypatch):
         assert result.mode in ("I;16", "I;16B", "RGB", "I")
 
 
-def test_the_engine_is_released_after_each_photo(tmp_path, monkeypatch):
-    runner, _, data, _ = _job(tmp_path, monkeypatch)
-    closed = []
-    original = _FakeEngine.close
+def test_recover_stays_loaded_across_a_photo_batch_and_evicts_on_switch_or_unload(
+    tmp_path, monkeypatch
+):
+    """L5: consecutive Recover jobs with matching model/device/precision reuse one loaded
+    SeedVR2Engine across the batch; switching model/device/precision, running another step
+    needing VRAM, hitting memory pressure, cancelling or unloading deterministically closes it."""
+    from types import SimpleNamespace
 
-    def close(self):
-        closed.append(True)
-        original(self)
+    import torch
+    from PIL import Image
 
-    monkeypatch.setattr(_FakeEngine, "close", close)
-    runner.run("recover", data)
-    assert closed == [True]
+    from localsr.protocol.messages import JobCancelled, JobCompleted
+
+    runner, messages, data, pixels = _job(tmp_path, monkeypatch)
+
+    # 1. Batch reuse: 3 consecutive Recover photos load once and keep the runner warm.
+    for index, scale in enumerate((4, 2, 4)):
+        src = tmp_path / f"batch_{index}.png"
+        Image.fromarray(np.roll(pixels, index, axis=0)).save(src)
+        item = {
+            **data,
+            "image_path": str(src),
+            "output_path": str(tmp_path / f"out_{index}.png"),
+            "output_scale": scale,
+            "stages": [{**data["stages"][0], "scale": scale}],
+        }
+        runner.run(f"recover-{index}", item)
+
+    completed = [m for m in messages if isinstance(m, JobCompleted)]
+    assert len(completed) == 3
+    assert len(_FakeEngine.made) == 1
+    first_instance = _FakeEngine.instances[0]
+    assert not first_instance.closed
+
+    # 2. Changing precision (or device) evicts the old runner before loading the new one.
+    fp16_job = {
+        **data,
+        "precision": "fp16",
+        "output_path": str(tmp_path / "out_fp16.png"),
+    }
+    runner.run("recover-fp16", fp16_job)
+    assert first_instance.closed
+    assert len(_FakeEngine.made) == 2
+    second_instance = _FakeEngine.instances[1]
+    assert not second_instance.closed
+
+    # 3. Switching to a different primary model evicts Recover before the new model loads.
+    evicted_on_switch = []
+
+    def inspect_checkpoint(path):
+        if path.endswith("photo_s.pth"):
+            evicted_on_switch.append(second_instance.closed)
+            return SimpleNamespace(
+                architecture="PULSE",
+                scale=4,
+                in_channels=3,
+                out_channels=3,
+                half_supported=False,
+                bfloat16_supported=False,
+                size_requirements_min=1,
+                size_requirements_mult=1,
+                model_id="localsr_photo_s_x4_v1",
+                tags=[],
+            )
+        evicted_before_step.append(third_instance.closed)
+        return SimpleNamespace(
+            architecture="RealPLKSR",
+            scale=1,
+            in_channels=3,
+            out_channels=3,
+            half_supported=False,
+            bfloat16_supported=False,
+            size_requirements_min=1,
+            size_requirements_mult=1,
+            model_id="denoise_realplksr_1x",
+            tags=[],
+        )
+
+    def load_checkpoint(path, _dev, _prec, **_kw):
+        import spandrel
+
+        is_upscaler = path.endswith("photo_s.pth")
+        scale = 4 if is_upscaler else 1
+        net = (
+            torch.nn.Sequential(
+                torch.nn.Conv2d(3, 3 * 16, 1),
+                torch.nn.PixelShuffle(4),
+            )
+            if is_upscaler
+            else torch.nn.Conv2d(3, 3, 1)
+        )
+        with torch.no_grad():
+            for param in net.parameters():
+                param.zero_()
+        desc = spandrel.ImageModelDescriptor(
+            net,
+            state_dict=net.state_dict(),
+            architecture=SimpleNamespace(name="PULSE" if is_upscaler else "RealPLKSR"),
+            purpose="SR" if is_upscaler else "Restoration",
+            tags=[],
+            supports_half=False,
+            supports_bfloat16=False,
+            scale=scale,
+            input_channels=3,
+            output_channels=3,
+            size_requirements=spandrel.SizeRequirements(minimum=1, multiple_of=1),
+        )
+        return desc, None
+
+    runner.model_adapter.inspect = inspect_checkpoint
+    runner.model_adapter.load = load_checkpoint
+
+    photo_s_path = str(tmp_path / "photo_s.pth")
+    other_primary_job = {
+        **data,
+        "device": "cpu",
+        "model_path": photo_s_path,
+        "stages": [
+            {
+                "step_id": "upscale",
+                "kind": "upscale",
+                "model_id": "localsr_photo_s_x4_v1",
+                "model_path": photo_s_path,
+                "scale": 4,
+                "params": {},
+            }
+        ],
+        "output_path": str(tmp_path / "out_other_primary.png"),
+    }
+    runner.run("other-primary", other_primary_job)
+    assert second_instance.closed
+    assert evicted_on_switch == [True]
+
+    # Reload Recover, then run a job with a preprocess model stage needing VRAM -> evicted first.
+    runner.run("recover-warm-again", {**data, "output_path": str(tmp_path / "out_warm.png")})
+    assert len(_FakeEngine.made) == 3
+    third_instance = _FakeEngine.instances[2]
+    assert not third_instance.closed
+
+    evicted_before_step = []
+    denoise_then_recover = {
+        **data,
+        "device": "cpu",
+        "output_path": str(tmp_path / "out_after_denoise.png"),
+        "stages": [
+            {
+                "step_id": "noise",
+                "kind": "restore",
+                "model_id": "denoise_realplksr_1x",
+                "model_path": str(tmp_path / "denoise.pth"),
+                "scale": 1,
+                "params": {},
+            },
+            data["stages"][0],
+        ],
+    }
+    monkeypatch.setattr(sp, "backend_for", lambda device: "cuda")
+    runner.run("denoise-and-recover", denoise_then_recover)
+    assert evicted_before_step == [True]
+    assert len(_FakeEngine.made) == 4
+    fourth_instance = _FakeEngine.instances[3]
+    assert not fourth_instance.closed
+
+    # 4. Memory pressure (release_under_memory_pressure) deterministically closes and evicts it.
+    runner.engine.release_under_memory_pressure()
+    assert fourth_instance.closed
+    assert runner.engine.loaded_entry(data["stages"][0]["model_path"]) is None
+
+    # 5. Cancellation before or mid-tile during a Recover job deterministically evicts any cached runner.
+    runner.run("recover-before-cancel", {**data, "output_path": str(tmp_path / "out_c0.png")})
+    fifth_instance = _FakeEngine.instances[4]
+    assert not fifth_instance.closed
+    runner.cancel_event.set()
+    runner.run("recover-cancelled", {**data, "output_path": str(tmp_path / "out_c1.png")})
+    assert fifth_instance.closed
+    assert any(isinstance(m, JobCancelled) for m in messages)
+
+    runner.cancel_event.clear()
+    runner.run("recover-before-midtile", {**data, "output_path": str(tmp_path / "out_c2.png")})
+    sixth_instance = _FakeEngine.instances[5]
+    assert not sixth_instance.closed
+
+    original_frames = sixth_instance.process_frames
+
+    def cancel_mid_pass(*args, **kwargs):
+        runner.cancel_event.set()
+        return original_frames(*args, **kwargs)
+
+    sixth_instance.process_frames = cancel_mid_pass
+    runner.run("recover-cancelled-midtile", {**data, "output_path": str(tmp_path / "out_c3.png")})
+    assert sixth_instance.closed
+    assert runner.engine.loaded_entry(data["stages"][0]["model_path"]) is None
+
+
+def test_cached_recover_evicts_on_memory_shortage_and_credits_own_held_vram(tmp_path, monkeypatch):
+    """A cached Recover runner does not double-charge its own resident VRAM on consecutive photos,
+    and evicts cleanly when external memory pressure leaves too little room."""
+    from types import SimpleNamespace
+
+    import torch
+
+    runner, _, data, _ = _job(tmp_path, monkeypatch, memory=(8 * GIB, 7 * GIB))
+
+    class _ResidentFakeEngine(_FakeEngine):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            weight = torch.empty((1,), dtype=torch.uint8)
+            self.runner = SimpleNamespace(
+                dit=SimpleNamespace(
+                    parameters=lambda: [weight],
+                    buffers=lambda: [],
+                ),
+                vae=None,
+            )
+
+    monkeypatch.setattr(sp, "_engine_class", lambda: _ResidentFakeEngine)
+    monkeypatch.setattr(
+        sp._CachedRecover,
+        "held_bytes",
+        lambda self, device, backend: 0 if self.closed else 3 * GIB,
+    )
+    runner.run("photo-1", data)
+    assert len(_FakeEngine.instances) == 1 and not _FakeEngine.instances[0].closed
+
+    # Photo plan preview while Recover is cached does not crash and credits Recover's held VRAM.
+    from localsr.core.kandinsky_sr import preview_photo_plans
+
+    monkeypatch.setattr(sp, "runtime_issue", lambda: None)
+    (plan_row,) = preview_photo_plans(
+        "cuda:0",
+        model_ids=[sp.PHOTO_MODEL_ID],
+        engine=runner.engine,
+        device_total=8 * GIB,
+        device_free=4 * GIB,
+    )
+    assert plan_row["admitted"] is True
+    assert plan_row["available_bytes"] == 7 * GIB
+
+    # Photo 2 sees 4 GiB free + 3 GiB held by Recover itself = 7 GiB effective -> reuses without reload.
+    monkeypatch.setattr(sp, "device_memory", lambda device: (8 * GIB, 4 * GIB))
+    runner.run("photo-2", {**data, "output_path": str(tmp_path / "out2.png")})
+    assert len(_FakeEngine.instances) == 1 and not _FakeEngine.instances[0].closed
+
+    # External GPU app eats VRAM (only 0.4 GiB free + 3 GiB held = 3.4 GiB < 4.1 GiB floor) -> refuses AND evicts!
+    from localsr.core.pipeline import PipelineStageError
+
+    monkeypatch.setattr(sp, "device_memory", lambda device: (8 * GIB, int(0.4 * GIB)))
+    with pytest.raises(PipelineStageError, match="Close other apps"):
+        runner.run("photo-3", {**data, "output_path": str(tmp_path / "out3.png")})
+    assert _FakeEngine.instances[0].closed
 
 
 def test_a_cancel_event_reaches_the_tile_loop():
@@ -296,3 +539,34 @@ def test_a_cancel_event_reaches_the_tile_loop():
             tile_pixels=40 * 40,
             cancel_event=event,
         )
+
+
+def test_worker_shutdown_and_cancel_evict_cached_recover(tmp_path, monkeypatch):
+    """WorkerServer cancel_request and shutdown_request deterministically close cached Recover."""
+    from localsr.worker import server as worker
+
+    runner, _, data, _ = _job(tmp_path, monkeypatch)
+    runner.run("recover-warm", data)
+    assert len(_FakeEngine.instances) == 1 and not _FakeEngine.instances[0].closed
+
+    srv = worker.WorkerServer()
+    srv.engine = runner.engine
+    monkeypatch.setattr(srv, "reader_thread_func", lambda: None)
+    monkeypatch.setattr(worker, "send_message", lambda _msg: None)
+    srv.message_queue.put({"type": "cancel_request", "data": {"job_id": "idle-cancel"}})
+    srv.message_queue.put({"type": "shutdown_request"})
+    srv.run()
+    assert _FakeEngine.instances[0].closed
+    assert runner.engine.loaded_entry(data["stages"][0]["model_path"]) is None
+
+    runner.run("recover-warm-2", {**data, "output_path": str(tmp_path / "out_s2.png")})
+    assert len(_FakeEngine.instances) == 2 and not _FakeEngine.instances[1].closed
+
+    srv2 = worker.WorkerServer()
+    srv2.engine = runner.engine
+    monkeypatch.setattr(srv2, "reader_thread_func", lambda: None)
+    monkeypatch.setattr(worker, "send_message", lambda _msg: None)
+    srv2.message_queue.put({"type": "shutdown_request"})
+    srv2.run()
+    assert _FakeEngine.instances[1].closed
+    assert runner.engine.loaded_entry(data["stages"][0]["model_path"]) is None

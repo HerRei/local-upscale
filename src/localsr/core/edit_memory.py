@@ -42,8 +42,8 @@ class EditMemory:
     gpu_free: int = 0
     unified: bool = False
     pressure: str = "unknown"
-    # macOS's own free level (kern.memorystatus_level) as bytes: what the system can
-    # hand out without pressure, counting reclaimable file cache and compression.
+    # What macOS can free below its swap ceiling (hardware.macos_obtainable_memory):
+    # reclaimable pages plus bounded compression and swap room.
     obtainable_ram: int | None = None
     # Free space on the system volume, where macOS swaps to, and the part of it that
     # must stay free. 0 and 0 when unknown, which never stops an edit.
@@ -441,11 +441,11 @@ def read_host_memory(unified: bool = False) -> EditMemory:
     pressure = "unknown"
     obtainable = None
     if unified:
-        level = _sysctl_int("kern.memorystatus_vm_pressure_level")
-        free_percent = _sysctl_int("kern.memorystatus_level")
+        from localsr.core import hardware
+
+        level = hardware.macos_vm_pressure_level()
         pressure = {1: "low", 2: "warning", 4: "critical"}.get(level, "unknown")
-        if free_percent is not None:
-            obtainable = int(ram.total) * min(100, max(0, free_percent)) // 100
+        obtainable = hardware.macos_obtainable_memory()
     disk_free = disk_reserve = 0
     if unified:
         from localsr.core import disk_space

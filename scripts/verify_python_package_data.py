@@ -14,6 +14,7 @@ REQUIRED_SUFFIXES = (
     "localsr/core/benchmark_profiles.json.gz",
     "localsr/core/benchmark_v4_workloads.json",
     "localsr/core/fp16_gate.json",
+    "localsr/core/npu_int8_qparams.json",
     "localsr/protocol/worker-protocol.schema.json",
     "localsr/video_models/seedvr2/configs_1_4b/main.yaml",
     "localsr/video_models/seedvr2/configs_3b/main.yaml",

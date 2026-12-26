@@ -1665,7 +1665,7 @@ def test_site_noise_cat_and_shop_report_sensor_noise_and_not_blur(tmp_path):
     shop_path = fixtures_dir / "site_noise_shop.png"
 
     # Tiny zero-noise ONNX model simulating a network that misses gamma-amplified shadow noise.
-    zero_weights = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    zero_weights = np.zeros((3, 2))
     model_path, sha256 = write_model(
         tmp_path / "zero_noise.onnx", tiny_onnx(zero_weights, log_variance=-5.0)
     )
@@ -1691,6 +1691,7 @@ def test_site_noise_cat_and_shop_report_sensor_noise_and_not_blur(tmp_path):
 
         with calibrated(sha256):
             hybrid_res = diagnosis.check_photo(path, model_path=model_path, model_sha256=sha256)
+        assert hybrid_res["model_id"] == "zero_noise"
         assert hybrid_res["defects"]["noise"]["level"] in ("slight", "clear", "strong"), (
             label,
             "hybrid",

@@ -2034,13 +2034,32 @@ class ImageJobRunner:
             (stage.model_path for stage in pipeline.preprocess_stages if _engine_model(stage)),
             None,
         )
+        preprocess_needs_vram = first_preprocess_model is not None or any(
+            (
+                (step := step_registry.STEPS_BY_ID.get(stage.step_id)) is not None
+                and step.native_bundle
+            )
+            or (stage.step_id in ("remove", "repair") and bool(stage.model_path))
+            for stage in pipeline.preprocess_stages
+        )
         if first_preprocess_model is not None:
             keep = {first_preprocess_model}
             resident_key = _resident_kandinsky_key(self.engine, pipeline, data)
             if resident_key is not None:
                 keep.add(resident_key)
+        elif preprocess_needs_vram:
+            keep = set()
         else:
             keep = {stage.model_path for stage in pipeline.stages if _engine_model(stage)}
+            if (
+                pipeline.primary is not None
+                and pipeline.primary.model_path
+                and seedvr2_photo.photo_model(pipeline.primary.model_id) is not None
+            ):
+                try:
+                    keep.add(str(Path(pipeline.primary.model_path).resolve()))
+                except OSError:
+                    pass
         self.engine.release_models_except(keep)
         scratch = data.get("scratch_directory")
         if scratch and data.get("expected_scratch_dir_identity") is None:
@@ -2344,6 +2363,7 @@ class ImageJobRunner:
                 )
             )
         except InterruptedError:
+            seedvr2_photo.release_cached(self.engine)
             self.emit(JobCancelled(job_id=job_id))
         finally:
             self.engine.automatic_device = False
@@ -2678,6 +2698,7 @@ class ImageJobRunner:
     ) -> Any:
         """Load a step stage's model as a fix's is loaded, run its handler, release it."""
         self._log(f"Running {stage.kind} stage with {stage.model_id}...")
+        seedvr2_photo.release_cached(self.engine)
         try:
             info = self.model_adapter.inspect(stage.model_path)
             device, precision = self.engine.load_model(
@@ -3299,29 +3320,44 @@ class ImageJobRunner:
             progress.update(index, total, tile_size)
 
         started_at = time.monotonic()
+        bundle_key = str(directory)
         try:
-            # Recover needs the device to itself: no other model stays resident beside it.
-            self.engine.release_all()
-            self._log("Loading Recover (SeedVR2-3B Q4)...")
+            # Recover needs the device to itself while running, but stays cached across
+            # consecutive Recover jobs until another model/step, cancel, close or pressure evicts it.
             total = seedvr2_photo.run_into(
                 tensor,
                 factor,
                 writer.mmap,
-                bundle_dir=str(directory),
+                bundle_dir=bundle_key,
                 device=device,
+                precision=str(data.get("precision") or "auto"),
                 cancel_event=self.cancel_event,
                 on_tile_started=started,
                 on_tile_done=done,
                 log=self._log,
+                cache=self.engine,
+                cache_key=bundle_key,
             )
             progress.work_finished()
         except InterruptedError:
+            self.engine.release_model(bundle_key)
             writer.cleanup()
             raise
         except Exception as error:  # noqa: BLE001
+            self.engine.release_model(bundle_key)
             writer.cleanup()
             message = seedvr2_photo.OUT_OF_MEMORY if is_out_of_memory(error) else str(error)
             raise PipelineStageError(primary, message) from error
+        if any(
+            _engine_model(stage)
+            or (
+                (step := step_registry.STEPS_BY_ID.get(stage.step_id)) is not None
+                and step.native_bundle
+            )
+            or (stage.step_id in ("remove", "repair") and bool(stage.model_path))
+            for stage in pipeline.postprocess_stages
+        ):
+            self.engine.release_model(bundle_key)
         writer.mmap.flush()
         self._register_writer(resources, writer, kept_writer)
         self._log(

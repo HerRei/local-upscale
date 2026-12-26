@@ -1248,14 +1248,21 @@ def _onnx_route(device_str: str):
         if index < 0:
             raise RuntimeError(f"Invalid DirectML device identifier: {device_str}")
         from .hardware import display_name
-        from .windows_adapters import directml_adapters
+        from .windows_adapters import adapter_identities, directml_adapters
 
         try:
             adapters = directml_adapters()
         except (OSError, RuntimeError):
             adapters = []
-        adapter = next((a for a in adapters if a["index"] == index), None)
-        if adapter is None:
+        adapter_pair = next(
+            (
+                (entry, ident)
+                for entry, ident in zip(adapters, adapter_identities(adapters), strict=True)
+                if entry["index"] == index
+            ),
+            None,
+        )
+        if adapter_pair is None:
             return OnnxRoute(
                 "DmlExecutionProvider",
                 index,
@@ -1264,6 +1271,7 @@ def _onnx_route(device_str: str):
                 persist=False,
                 device=device_str,
             )
+        adapter, adapter_identity = adapter_pair
 
         def describe(entry: dict) -> str:
             return "|".join(
@@ -1286,6 +1294,7 @@ def _onnx_route(device_str: str):
             label=f"{display_name(adapter['name'])} (DirectML)",
             persist=adapter.get("driver_version") is not None and twins == 1,
             device=device_str,
+            adapter_identity=adapter_identity or "",
         )
     if kind == "openvino":
         from .hardware import display_name
@@ -1880,12 +1889,16 @@ class InferenceEngine:
         calls this internally.
         """
         self._unpark()
+        self.release_recover_cache(keep_path=model_path)
         architecture = str(getattr(model_info, "architecture", ""))
         if self.automatic_device and self.available_devices and len(self.available_devices) > 1:
             from . import gpu_guard, hardware
 
             notes = gpu_guard.CrashNotes(gpu_guard.gate_cache_directory())
-            family_crash = notes.active_crash(device_str, family=architecture or None)
+            dev_identity = hardware.device_persistent_identity(device_str, self.available_devices)
+            family_crash = notes.active_crash(
+                device_str, family=architecture or None, device_identity=dev_identity
+            )
             if family_crash is not None:
                 choice = hardware.select_automatic_device(
                     self.available_devices,
@@ -2284,11 +2297,23 @@ class InferenceEngine:
     ) -> None:
         """Cache a model LocalSR loaded itself (a bundle such as Kandinsky ImageSR's) under
         ``path`` as the active one, so the cache's release rules cover it as a checkpoint's."""
+        self.release_recover_cache(keep_path=path)
         self._loaded_models[path] = (model, device, precision)
         self._loaded_backend_ids[path] = backend_id
         self._loaded_stamps[path] = None
         self._active_path = path
         self._sync_legacy_fields()
+
+    def release_recover_cache(self, *, keep_path: str | None = None) -> int:
+        """Evict any cached SeedVR2 Recover runner unless its key matches ``keep_path``."""
+        paths = [
+            path
+            for path, backend in list(self._loaded_backend_ids.items())
+            if backend.startswith("seedvr2-") and path != keep_path
+        ]
+        for path in paths:
+            self.release_model(path)
+        return len(paths)
 
     def loaded_entry(self, path: str) -> tuple[object, torch.device, torch.dtype] | None:
         """The cached (model, device, precision) under ``path``, or None."""
@@ -2418,6 +2443,10 @@ class InferenceEngine:
             self._loaded_backend_ids.pop(path, None)
             self._loaded_stamps.pop(path, None)
             self._drop_prepared_backends(path)
+            if entry is not None:
+                close = getattr(entry[0], "close", None)
+                if callable(close):
+                    close()
             del entry
             # The adapter's parsed descriptor is the loaded module itself (moved in place).
             self._release_parsed(path)
@@ -2429,8 +2458,14 @@ class InferenceEngine:
         else:
             self._video_tile_sizes.clear()
             self._parked.clear()
-            devices = [device for _, device, _ in self._loaded_models.values()]
+            entries = list(self._loaded_models.values())
+            devices = [device for _, device, _ in entries]
             self._loaded_models.clear()
+            for loaded_model, _, _ in entries:
+                close = getattr(loaded_model, "close", None)
+                if callable(close):
+                    close()
+            del entries
             self._release_parsed()
             self._loaded_backend_ids.clear()
             self._loaded_stamps.clear()
@@ -3179,10 +3214,16 @@ class InferenceEngine:
             if matched_device is not None
             else hardware.device_driver_fingerprint({"id": device_id, "type": device.type})
         )
-        key = gpu_guard.device_crash_key(device_id, driver=driver or "", family=family)
+        dev_identity = hardware.device_persistent_identity(
+            matched_device or device_id, self.available_devices
+        )
+        key = gpu_guard.device_crash_key(
+            device_id, driver=driver or "", family=family, device_identity=dev_identity
+        )
         return gpu_guard.CrashNotes(gpu_guard.gate_cache_directory()).watch(
             key,
             device_id=device_id,
+            device_identity=dev_identity,
             device_name=str(matched_device.get("name") or device_id)
             if matched_device is not None
             else device_id,
@@ -3240,12 +3281,13 @@ class InferenceEngine:
         device_id = raw.split("+", 1)[0]
         if not device_id:
             return
-        from . import gpu_guard
+        from . import gpu_guard, hardware
 
         family = str(getattr(model_info, "architecture", "") or "") or None
+        dev_identity = hardware.device_persistent_identity(device_id, self.available_devices)
         try:
             gpu_guard.CrashNotes(gpu_guard.gate_cache_directory()).clear_device(
-                device_id, family=family
+                device_id, family=family, device_identity=dev_identity
             )
         except OSError:
             pass

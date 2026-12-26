@@ -1532,6 +1532,225 @@ def test_macos_counts_no_compression_under_pressure_or_on_a_full_disk():
     assert hardware.macos_obtainable(**full) == M1PRO_BROWSER_OPEN["reclaimable"]
 
 
+def test_macos_swap_ceiling_scales_across_8_16_32_and_64_gb_macs():
+    gib = 1024**3
+    expected = {
+        8: 3 * gib,
+        16: 6 * gib,
+        32: 12 * gib,
+        64: 24 * gib,
+    }
+    for ram_gb, ceiling in expected.items():
+        total_ram = ram_gb * gib
+        assert hardware.macos_swap_ceiling(total_ram) == ceiling
+        # 16 GB Mac safety stays at or below 6 GiB for mac-mem-guard.
+        if ram_gb <= 16:
+            assert ceiling <= 6 * gib
+        # With 5 GiB swapped and plenty of app memory + disk, 8/16/32/64 GB Macs get their
+        # respective remaining swap headroom (0, 1, 7, and 16 GiB capped by app_bytes // 2).
+        reclaimable = 4 * gib
+        app_bytes = 32 * gib
+        got = hardware.macos_obtainable(
+            reclaimable=reclaimable,
+            app_bytes=app_bytes,
+            swap_used=5 * gib,
+            pressure_level=1,
+            disk_free=100 * gib,
+            total_ram=total_ram,
+        )
+        room = max(0, min(app_bytes // 2, ceiling - 5 * gib))
+        assert got == reclaimable + room
+
+
+def test_directml_speed_verdicts_and_crashes_follow_persistent_identity_across_dxgi_swap(
+    monkeypatch, tmp_path
+):
+    """G12(a): after a Windows DXGI adapter reorder (directml:0 <-> directml:1), speed verdicts
+    and crash records follow the physical adapter identity instead of positional directml:N."""
+    import json
+
+    from localsr.core import gpu_guard, inference, windows_adapters
+    from localsr.core.onnx_runtime import OnnxImageDescriptor
+
+    monkeypatch.setenv("LOCALSR_ONNX_GATE_CACHE", str(tmp_path))
+    monkeypatch.setattr(gpu_guard, "_CRASHED", {})
+    monkeypatch.setattr(gpu_guard, "_CRASHED_RECORDS", {})
+    monkeypatch.setattr("localsr.core.onnx_runtime.directml_available", lambda: True)
+
+    gib = 1024**3
+    intel_raw = {
+        "name": "Intel(R) HD Graphics 4600",
+        "dedicated_memory": 128 * 1024**2,
+        "shared_memory": 4 * gib,
+        "uma": True,
+        "vendor_id": 0x8086,
+        "device_id": 0x0416,
+        "subsystem_id": 0x05F31028,
+        "revision": 6,
+        "driver_version": "20.19.15.4531",
+    }
+    nvidia_raw = {
+        "name": "NVIDIA GeForce GTX 850M",
+        "dedicated_memory": 4 * gib,
+        "shared_memory": 4 * gib,
+        "uma": False,
+        "vendor_id": 0x10DE,
+        "device_id": 0x1391,
+        "subsystem_id": 0x05F31028,
+        "revision": 162,
+        "driver_version": "31.0.15.4601",
+    }
+    intel_ident, nvidia_ident = windows_adapters.adapter_identities([intel_raw, nvidia_raw])
+    assert intel_ident and nvidia_ident
+
+    def make_devices(order):
+        adapters = [{**entry, "index": idx} for idx, entry in enumerate(order)]
+        monkeypatch.setattr(windows_adapters, "directml_adapters", lambda **_: adapters)
+        idents = windows_adapters.adapter_identities(adapters)
+        devs = [
+            {
+                "id": f"directml:{a['index']}",
+                "type": "directml",
+                "name": f"{a['name']} (DirectML)",
+                "total_memory": 2 * gib if a["uma"] else 4 * gib,
+                "is_integrated": bool(a["uma"]),
+                "identity": ident,
+            }
+            for a, ident in zip(adapters, idents, strict=True)
+        ]
+        devs.append({"id": "cpu", "type": "cpu", "name": "CPU", "total_memory": 16 * gib})
+        return devs
+
+    # Boot 1: Intel iGPU is directml:0 (slower than CPU), NVIDIA dGPU is directml:1 (faster).
+    boot1_devices = make_devices([intel_raw, nvidia_raw])
+    route_intel_b1 = inference._onnx_route("directml:0")
+    route_nvidia_b1 = inference._onnx_route("directml:1")
+    assert route_intel_b1.adapter_identity == intel_ident
+    assert route_nvidia_b1.adapter_identity == nvidia_ident
+
+    verdicts = {
+        "intel_slow": {
+            "accepted": True,
+            "device": route_intel_b1.label,
+            "device_id": "directml:0",
+            "device_identity": route_intel_b1.adapter_identity,
+            "gpu_ms": 420.0,
+            "cpu_ms": 180.0,
+            "slower_than_cpu": True,
+        },
+        "nvidia_fast": {
+            "accepted": True,
+            "device": route_nvidia_b1.label,
+            "device_id": "directml:1",
+            "device_identity": route_nvidia_b1.adapter_identity,
+            "gpu_ms": 45.0,
+            "cpu_ms": 180.0,
+            "slower_than_cpu": False,
+        },
+        # Legacy positional pre-0.8.1 verdict without device_identity must not poison GTX 850M
+        # once GTX 850M moves to directml:0.
+        "legacy_positional_slow": {
+            "accepted": True,
+            "device": "Old Card (DirectML)",
+            "device_id": "directml:0",
+            "gpu_ms": 999.0,
+            "cpu_ms": 100.0,
+            "slower_than_cpu": True,
+        },
+    }
+    (tmp_path / "verdicts.json").write_text(json.dumps(verdicts), encoding="utf-8")
+    assert hardware._device_choice(boot1_devices)["device_id"] == "directml:1"
+
+    # Boot 2: Windows swaps DXGI order -> NVIDIA is now directml:0, Intel is now directml:1.
+    boot2_devices = make_devices([nvidia_raw, intel_raw])
+    assert hardware._device_slower_than_cpu(boot2_devices[0], verdicts) is False
+    assert hardware._device_slower_than_cpu(boot2_devices[1], verdicts) is True
+    assert hardware._device_choice(boot2_devices) == {"device_id": "directml:0", "code": "picked"}
+
+    # Record a crash on NVIDIA while it is directml:0 (both family-scoped and preflight), then
+    # swap DXGI order back so NVIDIA is directml:1 and Intel is directml:0.
+    notes = gpu_guard.CrashNotes(tmp_path)
+    route_nvidia_b2 = inference._onnx_route("directml:0")
+    notes.record_device_crash(
+        "directml:0",
+        "hang",
+        family="SPAN",
+        device_identity=route_nvidia_b2.adapter_identity,
+        device_name=route_nvidia_b2.label,
+        driver=route_nvidia_b2.identity,
+    )
+    # Also plant a legacy positional directml:0 crash without device_identity; prune_stale drops it.
+    notes.mark(
+        "device-crash|directml:0||DmlExecutionProvider|*|0.8.1-beta",
+        "engine",
+        device_id="directml:0",
+    )
+    gpu_guard._CRASHED.clear()
+    gpu_guard._CRASHED_RECORDS.clear()
+
+    boot3_devices = make_devices([intel_raw, nvidia_raw])
+    # NVIDIA is now directml:1: SPAN skips directml:1 (NVIDIA) -> falls back to CPU (since Intel
+    # is slower than CPU), while ESRGAN still picks directml:1 (NVIDIA)!
+    span_choice = hardware.select_automatic_device(boot3_devices, family="SPAN")
+    assert span_choice["device_id"] == "cpu"
+    assert span_choice["skipped_device_id"] == "directml:1"
+    assert "GTX 850M" in span_choice["skipped_name"]
+    esrgan_choice = hardware.select_automatic_device(boot3_devices, family="ESRGAN")
+    assert esrgan_choice["device_id"] == "directml:1"
+
+    # Clearing the crash via NVIDIA's new positional id (directml:1) resolves its identity and clears it.
+    assert (
+        notes.clear_device(
+            "directml:1",
+            family="SPAN",
+            device_identity=hardware.device_persistent_identity("directml:1", boot3_devices),
+        )
+        == 1
+    )
+    assert (
+        hardware.select_automatic_device(boot3_devices, family="SPAN")["device_id"] == "directml:1"
+    )
+
+    # Preflight crash recorded via OnnxImageDescriptor on Intel at directml:0 follows Intel to directml:1.
+    import spandrel
+    import torch
+
+    net = torch.nn.Conv2d(3, 3, 3, padding=1)
+    desc = spandrel.ImageModelDescriptor(
+        net,
+        state_dict=net.state_dict(),
+        architecture=SimpleNamespace(name="ESRGAN"),
+        purpose="Restoration",
+        tags=[],
+        supports_half=False,
+        supports_bfloat16=False,
+        scale=1,
+        input_channels=3,
+        output_channels=3,
+        size_requirements=spandrel.SizeRequirements(minimum=8, multiple_of=8),
+    )
+    wrapped_b3 = OnnxImageDescriptor(desc, route=inference._onnx_route("directml:0"))
+    assert wrapped_b3.model.crashes.mark(
+        wrapped_b3.model._crash_key(),
+        "preflight",
+        device_id="directml:0",
+        device_identity=intel_ident,
+        driver=inference._onnx_route("directml:0").identity,
+    )
+    gpu_guard._CRASHED.clear()
+    gpu_guard._CRASHED_RECORDS.clear()
+    boot4_devices = make_devices([nvidia_raw, intel_raw])
+    assert hardware._device_choice(boot4_devices)["device_id"] == "directml:0"
+    wrapped_intel_b4 = OnnxImageDescriptor(desc, route=inference._onnx_route("directml:1"))
+    wrapped_nvidia_b4 = OnnxImageDescriptor(desc, route=inference._onnx_route("directml:0"))
+    assert (
+        wrapped_intel_b4.model.crashes.crashed(wrapped_intel_b4.model._crash_key()) == "preflight"
+    )
+    assert wrapped_nvidia_b4.model.crashes.crashed(wrapped_nvidia_b4.model._crash_key()) is None
+    assert notes.active_crash("directml:1", device_identity=intel_ident) is not None
+    assert notes.active_crash("directml:0", device_identity=nvidia_ident) is None
+
+
 def test_macos_obtainable_memory_is_none_off_macos(monkeypatch):
     monkeypatch.setattr(hardware.sys, "platform", "linux")
     assert hardware.macos_obtainable_memory() is None
