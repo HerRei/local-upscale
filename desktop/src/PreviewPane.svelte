@@ -360,6 +360,7 @@
   export let addFiles: () => void = () => {};
   export let addFolder: (() => void) | undefined = undefined;
   export let openWorkflows: () => void = () => {};
+  export let openWhatsNew: (opener?: HTMLElement | null) => void = () => {};
   export let dropping = false;
   export let photoFocus = false;
   export let onExitPhotoFocus: (() => void) | undefined = undefined;
@@ -3837,7 +3838,7 @@
         </p>
       {/if}
     {:else}
-      <EmptyStage {addFiles} {addFolder} {dropping} {openWorkflows} />
+      <EmptyStage {addFiles} {addFolder} {dropping} {openWorkflows} {openWhatsNew} />
     {/if}
   </div>
 </section>

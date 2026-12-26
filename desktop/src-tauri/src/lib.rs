@@ -735,6 +735,7 @@ fn build_application(
                 commands::open_licences_page,
                 commands::open_nvidia_licence,
                 commands::open_source_page,
+                commands::open_release_notes_page,
                 commands::open_leaderboard_page,
                 commands::benchmark_leaderboard_configured,
                 commands::reveal_result,

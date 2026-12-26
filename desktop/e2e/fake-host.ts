@@ -4458,7 +4458,8 @@ function hostScript(scenario: Scenario): void {
       case 'open_user_guide':
       case 'open_download_page':
       case 'open_licences_page':
-      case 'open_source_page': {
+      case 'open_source_page':
+      case 'open_release_notes_page': {
         if (scenario.openNoHandler) {
           const fallbackUrl: Record<string, string> = {
             open_privacy_page: 'https://localsr.com/privacy/',
@@ -4467,6 +4468,7 @@ function hostScript(scenario: Scenario): void {
             open_licences_page:
               'https://github.com/HerRei/local-upscale/blob/main/THIRD_PARTY_NOTICES.md',
             open_source_page: 'https://github.com/HerRei/local-upscale',
+            open_release_notes_page: 'https://localsr.com/release-notes/#release-v0.8.0-beta',
           };
           throw {
             code: 'no_handler',

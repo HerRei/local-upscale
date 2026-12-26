@@ -104,6 +104,12 @@ def private_speed_table(monkeypatch, tmp_path):
     monkeypatch.setenv("LOCALSR_WORK_DIR", str(tmp_path / "work"))
     # And the benchmark's generated workload files.
     monkeypatch.setenv("LOCALSR_BENCHMARK_CACHE", str(tmp_path / "benchmark-cache"))
+    try:
+        from localsr.core import gpu_guard
+    except ImportError:
+        return
+    monkeypatch.setattr(gpu_guard, "_CRASHED", {})
+    monkeypatch.setattr(gpu_guard, "_CRASHED_RECORDS", {})
 
 
 @pytest.fixture(autouse=True)

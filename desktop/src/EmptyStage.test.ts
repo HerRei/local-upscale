@@ -59,13 +59,22 @@ describe('EmptyStage', () => {
     expect(view.container.querySelector<HTMLElement>('.divider')?.style.left).toBe('50%');
   });
 
-  it('offers the workflows as a quiet link inside the unified EmptyState block', async () => {
+  it('offers the workflows and release summary as quiet links inside the unified EmptyState block', async () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     const openWorkflows = vi.fn();
-    const view = render(EmptyStage, { addFiles: () => undefined, openWorkflows });
-    const link = view.getByRole('button', { name: 'Start from a workflow…' });
-    link.click();
+    const openWhatsNew = vi.fn();
+    const view = render(EmptyStage, {
+      addFiles: () => undefined,
+      openWorkflows,
+      openWhatsNew,
+    });
+    const workflowLink = view.getByRole('button', { name: 'Start from a workflow…' });
+    workflowLink.click();
     expect(openWorkflows).toHaveBeenCalledTimes(1);
+
+    const whatsNewLink = view.getByRole('button', { name: "What's new in 0.8.0" });
+    whatsNewLink.click();
+    expect(openWhatsNew).toHaveBeenCalledTimes(1);
   });
 
   it('omits the legacy capabilities feature strip (D74 / R1)', () => {

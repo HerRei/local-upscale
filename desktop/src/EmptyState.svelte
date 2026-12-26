@@ -14,7 +14,8 @@
     title: string;
     line?: string;
     actions?: readonly EmptyStateAction[];
-    quietAction?: { label: string; onClick: () => void };
+    quietAction?: { label: string; onClick: (event?: MouseEvent) => void };
+    secondaryQuietAction?: { label: string; onClick: (event?: MouseEvent) => void };
     size?: 'default' | 'dropzone';
     tone?: 'default' | 'error';
     status?: boolean;
@@ -27,6 +28,7 @@
     line = '',
     actions = [],
     quietAction,
+    secondaryQuietAction,
     size = 'default',
     tone = 'default',
     status = false,
@@ -69,9 +71,38 @@
       {/each}
     </div>
   {/if}
-  {#if quietAction}
-    <button type="button" class="link-button empty-state-quiet" onclick={quietAction.onClick}>
+  {#if quietAction && secondaryQuietAction}
+    <div class="empty-state-quiet-actions">
+      <button
+        type="button"
+        class="link-button empty-state-quiet"
+        onclick={(event) => quietAction.onClick(event)}
+      >
+        {quietAction.label}
+      </button>
+      <button
+        type="button"
+        class="link-button empty-state-quiet"
+        onclick={(event) => secondaryQuietAction.onClick(event)}
+      >
+        {secondaryQuietAction.label}
+      </button>
+    </div>
+  {:else if quietAction}
+    <button
+      type="button"
+      class="link-button empty-state-quiet"
+      onclick={(event) => quietAction.onClick(event)}
+    >
       {quietAction.label}
+    </button>
+  {:else if secondaryQuietAction}
+    <button
+      type="button"
+      class="link-button empty-state-quiet"
+      onclick={(event) => secondaryQuietAction.onClick(event)}
+    >
+      {secondaryQuietAction.label}
     </button>
   {/if}
 </div>
@@ -129,5 +160,28 @@
     color: var(--secondary);
     font-size: var(--text-md);
     white-space: nowrap;
+  }
+  .empty-state-quiet-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: var(--space-3) var(--space-6);
+    max-width: 100%;
+  }
+  .empty-state-quiet-actions .empty-state-quiet {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: var(--leading-ui);
+  }
+  @media (forced-colors: active) {
+    .empty-state-quiet-actions {
+      forced-color-adjust: auto;
+    }
+    .empty-state-quiet-actions .link-button {
+      color: LinkText;
+      text-decoration: underline;
+    }
   }
 </style>

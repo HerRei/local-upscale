@@ -134,7 +134,8 @@
    declared, so these are declared again on .app-shell, where the window sets --ui-scale; on :root alone
    they would stay at scale 1. */
 :root,
-.app-shell {
+.app-shell,
+.whats-new-host {
   --text-xs: calc(10px * var(--ui-scale));
   --text-sm: calc(11px * var(--ui-scale));
   --text-md: calc(12px * var(--ui-scale));
@@ -5049,6 +5050,43 @@ select {
 }
 .modal.performance-modal {
   width: min(780px, calc(100vw - 40px));
+}
+.modal.whats-new-modal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  row-gap: var(--space-6);
+  width: min(560px, calc(100vw - 40px));
+  max-height: calc(100vh - 48px);
+  box-sizing: border-box;
+  overflow: hidden;
+  container-type: inline-size;
+}
+.modal.whats-new-modal > h2 {
+  margin: 0;
+  color: var(--text);
+  line-height: var(--leading-ui);
+}
+@media (forced-colors: active) {
+  .modal.whats-new-modal {
+    border-color: CanvasText;
+    background: Canvas;
+    box-shadow: none;
+  }
+  .modal.whats-new-modal dt,
+  .modal.whats-new-modal dd {
+    color: CanvasText;
+  }
+  .modal.whats-new-modal .whats-new-footer {
+    border-color: CanvasText;
+  }
+  .modal.whats-new-modal .link-button {
+    color: LinkText;
+    text-decoration: underline;
+  }
+  .modal.whats-new-modal :focus-visible {
+    outline: 2px solid Highlight;
+  }
 }
 .crash-reports-panel {
   margin: 14px 0;
