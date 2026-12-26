@@ -997,13 +997,12 @@ pub fn validate_edit_memory_with_loras(
 
     if model.cpu_only || (device.id == "cpu" && model.cpu_fallback) {
         if effective_ram > 0 && !allow_any_size {
-            let required = cpu_edit_host_memory(model, limit).saturating_add(
-                if model.cpu_fallback {
+            let required =
+                cpu_edit_host_memory(model, limit).saturating_add(if model.cpu_fallback {
                     extra_lora_bytes
                 } else {
                     unified_lora_extra
-                },
-            );
+                });
             let reserve = reserve_for(capabilities.system_ram_total.max(effective_ram), unified);
             let needed = required.saturating_add(reserve);
             if required > 0 && needed > effective_ram {
@@ -1020,8 +1019,8 @@ pub fn validate_edit_memory_with_loras(
     if model.model_id == CUSTOM_EDIT_MODEL_ID && !model.files.is_empty() {
         if unified {
             if effective_ram > 0 && !allow_over_minimum {
-                let required =
-                    estimate_edit_memory(&model.files, true, limit).saturating_add(unified_lora_extra);
+                let required = estimate_edit_memory(&model.files, true, limit)
+                    .saturating_add(unified_lora_extra);
                 let reserve = reserve_for(capabilities.system_ram_total.max(effective_ram), true);
                 let needed = required.saturating_add(reserve);
                 if needed > effective_ram {

@@ -750,7 +750,12 @@ describe('configurable preview patch sizes and TAEF1 step matching (0.8.1)', () 
       steps: [step({ kind: 'upscale', model_id: 'taef1', state: 'missing' })],
     };
     const matched = matchedSteps(taef1State, [
-      { key: 'upscale', name: '4×', modelId: 'kandinsky_imagesr_2_q8', modelName: 'Kandinsky ImageSR 2.0' },
+      {
+        key: 'upscale',
+        name: '4×',
+        modelId: 'kandinsky_imagesr_2_q8',
+        modelName: 'Kandinsky ImageSR 2.0',
+      },
     ]);
     expect(matched[0].state).toBe('missing');
     expect(matched[0].model_id).toBe('taef1');

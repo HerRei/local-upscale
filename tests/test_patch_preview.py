@@ -1818,7 +1818,7 @@ def test_taef1_is_in_step_downloads_and_fast_preview_decoder_never_downloads_sil
     monkeypatch.setattr(
         k_engine,
         "load_taef1",
-        lambda path, device, dtype: (loaded.append((Path(path), device, dtype)) or "tiny-taef1"),
+        lambda path, device, dtype: loaded.append((Path(path), device, dtype)) or "tiny-taef1",
     )
     assert kandinsky_sr.fast_preview_decoder(DummyPipeline(), bundle_dir, None) == "tiny-taef1"
     assert loaded == [(taef1_path, torch.device("cpu"), torch.float32)]
@@ -1898,4 +1898,3 @@ def test_generative_patch_steps_down_region_when_live_memory_cannot_fit_large_cr
     assert completed["region"]["height"] == 384
     # Center of (208, 112, 768, 768) is (592, 496) -> 384 square starts at (400, 304).
     assert (completed["region"]["x"], completed["region"]["y"]) == (400, 304)
-

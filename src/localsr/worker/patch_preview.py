@@ -604,7 +604,9 @@ class PatchRunner:
         self.fits_stretch = str(data.get("fits_stretch") or "auto")
         path = str(data["image_path"])
         frame = int(data.get("frame_index", -1))
-        requested_region = {name: int(data["region"][name]) for name in ("x", "y", "width", "height")}
+        requested_region = {
+            name: int(data["region"][name]) for name in ("x", "y", "width", "height")
+        }
         padding = int(data.get("padding", 32))
         self.may_run_tiles = bool(data.get("may_run_tiles", True))
         self.may_run_remove = bool(data.get("may_run_remove", True))
@@ -643,7 +645,11 @@ class PatchRunner:
             done = self.cache.get((*base_key, tuple(keys[: index + 1])))
             if done is None:
                 break
-            if step_down_note and index == pipeline.primary_index and step_down_note not in done.note:
+            if (
+                step_down_note
+                and index == pipeline.primary_index
+                and step_down_note not in done.note
+            ):
                 done = replace(
                     done,
                     note=f"{done.note} · {step_down_note}" if done.note else step_down_note,
@@ -720,7 +726,11 @@ class PatchRunner:
                         geometry,
                         (identity, frame, path),
                     )
-                if step_down_note and index == pipeline.primary_index and step_down_note not in done.note:
+                if (
+                    step_down_note
+                    and index == pipeline.primary_index
+                    and step_down_note not in done.note
+                ):
                     done = replace(
                         done,
                         note=f"{done.note} · {step_down_note}" if done.note else step_down_note,

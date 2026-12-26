@@ -25215,7 +25215,9 @@ describe('Square request answers', () => {
       current.catalog.models.forEach((model) => (model.installed = false));
       stateChanged();
 
-      const inlineDl = await screen.findByRole('button', { name: /^Download \d+(?:\.\d+)? [A-Z]+$/ });
+      const inlineDl = await screen.findByRole('button', {
+        name: /^Download \d+(?:\.\d+)? [A-Z]+$/,
+      });
       const footBtn = document.querySelector('.foot-preview-btn') as HTMLButtonElement;
       expect(footBtn?.textContent?.trim()).toBe('Preview on');
       expect(footBtn?.getAttribute('aria-pressed')).toBe('true');
@@ -25225,7 +25227,9 @@ describe('Square request answers', () => {
       await user.click(inlineDl);
       await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(1));
       expect(
-        (document.querySelector('.foot-preview-btn') as HTMLButtonElement | null)?.textContent?.trim(),
+        (
+          document.querySelector('.foot-preview-btn') as HTMLButtonElement | null
+        )?.textContent?.trim(),
       ).toBe('Preview on');
       expect(
         document.querySelector('[role="progressbar"][aria-label="Preview download progress"]'),

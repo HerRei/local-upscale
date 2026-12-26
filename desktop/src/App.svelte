@@ -9066,8 +9066,8 @@
     snapshot.runtime.patches?.b?.state === 'running';
   $: computedPatchMemoryLimit = (() => {
     if (!patchMedia || patchMedia.width <= 0 || patchMedia.height <= 0) return null;
-    const models = [primaryPhotoBundle, patchBBundle].filter(
-      (model): model is CatalogVideoModel => Boolean(model),
+    const models = [primaryPhotoBundle, patchBBundle].filter((model): model is CatalogVideoModel =>
+      Boolean(model),
     );
     if (!models.length) return null;
     const limited = memoryLimitedPatchSizeFor({

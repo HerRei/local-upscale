@@ -300,12 +300,10 @@
   $: aHasMissing = aSteps.some((step) => step.state === 'missing');
   $: bHasMissing = bSteps.some((step) => step.state === 'missing');
   $: aDownloading = Boolean(
-    downloadProgress &&
-      (aHasMissing || (patch?.state !== 'ready' && patch?.state !== 'running')),
+    downloadProgress && (aHasMissing || (patch?.state !== 'ready' && patch?.state !== 'running')),
   );
   $: bDownloading = Boolean(
-    downloadProgress &&
-      (bHasMissing || (patchB?.state !== 'ready' && patchB?.state !== 'running')),
+    downloadProgress && (bHasMissing || (patchB?.state !== 'ready' && patchB?.state !== 'running')),
   );
   $: failed = current?.state === 'failed';
   $: steps = failed ? [] : matchedSteps(current, slotPlan);
@@ -516,9 +514,7 @@
 
   function moveKey(key: PatchArrow, shift: boolean): void {
     const currentRegion = moving ?? region;
-    settle(
-      movePatch(currentRegion, key, shift, image, currentRegion.width || activeTargetSize),
-    );
+    settle(movePatch(currentRegion, key, shift, image, currentRegion.width || activeTargetSize));
   }
 
   $: totalSteps = Math.max(1, slotPlan.length);
@@ -898,9 +894,7 @@
   function focusSizeOption(preset: PreviewPatchSize): void {
     focusedSizePreset = preset;
     setTimeout(() => {
-      sizeMenuEl
-        ?.querySelector<HTMLButtonElement>(`[data-patch-size="${preset}"]`)
-        ?.focus();
+      sizeMenuEl?.querySelector<HTMLButtonElement>(`[data-patch-size="${preset}"]`)?.focus();
     }, 0);
   }
 
@@ -1304,9 +1298,7 @@
               tabindex={switchOn ? 0 : -1}
               disabled={!endResultReady}
               aria-keyshortcuts={painting ? undefined : 'Space'}
-              title={!endResultReady
-                ? disabledResultTitle
-                : $t('viewer.patch.showResultPeekTitle')}
+              title={!endResultReady ? disabledResultTitle : $t('viewer.patch.showResultPeekTitle')}
               on:keydown={radioGroupKeydown}
               on:click={() => selectPreviewOriginal(false)}
             >

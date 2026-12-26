@@ -216,7 +216,9 @@ def test_lora_footprint_and_admission_sum_catalog_and_multiple_user_loras():
         with_user_loras(with_addon(q2, lightning()), [l1, l2]), True, 512
     )
     assert q2_user > q2_full + 1.5 * GIB
-    assert q2_lightning_user > estimate_edit_memory(with_addon(q2, lightning()), True, 512) + 1.5 * GIB
+    assert (
+        q2_lightning_user > estimate_edit_memory(with_addon(q2, lightning()), True, 512) + 1.5 * GIB
+    )
 
     # Huge user LoRAs push an otherwise fitting 8 GB Mac / discrete GPU over admission.
     huge = [{"filename": "huge.safetensors", "size_bytes": 3 * GIB}]

@@ -1286,15 +1286,8 @@ fn apply_done(state: &Arc<AppState>, patch_id: &str, data: &Value) -> AppResult<
             )
         })
     };
-    let Some((
-        Some((model_id, kind)),
-        device,
-        analysis,
-        tiles,
-        remove,
-        output_scale,
-        region_side,
-    )) = known
+    let Some((Some((model_id, kind)), device, analysis, tiles, remove, output_scale, region_side)) =
+        known
     else {
         return Ok(());
     };

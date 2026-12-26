@@ -653,7 +653,10 @@ def _preview_user_loras(raw_loras: Any) -> list[dict[str, Any]]:
         raw_size = entry.get("size_bytes")
         raw_path = entry.get("path")
         if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size > 0:
-            name = str(entry.get("filename") or (Path(raw_path).name if isinstance(raw_path, str) else "lora.safetensors"))
+            name = str(
+                entry.get("filename")
+                or (Path(raw_path).name if isinstance(raw_path, str) else "lora.safetensors")
+            )
             resolved.append({"filename": name, "size_bytes": raw_size})
             continue
         if not isinstance(raw_path, str) or not raw_path.strip() or "\0" in raw_path:
@@ -1735,9 +1738,7 @@ def _admit_edit_load(
             raise
         message = str(error)
         if not message.endswith("Use Fix."):
-            message = (
-                f"{message} {_edit_load_alternative(model, addon, memory, data, user_loras=user_loras)}"
-            )
+            message = f"{message} {_edit_load_alternative(model, addon, memory, data, user_loras=user_loras)}"
         raise EditPlanChanged(message) from error
 
 

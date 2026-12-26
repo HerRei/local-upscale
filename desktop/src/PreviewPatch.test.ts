@@ -1338,7 +1338,12 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
     expect(screen.queryByRole('status', { name: 'Previewing' })).toBeNull();
 
     // Hold M from Original while remembered side B is not ready stays on Original.
-    await rerender({ side: 'b', picked: 'original', patchB: runningPatch(), holdingOriginal: true });
+    await rerender({
+      side: 'b',
+      picked: 'original',
+      patchB: runningPatch(),
+      holdingOriginal: true,
+    });
     expect(origBtn.getAttribute('aria-checked')).toBe('true');
     expect(frame.querySelector('img')).toBeNull();
     await rerender({ side: 'b', picked: 'original', holdingOriginal: false, patchB: doneB });

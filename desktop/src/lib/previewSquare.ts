@@ -394,7 +394,10 @@ export function memoryLimitedPatchSizeFor(input: {
   outputScale: number;
   precision?: string;
   deviceId: string;
-  capabilities?: Pick<CapabilityInfo, 'devices' | 'system_ram_total' | 'system_ram_available'> | null;
+  capabilities?: Pick<
+    CapabilityInfo,
+    'devices' | 'system_ram_total' | 'system_ram_available'
+  > | null;
   liveAvailableRam?: number;
   models: readonly (CatalogVideoModel | undefined)[];
 }): PreviewPatchSize {

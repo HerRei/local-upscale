@@ -1385,10 +1385,9 @@ mod tests {
         assert_eq!(older.preview_patch, "auto");
         assert!(!older.preview_patch_shown);
         assert_eq!(older.preview_patch_size, 384);
-        let unknown: UiSettings = serde_json::from_str(
-            r#"{"preview_patch":"sometimes","preview_patch_size":"huge"}"#,
-        )
-        .unwrap();
+        let unknown: UiSettings =
+            serde_json::from_str(r#"{"preview_patch":"sometimes","preview_patch_size":"huge"}"#)
+                .unwrap();
         assert_eq!(unknown.preview_patch, "auto");
         assert_eq!(unknown.preview_patch_size, 384);
         let out_of_range: UiSettings =

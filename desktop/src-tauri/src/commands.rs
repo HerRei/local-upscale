@@ -941,7 +941,11 @@ fn user_lora_preview_input(
                 let Some(entry) = stored.iter().find(|item| item.id == id) else {
                     continue;
                 };
-                if state.grants.check_model_file(&entry.canonical_path).is_err() {
+                if state
+                    .grants
+                    .check_model_file(&entry.canonical_path)
+                    .is_err()
+                {
                     continue;
                 }
                 let size_bytes = fs::metadata(&entry.canonical_path)
@@ -1049,8 +1053,7 @@ const EDIT_EXPAND_UNSUPPORTED: &str = "This engine cannot expand photos. Update 
 const EDIT_MASK_UNSUPPORTED: &str = "This engine cannot run a masked edit. Update LocalSR.";
 const EDIT_REFERENCES_UNSUPPORTED: &str =
     "This engine cannot use reference images. Update LocalSR.";
-const EDIT_USER_LORAS_UNSUPPORTED: &str =
-    "This engine cannot load user LoRAs. Update LocalSR.";
+const EDIT_USER_LORAS_UNSUPPORTED: &str = "This engine cannot load user LoRAs. Update LocalSR.";
 
 #[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
 pub struct AddEditReferencesResult {
@@ -15469,10 +15472,7 @@ pub(crate) fn patch_plan(
             .iter()
             .find(|entry| entry.model_id == TAEF1_MODEL_ID)
             .is_some_and(|entry| !entry.installed);
-        if supports_taef1
-            && taef1_missing
-            && !missing.iter().any(|entry| entry == TAEF1_MODEL_ID)
-        {
+        if supports_taef1 && taef1_missing && !missing.iter().any(|entry| entry == TAEF1_MODEL_ID) {
             missing.push(TAEF1_MODEL_ID.to_owned());
         }
     }

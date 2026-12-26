@@ -21196,15 +21196,17 @@ fn user_loras_validate_grant_deduplicate_cap_and_resolve_for_preview_and_edit() 
         .iter()
         .find(|m| m.model_id == "kandinsky_5_i2i_lite_int8")
         .unwrap();
-    lock(&state.engine).unwrap().replace(crate::types::EngineInfo {
-        protocol_version: 1,
-        minimum_protocol_version: 1,
-        engine_id: "test".into(),
-        engine_version: "0.8.1".into(),
-        features: vec!["image_edit".into()],
-        model_formats: vec![".safetensors".into()],
-        video_engines: vec![],
-    });
+    lock(&state.engine)
+        .unwrap()
+        .replace(crate::types::EngineInfo {
+            protocol_version: 1,
+            minimum_protocol_version: 1,
+            engine_id: "test".into(),
+            engine_version: "0.8.1".into(),
+            features: vec!["image_edit".into()],
+            model_formats: vec![".safetensors".into()],
+            video_engines: vec![],
+        });
     let req_loras = vec![crate::editing::StartEditLoraInput {
         id: first_id.clone(),
         weight: 0.75,

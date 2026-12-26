@@ -2040,7 +2040,11 @@ fn fast_preview_decoder_marks_taef1_missing_when_kandinsky_is_installed_without_
     let mut ready_ask = harness.ask("a", ask_input);
     ready_ask.force = true;
     request_checked(&harness.state, ready_ask).unwrap();
-    assert!(harness.patch("a").steps.iter().all(|s| s.state != "missing"));
+    assert!(harness
+        .patch("a")
+        .steps
+        .iter()
+        .all(|s| s.state != "missing"));
     let sent = harness.messages().pop().unwrap();
     assert_eq!(sent["data"]["stages"].as_array().unwrap().len(), 2);
 }

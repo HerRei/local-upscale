@@ -21,8 +21,7 @@ const STEP = 32;
 const STEP_SHIFT = 128;
 
 export function normalizePatchSize(value: unknown): PreviewPatchSize {
-  return typeof value === 'number' &&
-    (PREVIEW_PATCH_SIZES as readonly number[]).includes(value)
+  return typeof value === 'number' && (PREVIEW_PATCH_SIZES as readonly number[]).includes(value)
     ? (value as PreviewPatchSize)
     : PATCH_SIZE;
 }
