@@ -60,9 +60,9 @@ export function videoEngineName(kind: string): string {
 }
 
 /** The two ways a video is upscaled, as the "?" tips next to those words explain them. */
-export const FRAME_BY_FRAME_TIP =
+const FRAME_BY_FRAME_TIP =
   'Frame by frame: upscales each frame on its own. Fast, with occasional shimmer on fine detail in motion.';
-export const SEVERAL_FRAMES_TIP =
+const SEVERAL_FRAMES_TIP =
   'Several frames at once: reads neighbouring frames together so detail stays steadier in motion. Much slower, and experimental (Labs).';
 
 export function frameByFrameTip(tr: Translator = translate): string {
@@ -176,7 +176,7 @@ export function vsrTuningSliders(tr: Translator = translate): {
   ];
 }
 
-export const VSR_TUNING_SLIDERS: readonly {
+const VSR_TUNING_SLIDERS: readonly {
   key: VsrTuningParam;
   id: string;
   label: string;

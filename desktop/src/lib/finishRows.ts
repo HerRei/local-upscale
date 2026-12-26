@@ -23,14 +23,14 @@ export const SHARPEN_DEFAULT = 0.5;
 export const GRAIN_DEFAULT = { strength: 25, size: 1, colour: false } as const;
 
 /** Dehalo's stops: Full is the engine's default. */
-export const DEHALO_STOPS = [
+const DEHALO_STOPS = [
   { value: 0.4, label: 'Light', title: '40 %' },
   { value: 0.7, label: 'Medium', title: '70 %' },
   { value: 1, label: 'Full', title: '100 %' },
 ] as const;
 
 /** Natural sharpen's stops: a quarter, a half and the whole effect. Medium is the engine's default. */
-export const SHARPEN_STOPS = [
+const SHARPEN_STOPS = [
   { value: 0.25, label: 'Light', title: '25 % of the effect' },
   { value: 0.5, label: 'Medium', title: '50 % of the effect' },
   { value: 1, label: 'Full', title: 'The whole effect' },
@@ -427,10 +427,10 @@ export function faceDetectors(
   return steps.find((step) => step.id === FACES_STEP)?.downloads ?? [];
 }
 
-export const HDR_PRESERVED_REASON = 'Not available while HDR is preserved.';
-export const FINISH_ENGINE_REASON = 'This engine cannot do this. Update LocalSR.';
-export const TEXT_NEEDS_ENLARGEMENT = 'Needs an enlargement: at Same size the text is not redrawn.';
-export const FACES_HDR_REASON = 'Not for HDR video.';
+const HDR_PRESERVED_REASON = 'Not available while HDR is preserved.';
+const FINISH_ENGINE_REASON = 'This engine cannot do this. Update LocalSR.';
+const TEXT_NEEDS_ENLARGEMENT = 'Needs an enlargement: at Same size the text is not redrawn.';
+const FACES_HDR_REASON = 'Not for HDR video.';
 
 export interface FinishContext {
   media: 'image' | 'video';

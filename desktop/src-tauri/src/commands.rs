@@ -11505,8 +11505,7 @@ pub fn open_source_page() -> AppResult<()> {
     )
 }
 
-pub(crate) const RELEASE_NOTES_URL: &str =
-    "https://localsr.com/release-notes/#release-v0.8.0-beta";
+pub(crate) const RELEASE_NOTES_URL: &str = "https://localsr.com/release-notes/#release-v0.8.0-beta";
 
 #[tauri::command]
 pub fn open_release_notes_page() -> AppResult<()> {

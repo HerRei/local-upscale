@@ -18,7 +18,7 @@ export interface Size {
 
 /** At most this share of the photo's width / height on each side. */
 export const SIDE_SHARE_LIMIT = 0.5;
-export const MAX_PASSES = 2;
+const MAX_PASSES = 2;
 /** The expanded picture, in pixels. */
 export const MAX_TOTAL_PIXELS = 50_000_000;
 export const MIN_SIDE = 64;

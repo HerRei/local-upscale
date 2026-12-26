@@ -3198,7 +3198,7 @@ def test_upgrade_check_main_prints_withdrawn_skip_for_cuda_and_keeps_non_cuda(
             target_id,
             payload_dir,
             engine=engine,
-            release_version="0.8.0-beta",
+            release_version="9.9.9-beta",
             commit=COMMIT,
         )
         work = tmp_path / f"work-{target_id}-{len(extra_args or [])}"
@@ -3225,7 +3225,7 @@ def test_upgrade_check_main_prints_withdrawn_skip_for_cuda_and_keeps_non_cuda(
             "--payload",
             str(payload),
             "--version",
-            "0.8.0-beta",
+            "9.9.9-beta",
             "--work",
             str(work),
             "--fetch-delta-seed",
@@ -3386,7 +3386,8 @@ def test_btier_verify_prepared_release_requires_all_a_and_allows_optional_b(
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_text(json.dumps(manifest_data), encoding="utf-8")
     prev_list = tmp_path / "previous-engine-files.txt"
-    prev_list.write_text("# Releases: 0.7.4-beta\nlocalsr-engine-id.txt\n", encoding="utf-8")
+    latest_prev = upgrade_check.OLDER_RELEASES[-1].removeprefix("v")
+    prev_list.write_text(f"# Releases: {latest_prev}\nlocalsr-engine-id.txt\n", encoding="utf-8")
 
     def write_prepared(folder: Path, installer_ids: list[str], source_ids: list[str]) -> None:
         folder.mkdir(parents=True, exist_ok=True)

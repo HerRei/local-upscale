@@ -275,7 +275,7 @@ function unavailableFromPlan(
 }
 
 /** The three places the window offers on the 0 to 8 scale; the engine accepts every whole level. */
-export const CREATIVITY_STOPS: readonly { value: number; label: string; title: string }[] = [
+const CREATIVITY_STOPS: readonly { value: number; label: string; title: string }[] = [
   { value: 0, label: 'Faithful', title: 'Stays closest to the photo' },
   { value: CREATIVITY_DEFAULT, label: 'Balanced', title: 'The release default' },
   { value: CREATIVITY_MAX, label: 'Creative', title: 'Adds the most detail of its own' },
@@ -304,9 +304,9 @@ export function creativityStops(
 }
 
 /** The list head of the library and its tip: what a generative model does to a photo. */
-export const GENERATIVE_HEAD = 'Generative · Labs';
-export const GENERATIVE_BLURB = 'add detail of their own · much slower';
-export const GENERATIVE_TIP =
+const GENERATIVE_HEAD = 'Generative · Labs';
+const GENERATIVE_BLURB = 'add detail of their own · much slower';
+const GENERATIVE_TIP =
   'Draws the picture anew from the photo and invents fine detail like hair, skin, and fabric, where faces are redrawn too so they do not match the real people. GPU only. Experimental (Labs).';
 
 export function generativeHead(tr: Translator = translate): string {

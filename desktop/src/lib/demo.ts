@@ -38,6 +38,7 @@ const liveVideoEntry = catalog.video_models.find((model) => model.engine_kind ==
 catalog.video_models = catalog.video_models.filter((model) => model.engine_kind !== 'live_ane');
 
 /** The shipped Live ×2 (Labs) entry, as the host lists it once its Labs switch is on. */
+/** @public */
 export function demoLiveVideoModel(): CatalogManifest['video_models'][number] | undefined {
   return liveVideoEntry && structuredClone(liveVideoEntry);
 }

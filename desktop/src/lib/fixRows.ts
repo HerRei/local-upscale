@@ -534,7 +534,7 @@ export function fixRowBlockedReason(
 export type Smoothing = 'light' | 'medium' | 'strong';
 
 /** The crop is the engine's (`SMOOTHING` levels in stabilise.py): a fraction of each edge. */
-export const SMOOTHING_STOPS = [
+const SMOOTHING_STOPS = [
   {
     value: 'light',
     label: 'Light',

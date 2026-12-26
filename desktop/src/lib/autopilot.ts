@@ -1006,7 +1006,7 @@ export function suggestionView(
 }
 
 /** The `?` beside `Also possible` on the suggestion card (W-11). */
-export const ALSO_POSSIBLE_TIP =
+const ALSO_POSSIBLE_TIP =
   'LocalSR saw these but does not switch them on by itself. Add puts one into the suggestion; Use then ticks it with the rest.';
 
 export type OfferStep = 'colour' | 'repair' | 'dereflect';
