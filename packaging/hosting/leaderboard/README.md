@@ -10,7 +10,9 @@ The board starts empty and only ever holds results that people chose to upload: 
 entries from us, nothing seeded. Each result is checked for consistency (known presets and
 devices, scores that match the times, a workload behind every score), not proven: anyone can
 send a made-up result that adds up. Hiding or deleting it is the remedy (see Owner commands).
-The service keeps no IP address, no hash of one, no cookie and no request log.
+Submissions include no IP address, and the service writes no persistent IP address (or hash of one),
+no cookie and no request log; it holds sender IPv4 addresses or IPv6 `/64` and `/48` network
+prefixes only in memory (1-hour window) to rate-limit abuse.
 
 Submissions use schema version 3 and Benchmark v4 (`localsr-benchmark-v4`, `suite_tier`
 `standard`) only; older schemas (1 and 2) and older benchmark versions (v3 and v3.1) are refused

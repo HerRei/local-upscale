@@ -36,8 +36,9 @@
   waits for Core ML to be prepared, and the Best preset (RealPLKSR) now runs on the Neural Engine.
 - **Faster startup, exports and hardware acceleration.** Startup skips loading heavy libraries
   until needed, image exports and video pipelines run faster across Apple Silicon, NVIDIA CUDA,
-  AMD ROCm, Intel NPU and Linux CPUs, and new low-memory plans bring Kandinsky ImageSR Q8,
-  VOSR 2.0, FlashVSR and FLUX.2 klein 4B Q4_0 to 8 GB Macs.
+  AMD ROCm, Intel NPU and Linux CPUs, while new low-memory plans bring FlashVSR v1.1 and FLUX.2
+  klein 4B Q4_0 to 8 GB Macs and let Kandinsky ImageSR Q8 and VOSR 2.0 run with less free memory
+  on 16 GB+ Macs.
 
 ### New
 
@@ -55,7 +56,7 @@
   (RawForge, MIT; trained on RawNIND, CC BY-SA 4.0), LibRaw-matched development, and Core ML
   acceleration on macOS.
 - **VOSR 2.0 photo upscaling (Labs).** Adds the VOSR 2.0 photo upscaling backend with automatic
-  low-memory plans, a tiled VAE default, and support for 8 GB and 16 GB Apple Silicon Macs.
+  low-free-memory plans, a tiled VAE default, and support for 16 GB+ Apple Silicon Macs.
 - **Kandinsky VSR 2.0 video upscaling (Labs).** Adds Kandinsky VSR 2.0 video upscaling with
   automatic low-memory plans, streamed execution, out-of-memory step-down, and a staged weight
   cache.
@@ -92,8 +93,9 @@
   upscaling (Flash)** in Settings › Labs to list Kandinsky ImageSR 2.0 Flash, a smaller 2B
   one-step whole-photo diffusion upscaler (MIT transformer, about 2.4 GB first download including
   the shared Apache-2.0 FLUX.1-schnell VAE). Unlike the tiled 4B model, Flash processes the whole
-  photo in one step and needs an Apple silicon Mac with at least 24 GB of memory or a supported
-  GPU with at least 8 GB of graphics memory, with larger results needing more free memory.
+  photo in one step and needs an Apple silicon Mac with at least 24 GB of memory, 8 GB on NVIDIA
+  CUDA or about 10 GB of free graphics memory on AMD ROCm, with larger results needing more free
+  memory.
   Q8, BF16 and Flash offer madebyollin's TAEF1 (9.8 MB, MIT) as an optional fast preview decoder
   (preview patch only; full exports use the original FLUX.1-schnell VAE), and non-BF16 AMD cards
   (`gfx103x`, `gfx906`) now compute Kandinsky ImageSR 2.0 in FP16 with an FP32 encoder and FP16
@@ -215,10 +217,10 @@
   Kandinsky I2I, Kandinsky VSR 2.0, VOSR 2.0 and native `sd-cli` edits. Core ML traces
   Real-ESRGAN at a small side before converting, which makes preparing it faster and lighter,
   and supports running the faces checkpoint on the Neural Engine.
-- **8 GB Mac tiers, FLUX.2 klein 4B on the CPU and larger compact FlashVSR outputs.** Adds 8 GB
-  Mac memory plans for Kandinsky ImageSR Q8 and VOSR 2.0, an 8 GB Mac tier for FLUX.2 klein 4B
-  Q4_0, and 8 GB Mac catalogue support for FlashVSR, while compact FlashVSR supports verified
-  outputs up to 2160p from 720p. Windows and Linux x86-64 PCs without an editing GPU now offer
+- **8 GB Mac tiers, low-free-memory Mac plans, FLUX.2 klein 4B on the CPU and larger compact
+  FlashVSR outputs.** Adds an 8 GB Mac tier for FLUX.2 klein 4B Q4_0, 8 GB Mac catalogue support
+  for FlashVSR v1.1, and low-free-memory plans for Kandinsky ImageSR Q8 and VOSR 2.0 on 16 GB+
+  Macs, while compact FlashVSR supports verified outputs up to 2160p from 720p. Windows and Linux x86-64 PCs without an editing GPU now offer
   FLUX.2 klein 4B at 512 px on the CPU once enough system RAM is free (about 16 GB+ PCs for Q4_0
   and 32 GB+ for Q8_0), while Mage-Flow-Edit-Turbo moves to Labs with Microsoft's research-only
   disclosure and MIT attribution and is never chosen automatically.
@@ -251,6 +253,13 @@
   MOV and Apple ProRes 422 HQ once a user FFmpeg is selected in Settings › Storage, and Windows
   Media Foundation MP4 exports stream the picture and mux the AAC soundtrack afterwards on trimmed
   and HDR jobs.
+- **Lossless embedded-audio passthrough.** When exporting video through an external FFmpeg or
+  8-bit system codecs with audio clean-up off, embedded audio tracks supported by native players
+  in the target container (such as AAC, MP3, ALAC, AC-3 and E-AC-3 in MP4 or MOV, PCM in MOV, or
+  supported tracks in MKV, including trimmed clips) are stream-copied unchanged (`-c:a copy` /
+  per-track packet copy) instead of re-encoded. On multi-track sources with mixed formats,
+  compatible tracks stay copied in their original order while tracks incompatible with MP4 native
+  playback, such as FLAC or Opus, are transcoded.
 - **Video previews play from a 10 s window.** Finished-video and source previews that the viewer
   cannot open directly now convert a 10-second window instead of copying the whole clip (#269).
 - **Repeat edits are faster.** Editing the same photo again with the same prompt skips the text

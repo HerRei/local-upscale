@@ -268,7 +268,7 @@ describe('ModelLibrary details attribution and licensing across all model kinds'
     );
     expect(description).toContain('LocalSR is not endorsed by Microsoft.');
     expect(within(detail).getByRole('button', { name: 'MIT ↗' })).toBeTruthy();
-    expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
+    expect(within(detail).getByText('Not allowed')).toBeTruthy();
   });
 
   it('lets a too-heavy edit model download once its licence is ticked, as its title says (D2-03)', async () => {

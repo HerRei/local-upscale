@@ -289,10 +289,11 @@ and comes with no warranty.
 
 ## Legal assessment
 
-No lawyer was consulted. This is the maintainer's assessment for a free,
-non-commercial project, recorded on 17 September 2026; it is not legal advice.
-Where a question stays open, the affected packages are withheld rather than
-shipped on a guess. Updated on 18 September 2026 for the GPU packages, on 20 December 2026 for
+No lawyer was consulted. Patent status varies by jurisdiction and use; for this
+free, non-commercial project (17 September 2026), this document records the
+maintainer's technical and risk assessment rather than legal advice or
+universal worldwide patent clearance. Where a question stays open, the affected
+packages are withheld rather than shipped on a guess. Updated on 18 September 2026 for the GPU packages, on 20 December 2026 for
 Intel OpenMP on Windows, on 21 December 2026 for Intel XPU on Linux, and on
 24–25 December 2026 for the Microsoft Visual C++ runtime exception, source-built
 NVSHMEM, Windows AMD ROCm and Linux CUDA 12 (Legacy).
@@ -303,9 +304,11 @@ NVSHMEM, Windows AMD ROCm and Linux CUDA 12 (Legacy).
 2. **Running an FFmpeg the user installed.** LocalSR does not distribute those
    codecs and calls a general-purpose tool the user chose, as Audacity has done
    for years to stay clear of codec patents. Very low risk.
-3. **MPEG-2 video and AC-3 audio.** The patents have expired worldwide (the
-   United States in 2017 and 2018, the last other countries shortly after);
-   Fedora, whose legal review is conservative, has shipped both since. Settled.
+3. **MPEG-2 video and AC-3 audio.** Foundational MPEG-2 and AC-3 patents expired
+   in the United States in 2017 and 2018 and in major jurisdictions shortly
+   after, and Fedora, whose legal review is conservative, has shipped both
+   since. Treated here as low risk for this project, subject to the
+   jurisdiction and use caveat above.
 4. **Proprietary GPU runtimes next to AGPL LocalSR and LGPL FFmpeg.** Since 0.7.0
    LocalSR's own code is under the GNU AGPL v3. The NVIDIA CUDA and cuDNN
    libraries, Intel's OpenMP runtime and MKL (which PyTorch bundles or links
@@ -346,10 +349,13 @@ NVSHMEM, Windows AMD ROCm and Linux CUDA 12 (Legacy).
    `libcudart.3eda8113.so.13` has the bytes of nvidia-cuda-runtime 13.2.86's
    `libcudart.so.13`, `libnvjpeg.4a0b5c81.so.13` those of nvidia-nvjpeg
    13.1.0.59's `libnvjpeg.so.13`. Reviewed on 23 December 2026.
-6. **Operating system codecs.** Apple and Microsoft license H.264, HEVC and AAC
-   for use through their public APIs, which every video application on those
-   systems relies on. The same holds for HEIC/HEIF photos decoded and written by
-   macOS ImageIO, and for ProRes written by AVFoundation. Settled.
+6. **Operating system codecs.** Apple and Microsoft provide H.264, HEVC and AAC
+   for use through their public system APIs, which video applications on those
+   systems rely on. The same holds for HEIC/HEIF photos decoded and written by
+   macOS ImageIO, and for ProRes written by AVFoundation. Relying on OS
+   frameworks avoids shipping codec implementations in LocalSR, though OS
+   availability does not by itself establish every downstream commercial patent
+   right across all jurisdictions and uses.
 7. **Intel OpenMP runtime on Windows (`libiomp5md.dll`, `libiompstubs5md.dll`).**
    Recorded on 20 December 2026 by Hermes Reisner (project owner) for 0.8.0
    licence-review finding L-1. PyTorch's Windows wheels (CPU, DirectML and CUDA

@@ -608,7 +608,7 @@ by the ComfyUI-VOSR2 contributors (Apache-2.0). LocalSR builds all three compone
   training data here.
 - Load: tensors only (`torch.load(weights_only=True)`) after size and SHA-256 verification.
 
-The two HAT face checkpoints stay outside this policy and require a verified manual import.
+The two HAT face checkpoints were removed in 0.7.0 and are ignored by the application.
 No restoration weights are bundled with the application. The installers do carry three small
 fixed text-conditioning tensors that the video models need instead of a text encoder:
 `src/localsr/video_models/flashvsr/posi_prompt.safetensors` (from FlashVSR, Apache-2.0) and
@@ -907,10 +907,11 @@ describes the bundles and what they need.
   description there states the three facts: Microsoft calls the Mage models "released for research
   purposes only and are not intended for product or service deployment", LocalSR runs this model
   without Microsoft's own content filter, and LocalSR is not endorsed by Microsoft. Attribution is
-  required (`attribution_required: true`), commercial use is allowed: the Model Library lists it as
-  "Allowed · attribution kept" with the MIT licence link, and the MIT notice, "MIT License ·
-  Copyright (c) 2026 Microsoft", stays with the model. *Credit line: Mage-Flow-Edit-Turbo by
-  Microsoft (MIT).*
+  required (`attribution_required: true`); because Microsoft states that the Mage models are
+  released for research purposes only and not intended for product or service deployment, LocalSR
+  marks `commercial_use_allowed: false` ("Not allowed" in the Model Library) while keeping the MIT
+  licence link and notice (`MIT License`, `Copyright (c) 2026 Microsoft`) with the model. *Credit
+  line: Mage-Flow-Edit-Turbo by Microsoft (MIT).*
 - **FLUX.3 Image Klein** (`flux3_image_klein_q4_k_m`, `flux3_image_klein_q8_0`) —
   [Black Forest Labs](https://huggingface.co/black-forest-labs/flux-3-image-klein),
   [FLUX Kommunity License v1.0](https://huggingface.co/unsloth/flux-3-image-klein-GGUF/blob/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md).

@@ -831,7 +831,7 @@ def main():
             "license_name": "MIT",
             "license_url": "https://github.com/microsoft/Mage/blob/main/LICENSE",
             "source_url": "https://github.com/microsoft/Mage",
-            "commercial_use_allowed": True,
+            "commercial_use_allowed": False,
             # MIT: the Model Library keeps the copyright and permission notice with it.
             "attribution_required": True,
             "terms_acceptance_required": False,

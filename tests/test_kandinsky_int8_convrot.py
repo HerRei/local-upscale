@@ -314,10 +314,14 @@ def test_int8_loader_refuses_other_quantizations_and_other_models(tmp_path):
 
 def test_int8_is_refused_on_macs_nvidia_and_the_cpu(monkeypatch):
     model = int8_model()
-    with pytest.raises(kandinsky_sr.KandinskyRefused, match="AMD graphics cards under Linux"):
+    with pytest.raises(
+        kandinsky_sr.KandinskyRefused, match="supported AMD graphics cards with ROCm only"
+    ):
         kandinsky_sr.admit(model, "mps", "auto", total_ram=64 * GIB, mps_free=40 * GIB)
     monkeypatch.setattr(torch.version, "hip", None)
-    with pytest.raises(kandinsky_sr.KandinskyRefused, match="AMD graphics cards under Linux"):
+    with pytest.raises(
+        kandinsky_sr.KandinskyRefused, match="supported AMD graphics cards with ROCm only"
+    ):
         kandinsky_sr.admit(
             model, "cuda:0", "auto", cuda_free=20 * GIB, cuda_total=24 * GIB, cuda_bf16=True
         )

@@ -132,7 +132,7 @@ describe('photo bundles', () => {
     const amd = (gib: number) => ({ ...device('cuda:0', gib), type: 'rocm' });
     const refusal = {
       reason:
-        'Kandinsky ImageSR 2.0 INT8 runs on AMD graphics cards under Linux only. Use Kandinsky ImageSR 2.0 Q8 on this device.',
+        'Kandinsky ImageSR 2.0 INT8 runs on supported AMD graphics cards with ROCm only. Use Kandinsky ImageSR 2.0 Q8 on this device.',
       tag: 'Not on this device',
       hidden: true,
     };

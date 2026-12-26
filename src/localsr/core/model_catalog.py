@@ -2283,8 +2283,8 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         name="FlashVSR v1.1 — Labs",
         description=(
             "Experimental one-step diffusion video upscaling (Tiny pipeline) for Apple silicon "
-            "(MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take "
-            "hours. Needs 8 GB unified or 12 GB GPU memory. "
+            "(MLX), supported AMD graphics cards with ROCm and NVIDIA CUDA. Tiles large frames, "
+            "so jobs can take hours. Needs 8 GB unified or 12 GB GPU memory. "
             "FlashVSR on 8 GB Apple silicon Macs needs 5 GB of free memory. It upscales 480p "
             "and 720p up to 2160p, but much more slowly than with 16 GB: two to three minutes "
             "per 2160p frame on an M1 Pro limited to 8 GB. SDR output only."
@@ -3095,9 +3095,9 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "Clear lettering stays exact; at Creative, damaged lettering can turn into other "
             'letters (in one test "903-A" became "9035A"). It works in tiles of 1024 pixels '
             "of the result and is much slower than the other upscalers. Not for video. "
-            "The release's INT8 ConvRot weights, 4.2 GB with the VAE, for AMD graphics cards "
-            "with 16 GB on Linux; on other devices use Q8. Measured on a Radeon RX 9060 XT: 2.3 "
-            "seconds per tile against 2.6 seconds with Q8, and within 0.4 dB of Q8's quality."
+            "The release's INT8 ConvRot weights, 4.2 GB with the VAE, for supported AMD graphics "
+            "cards with ROCm and 16 GB; on other devices use Q8. Measured on a Radeon RX 9060 XT: "
+            "2.3 seconds per tile against 2.6 seconds with Q8, and within 0.4 dB of Q8's quality."
         ),
         summary="One-step diffusion for photos, INT8 for AMD",
         family="kandinsky_imagesr_2",
@@ -3152,8 +3152,8 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "whole photo at once rather than in tiles, so the memory it needs grows with the "
             "result: about 6.5 GB of graphics memory for a small photo and about 10 GB for a "
             "4096-pixel result. Not on the CPU, DirectML, Intel or OpenVINO devices, and not for "
-            "video. Q8 weights, 2.4 GB with the VAE: it needs a Mac with 24 GB of memory or a "
-            "graphics card with 8 GB."
+            "video. Q8 weights, 2.4 GB with the VAE: it needs a Mac with 24 GB of memory, 8 GB on "
+            "NVIDIA CUDA or about 10 GB of free graphics memory on AMD ROCm."
         ),
         summary="Fast one-step diffusion for photos, 2B, Q8",
         family="kandinsky_imagesr_2_flash",

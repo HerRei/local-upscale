@@ -150,7 +150,7 @@ def unsupported_backend(model: CatalogPhotoModel, kind: str) -> bool:
 def _unsupported_backend_refusal(model: CatalogPhotoModel) -> str:
     if {"mps", "cuda"} <= set(model.unsupported_backends):
         return (
-            f"{shown_name(model)} runs on AMD graphics cards under Linux only. "
+            f"{shown_name(model)} runs on supported AMD graphics cards with ROCm only. "
             "Use Kandinsky ImageSR 2.0 Q8 on this device."
         )
     return f"{shown_name(model)} does not run on this device. Use Kandinsky ImageSR 2.0 Q8."
