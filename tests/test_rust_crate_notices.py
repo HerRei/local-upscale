@@ -552,7 +552,7 @@ def test_licensing_media_qualifies_patent_assessment() -> None:
 
 def test_changelog_documents_lossless_embedded_audio_passthrough() -> None:
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    unreleased = changelog.split("## [0.8.0-beta] - Unreleased", 1)[1].split("\n## [", 1)[0]
+    unreleased = changelog.split("## [0.8.0-beta]", 1)[1].split("\n## [", 1)[0]
     flat = _collapse(unreleased)
     assert "Lossless embedded-audio passthrough." in flat
     assert "audio clean-up" in flat
