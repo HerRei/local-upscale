@@ -551,6 +551,10 @@ def delete_open_verified_file(
             file_obj.close()
         return
     try:
+        try:
+            expected_file_identity = file_identity_of_open_file(file_obj) or expected_file_identity
+        except (OSError, ValueError):
+            pass
         unlink_verified_child(
             directory,
             name,

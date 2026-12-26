@@ -139,3 +139,30 @@ def test_a_drive_root_is_unsafe_but_the_hosts_scratch_folder_in_it_is_not():
     assert is_unsafe_work_directory(PurePosixPath("/"))
     assert is_unsafe_work_directory(PurePosixPath("/tmp"))
     assert not is_unsafe_work_directory(PureWindowsPath("C:\\Users\\a\\AppData\\Local\\work"))
+
+
+def test_verified_output_writer_captures_post_memmap_fat_file_identity_and_cleans_up(
+    tmp_path, monkeypatch
+):
+    from tests.test_output_publish import _identity, _number_files_like_fat
+
+    scratch = tmp_path / ".localsr-job-fat-writer"
+    scratch.mkdir()
+    dir_id = _identity(scratch)
+    if os.name == "posix":
+        _number_files_like_fat(monkeypatch)
+
+    writer = OutputWriter(
+        (3, 16, 16),
+        temporary_directory=scratch,
+        expected_dir_identity=dir_id,
+    )
+    temp_file = os.fspath(writer.temp_path)
+    assert os.path.isfile(temp_file)
+    if os.name == "posix":
+        post_memmap_ino = int(os.stat(temp_file).st_ino)
+        assert writer._file_identity is not None
+        assert writer._file_identity["ino"] == post_memmap_ino
+    writer.write_tile(np.full((3, 16, 16), 42, dtype=np.uint8), 0, 0)
+    writer.cleanup()
+    assert not list(scratch.iterdir())

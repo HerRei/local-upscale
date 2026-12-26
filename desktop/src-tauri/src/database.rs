@@ -531,9 +531,14 @@ impl Database {
             })
             .collect();
         drop(statement);
+        let now = now_millis();
         self.connection.execute(
             "UPDATE jobs SET status = 'interrupted', error = 'The desktop host stopped before the job finished.', updated_at = ?1 WHERE status IN ('starting', 'running', 'cancelling')",
-            [now_millis()],
+            [now],
+        )?;
+        self.connection.execute(
+            "UPDATE jobs SET status = 'failed', error = ?1, updated_at = ?2 WHERE status = 'queued' AND chained_from IN (SELECT id FROM jobs WHERE status = 'interrupted')",
+            params![EDIT_FAILED, now],
         )?;
         Ok(records)
     }
@@ -2126,6 +2131,20 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn visible_failed_jobs(&self) -> AppResult<Vec<PendingJob>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, request_json, chained_from FROM jobs WHERE status='failed' AND hidden=0",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(PendingJob {
+                id: row.get(0)?,
+                request_json: row.get(1)?,
+                chained_from: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Every model id that running and waiting jobs name, in any field (`model_id`,
     /// `video_model_id`, a stage's, ...), sorted and once each (C32).
     pub fn queued_model_ids(&self) -> AppResult<Vec<String>> {
@@ -2760,11 +2779,16 @@ impl Database {
 
     pub fn interrupt_active_job(&self, id: &str, reason: &str) -> AppResult<()> {
         self.durable(|| {
-        self.connection.execute(
-            "UPDATE jobs SET status='interrupted', error=?2, updated_at=?3 WHERE id=?1 AND status IN ('starting','running','cancelling')",
-            params![id, reason, now_millis()],
-        )?;
-        Ok(())
+            in_atomic_unit(&self.connection, "interrupt_active_job", |conn| {
+                let interrupted = conn.execute(
+                    "UPDATE jobs SET status='interrupted', error=?2, updated_at=?3 WHERE id=?1 AND status IN ('starting','running','cancelling')",
+                    params![id, reason, now_millis()],
+                )?;
+                if interrupted != 0 {
+                    fail_waiting_children(conn, id)?;
+                }
+                Ok(())
+            })
         })
     }
 }
@@ -3235,3 +3259,108 @@ fn backfill_saved_model_runs(connection: &Connection) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod interrupt_chain_tests {
+    use super::*;
+
+    fn status_and_error(db: &Database, id: &str) -> (String, String) {
+        db.connection
+            .query_row(
+                "SELECT status, error FROM jobs WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn interrupt_active_job_and_interrupt_stale_jobs_fail_waiting_chained_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("queue.db");
+        {
+            let db = Database::open(&db_path).unwrap();
+            db.insert_media("m1", "/tmp/m1.png", "m1.png", "image")
+                .unwrap();
+
+            db.admit_jobs(|_| {
+                Ok(vec![
+                    NewJob {
+                        id: "edit-1".into(),
+                        media_id: "m1".into(),
+                        request_json: r#"{"type":"edit_job_request","data":{"job_id":"edit-1","seed":1,"output_path":"/out/e1.png"}}"#.into(),
+                        ui_json: String::new(),
+                        chained_from: None,
+                    },
+                    NewJob {
+                        id: "up-1".into(),
+                        media_id: "m1".into(),
+                        request_json: r#"{"type":"job_request","data":{"job_id":"up-1","output_scale":2,"image_path":"/out/e1.png","output_path":"/out/u1.png"}}"#.into(),
+                        ui_json: String::new(),
+                        chained_from: Some("edit-1".into()),
+                    },
+                    NewJob {
+                        id: "edit-2".into(),
+                        media_id: "m1".into(),
+                        request_json: r#"{"type":"edit_job_request","data":{"job_id":"edit-2","seed":2,"output_path":"/out/e2.png"}}"#.into(),
+                        ui_json: String::new(),
+                        chained_from: None,
+                    },
+                    NewJob {
+                        id: "up-2".into(),
+                        media_id: "m1".into(),
+                        request_json: r#"{"type":"job_request","data":{"job_id":"up-2","output_scale":3,"image_path":"/out/e2.png","output_path":"/out/u2.png"}}"#.into(),
+                        ui_json: String::new(),
+                        chained_from: Some("edit-2".into()),
+                    },
+                    NewJob {
+                        id: "edit-3".into(),
+                        media_id: "m1".into(),
+                        request_json: r#"{"type":"edit_job_request","data":{"job_id":"edit-3","seed":3,"output_path":"/out/e3.png"}}"#.into(),
+                        ui_json: String::new(),
+                        chained_from: None,
+                    },
+                    NewJob {
+                        id: "up-3".into(),
+                        media_id: "m1".into(),
+                        request_json: r#"{"type":"job_request","data":{"job_id":"up-3","output_scale":4,"image_path":"/out/e3.png","output_path":"/out/u3.png"}}"#.into(),
+                        ui_json: String::new(),
+                        chained_from: Some("edit-3".into()),
+                    },
+                ])
+            })
+            .unwrap();
+
+            // 1. Live worker crash -> interrupt_active_job must fail up-1 immediately.
+            db.set_job_status("edit-1", "running").unwrap();
+            db.interrupt_active_job("edit-1", "Worker process exited")
+                .unwrap();
+            assert_eq!(
+                status_and_error(&db, "edit-1"),
+                ("interrupted".into(), "Worker process exited".into())
+            );
+            assert_eq!(
+                status_and_error(&db, "up-1"),
+                ("failed".into(), EDIT_FAILED.into())
+            );
+
+            // 2. Host crash leaves edit-2 'running' and edit-3 already 'interrupted' with
+            // waiting chained children up-2 and up-3.
+            db.set_job_status("edit-2", "running").unwrap();
+            db.connection
+                .execute("UPDATE jobs SET status='interrupted' WHERE id='edit-3'", [])
+                .unwrap();
+        }
+
+        let reopened = Database::open(&db_path).unwrap();
+        assert_eq!(status_and_error(&reopened, "edit-2").0, "interrupted");
+        assert_eq!(
+            status_and_error(&reopened, "up-2"),
+            ("failed".into(), EDIT_FAILED.into())
+        );
+        assert_eq!(
+            status_and_error(&reopened, "up-3"),
+            ("failed".into(), EDIT_FAILED.into())
+        );
+    }
+}

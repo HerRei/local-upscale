@@ -2363,6 +2363,9 @@ pub(crate) fn clear_results_checked(state: &AppState) -> AppResult<()> {
         Some(&runtime),
         &extra,
     )?;
+    drop(runtime);
+    drop(database);
+    worker::tidy_before_dispatch(state);
     Ok(())
 }
 
@@ -2495,7 +2498,10 @@ pub(crate) fn hide_result_checked(state: &AppState, job_id: &str) -> AppResult<(
         &database,
         job_id,
         hidden_output.as_deref().unwrap_or(""),
-    )
+    )?;
+    drop(database);
+    worker::tidy_before_dispatch(state);
+    Ok(())
 }
 
 fn main_window_hwnd(app: &AppHandle) -> usize {
@@ -4188,6 +4194,7 @@ fn start_jobs_at(state: &AppState, mut input: StartBatchInput, press: Instant) -
             "An update is being installed",
         ));
     }
+    ensure_not_moving_models(state)?;
     let appending = input.append && lock(&state.database)?.has_inflight_jobs()?;
     let _ = state.reconcile_catalog_on_disk();
     if input.media_ids.len() > MAX_MEDIA_ITEMS {
@@ -5667,7 +5674,7 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
     retry_job_checked(state, job_id, None)
 }
 
-fn retry_job_checked(
+pub(crate) fn retry_job_checked(
     state: &AppState,
     job_id: &str,
     options: Option<RetryJobOptions>,
@@ -5823,14 +5830,13 @@ fn retry_job_checked(
         .get("target_size")
         .is_some_and(|value| !value.is_null());
     let new_scale = options.as_ref().and_then(|opts| opts.scale);
-    if let Some(options) = options {
-        apply_retry_options(
-            &mut request,
-            &media,
-            &options,
-            source.chained_from.is_some(),
-        )?;
-    }
+    let default_options = RetryJobOptions::default();
+    apply_retry_options(
+        &mut request,
+        &media,
+        options.as_ref().unwrap_or(&default_options),
+        source.chained_from.is_some(),
+    )?;
     let retry_base_output = match new_scale {
         Some(scale) => {
             let input_path = request["data"]["image_path"].as_str().unwrap_or_default();
@@ -5847,6 +5853,8 @@ fn retry_job_checked(
         request["data"]["job_id"] = Value::String(new_job_id.clone());
         if let Some(cpu_device) = cpu_device {
             request["data"]["device"] = Value::String(cpu_device);
+            request["data"]["automatic_device"] = Value::Bool(false);
+            request["data"]["speed_mode"] = json!("balanced");
             request["data"]["neural_engine"] = Value::Bool(false);
         }
         request["data"][output_key] = Value::String(retry_output.to_string_lossy().into_owned());
@@ -6688,12 +6696,13 @@ fn trial_candidates(
 
 /// Admit 2-4 candidates for one idle image under the scheduler lock (held by
 /// the caller): all of them, in the order given, or none.
-fn admit_model_trials(
+pub(crate) fn admit_model_trials(
     state: &AppState,
     media_id: &str,
     model_ids: &[String],
     base: &StartBatchInput,
 ) -> AppResult<Vec<String>> {
+    ensure_not_moving_models(state)?;
     if model_ids.len() < 2 {
         return Err(AppError::Validation(
             "Pick 2 to 4 different installed models.".into(),

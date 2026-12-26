@@ -1382,3 +1382,54 @@ def test_a_source_photo_with_a_backslash_in_its_name_opens_on_posix(tmp_path):
 def test_child_name_rules_follow_the_os(name, posix_ok, windows_ok):
     assert output_publish.is_valid_child_name(name, windows=False) is posix_ok
     assert output_publish.is_valid_child_name(name, windows=True) is windows_ok
+
+
+def test_delete_open_verified_file_refreshes_fat_file_identity_after_write(tmp_path, monkeypatch):
+    scratch = tmp_path / ".localsr-job-fat-del"
+    scratch.mkdir()
+    if os.name == "posix":
+        dir_id = _identity(scratch)
+        _number_files_like_fat(monkeypatch)
+    else:
+        dir_id = output_publish.directory_identity(scratch)
+
+    tmp_file, handle = output_publish.open_owned_temporary_verified(
+        scratch,
+        "output",
+        expected_dir_identity=dir_id,
+        mode="w+b",
+    )
+    zero_byte_identity = output_publish.file_identity_of_open_file(handle)
+    handle.write(b"allocated clusters")
+    handle.flush()
+    output_publish.delete_open_verified_file(
+        scratch,
+        tmp_file.name,
+        handle,
+        expected_dir_identity=dir_id,
+        expected_file_identity=zero_byte_identity,
+    )
+    assert not tmp_file.exists()
+
+    if os.name == "posix":
+        # If the directory entry was swapped to a different file, refreshing from the
+        # still-open descriptor keeps the replacement safe from deletion.
+        tmp_file2, handle2 = output_publish.open_owned_temporary_verified(
+            scratch,
+            "output",
+            expected_dir_identity=dir_id,
+            mode="w+b",
+        )
+        zero_id2 = output_publish.file_identity_of_open_file(handle2)
+        handle2.write(b"original temp bytes")
+        handle2.flush()
+        tmp_file2.unlink()
+        tmp_file2.write_bytes(b"replacement user file")
+        output_publish.delete_open_verified_file(
+            scratch,
+            tmp_file2.name,
+            handle2,
+            expected_dir_identity=dir_id,
+            expected_file_identity=zero_id2,
+        )
+        assert tmp_file2.read_bytes() == b"replacement user file"

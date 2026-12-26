@@ -652,7 +652,10 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         -1
     };
 
-    let busy = !lock(&state.runtime)?.active_job_id.is_empty()
+    let busy = state
+        .moving_models
+        .load(std::sync::atomic::Ordering::SeqCst)
+        || !lock(&state.runtime)?.active_job_id.is_empty()
         || lock(&state.database)?.next_queued_job()?.is_some();
     if busy {
         let mut runtime = lock(&state.runtime)?;
@@ -1338,3 +1341,111 @@ pub(crate) fn step_url(state: &AppState, patch_id: &str, index: u64) -> Option<S
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod moving_models_tests {
+    use std::sync::{atomic::Ordering, mpsc, Arc};
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::{paths::AppPaths, types::EngineInfo};
+
+    #[test]
+    fn patch_preview_marks_slot_busy_while_models_are_moving() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::from_paths(AppPaths::under(directory.path())).unwrap());
+        let image = directory.path().join("photo.png");
+        std::fs::write(&image, b"source").unwrap();
+        state.grants.grant_media_file(&image);
+        {
+            let database = lock(&state.database).unwrap();
+            database
+                .insert_media("media", image.to_str().unwrap(), "photo.png", "image")
+                .unwrap();
+            database
+                .update_media_probe(
+                    image.to_str().unwrap(),
+                    "image",
+                    2000,
+                    1500,
+                    1,
+                    0.0,
+                    0.0,
+                    "preview",
+                    "",
+                    "",
+                    true,
+                    "",
+                )
+                .unwrap();
+        }
+        *lock(&state.engine).unwrap() = Some(EngineInfo {
+            protocol_version: 1,
+            minimum_protocol_version: 1,
+            engine_id: "test".into(),
+            engine_version: "0".into(),
+            features: vec!["patch_preview".into()],
+            model_formats: Vec::new(),
+            video_engines: Vec::new(),
+        });
+        let (sender, sent) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+
+        state.moving_models.store(true, Ordering::SeqCst);
+
+        let input: StartBatchInput = serde_json::from_value(json!({
+            "media_ids": ["media"],
+            "batch_mode": false,
+            "task": "upscale",
+            "model_id": "hat_s_x4",
+            "video_model_id": "frame_by_frame",
+            "fix_stages": [],
+            "custom_model_path": "",
+            "output_directory": "",
+            "output_format": "png",
+            "output_scale": 4,
+            "preserve_metadata": true,
+            "jpeg_quality": 98,
+            "device": "cpu",
+            "tile_size": 256,
+            "halo": 32,
+            "precision": "fp32",
+            "safe_memory": false,
+            "deflicker": false,
+            "deflicker_window": 3,
+            "video_container": "mp4",
+            "video_crf": 18,
+            "enable_face_model": false,
+            "face_fidelity": 70,
+            "enable_live_preview": true,
+            "allow_unsafe_pickle_model": false
+        }))
+        .unwrap();
+        let ask = PatchAsk {
+            media_id: "media".into(),
+            slot: "a".into(),
+            region: PatchRegion {
+                x: 160,
+                y: 96,
+                width: 384,
+                height: 384,
+            },
+            frame_index: None,
+            input,
+            replace: None,
+            alternative: None,
+            alternative_offers: None,
+            stage_limit: None,
+            force: false,
+        };
+        request_checked(&state, ask).unwrap();
+        let patches = lock(&state.runtime)
+            .unwrap()
+            .patches
+            .clone()
+            .unwrap_or_default();
+        assert_eq!(patches.a.state, "busy");
+        assert!(sent.try_recv().is_err());
+    }
+}

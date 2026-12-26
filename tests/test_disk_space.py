@@ -938,3 +938,37 @@ def test_a_small_data_volume_takes_a_small_job(monkeypatch):
     system = volume(34_000_000, 500_000_000_000, True)
     with pytest.raises(DiskFullError):
         require_room([("/home", 2_000_000)], lookup=lambda _folder: system)
+
+
+def test_require_image_room_enforces_max_edge_and_one_gigapixel_output_cap(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import psutil
+
+    gib = 1024**3
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=512 * gib))
+    monkeypatch.setattr(disk_space, "require_room", lambda _claims: None)
+
+    base = {
+        "output_path": str(tmp_path / "huge.png"),
+        "output_format": "png",
+        "output_bit_depth": 8,
+    }
+    # Edge > 65,535 (66,000 x 16,000 = 1.056 GP and width > MAX_EDGE).
+    with pytest.raises(ValueError, match="larger than LocalSR writes"):
+        disk_space.require_image_room(base, 16_500, 1_000, scale=4)
+
+    # Both edges <= 65,535, but total pixels > 1,000,000,000 (36,000 x 32,000 = 1.152 GP).
+    with pytest.raises(ValueError, match="larger than LocalSR writes"):
+        disk_space.require_image_room(base, 9_000, 8_000, scale=4)
+
+    # Fallback 8-bit TIFF BigTIFF check still takes priority when LOCALSR_TIFF_FAST=0.
+    monkeypatch.setenv("LOCALSR_TIFF_FAST", "0")
+    tiff_data = {
+        "output_path": str(tmp_path / "huge.tif"),
+        "output_format": "tif",
+        "output_bit_depth": 8,
+        "target_pixels": [32_000, 35_000],
+    }
+    with pytest.raises(ValueError, match="BigTIFF"):
+        disk_space.require_image_room(tiff_data, 8_000, 8_750, scale=4, alpha=True)

@@ -136,6 +136,7 @@ class OutputWriter:
                     mode="w+",
                     shape=self.shape,
                 )
+                self._file_identity = file_identity_of_open_file(handle) or self._file_identity
             except BaseException:
                 self._handle = None
                 try:

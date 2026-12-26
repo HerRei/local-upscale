@@ -1426,12 +1426,17 @@ pub(crate) fn tidy_after_shutdown(state: &AppState) {
 }
 
 fn tidy_queue(state: &AppState, queued_only: bool) {
-    let Ok(jobs) = lock(&state.database).and_then(|database| database.unfinished_jobs(queued_only))
-    else {
+    let Ok((jobs, failed_jobs)) = lock(&state.database).and_then(|database| {
+        Ok((
+            database.unfinished_jobs(queued_only)?,
+            database.visible_failed_jobs()?,
+        ))
+    }) else {
         return;
     };
     let requests: Vec<Value> = jobs
         .iter()
+        .chain(&failed_jobs)
         .filter_map(|job| {
             serde_json::from_str::<Value>(&job.request_json)
                 .ok()
@@ -6205,5 +6210,220 @@ fn clear_preparing_downloads(runtime: &mut crate::types::RuntimeStatus) {
     runtime.downloads.retain(|item| item.phase != "preparing");
     if runtime.downloads.len() != before {
         sync_primary_download_fields(runtime);
+    }
+}
+
+#[cfg(test)]
+mod lane553_queue_tests {
+    use std::{fs, path::PathBuf, sync::Arc};
+
+    use serde_json::{json, Value};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::paths::AppPaths;
+
+    #[test]
+    fn failed_edit_retains_reference_copies_for_retry_until_hidden_or_cleared() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(crate::commands::tests::edit_batches::edit_state(
+            directory.path(),
+        ));
+        let reference = crate::commands::tests::edit_batches::ready_reference(
+            &state,
+            directory.path(),
+            "ref.png",
+        );
+        let mut input = crate::commands::tests::edit_batches::edit_input(&["a", "b"]);
+        input.reference_ids = vec![reference];
+        crate::commands::start_edit_checked(&state, input).unwrap();
+
+        // Remove the user's original reference file so retry relies solely on edit-refs.
+        fs::remove_file(directory.path().join("refs").join("ref.png")).unwrap();
+
+        let jobs = lock(&state.database)
+            .unwrap()
+            .unfinished_jobs(false)
+            .unwrap();
+        assert_eq!(jobs.len(), 2);
+        let first_id = jobs[0].id.clone();
+        let second_id = jobs[1].id.clone();
+        let first_req: Value = serde_json::from_str(&jobs[0].request_json).unwrap();
+        let copy = PathBuf::from(first_req["data"]["reference_paths"][0].as_str().unwrap());
+        assert!(copy.is_file());
+
+        {
+            let db = lock(&state.database).unwrap();
+            db.set_job_status(&first_id, "running").unwrap();
+            db.finish_job(&first_id, "failed", "", "GPU memory spike")
+                .unwrap();
+            db.set_job_status(&second_id, "running").unwrap();
+            db.finish_job(&second_id, "completed", "/tmp/done.png", "")
+                .unwrap();
+        }
+
+        // Neither dispatch tidying nor shutdown tidying may delete a visible failed edit's refs.
+        tidy_before_dispatch(&state);
+        assert!(copy.is_file());
+        tidy_after_shutdown(&state);
+        assert!(copy.is_file());
+
+        // Clicking Try again on the failed edit queues a new job that passes check_pending_job.
+        crate::commands::retry_job_checked(
+            &state,
+            &first_id,
+            Some(crate::commands::RetryJobOptions::default()),
+        )
+        .unwrap();
+        let retried = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .expect("retried edit queued");
+        assert!(crate::commands::check_pending_job(&state, &retried).is_ok());
+
+        // Finish the retried edit; copy stays while the original failed row is still visible.
+        {
+            let db = lock(&state.database).unwrap();
+            db.set_job_status(&retried.id, "running").unwrap();
+            db.finish_job(&retried.id, "completed", "/tmp/retried.png", "")
+                .unwrap();
+        }
+        tidy_before_dispatch(&state);
+        assert!(copy.is_file());
+
+        // Hiding the failed result immediately sweeps its reference copy folder.
+        crate::commands::hide_result_checked(&state, &first_id).unwrap();
+        assert!(!copy.exists());
+
+        // Also verify clear_results_checked sweeps visible failed edit reference copies.
+        let reference2 = crate::commands::tests::edit_batches::ready_reference(
+            &state,
+            directory.path(),
+            "ref2.png",
+        );
+        let mut input2 = crate::commands::tests::edit_batches::edit_input(&["c"]);
+        input2.reference_ids = vec![reference2];
+        crate::commands::start_edit_checked(&state, input2).unwrap();
+        let job_c = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        let req_c: Value = serde_json::from_str(&job_c.request_json).unwrap();
+        let copy2 = PathBuf::from(req_c["data"]["reference_paths"][0].as_str().unwrap());
+        {
+            let db = lock(&state.database).unwrap();
+            db.set_job_status(&job_c.id, "running").unwrap();
+            db.finish_job(&job_c.id, "failed", "", "GPU memory spike")
+                .unwrap();
+        }
+        tidy_before_dispatch(&state);
+        assert!(copy2.is_file());
+        crate::commands::clear_results_checked(&state).unwrap();
+        assert!(!copy2.exists());
+    }
+
+    #[test]
+    fn retry_job_on_cpu_clears_automatic_device_resets_speed_mode_and_refreshes_source_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("photo.png");
+        let replacement = dir.path().join("photo-replaced.png");
+        let out_dir = dir.path().join("out");
+        fs::write(&photo, b"original-bytes").unwrap();
+        fs::create_dir_all(&out_dir).unwrap();
+
+        let paths = AppPaths::under(&dir.path().join("app"));
+        let state = AppState::from_paths(paths).unwrap();
+        state.grants.grant_media_file(&photo);
+        state.grants.grant_output_folder(&out_dir);
+        {
+            let mut caps = lock(&state.capabilities).unwrap();
+            caps.system_ram_total = 16 << 30;
+            caps.devices = vec![
+                crate::types::DeviceInfo {
+                    id: "mps".into(),
+                    device_type: "mps".into(),
+                    name: "Apple GPU".into(),
+                    ..Default::default()
+                },
+                crate::types::DeviceInfo {
+                    id: "cpu".into(),
+                    device_type: "cpu".into(),
+                    name: "CPU".into(),
+                    ..Default::default()
+                },
+            ];
+        }
+
+        fs::create_dir_all(&state.paths.model_root).unwrap();
+        let model = state.paths.model_root.join("span.safetensors");
+        fs::write(&model, b"model").unwrap();
+
+        let stale_identity = crate::verified_dir::regular_file_identity(&photo).unwrap();
+        // Replace photo via atomic rename so its inode / file identity changes before retry.
+        fs::write(&replacement, b"updated-photo-bytes").unwrap();
+        fs::remove_file(&photo).unwrap();
+        fs::rename(&replacement, &photo).unwrap();
+        let fresh_identity = crate::verified_dir::regular_file_identity(&photo).unwrap();
+        assert_ne!(stale_identity, fresh_identity);
+
+        let media_id = Uuid::new_v4().to_string();
+        let failed_job_id = Uuid::new_v4().to_string();
+        let out_file = out_dir.join("photo_upscaled_2x.png");
+        let request_json = json!({
+            "type": "job_request",
+            "data": {
+                "job_id": failed_job_id,
+                "image_path": photo.to_string_lossy(),
+                "expected_source_file_identity": stale_identity,
+                "model_path": model,
+                "output_path": out_file.to_string_lossy(),
+                "output_format": "png",
+                "device": "mps",
+                "automatic_device": true,
+                "speed_mode": "faster",
+                "neural_engine": true,
+                "output_scale": 2
+            }
+        })
+        .to_string();
+
+        {
+            let db = lock(&state.database).unwrap();
+            let photo_str = photo.to_str().unwrap();
+            db.insert_media(&media_id, photo_str, "photo.png", "image")
+                .unwrap();
+            db.update_media_probe(
+                photo_str, "image", 64, 64, 1, 0.0, 0.0, "preview", "", "", false, "",
+            )
+            .unwrap();
+            db.insert_job(&failed_job_id, &media_id, &request_json)
+                .unwrap();
+            db.finish_job(&failed_job_id, "failed", "", "GPU lost")
+                .unwrap();
+        }
+
+        crate::commands::retry_job_on_cpu_checked(&state, &failed_job_id).unwrap();
+
+        let queued = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .expect("retried job should be queued");
+        assert_eq!(
+            crate::commands::queued_source_changed(&queued.request_json),
+            None
+        );
+
+        let parsed: Value = serde_json::from_str(&queued.request_json).unwrap();
+        assert_eq!(parsed["data"]["device"], "cpu");
+        assert_eq!(parsed["data"]["automatic_device"], false);
+        assert_eq!(parsed["data"]["speed_mode"], "balanced");
+        assert_eq!(parsed["data"]["neural_engine"], false);
+        assert_eq!(
+            parsed["data"]["expected_source_file_identity"],
+            serde_json::to_value(fresh_identity).unwrap()
+        );
     }
 }

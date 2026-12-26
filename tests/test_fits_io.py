@@ -1302,3 +1302,67 @@ def test_fits_integer_sources_preserve_physical_values(tmp_path):
     emitted_f64 = _run_job(tmp_path, src_f64, out_f64, "fits", scale=1)
     assert any(isinstance(m, JobCompleted) for m in emitted_f64), emitted_f64
     assert np.allclose(_read_raw_fits_f32(out_f64), f64_adu.astype(np.float32), atol=1.0)
+
+
+@pytest.mark.parametrize("bitpix,dtype", [(-32, np.float32), (-64, np.float64)])
+def test_fits_nonfinite_pixels_keep_finite_range_and_map_pos_inf_white_nan_neg_inf_black(
+    tmp_path, bitpix, dtype
+):
+    from localsr.core.fits_io import read_fits
+
+    arr = np.full((8, 8), 60_000.0, dtype=dtype)
+    arr[0, 0] = dtype(10_000.0)
+    arr[0, 1] = dtype(110_000.0)
+    arr[1, 0] = dtype(np.nan)
+    arr[1, 1] = dtype(np.inf)
+    arr[1, 2] = dtype(-np.inf)
+    fits_path = _make_raw_fits(tmp_path / f"nonfinite_{abs(bitpix)}.fits", arr, bitpix=bitpix)
+
+    loaded = read_fits(fits_path)
+    assert loaded.value_offset == pytest.approx(10_000.0)
+    assert loaded.value_scale == pytest.approx(100_000.0)
+    assert float(loaded.data[0, 0]) == pytest.approx(0.0)
+    assert float(loaded.data[0, 1]) == pytest.approx(1.0)
+    assert float(loaded.data[0, 2]) == pytest.approx(0.5)
+    assert float(loaded.data[1, 0]) == pytest.approx(0.0)
+    assert float(loaded.data[1, 1]) == pytest.approx(1.0)
+    assert float(loaded.data[1, 2]) == pytest.approx(0.0)
+
+
+def test_fits_header_comment_stripping_removes_post_quote_notes_and_non_string_slashes():
+    from localsr.core.fits_io import _without_card_comment, filter_fits_header_cards
+
+    post_quote_no_slash = (b"OBJECT  = 'M42 / Orion''s' Private backyard note by Alice").ljust(
+        80, b" "
+    )
+    post_quote_with_apostrophe = (
+        b"TELESCOP= 'Askar   ' Alice's backyard / private location"
+    ).ljust(80, b" ")
+    non_string_with_quote_before_slash = (
+        b"EXPTIME =                180.0 / Alice's private exposure log"
+    ).ljust(80, b" ")
+    non_string_stray_quote = (b"GAIN    =                  100 'stray / private note").ljust(
+        80, b" "
+    )
+
+    kept, _ = filter_fits_header_cards(
+        [
+            post_quote_no_slash,
+            post_quote_with_apostrophe,
+            non_string_with_quote_before_slash,
+            non_string_stray_quote,
+        ],
+        preserve_metadata=True,
+    )
+    assert len(kept) == 4
+    joined = b"".join(kept)
+    assert b"M42 / Orion''s" in kept[0]
+    assert b"Alice" not in joined
+    assert b"backyard" not in joined
+    assert b"private" not in joined
+    assert _without_card_comment(post_quote_no_slash) == (
+        b"OBJECT  = 'M42 / Orion''s'".ljust(80, b" ")
+    )
+    assert _without_card_comment(post_quote_with_apostrophe) == (
+        b"TELESCOP= 'Askar   '".ljust(80, b" ")
+    )

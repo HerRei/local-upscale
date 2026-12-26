@@ -507,8 +507,13 @@ def _normalize_physical(
 ) -> tuple[np.ndarray, float, float]:
     """Map physical FITS samples to normalized float32 ``[0, 1]`` plus ``(offset, scale)``."""
     finite_mask = np.isfinite(physical)
-    if not finite_mask.all():
-        physical = np.where(finite_mask, physical, 0.0)
+    has_nonfinite = not bool(finite_mask.all())
+    finite_vals = physical[finite_mask] if has_nonfinite else physical
+    if finite_vals.size > 0:
+        finite_min = float(finite_vals.min())
+        finite_max = float(finite_vals.max())
+    else:
+        finite_min, finite_max = 0.0, 1.0
 
     if bitpix == 8:
         if bscale == 1.0 and bzero == 0.0:
@@ -520,7 +525,7 @@ def _normalize_physical(
         if bscale == 1.0 and bzero == 32768.0:
             offset, scale = 0.0, 65535.0
         elif bscale == 1.0 and bzero == 0.0:
-            if float(physical.min()) >= 0.0:
+            if finite_min >= 0.0:
                 offset, scale = 0.0, 32767.0
             else:
                 offset, scale = -32768.0, 65535.0
@@ -531,16 +536,18 @@ def _normalize_physical(
         if bscale == 1.0 and bzero == 2147483648.0:
             offset, scale = 0.0, 4294967295.0
         elif bscale == 1.0 and bzero == 0.0:
-            if float(physical.min()) >= 0.0:
+            if finite_min >= 0.0:
                 offset, scale = 0.0, 2147483647.0
             else:
                 offset, scale = -2147483648.0, 4294967295.0
         else:
             r0, r1 = -2147483648.0 * bscale + bzero, 2147483647.0 * bscale + bzero
             offset, scale = min(r0, r1), abs(r1 - r0) or 1.0
+    elif finite_vals.size == 0:
+        offset, scale = 0.0, 1.0
     else:
-        lo = float(physical.min())
-        hi = float(physical.max())
+        lo = finite_min
+        hi = finite_max
         if lo >= 0.0 and hi <= 1.0:
             offset, scale = 0.0, 1.0
         elif lo >= -0.05 and hi <= 1.05:
@@ -553,7 +560,14 @@ def _normalize_physical(
         else:
             offset, scale = lo, 1.0
 
-    normalized = np.clip((physical - offset) / scale, 0.0, 1.0).astype(np.float32)
+    if has_nonfinite:
+        pos_inf_mask = np.isposinf(physical)
+        safe_physical = np.where(finite_mask, physical, offset)
+        normalized = np.clip((safe_physical - offset) / scale, 0.0, 1.0).astype(np.float32)
+        if pos_inf_mask.any():
+            normalized[pos_inf_mask] = np.float32(1.0)
+    else:
+        normalized = np.clip((physical - offset) / scale, 0.0, 1.0).astype(np.float32)
     return normalized, offset, scale
 
 
@@ -757,15 +771,27 @@ def _clean_card(card: bytes) -> bytes:
 
 
 def _without_card_comment(card: bytes) -> bytes:
-    """Keep the original value bytes, removing only the unquoted comment delimiter and text."""
-    quoted = False
-    for index, byte in enumerate(card[10:], start=10):
-        if byte == ord("'"):
-            # Doubled quotes inside FITS strings toggle twice, leaving the string open.
-            quoted = not quoted
-        elif byte == ord("/") and not quoted:
-            return card[:index].ljust(FITS_CARD_SIZE, b" ")
-    return card
+    """Keep the original value bytes, removing any trailing comment or post-quote text."""
+    cleaned = _clean_card(card)
+    start = 10
+    while start < FITS_CARD_SIZE and cleaned[start] == ord(" "):
+        start += 1
+    if start >= FITS_CARD_SIZE:
+        return cleaned
+    if cleaned[start] == ord("'"):
+        idx = start + 1
+        while idx < FITS_CARD_SIZE:
+            if cleaned[idx] == ord("'"):
+                if idx + 1 < FITS_CARD_SIZE and cleaned[idx + 1] == ord("'"):
+                    idx += 2
+                    continue
+                return cleaned[: idx + 1].ljust(FITS_CARD_SIZE, b" ")
+            idx += 1
+        return cleaned
+    slash = cleaned.find(b"/", 10)
+    if slash != -1:
+        return cleaned[:slash].ljust(FITS_CARD_SIZE, b" ")
+    return cleaned
 
 
 def is_wcs_keyword(keyword: str) -> bool:
