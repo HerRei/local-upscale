@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.8.1-beta] - Unreleased
+
+- Dependency updates.
+
 ## [0.8.0-beta] - 2026-12-26
 
 ### Highlights
