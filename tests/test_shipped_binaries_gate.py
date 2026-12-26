@@ -218,6 +218,10 @@ def test_intel_libiomp_passes_in_release_mode_with_notices(tmp_path: Path) -> No
         tree / "THIRD_PARTY_NOTICES.md",
         (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
     )
+    _write(
+        tree / "RUST_CRATES_NOTICES.md",
+        (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
+    )
     for dll_name in ("libiomp5md.dll", "libiompstubs5md.dll"):
         _write(
             tree / "engine/_internal/torch/lib" / dll_name,
@@ -263,6 +267,10 @@ def test_intel_openmp_notice_includes_eula_section_7_3_binding_liability_where_g
     tree = _clean_windows_tree(tmp_path / "tree")
     _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
     _write(tree / notice_relpath, (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    _write(
+        tree / "RUST_CRATES_NOTICES.md",
+        (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
+    )
     for dll_name in ("libiomp5md.dll", "libiompstubs5md.dll"):
         _write(
             tree / "engine/_internal/torch/lib" / dll_name,
@@ -845,6 +853,10 @@ def _linux_xpu_tree(tmp_path: Path) -> tuple[Path, dict[str, bytes]]:
     _write(
         tree / "usr/lib/LocalSR/engine/_internal/THIRD_PARTY_NOTICES.md",
         (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    _write(
+        tree / "usr/lib/LocalSR/RUST_CRATES_NOTICES.md",
+        (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
     )
     # PyTorch XPU libs and GCC gfortran runtime inside torch/lib.
     for torch_lib in (
@@ -1581,6 +1593,10 @@ def test_l7_macos_x86_64_libiomp5_rawpy_and_ort_pass_with_notices_and_fail_when_
     _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
     _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
     _write(
+        tree / "Contents/Resources/RUST_CRATES_NOTICES.md",
+        (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
+    )
+    _write(
         tree / "Contents/Resources/engine/_internal/torch/lib/libiomp5.dylib",
         MACHO_MAGIC,
     )
@@ -1653,6 +1669,10 @@ def test_windows_vcruntime140_threads_passes_release_and_preview_without_looseni
     tree = _clean_windows_tree(tmp_path / "tree")
     _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
     _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    _write(
+        tree / "RUST_CRATES_NOTICES.md",
+        (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
+    )
     _write(
         tree / "engine/_internal/VCRUNTIME140_THREADS.dll",
         build_minimal_pe(company_name="Microsoft Corporation"),
@@ -1744,6 +1764,10 @@ def test_torchvision_stable_extensions_pass_on_all_platforms_and_reject_unknown(
     tree = builder(tmp_path / platform_name)
     _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
     _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    _write(
+        tree / "RUST_CRATES_NOTICES.md",
+        (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
+    )
     for stem in ("_C_stable", "image_stable"):
         _write(tree / prefix / f"{stem}{ext}", payload)
 
@@ -1772,6 +1796,10 @@ def test_windows_libvpl_matches_intel_entry_and_linux_dispatchers_stay_clean(
     win_tree = _clean_windows_tree(tmp_path / "windows")
     _write(win_tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
     _write(win_tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    _write(
+        win_tree / "RUST_CRATES_NOTICES.md",
+        (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
+    )
     # Exact PE CompanyName reported by Windows CI run 50909162488.
     _write(
         win_tree / "engine/_internal/av.libs/libvpl.dll",
@@ -1827,6 +1855,10 @@ def test_windows_libvpl_matches_intel_entry_and_linux_dispatchers_stay_clean(
     _write(
         linux_tree / "usr/lib/LocalSR/engine/_internal/THIRD_PARTY_NOTICES.md",
         (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+    _write(
+        linux_tree / "usr/lib/LocalSR/RUST_CRATES_NOTICES.md",
+        (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
     )
     for name in (
         "av.libs/libvpl-2.so.2",
@@ -1895,6 +1927,10 @@ def test_windows_cudnn_9_26_runtime_passes_release_mode_gate(tmp_path: Path) -> 
     tree = _clean_windows_tree(tmp_path / "tree")
     _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
     _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    _write(
+        tree / "RUST_CRATES_NOTICES.md",
+        (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
+    )
     for name in CUDNN_9_WINDOWS_DLLS:
         # The real 9.26.0.51 DLLs carry CompanyName "Windows (R) Win 7 DDK provider", not NVIDIA.
         _write(
@@ -1953,6 +1989,10 @@ def test_windows_cuda_13_2_renamed_runtime_files_pass_release_mode_gate(tmp_path
     tree = _clean_windows_tree(tmp_path / "tree")
     _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
     _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    _write(
+        tree / "RUST_CRATES_NOTICES.md",
+        (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
+    )
     for name in CUDNN_9_WINDOWS_DLLS:
         _write(
             tree / f"engine/_internal/torch/lib/{name}.dll",
@@ -2494,6 +2534,10 @@ def test_windows_edit_runtime_needs_the_archive_licences_it_links(
     tree = _clean_windows_tree(tmp_path / "windows")
     _write(tree / "LICENSE", (ROOT / "LICENSE").read_bytes())
     _write(tree / "THIRD_PARTY_NOTICES.md", (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes())
+    _write(
+        tree / "RUST_CRATES_NOTICES.md",
+        (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
+    )
     edit = tree / "engine/_internal/edit"
     for name in ("sd-cli.exe", "stable-diffusion.dll", "ggml.dll", "ggml-cpu-x64.dll"):
         _write(edit / name, build_minimal_pe())
@@ -2782,6 +2826,10 @@ def test_macos_intel_and_arm64_release_mode_passes_with_empty_previous_files(
             (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
         )
         _write(
+            tree / "Contents/Resources/RUST_CRATES_NOTICES.md",
+            (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
+        )
+        _write(
             tree / "Contents/Resources/engine/_internal/onnxruntime/ThirdPartyNotices.txt",
             b"ONNX Runtime ThirdPartyNotices\n",
         )
@@ -2992,6 +3040,10 @@ def test_macos_python_build_standalone_lib_dynload_passes_arm64_and_x86_64(
             tree / "Contents/Resources/THIRD_PARTY_NOTICES.md",
             (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
         )
+        _write(
+            tree / "Contents/Resources/RUST_CRATES_NOTICES.md",
+            (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
+        )
         for preview_mode in (False, True):
             report = gate.verify_trees(
                 [tree],
@@ -3184,3 +3236,61 @@ def test_per_platform_image_codec_notices_cover_all_shipped_torchvision_and_pill
         "0.29.2+rocm10.2.0",
     ):
         assert expected in section, expected
+
+
+@pytest.mark.parametrize(
+    ("platform_name", "host_rel", "magic", "host_notice_dir"),
+    [
+        ("windows", "localsr-next.exe", None, ""),
+        ("linux", "usr/bin/localsr-next", ELF_MAGIC, "usr/lib/LocalSR"),
+        ("macos", "Contents/MacOS/localsr-next", MACHO_MAGIC, "Contents/Resources"),
+    ],
+)
+def test_host_requires_rust_crates_notices_on_all_platforms(
+    tmp_path: Path,
+    platform_name: str,
+    host_rel: str,
+    magic: bytes | None,
+    host_notice_dir: str,
+) -> None:
+    import verify_shipped_binaries as gate
+
+    manifest = gate.load_manifest(MANIFEST_PATH)
+    gfx906 = next(e for e in manifest["entries"] if e["id"] == "amd-rocm-rocblas-gfx906-fedora")
+    assert gfx906["licence"] == "MIT AND BSD-3-Clause"
+
+    tree = tmp_path / platform_name
+    payload = build_minimal_pe() if magic is None else magic
+    _write(tree / host_rel, payload)
+    notice_base = tree / host_notice_dir if host_notice_dir else tree
+    _write(notice_base / "LICENSE", (ROOT / "LICENSE").read_bytes())
+    _write(
+        notice_base / "THIRD_PARTY_NOTICES.md",
+        (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes(),
+    )
+
+    missing = gate.verify_trees(
+        [tree],
+        platform_name=platform_name,
+        manifest=manifest,
+        check_notices=True,
+        repo_root=tmp_path / "no-repo-fallback",
+    )
+    assert not missing["passed"]
+    assert missing["missing_notices"] == [
+        {"entry": "localsr-host", "notice": "RUST_CRATES_NOTICES.md"}
+    ]
+
+    _write(
+        notice_base / "RUST_CRATES_NOTICES.md",
+        (ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md").read_bytes(),
+    )
+    passed = gate.verify_trees(
+        [tree],
+        platform_name=platform_name,
+        manifest=manifest,
+        check_notices=True,
+        repo_root=tmp_path / "no-repo-fallback",
+    )
+    assert passed["passed"], passed
+    assert passed["missing_notices"] == []

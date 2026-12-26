@@ -2248,11 +2248,15 @@ def write_bundle_overlay(
 ) -> None:
     if not ENGINE_DIR.is_dir():
         raise SystemExit(f"missing worker engine directory: {ENGINE_DIR}")
+    rust_notices = ROOT / "packaging" / "third-party" / "RUST_CRATES_NOTICES.md"
+    if not rust_notices.is_file():
+        raise SystemExit(f"missing Rust crate notices file: {rust_notices}")
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     resources: dict[str, str] = {
         (ROOT / "LICENSE").as_posix(): "LICENSE",
         (ROOT / "LICENSE-EXCEPTIONS").as_posix(): "LICENSE-EXCEPTIONS",
         (ROOT / "THIRD_PARTY_NOTICES.md").as_posix(): "THIRD_PARTY_NOTICES.md",
+        rust_notices.as_posix(): "RUST_CRATES_NOTICES.md",
     }
     if windows_host():
         # The Windows engine carries Microsoft's Visual C++ runtime, whose licence asks that end

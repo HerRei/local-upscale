@@ -14,7 +14,7 @@ static INJECTED_REGISTRY: OnceLock<PathBuf> = OnceLock::new();
 const OWN_REGISTRY_SUFFIX: &str = "LocalSR/gstreamer-1.0/registry.x86_64.bin";
 
 /// Whether `value` is the private GStreamer registry path LocalSR sets for its AppImage.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn is_injected_registry(value: &OsStr) -> bool {
     INJECTED_REGISTRY
         .get()
@@ -25,6 +25,7 @@ pub(crate) fn is_injected_registry(value: &OsStr) -> bool {
 /// Where the AppImage's GStreamer registry goes, or None when GStreamer should be
 /// left alone: outside an AppImage, without bundled plugins, or when the user has
 /// chosen a registry.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn registry_path(
     appdir: Option<OsString>,
     configured: Option<OsString>,
@@ -47,6 +48,7 @@ pub fn registry_path(
 
 /// Run before anything starts WebKitGTK or another thread. In a portable copy the data
 /// folder's cache takes the place of the account's (`portable_copy.rs`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn use_own_registry() {
     let copy = crate::portable_copy::current();
     // A portable copy that cannot write beside itself stops at start and writes nothing.

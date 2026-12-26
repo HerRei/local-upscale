@@ -1,5 +1,5 @@
 pub mod app_archive_engine;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod appimage_gstreamer;
 mod autopilot;
 mod awake_clock;

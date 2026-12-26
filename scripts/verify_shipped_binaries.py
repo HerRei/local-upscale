@@ -1040,6 +1040,7 @@ def _load_notices_text(trees: list[Path], repo_root: Path) -> str:
         for candidate in (
             tree / "THIRD_PARTY_NOTICES.md",
             tree / "Contents/Resources/THIRD_PARTY_NOTICES.md",
+            tree / "usr/lib/LocalSR/THIRD_PARTY_NOTICES.md",
             tree / "engine/_internal/THIRD_PARTY_NOTICES.md",
             tree / "usr/lib/LocalSR/engine/_internal/THIRD_PARTY_NOTICES.md",
         ):
@@ -1065,8 +1066,22 @@ def _notice_present(notice: str, trees: list[Path], notices_text: str) -> bool:
             for rel in (
                 "LICENSE",
                 "Contents/Resources/LICENSE",
+                "usr/lib/LocalSR/LICENSE",
                 "engine/_internal/LICENSE",
                 "usr/lib/LocalSR/engine/_internal/LICENSE",
+            )
+        )
+    if notice == "RUST_CRATES_NOTICES.md":
+        return any(
+            (tree / rel).is_file()
+            for tree in trees
+            for rel in (
+                "RUST_CRATES_NOTICES.md",
+                "Contents/Resources/RUST_CRATES_NOTICES.md",
+                "usr/lib/LocalSR/RUST_CRATES_NOTICES.md",
+                "Contents/Resources/engine/_internal/RUST_CRATES_NOTICES.md",
+                "engine/_internal/RUST_CRATES_NOTICES.md",
+                "usr/lib/LocalSR/engine/_internal/RUST_CRATES_NOTICES.md",
             )
         )
     # Glob or relative path inside one of the scanned trees.
@@ -1293,7 +1308,13 @@ def verify_trees(
             checked_notice_ids.add(entry_id)
             if not _notice_present(entry["notice"], trees, notices_text):
                 missing_notices.append({"entry": entry_id, "notice": entry["notice"]})
-            elif entry_id == "intel-openmp-runtime-macos":
+            if entry_id == "localsr-host" and not _notice_present(
+                "RUST_CRATES_NOTICES.md", trees, notices_text
+            ):
+                missing_notices.append({"entry": entry_id, "notice": "RUST_CRATES_NOTICES.md"})
+            if entry_id == "intel-openmp-runtime-macos" and _notice_present(
+                entry["notice"], trees, notices_text
+            ):
                 collapsed = " ".join(notices_text.split())
                 missing_intel_tokens = [
                     token
