@@ -244,13 +244,24 @@ def _unified_8gb_need(model: dict, memory: EditMemory, limit: int) -> int | None
     return MEASURED_UNIFIED_8GB_NEED.get(model.get("model_id", ""))
 
 
+LORA_ROLES: frozenset[str] = frozenset({"lora", "edit_lora"})
+
+
+def _role_sizes(model: dict) -> dict[str, int]:
+    sizes: dict[str, int] = {}
+    for entry in model["files"]:
+        role = entry["role"]
+        sizes[role] = sizes.get(role, 0) + entry["size_bytes"]
+    return sizes
+
+
 def lora_size(model: dict) -> int:
-    """Bytes of the speed LoRA a run applies, 0 for a run without one."""
-    return sum(f["size_bytes"] for f in model["files"] if f["role"] == "lora")
+    """Bytes of the LoRAs a run applies (edit adapter and speed add-on), 0 without one."""
+    return sum(f["size_bytes"] for f in model["files"] if f["role"] in LORA_ROLES)
 
 
 def lora_footprint(model: dict, unified: bool) -> int:
-    """What the speed LoRA adds to the transformer's memory while it samples."""
+    """What active LoRAs add to the transformer's memory while it samples."""
     size = lora_size(model)
     return int(size * LORA_UNIFIED_SHARE) if unified else size
 
@@ -316,9 +327,9 @@ def estimate_edit_memory(
         return int(KANDINSKY_I2I_HOST_STREAM_BYTES * 1.1)
     if unified and on_cpu_route(model):
         return cpu_route_memory(model, limit)
-    sizes = {f["role"]: f["size_bytes"] for f in model["files"]}
+    sizes = _role_sizes(model)
     activations = activation_memory(unified, limit)
-    conditioning = (
+    conditioning = sizes.get("tokenizer", 0) + (
         0 if text_encoder == "gpu" else sizes.get("text_encoder", 0) + sizes.get("vision", 0)
     )
     measured = MEASURED_UNIFIED_PEAKS.get(model.get("model_id", "")) if unified else None
@@ -345,9 +356,13 @@ def minimum_unified_memory_gb(model: dict) -> int:
     if is_kandinsky_i2i(model):
         sampling = KANDINSKY_I2I_INT8_RESIDENT_BYTES + activation_memory(True, 512)
     else:
-        diffusion = next((f["size_bytes"] for f in model["files"] if f["role"] == "diffusion"), 0)
-        vae = next((f["size_bytes"] for f in model["files"] if f["role"] == "vae"), 0)
-        sampling = diffusion + vae + activation_memory(True, 512)
+        sizes = _role_sizes(model)
+        sampling = (
+            sizes.get("diffusion", 0)
+            + lora_footprint(model, True)
+            + sizes.get("vae", 0)
+            + activation_memory(True, 512)
+        )
     for tier in MAC_TIERS:
         if (
             needed + reserve_for(tier * GIB, True) <= 0.70 * tier * GIB
@@ -364,7 +379,8 @@ def minimum_vram_gb(model: dict) -> int:
     """Smallest dedicated GPU memory size (in GiB) that holds the diffusion weights."""
     if is_kandinsky_i2i(model):
         return KANDINSKY_I2I_MIN_VRAM_GB
-    diffusion = next((f["size_bytes"] for f in model["files"] if f["role"] == "diffusion"), 0)
+    sizes = _role_sizes(model)
+    diffusion = sizes.get("diffusion", 0) + lora_footprint(model, False)
     for tier in GPU_TIERS:
         if diffusion <= 0.87 * tier * GIB:
             return tier
@@ -807,8 +823,8 @@ def plan_edit(
         )
     reserve = reserve_for(memory.total_ram, memory.unified)
     requested_limit = min(1024, max_dimension)
-    sizes = {f["role"]: f["size_bytes"] for f in model["files"]}
-    # The speed LoRA samples with the transformer, so it is placed and budgeted with it.
+    sizes = _role_sizes(model)
+    # Edit and speed LoRAs sample with the transformer, so they are placed and budgeted with it.
     diffusion_bytes = sizes.get("diffusion", 0) + lora_footprint(model, memory.unified)
     vae_bytes = sizes.get("vae", 0)
     encoder_bytes = sizes.get("text_encoder", 0) + sizes.get("vision", 0)

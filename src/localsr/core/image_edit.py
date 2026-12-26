@@ -88,6 +88,7 @@ STEP_MODEL_KIND = "step_model"
 # LoRA from the catalog and runs its steps and guidance instead.
 EDIT_SPEEDS = ("full", "lightning")
 CUSTOM_EDIT_MODEL_ID = "__custom__"
+MOSS_IMAGE_FAMILIES: frozenset[str] = frozenset({"moss-image", "moss-image-sft"})
 # The runtime loads every <lora:NAME:WEIGHT> in a prompt, from its LoRA folder or from
 # an absolute path, so an instruction never carries one, closed or not.
 LORA_TAG = re.compile(r"<lora:[^>]*>", re.IGNORECASE)
@@ -120,6 +121,12 @@ CUSTOM_EDIT_FAMILIES: dict[str, dict] = {
         # As the catalog's bundle (edit_memory.runs_on_cpu).
         "cpu_only": True,
     },
+    "moss-image": {
+        "roles": ("diffusion", "text_encoder", "tokenizer", "vae"),
+        "optional_roles": ("vision", "edit_lora"),
+        "default_steps": 50,
+        "cfg_scale": 3.0,
+    },
 }
 
 
@@ -128,6 +135,7 @@ PROBE_TIMEOUTS = {"--help": 90, "--list-devices": 120}
 # those of them that also list the LoRA options.
 _CHECKED_RUNTIMES: set[tuple[str, int, int]] = set()
 _LORA_RUNTIMES: set[tuple[str, int, int]] = set()
+_TOKENIZER_RUNTIMES: set[tuple[str, int, int]] = set()
 _ONE_STEP_RUNTIMES: set[tuple[str, int, int]] = set()
 _COND_FILE_RUNTIMES: set[tuple[str, int, int]] = set()
 _MASK_RUNTIMES: set[tuple[str, int, int]] = set()
@@ -371,6 +379,7 @@ def preview_edits(
         except (ValueError, OSError, RuntimeError):
             pass
     lightning_available = False
+    tokenizer_available = False
     if runtime is not None:
         try:
             require_lora_support(runtime)
@@ -378,6 +387,12 @@ def preview_edits(
             pass
         else:
             lightning_available = True
+        try:
+            require_tokenizer_support(runtime)
+        except (ValueError, OSError):
+            pass
+        else:
+            tokenizer_available = True
     results = []
     for candidate in candidates:
         model_id = candidate["model_id"]
@@ -407,19 +422,29 @@ def preview_edits(
         preference = (True, True, True, 0)
         needs_native = not is_kandinsky_i2i(model)
         lightning = candidate.get("speed") == "lightning"
+        needs_lora = lightning or _model_needs_lora(model)
+        needs_tokenizer = _model_needs_tokenizer(model)
         if (
             runtime_path is not None
             and needs_native
-            and (runtime is None or (lightning and not lightning_available))
-        ):
-            result.update(
-                reason="runtime",
-                message=(
-                    "Lightning editing isn’t available with this runtime. Turn Lightning off."
-                    if runtime is not None and lightning
-                    else "Editing isn’t available in this build. Use Fix."
-                ),
+            and (
+                runtime is None
+                or (needs_lora and not lightning_available)
+                or (needs_tokenizer and not tokenizer_available)
             )
+        ):
+            if runtime is not None and lightning and not lightning_available:
+                runtime_message = (
+                    "Lightning editing isn’t available with this runtime. Turn Lightning off."
+                )
+            elif runtime is not None:
+                runtime_message = (
+                    "Editing with this model isn’t available with this runtime. "
+                    "Reinstall LocalSR to restore it."
+                )
+            else:
+                runtime_message = "Editing isn’t available in this build. Use Fix."
+            result.update(reason="runtime", message=runtime_message)
         elif not edit_device_supports(route, model):
             result.update(
                 reason="unsupported_device", message="This model needs an Apple or NVIDIA/AMD GPU."
@@ -590,10 +615,8 @@ def custom_edit_model(data: dict) -> dict:
     if not isinstance(raw_files, dict):
         raise ValueError("Choose all required editing model files first.")
     files = []
-    for role in spec["roles"]:
-        raw_path = raw_files.get(role)
-        if not isinstance(raw_path, str) or not raw_path.strip():
-            raise ValueError("Choose all required editing model files first.")
+
+    def add_custom_role(role: str, raw_path: Any) -> None:
         path = Path(raw_path)
         if not path.is_file():
             raise FileNotFoundError(
@@ -605,6 +628,19 @@ def custom_edit_model(data: dict) -> dict:
         files.append(
             {"role": role, "path": str(path), "filename": path.name, "size_bytes": size_bytes}
         )
+
+    for role in spec["roles"]:
+        raw_path = raw_files.get(role)
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError("Choose all required editing model files first.")
+        add_custom_role(role, raw_path)
+    for role in spec.get("optional_roles", ()):
+        raw_path = raw_files.get(role)
+        if raw_path is None or (isinstance(raw_path, str) and not raw_path.strip()):
+            continue
+        if not isinstance(raw_path, str):
+            raise ValueError(f"The custom {role.replace('_', ' ')} path must be a string.")
+        add_custom_role(role, raw_path)
     model = {
         "model_id": CUSTOM_EDIT_MODEL_ID,
         # Never expose custom filenames or paths in job labels or crash reports.
@@ -911,6 +947,26 @@ def require_lora_support(runtime: Path, what: str = "Quick") -> None:
         )
 
 
+def _model_needs_tokenizer(model: dict) -> bool:
+    return model.get("family") in MOSS_IMAGE_FAMILIES or any(
+        entry.get("role") == "tokenizer" for entry in model.get("files", ())
+    )
+
+
+def _model_needs_lora(model: dict) -> bool:
+    return any(entry.get("role") in {"lora", "edit_lora"} for entry in model.get("files", ()))
+
+
+def require_tokenizer_support(runtime: Path) -> None:
+    """Refuse a runtime whose --help did not list --tokenizer (needed by MOSS-Image)."""
+    stat = runtime.stat()
+    if (str(runtime), stat.st_size, stat.st_mtime_ns) not in _TOKENIZER_RUNTIMES:
+        raise ValueError(
+            "This editing runtime cannot load an external tokenizer. Reinstall LocalSR to get "
+            "its own runtime back."
+        )
+
+
 def supports_one_step(runtime: Path) -> bool:
     """Whether the runtime's --help listed the conditioning-file and one-step options (see
     check_runtime): the runtimes LocalSR builds from source with its patch."""
@@ -982,6 +1038,8 @@ def check_runtime(path: str) -> Path:
         raise ValueError("The editing runtime is too old. Reinstall LocalSR to restore it.")
     if all(flag in listed for flag in LORA_FLAGS):
         _LORA_RUNTIMES.add(key)
+    if re.search(r"(?<![\w-])--tokenizer(?![\w-])", listed):
+        _TOKENIZER_RUNTIMES.add(key)
     if all(flag in listed for flag in ONE_STEP_FLAGS):
         _ONE_STEP_RUNTIMES.add(key)
     if "--cond-file" in listed and "--script" in listed and "dgl" in listed:
@@ -1153,10 +1211,14 @@ def build_edit_command(
     passes `--cond-file` and omits `--llm` so the text encoder is neither loaded nor run."""
     # The runtime reads <lora:...> tags from the prompt; only LocalSR's own may reach it.
     prompt = strip_lora_tags(prompt)
-    lora = files.get("lora")
-    if lora is not None:
+    if model["family"] in MOSS_IMAGE_FAMILIES and cond_file is None and "tokenizer" not in files:
+        raise ValueError("MOSS-Image requires the Qwen3.5 tokenizer.json file.")
+    loras = [Path(files[role]) for role in ("edit_lora", "lora") if files.get(role) is not None]
+    for adapter in loras:
+        if any(ch in adapter.name for ch in "<>:"):
+            raise ValueError("LoRA filename cannot contain '<', '>' or ':'.")
         # The full file name matches that one file in --lora-model-dir and nothing else.
-        prompt = f"{prompt} <lora:{Path(lora).name}:1>"
+        prompt = f"{prompt} <lora:{adapter.name}:1>"
     guidance = model.get("cfg_scale", 2.5) if cfg_scale is None else cfg_scale
     gpu_kind = "Vulkan" if backend == "VULKAN" else "ROCm" if rocm else "CUDA"
     gpu = gpu_override or (
@@ -1175,6 +1237,7 @@ def build_edit_command(
         else [
             "--llm",
             str(files["text_encoder"]),
+            *(["--tokenizer", str(files["tokenizer"])] if "tokenizer" in files else []),
             *(["--llm_vision", str(files["vision"])] if "vision" in files else []),
         ]
     )
@@ -1227,13 +1290,18 @@ def build_edit_command(
         threads = cpu_edit_threads()
         if threads is not None:
             args += ["--threads", str(threads)]
-    if lora is not None:
+    if loras:
+        lora_dirs = {adapter.parent for adapter in loras}
+        if len(lora_dirs) > 1:
+            raise ValueError("Multiple LoRA files must share one directory.")
         # "auto" applies the LoRA at run time to quantized weights instead of merging it.
-        args += ["--lora-model-dir", str(Path(lora).parent), "--lora-apply-mode", "auto"]
+        args += ["--lora-model-dir", str(loras[0].parent), "--lora-apply-mode", "auto"]
     if model["family"] == "qwen-image-edit-2511":
         args += ["--flow-shift", "3", "--model-args", "qwen_image_zero_cond_t=true"]
     elif model["family"] == "qwen-image-2.1":
         args += ["--model-args", "qwen_image_2_1_prefix_cache=false"]
+    elif model["family"] in MOSS_IMAGE_FAMILIES:
+        args += ["--flow-shift", "5"]
     # FLUX.2 klein is distilled: guidance 1.0, a handful of steps, no model arguments.
     return args
 
@@ -1665,10 +1733,14 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     runtime: Path | None = None
     if not kandinsky_i2i:
         runtime = check_runtime(str(data.get("runtime_path", "")))
+        if _model_needs_tokenizer(model):
+            require_tokenizer_support(runtime)
         if addon and expanding:
             require_lora_support(runtime, "Expand")
         elif addon:
             require_lora_support(runtime)
+        elif _model_needs_lora(model):
+            require_lora_support(runtime, model["name"])
     job_id = str(data["job_id"])
     emit(StageStarted(job_id, 0, 1, "edit", model["name"]))
     tracker = EditProgress(steps)
