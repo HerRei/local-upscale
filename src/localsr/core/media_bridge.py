@@ -578,6 +578,7 @@ def transcode_output(
     progress: Callable[[int], None] | None = None,
     hdr_metadata=None,
     video_bit_depth: int = 8,
+    reencode_audio: bool = False,
     note_callback: Callable[[str], None] | None = None,
     warning_callback: Callable[[str], None] | None = None,
 ) -> None:
@@ -613,24 +614,45 @@ def transcode_output(
             cancel_event=cancel_event,
             progress=progress,
             hdr_metadata=hdr_metadata,
+            reencode_audio=reencode_audio,
             note_callback=note_callback,
             warning_callback=warning_callback,
             **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
         )
         return
+    import tempfile
+
+    from .media_codecs import normalize_container
     from .mp4_language import set_audio_languages
     from .video_io import (
+        _all_native_player_audio_copyable,
         _copies_surround,
         _has_subtitle_streams,
+        _helper_muxes_stream_audio,
         _owned_output_temporary,
         _remove_system_sidecars,
         _remux_source_streams,
+        written_seconds,
     )
 
-    # The helper encodes the picture and the decoded sound; captions, and surround that
-    # can travel unchanged, are remuxed from the master afterwards (T23, T26).
-    copy_sound = _copies_surround(Path(source), container)
-    remux = copy_sound or _has_subtitle_streams(Path(source))
+    # The helper encodes the picture and any non-native sound; captions and compatible
+    # native tracks (24-bit PCM in MOV, ALAC, E-AC-3, MP3, AAC) are remuxed bit-exact.
+    source_path = Path(source)
+    copy_all_sound = (not reencode_audio) and (
+        _copies_surround(source_path, container)
+        or _all_native_player_audio_copyable(source_path, container)
+    )
+    mux_plan: list[tuple[set[int], set[int]]] = []
+    mixed_sound = (
+        not reencode_audio
+        and not copy_all_sound
+        and _helper_muxes_stream_audio(
+            source_path, provider, container, reencode_audio=False, plan_out=mux_plan
+        )
+        and bool(mux_plan[0][0])
+    )
+    copy_sound = copy_all_sound or mixed_sound
+    remux = copy_sound or _has_subtitle_streams(source_path)
     encoded = _owned_output_temporary(Path(destination), "picture") if remux else Path(destination)
     try:
         provider.transcode_output(
@@ -650,15 +672,64 @@ def transcode_output(
             **({"soundtrack": False} if copy_sound else {}),
         )
         if not copy_sound:
-            set_audio_languages(encoded, decoded_audio_languages(Path(source)))
-            if note_callback is not None and (note := downmix_note(Path(source), provider)):
+            set_audio_languages(encoded, decoded_audio_languages(source_path))
+            if note_callback is not None and (note := downmix_note(source_path, provider)):
                 note_callback(note)
-        if remux and not _remux_source_streams(
+        if mixed_sound:
+            _, helper_indices = mux_plan[0]
+            video_seconds = written_seconds(str(encoded))
+            with tempfile.TemporaryDirectory(
+                prefix="localsr-media-", dir=Path(destination).parent
+            ) as scratch:
+                decoded_tracks = provider._master_audios_with_languages(
+                    source_path,
+                    Path(scratch) / "audio.wav",
+                    cancel_event,
+                    windows=provider.label == "Windows",
+                    layout=provider.wav_layout,
+                    max_seconds=video_seconds if video_seconds > 0 else None,
+                    stream_indices=helper_indices,
+                )
+                wavs = [path for _, path, _ in decoded_tracks]
+                mux_languages = [language for _, _, language in decoded_tracks]
+                replaced_map: dict[int, int | None] = {idx: None for idx in helper_indices}
+                aac_temp: Path | None = None
+                if wavs:
+                    if note_callback is not None and (
+                        note := downmix_note(source_path, provider, stream_indices=helper_indices)
+                    ):
+                        note_callback(note)
+                    aac_temp = Path(scratch) / f"helper-aac{Path(destination).suffix}"
+                    provider.mux_soundtracks(
+                        encoded,
+                        wavs,
+                        aac_temp,
+                        container=container,
+                        cancel_event=cancel_event,
+                    )
+                    set_audio_languages(aac_temp, mux_languages)
+                    for ordinal, (src_idx, _, _) in enumerate(decoded_tracks):
+                        replaced_map[src_idx] = ordinal
+                if not _remux_source_streams(
+                    encoded,
+                    source_path,
+                    Path(destination),
+                    container_format=container,
+                    include_source_audio=True,
+                    keep_priming=normalize_container(container) in {"mp4", "mov"},
+                    replacement_audio=(aac_temp, replaced_map),
+                    cancel_event=cancel_event,
+                    note_callback=note_callback,
+                    warning_callback=warning_callback,
+                ):
+                    os.replace(encoded, destination)
+        elif remux and not _remux_source_streams(
             encoded,
-            Path(source),
+            source_path,
             Path(destination),
             container_format=container,
-            include_source_audio=copy_sound,
+            include_source_audio=copy_all_sound,
+            keep_priming=normalize_container(container) in {"mp4", "mov"},
             cancel_event=cancel_event,
             note_callback=note_callback,
             warning_callback=warning_callback,

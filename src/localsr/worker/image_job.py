@@ -63,7 +63,7 @@ from localsr.core.pipeline import (
 )
 from localsr.core.sharpen_steps import photo_luma_weights
 from localsr.core.sharpen_steps import run_on_tensor as run_sharpening_step
-from localsr.core.speed_modes import BALANCED, speed_mode_of
+from localsr.core.speed_modes import BALANCED, FINEST, speed_mode_of
 from localsr.core.steps import (
     FIX_SHORT_NAMES,
     PHASES,
@@ -830,8 +830,11 @@ def _resize_working_image(
 def writer_image(image: dict[str, Any], pixels: np.ndarray) -> dict[str, Any]:
     import torch
 
-    divisor = 65535.0 if pixels.dtype == np.uint16 else 255.0
-    return {**image, "tensor": torch.from_numpy(np.array(pixels, copy=True)).float().div_(divisor)}
+    tensor = torch.from_numpy(np.array(pixels, copy=True)).float()
+    if not np.issubdtype(pixels.dtype, np.floating):
+        divisor = 65535.0 if pixels.dtype == np.uint16 else 255.0
+        tensor.div_(divisor)
+    return {**image, "tensor": tensor}
 
 
 def _with_matte(
@@ -1454,6 +1457,7 @@ def step_precision(step_id: str, data: Mapping[str, Any]) -> str:
         precision == "auto"
         and step_id in HALF_ON_APPLE_GPU_STEPS
         and str(data["device"]).partition(":")[0] == "mps"
+        and speed_mode_of(data) != FINEST
     ):
         return "fp16"
     return precision
@@ -1966,6 +1970,17 @@ class ImageJobRunner:
             cleanup_stale_work_files(scratch)
 
         step_files: StepFiles | None = None
+        if data.get("automatic_device") and getattr(self.engine, "available_devices", None):
+            from localsr.core import hardware
+
+            resolved = hardware.resolve_device_for_family(
+                self.engine.available_devices,
+                requested_device=str(data["device"]),
+                automatic=True,
+            )
+            picked = resolved.get("device_id")
+            if isinstance(picked, str) and picked and picked != data["device"]:
+                data = {**data, "device": picked}
         self.engine.automatic_device = bool(data.get("automatic_device", False))
         self.engine.cpu_on_mismatch = True
         try:
@@ -2745,7 +2760,9 @@ class ImageJobRunner:
             )
             stride = max(1, -(-max(pixels.shape[-2:]) // STAGE_PREVIEW_SIDE))
             shown = np.asarray(pixels[:, ::stride, ::stride])
-            if shown.dtype == np.uint16:
+            if np.issubdtype(shown.dtype, np.floating):
+                shown = np.clip(np.rint(shown * 255.0), 0, 255).astype(np.uint8)
+            elif shown.dtype == np.uint16:
                 shown = (shown >> 8).astype(np.uint8)
             height, width = (int(size) for size in shown.shape[-2:])
             progress.preview.submit(

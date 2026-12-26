@@ -10,7 +10,7 @@ from math import ceil
 
 import av
 
-from .media_codecs import audio_copy_allowed, stream_decodable
+from .media_codecs import audio_copy_allowed, stream_copy_supported, stream_decodable
 
 OPUS_RATE = 48000
 
@@ -29,7 +29,10 @@ def needs_audio_transcode(stream, container_format: str) -> bool:
     return (
         stream.type == "audio"
         and stream_decodable(stream)
-        and not audio_copy_allowed(stream.codec_context.name, container_format)
+        and (
+            not audio_copy_allowed(stream.codec_context.name, container_format)
+            or not stream_copy_supported(stream, container_format)
+        )
     )
 
 

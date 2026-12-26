@@ -79,12 +79,17 @@ def _language_fields(path: Path) -> tuple[int, list[tuple[bytes | None, int]]] |
                 if mdia != b"mdia":
                     continue
                 handler = language_at = None
-                for child, _, child_payload, _child_end in _boxes(movie, mdia_payload, mdia_end):
+                for child, _, child_payload, child_end in _boxes(movie, mdia_payload, mdia_end):
                     if child == b"hdlr":
-                        handler = movie[child_payload + 8 : child_payload + 12]
+                        if child_payload + 12 <= child_end:
+                            handler = movie[child_payload + 8 : child_payload + 12]
                     elif child == b"mdhd":
-                        version = movie[child_payload]
-                        language_at = child_payload + (32 if version == 1 else 20)
+                        if child_payload < child_end:
+                            version = movie[child_payload]
+                            if version in (0, 1):
+                                at = child_payload + (32 if version == 1 else 20)
+                                if at + 2 <= child_end:
+                                    language_at = at
                 if language_at is not None:
                     fields.append((handler, language_at))
     return movie_offset, fields

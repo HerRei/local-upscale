@@ -324,6 +324,67 @@ MOV_NATIVE_PLAYER_INT_PCM = frozenset(
     {"pcm_s8", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_s32be"}
 )
 MOV_NATIVE_PLAYER_FLOAT_PCM = frozenset({"pcm_f32le", "pcm_f32be", "pcm_f64le"})
+_MP4_MOV_NATIVE_EBML_AUDIO_CODECS = frozenset({"A_AAC", "A_EAC3", "A_AC3", "A_MPEG/L3", "A_ALAC"})
+
+
+def _read_ebml_vint(data: bytes, pos: int, *, mask_marker: bool) -> tuple[int, int] | None:
+    if pos >= len(data):
+        return None
+    first = data[pos]
+    if first == 0:
+        return None
+    length = 1
+    mask = 0x80
+    while (first & mask) == 0:
+        length += 1
+        mask >>= 1
+        if length > 8 or pos + length > len(data):
+            return None
+    value = (first & (mask - 1)) if mask_marker else first
+    for byte in data[pos + 1 : pos + length]:
+        value = (value << 8) | byte
+    return value, pos + length
+
+
+def _parse_matroska_codec_id(data: bytes, start: int = 0, end: int | None = None) -> str | None:
+    """Walk EBML Segment -> Tracks -> TrackEntry -> CodecID (0x86)."""
+    limit = len(data) if end is None else min(end, len(data))
+    pos = start
+    while pos < limit:
+        eid_res = _read_ebml_vint(data, pos, mask_marker=False)
+        if eid_res is None:
+            return None
+        eid, pos = eid_res
+        size_res = _read_ebml_vint(data, pos, mask_marker=True)
+        if size_res is None:
+            return None
+        size, pos = size_res
+        # Unknown-size EBML master (all 1s payload bits) spans to limit.
+        elem_end = limit if size == (1 << (7 * (pos - eid_res[1]))) - 1 else min(limit, pos + size)
+        if eid == 0x86:
+            return data[pos:elem_end].rstrip(b"\x00").decode("ascii", "replace")
+        if eid in (0x18538067, 0x1654AE6B, 0xAE):
+            found = _parse_matroska_codec_id(data, pos, elem_end)
+            if found is not None:
+                return found
+        pos = elem_end
+    return None
+
+
+def _undecodable_matroska_codec_id(stream) -> str | None:
+    """Inspect a PyAV stream's Matroska EBML CodecID without needing a decoder."""
+    import av
+
+    if not isinstance(stream, av.stream.Stream):
+        return None
+    buffer = io.BytesIO()
+    try:
+        with av.open(buffer, mode="w", format="matroska") as output:
+            add_parameter_copy(output, stream)
+            output.start_encoding()
+    except (av.FFmpegError, ValueError, OSError, NotImplementedError):
+        return None
+    return _parse_matroska_codec_id(buffer.getvalue())
 
 
 def native_player_audio_copy_supported(stream, container: str) -> bool:
@@ -336,7 +397,13 @@ def native_player_audio_copy_supported(stream, container: str) -> bool:
     if container not in {"mp4", "mov"}:
         return False
     if not stream_decodable(stream):
-        # Packaged AAC/E-AC-3 have no codec context. MOV alone accepts foreign WMA tags.
+        # Packaged AAC/E-AC-3 have no codec context, while MP4/MOV muxers also accept
+        # DTS/WMA tags that native players cannot decode. Check Matroska EBML CodecID.
+        codec_id = _undecodable_matroska_codec_id(stream)
+        if codec_id is not None:
+            if not (codec_id in _MP4_MOV_NATIVE_EBML_AUDIO_CODECS or codec_id.startswith("A_AAC/")):
+                return False
+            return stream_copy_supported(stream, container)
         return stream_copy_supported(stream, "mp4") and stream_copy_supported(stream, container)
     name = stream.codec_context.name
     allowed = name in MP4_NATIVE_PLAYER_COPY_AUDIO or (
@@ -350,9 +417,14 @@ def audio_stream_usable(stream, copy_container: str | None) -> bool:
     track always, any other only by copying it unchanged into ``copy_container``, the file
     the export's route remuxes it into. ``None``: the route decodes every track (the
     system encoder takes PCM), so a track without a decoder must be converted."""
-    return stream_decodable(stream) or (
-        copy_container is not None and stream_copy_supported(stream, copy_container)
-    )
+    if stream_decodable(stream):
+        return True
+    if copy_container is None:
+        return False
+    normalized = normalize_container(copy_container)
+    if normalized in {"mp4", "mov"}:
+        return native_player_audio_copy_supported(stream, normalized)
+    return stream_copy_supported(stream, copy_container)
 
 
 def subtitle_is_text(stream) -> bool:

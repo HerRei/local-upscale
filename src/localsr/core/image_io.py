@@ -234,8 +234,12 @@ def _png_scanline_bytes(source: str | Path | bytes) -> tuple[int, int] | None:
                         inflated += len(decoder.decompress(pending, 1 << 20))
                         pending = decoder.unconsumed_tail
                 file.seek(left + 4, os.SEEK_CUR)
+            if inflated < expected:
+                inflated += len(decoder.flush())
             return expected, inflated
-    except (OSError, zlib.error, struct.error):
+    except zlib.error:
+        return expected, -1
+    except (OSError, struct.error):
         return None
 
 
@@ -283,20 +287,87 @@ def _sample_format_values(raw_format: Any) -> tuple[int, ...]:
     return ()
 
 
+_TIFF_CLASSIC_MAGICS = (b"II*\x00", b"MM\x00*")
+_TIFF_BIG_MAGICS = (b"II+\x00", b"MM\x00+")
+_TIFF_MAGICS = _TIFF_CLASSIC_MAGICS + _TIFF_BIG_MAGICS
+
+
+def _is_tiff_header(source: str | Path | bytes) -> bool:
+    try:
+        if isinstance(source, bytes):
+            return source[:4] in _TIFF_MAGICS
+        with open(source, "rb") as file:
+            return file.read(4) in _TIFF_MAGICS
+    except OSError:
+        return False
+
+
 def _tiff_sample_formats(source: str | Path | bytes) -> tuple[int, ...]:
-    """SampleFormat (tag 339) values from the first IFD of a classic TIFF, or empty."""
+    """SampleFormat (tag 339) values from the first IFD of a classic or BigTIFF, or empty."""
     try:
         cm = io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb")
         with cm as file:
             header = file.read(8)
-            if header[:4] not in (b"II*\x00", b"MM\x00*"):
-                return ()
-            directory = TiffImagePlugin.ImageFileDirectory_v2(header)
-            file.seek(directory.next)
-            directory.load(file)
-        return _sample_format_values(directory.get(339))
-    except (OSError, SyntaxError, ValueError, TypeError, EOFError):
+            if header[:4] in _TIFF_CLASSIC_MAGICS:
+                directory = TiffImagePlugin.ImageFileDirectory_v2(header)
+                file.seek(directory.next)
+                directory.load(file)
+                return _sample_format_values(directory.get(339))
+            if header[:4] in _TIFF_BIG_MAGICS:
+                import tifffile
+
+                tiff_input = io.BytesIO(source) if isinstance(source, bytes) else source
+                with tifffile.TiffFile(tiff_input) as tf:
+                    page = tf.pages[0]
+                    tag = page.tags.get(339)
+                    if tag is not None:
+                        return _sample_format_values(tag.value)
+                    return (int(page.sampleformat),)
+            return ()
+    except (OSError, SyntaxError, ValueError, TypeError, EOFError, IndexError):
         return ()
+
+
+def _open_tifffile_metadata(
+    source: str | Path | bytes,
+    *,
+    note: Callable[[str], None] | None = None,
+) -> Image.Image:
+    """Decode an unsigned integer TIFF Pillow cannot open (e.g. 16-bit grey+alpha or 32-bit RGB)."""
+    import tifffile
+
+    tiff_input = io.BytesIO(source) if isinstance(source, bytes) else source
+    with tifffile.TiffFile(tiff_input) as tf:
+        page = tf.pages[0]
+        if int(page.sampleformat) != 1 or int(page.photometric) not in (0, 1, 2):
+            raise UnidentifiedImageError("Unsupported TIFF pixel layout.")
+        require_pixel_budget(int(page.imagewidth), int(page.imagelength))
+        page_bits = int(page.bitspersample)
+        if page_bits < 1 or page_bits > 32:
+            raise UnidentifiedImageError("Unsupported TIFF bit depth.")
+        n_frames = len(tf.pages)
+        orient_tag = page.tags.get(274)
+        orientation = int(orient_tag.value) if orient_tag is not None else 1
+        icc_tag = page.tags.get(34675)
+        icc_bytes = bytes(icc_tag.value) if icc_tag is not None else None
+        exif = Image.Exif()
+        exif[274] = 1
+        for tag_id in SAFE_EXIF_TAGS:
+            tag = page.tags.get(tag_id)
+            if tag is not None and isinstance(tag.value, str):
+                exif[tag_id] = tag.value
+    pixels16 = read_tiff_16(source, sample_bits=page_bits, note=note)
+    oriented = apply_exif_orientation(pixels16, orientation)
+    img = _uint16_array_to_pillow(oriented)
+    img.format = "TIFF"
+    img.info["_decoded_tiff16"] = oriented
+    img.info["_decoded_tiff_bits"] = page_bits
+    if n_frames > 1:
+        img.n_frames = n_frames
+    if icc_bytes:
+        img.info["icc_profile"] = icc_bytes
+    img.info["exif"] = exif.tobytes()
+    return img
 
 
 def _is_float_tiff(source: str | Path | bytes) -> bool:
@@ -318,7 +389,12 @@ def _needs_tifffile_8bit_decode(
     sample_bits: int,
 ) -> bool:
     """Whether an 8-bit/preview TIFF load must bypass Pillow's pixel decoder."""
-    if metadata_img.format != "TIFF" or metadata_img.mode == "F" or is_system_decoded(path):
+    if (
+        metadata_img.format != "TIFF"
+        or metadata_img.mode == "F"
+        or is_system_decoded(path)
+        or "_decoded_tiff16" in metadata_img.info
+    ):
         return False
     tags = getattr(metadata_img, "tag_v2", {})
     photometric = tags.get(262)
@@ -717,6 +793,18 @@ def probe_source_bits(
             with Image.open(path, formats=PILLOW_INPUT_FORMATS) as img:
                 raw_bits = getattr(img, "tag_v2", {}).get(258)
                 return _detect_source_format_and_bits(path, img, is_raw=False, raw_bits=raw_bits)[1]
+    except UnidentifiedImageError:
+        if _is_tiff_header(source_obj):
+            try:
+                import tifffile
+
+                tiff_input = io.BytesIO(source_obj) if isinstance(source_obj, bytes) else source_obj
+                with tifffile.TiffFile(tiff_input) as tf:
+                    bits = int(tf.pages[0].bitspersample)
+                    return 32 if bits >= 32 else 16 if bits > 8 else 8
+            except Exception:  # noqa: BLE001
+                return 8
+        return 8
     except (OSError, SyntaxError, ValueError):
         return 8
 
@@ -1066,6 +1154,7 @@ def _develop_raw(
     preview_dimension: int | None = None,
     check_budget: bool = True,
     source_bytes: bytes | None = None,
+    monochrome_out: list[bool] | None = None,
 ) -> Any:
     # Keep LibRaw out of the GUI process. ImageManager is instantiated by the
     # isolated worker for real jobs, and the import occurs only for RAW input.
@@ -1093,6 +1182,17 @@ def _develop_raw(
                 output_color=rawpy.ColorSpace.sRGB,
                 output_bps=output_bps,
             )
+            is_mono = (
+                getattr(raw, "num_colors", 3) == 1
+                or pixels.ndim == 2
+                or (pixels.ndim == 3 and pixels.shape[2] == 1)
+            )
+            if pixels.ndim == 2:
+                pixels = np.repeat(pixels[:, :, np.newaxis], 3, axis=2)
+            elif pixels.ndim == 3 and pixels.shape[2] == 1:
+                pixels = np.repeat(pixels, 3, axis=2)
+            if monochrome_out is not None:
+                monochrome_out.append(bool(is_mono))
             return (pixels, width, height) if preview_dimension is not None else pixels
     except Exception as error:
         # LibRaw's own errors are bytes such as b'Input/output error'.
@@ -1446,9 +1546,13 @@ class ImageManager:
     def _develop(self, path: str, output_bps: int = 8, *, source_bytes: bytes | None = None) -> Any:
         """A RAW photo as sRGB pixels: denoised in the RAW domain when the job asks for it and
         the photo allows it, else developed by LibRaw as before."""
+        self._raw_monochrome = False
         request = self._raw_denoise
         if request is None:
-            return _develop_raw(path, output_bps, source_bytes=source_bytes)
+            mono: list[bool] = []
+            pixels = _develop_raw(path, output_bps, source_bytes=source_bytes, monochrome_out=mono)
+            self._raw_monochrome = bool(mono and mono[-1])
+            return pixels
         if request.iso is None and self._exif_iso is not None:
             request = replace(request, iso=self._exif_iso)
         try:
@@ -1462,7 +1566,10 @@ class ImageManager:
         except (OSError, RuntimeError, ValueError, MemoryError) as error:
             first = str(error).split("\n", 1)[0][:200] or type(error).__name__
             self.notes.append(f"RAW denoise was not applied; it could not run: {first}")
-        return _develop_raw(path, output_bps, source_bytes=source_bytes)
+        mono = []
+        pixels = _develop_raw(path, output_bps, source_bytes=source_bytes, monochrome_out=mono)
+        self._raw_monochrome = bool(mono and mono[-1])
+        return pixels
 
     def load(
         self,
@@ -1592,14 +1699,20 @@ class ImageManager:
                             f"{Path(path).name} uses signed integer TIFF samples, which LocalSR cannot "
                             "read. Save an unsigned 8-bit or 16-bit copy and add that instead."
                         ) from error
-                raise
-            # Pillow reads DNG's TIFF structure but not most other RAW containers;
-            # their pixels still come from LibRaw below.
-            warnings.warn(
-                f"Could not read RAW metadata: {error}",
-                RuntimeWarning,
-                stacklevel=2,
-            )
+                    if _is_tiff_header(tiff_source):
+                        metadata_img = _open_tifffile_metadata(tiff_source, note=self.notes.append)
+                    else:
+                        raise
+                else:
+                    raise
+            else:
+                # Pillow reads DNG's TIFF structure but not most other RAW containers;
+                # their pixels still come from LibRaw below.
+                warnings.warn(
+                    f"Could not read RAW metadata: {error}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
 
         if metadata_img is not None and metadata_img.format == "PNG":
             png_source: str | bytes = verified_bytes if verified_bytes is not None else path
@@ -1639,6 +1752,15 @@ class ImageManager:
                     if k in SAFE_EXIF_TAGS:
                         safe_exif[k] = v
         except (OSError, SyntaxError, TypeError, ValueError) as error:
+            if (
+                metadata_img is not None
+                and metadata_img.format == "PNG"
+                and isinstance(error, OSError)
+                and (
+                    "broken data stream" in str(error).lower() or "truncated" in str(error).lower()
+                )
+            ):
+                raise _unreadable(path) from error
             warnings.warn(
                 f"Could not read image metadata: {error}",
                 RuntimeWarning,
@@ -1991,8 +2113,15 @@ class ImageManager:
             finally:
                 if metadata_img is not None:
                     metadata_img.close()
-            self.original_mode = "RGB"
-            self.grayscale = False
+            is_mono = bool(getattr(self, "_raw_monochrome", False))
+            if rgb.ndim == 2:
+                rgb = np.repeat(rgb[:, :, np.newaxis], 3, axis=2)
+                is_mono = True
+            elif rgb.ndim == 3 and rgb.shape[2] == 1:
+                rgb = np.repeat(rgb, 3, axis=2)
+                is_mono = True
+            self.original_mode = "I;16" if is_mono else "RGB"
+            self.grayscale = is_mono
             divisor = 65535.0 if rgb.dtype == np.uint16 else 255.0
             arr = np.ascontiguousarray(rgb, dtype=np.float32) / divisor
             return {
@@ -2002,7 +2131,7 @@ class ImageManager:
                 "has_invalid_icc": False,
                 "original_mode": self.original_mode,
                 "alpha_image": None,
-                "grayscale": False,
+                "grayscale": is_mono,
             }
 
         assert metadata_img is not None
@@ -2511,47 +2640,55 @@ class ImageManager:
         try:
             if tmp_handle is not None:
                 with tmp_handle:
-                    if fmt in ["jpg", "jpeg"]:
-                        out_img.save(
-                            tmp_handle, format="JPEG", quality=quality, subsampling=0, **kwargs
-                        )
-                    elif fmt == "png":
-                        _save_png(
-                            out_img,
-                            tmp_handle,
-                            kwargs,
-                            cancel_event,
-                            precompressed=strip_precompressor,
-                        )
-                        strip_precompressor = None
-                    elif fmt in ["tif", "tiff"]:
-                        _save_tiff_8bit(
-                            out_img,
-                            tmp_handle,
-                            kwargs,
-                            ppi,
-                            cancel_event,
-                            precompressed=strip_precompressor,
-                        )
-                        strip_precompressor = None
-                    elif fmt == "webp":
-                        out_img.save(
-                            tmp_handle,
-                            format="WEBP",
-                            quality=quality,
-                            method=_webp_method(),
-                            **kwargs,
-                        )
-                    elif fmt == "heic":
-                        _encode_with_macos(out_img, tmp_handle, quality, **kwargs)
-                    else:
-                        out_img.save(tmp_handle, format=fmt, **kwargs)
-                    tmp_handle.flush()
-                    self._mark_composite(fmt, tmp_path, tmp_handle)
-                    # FAT32 and exFAT number a file by its first cluster: pin it as written.
-                    staged_identity = file_identity_of_open_file(tmp_handle)
-                    if staged_identity is not None:
-                        publish_kw["expected_staged_file_identity"] = staged_identity
+                    try:
+                        if fmt in ["jpg", "jpeg"]:
+                            out_img.save(
+                                tmp_handle,
+                                format="JPEG",
+                                quality=quality,
+                                subsampling=0,
+                                **kwargs,
+                            )
+                        elif fmt == "png":
+                            _save_png(
+                                out_img,
+                                tmp_handle,
+                                kwargs,
+                                cancel_event,
+                                precompressed=strip_precompressor,
+                            )
+                            strip_precompressor = None
+                        elif fmt in ["tif", "tiff"]:
+                            _save_tiff_8bit(
+                                out_img,
+                                tmp_handle,
+                                kwargs,
+                                ppi,
+                                cancel_event,
+                                precompressed=strip_precompressor,
+                            )
+                            strip_precompressor = None
+                        elif fmt == "webp":
+                            out_img.save(
+                                tmp_handle,
+                                format="WEBP",
+                                quality=quality,
+                                method=_webp_method(),
+                                **kwargs,
+                            )
+                        elif fmt == "heic":
+                            _encode_with_macos(out_img, tmp_handle, quality, **kwargs)
+                        else:
+                            out_img.save(tmp_handle, format=fmt, **kwargs)
+                        tmp_handle.flush()
+                        self._mark_composite(fmt, tmp_path, tmp_handle)
+                    finally:
+                        # FAT32 and exFAT number a file by its first cluster: refresh before close
+                        # so cleanup on cancel/ENOSPC also sees the post-allocation inode.
+                        refreshed = file_identity_of_open_file(tmp_handle)
+                        if refreshed is not None:
+                            staged_identity = refreshed
+                            publish_kw["expected_staged_file_identity"] = refreshed
             else:
                 if fmt in ["jpg", "jpeg"]:
                     out_img.save(tmp_path, format="JPEG", quality=quality, subsampling=0, **kwargs)
@@ -2926,13 +3063,17 @@ class ImageManager:
         try:
             if tmp_handle is not None:
                 with tmp_handle:
-                    _write_16bit_target(tmp_handle)
-                    tmp_handle.flush()
-                    self._mark_composite(fmt, tmp_path, tmp_handle)
-                    # FAT32 and exFAT number a file by its first cluster: pin it as written.
-                    staged_identity = file_identity_of_open_file(tmp_handle)
-                    if staged_identity is not None:
-                        publish_kw["expected_staged_file_identity"] = staged_identity
+                    try:
+                        _write_16bit_target(tmp_handle)
+                        tmp_handle.flush()
+                        self._mark_composite(fmt, tmp_path, tmp_handle)
+                    finally:
+                        # FAT32 and exFAT number a file by its first cluster: refresh before close
+                        # so cleanup on cancel/ENOSPC also sees the post-allocation inode.
+                        refreshed = file_identity_of_open_file(tmp_handle)
+                        if refreshed is not None:
+                            staged_identity = refreshed
+                            publish_kw["expected_staged_file_identity"] = refreshed
             else:
                 _write_16bit_target(tmp_path)
                 self._mark_composite(fmt, tmp_path, None)
@@ -2995,7 +3136,9 @@ class ImageManager:
         if fits_value_range is not None:
             offset, span = fits_value_range
             if offset != 0.0 or span != 1.0:
-                rgb = rgb * np.float32(span) + np.float32(offset)
+                f32_max = float(np.finfo(np.float32).max)
+                rescaled = rgb.astype(np.float64) * float(span) + float(offset)
+                rgb = np.clip(rescaled, -f32_max, f32_max).astype(np.float32)
 
         is_mono = (
             bool(fits_mono)
@@ -3044,19 +3187,22 @@ class ImageManager:
         try:
             if tmp_handle is not None:
                 with tmp_handle:
-                    write_fits(
-                        tmp_handle,
-                        rgb,
-                        header_cards=header_cards,
-                        mono=is_mono,
-                        row_order=row_order,
-                        preserve_metadata=preserve_metadata,
-                        strip_wcs=strip_wcs,
-                    )
-                    tmp_handle.flush()
-                    staged_identity = file_identity_of_open_file(tmp_handle)
-                    if staged_identity is not None:
-                        publish_kw["expected_staged_file_identity"] = staged_identity
+                    try:
+                        write_fits(
+                            tmp_handle,
+                            rgb,
+                            header_cards=header_cards,
+                            mono=is_mono,
+                            row_order=row_order,
+                            preserve_metadata=preserve_metadata,
+                            strip_wcs=strip_wcs,
+                        )
+                        tmp_handle.flush()
+                    finally:
+                        refreshed = file_identity_of_open_file(tmp_handle)
+                        if refreshed is not None:
+                            staged_identity = refreshed
+                            publish_kw["expected_staged_file_identity"] = refreshed
             else:
                 write_fits(
                     tmp_path,

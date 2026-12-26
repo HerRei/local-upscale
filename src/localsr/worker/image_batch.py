@@ -64,8 +64,8 @@ from localsr.core.output_publish import open_verified_source_bytes, open_verifie
 from localsr.core.output_writer import OutputWriter
 from localsr.core.partial_image import fill_unfinished, partial_output_path, saved_tiles
 from localsr.core.pipeline import PipelineStageError, resolve_image_pipeline
-from localsr.core.speed_modes import FINEST, speed_mode_of
-from localsr.core.target_size import require_format_edges
+from localsr.core.speed_modes import BALANCED, FINEST, speed_mode_of
+from localsr.core.target_size import MAX_EDGE, MAX_OUTPUT_PIXELS, require_format_edges
 from localsr.core.tiling import generate_tiles
 from localsr.protocol.messages import (
     EngineStatus,
@@ -666,46 +666,50 @@ class ImageBatchRunner:
         data = jobs[0]
         self.announce(data)
         remaining = list(jobs)
+        self.engine.speed_mode = speed_mode_of(data)
         try:
-            self.engine.neural_engine_enabled = True
-            self.engine.status_callback = lambda message: self.emit(
-                EngineStatus(job_id=self._focus, message=message)
-            )
-            self.model_adapter.status_callback = self.engine.status_callback
-            self._take_engine_notes()
-            self.engine.release_models_except({data["model_path"]})
-            self.engine.load_model(
-                data["model_path"],
-                data["device"],
-                data["precision"],
-                info,
-                safe_memory=data["safe_memory"],
-            )
-            model = self.engine.active_model
-            if not callable(getattr(model, "batch_lanes", None)):
+            try:
+                self.engine.neural_engine_enabled = True
+                self.engine.status_callback = lambda message: self.emit(
+                    EngineStatus(job_id=self._focus, message=message)
+                )
+                self.model_adapter.status_callback = self.engine.status_callback
+                self._take_engine_notes()
+                self.engine.release_models_except({data["model_path"]})
+                self.engine.load_model(
+                    data["model_path"],
+                    data["device"],
+                    data["precision"],
+                    info,
+                    safe_memory=data["safe_memory"],
+                )
+                model = self.engine.active_model
+                if not callable(getattr(model, "batch_lanes", None)):
+                    return remaining
+                model.set_cancel_event(self.cancel_event)
+                handed = self._decode_first(remaining, info)
+                if not handed:
+                    return []
+                tensor = handed["first"][1]["tensor"]
+                sample = self._sample(tensor, shape, int(data["halo"]), info.scale)
+                del tensor
+                # The GPU lanes are loaded on battery too; they take tiles only on AC power.
+                with torch.inference_mode():
+                    runners = model.batch_lanes(sample, shape, gpu=True)
+                del sample
+                # A route the lanes gave up is told on the result of every photo they finish; a
+                # photo handed back runs the normal path, which says it for itself.
+                self.lane_notes = self._take_engine_notes()
+            except InterruptedError:
+                return self._end_stopped(remaining)
+            except Exception as error:  # noqa: BLE001 - the normal runner reports per photo
+                self._log(f"Photo batch lanes are unavailable; using the normal runner: {error}")
                 return remaining
-            model.set_cancel_event(self.cancel_event)
-            handed = self._decode_first(remaining, info)
-            if not handed:
-                return []
-            tensor = handed["first"][1]["tensor"]
-            sample = self._sample(tensor, shape, int(data["halo"]), info.scale)
-            del tensor
-            # The GPU lanes are loaded on battery too; they take tiles only on AC power.
-            with torch.inference_mode():
-                runners = model.batch_lanes(sample, shape, gpu=True)
-            del sample
-            # A route the lanes gave up is told on the result of every photo they finish; a
-            # photo handed back runs the normal path, which says it for itself.
-            self.lane_notes = self._take_engine_notes()
-        except InterruptedError:
-            return self._end_stopped(remaining)
-        except Exception as error:  # noqa: BLE001 - the normal runner reports per photo
-            self._log(f"Photo batch lanes are unavailable; using the normal runner: {error}")
-            return remaining
-        if not runners:
-            return remaining
-        return self._run_lanes(remaining, handed, model, runners, info, shape, encoders)
+            if not runners:
+                return remaining
+            return self._run_lanes(remaining, handed, model, runners, info, shape, encoders)
+        finally:
+            self.engine.speed_mode = BALANCED
 
     def _stops(self, data: Mapping[str, Any]) -> bool:
         """Whether the stop that came is for this photo."""
@@ -825,6 +829,15 @@ class ImageBatchRunner:
 
             if out_width * out_height > MAX_PIXELS:
                 raise ValueError(TOO_LARGE_MESSAGE)
+        if (
+            out_width > MAX_EDGE
+            or out_height > MAX_EDGE
+            or out_width * out_height > MAX_OUTPUT_PIXELS
+        ):
+            raise ValueError(
+                f"A photo of {width} \N{MULTIPLICATION SIGN} {height} px at "
+                f"{out_width} \N{MULTIPLICATION SIGN} {out_height} px is larger than LocalSR writes."
+            )
         require_format_edges(item["output_format"], out_width, out_height)
         return image, manager
 
