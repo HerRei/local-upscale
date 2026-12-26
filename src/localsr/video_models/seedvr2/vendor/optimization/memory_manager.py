@@ -116,7 +116,11 @@ def get_basic_vram_info(device: Optional[torch.device] = None) -> Dict[str, Any]
                 device = torch.device("cuda:0")
             elif not isinstance(device, torch.device):
                 device = torch.device(device)
-            free_memory, total_memory = torch.cuda.mem_get_info(device)
+            # Modified for LocalSR: integrated ROCm APUs report their BIOS UMA
+            # carve-out in mem_get_info while HIP allocates from shared RAM.
+            from localsr.core.video_memory import cuda_effective_mem_get_info
+
+            free_memory, total_memory = cuda_effective_mem_get_info(device)
         elif is_mps_available():
             # MPS doesn't support per-device queries or mem_get_info
             # Use system memory as proxy

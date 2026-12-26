@@ -369,8 +369,12 @@ def recover_photo(
         free_bytes=free,
         output_pixels=height * width * scale * scale,
     )
-    side = min(max(height, width) * scale, math.isqrt(plan.tile_pixels))
-    pass_size = (side, min(side, min(height, width) * scale))
+    out_h, out_w = height * scale, width * scale
+    if out_h * out_w <= plan.tile_pixels:
+        pass_size = (out_w, out_h)
+    else:
+        tile_side = math.isqrt(plan.tile_pixels)
+        pass_size = (min(out_w, tile_side), min(out_h, tile_side))
     if log is not None:
         log(plan.sentence(height * width * scale * scale))
     if engine_factory is None:

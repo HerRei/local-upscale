@@ -424,6 +424,43 @@ def seed_mps_peak_estimate(output_size: tuple[int, int], *, mlx: bool) -> int:
     return int((3.0 + 2.3 * pixels / 1_000_000 + (2.0 if mlx else 0.0)) * GIB)
 
 
+def cuda_effective_mem_get_info(device: Any = 0) -> tuple[int, int]:
+    """``torch.cuda.mem_get_info`` with shared-RAM sizing on integrated GPUs."""
+    import psutil
+    import torch
+
+    free, total = torch.cuda.mem_get_info(device)
+    integrated = False
+    get_properties = getattr(torch.cuda, "get_device_properties", None)
+    if callable(get_properties):
+        prop_target: Any = device
+        if not isinstance(device, int):
+            try:
+                parsed = None if device is None else torch.device(device)
+                if parsed is not None and parsed.index is not None:
+                    prop_target = parsed.index
+                else:
+                    prop_target = torch.cuda.current_device()
+            except (AssertionError, AttributeError, RuntimeError, TypeError, ValueError):
+                prop_target = 0
+        try:
+            integrated = bool(getattr(get_properties(prop_target), "is_integrated", False))
+        except (
+            AssertionError,
+            AttributeError,
+            IndexError,
+            KeyError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ):
+            integrated = False
+    if integrated:
+        vm = psutil.virtual_memory()
+        return max(int(free), int(vm.available) // 2), int(vm.total)
+    return int(free), int(total)
+
+
 def read_memory(device: str) -> dict:
     import psutil
     import torch
@@ -438,7 +475,7 @@ def read_memory(device: str) -> dict:
     }
     try:
         if device.startswith("cuda") and torch.cuda.is_available():
-            free, total = torch.cuda.mem_get_info(device)
+            free, total = cuda_effective_mem_get_info(device)
             values.update(
                 device_total_memory=int(total),
                 device_free_memory=int(free),

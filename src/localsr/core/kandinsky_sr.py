@@ -341,10 +341,20 @@ def bundle_peak_bytes(
     *,
     compute_dtype: object = None,
     sdpa_kind: str | None = None,
+    device_index: int | None = None,
 ) -> int:
     """Resident peak estimate, using the reference result size for Flash."""
+    from localsr.image_models.kandinsky_sr.lowmem import _parse_cuda_device
+
+    device_kind, device_index = _parse_cuda_device(device_kind, device_index)
     if is_flash(model):
-        return _flash_resident_need(model, device_kind, compute_dtype, FLASH_REFERENCE_SHAPE)
+        return _flash_resident_need(
+            model,
+            device_kind,
+            compute_dtype,
+            FLASH_REFERENCE_SHAPE,
+            device_index=device_index,
+        )
     if device_kind == "cuda":
         from localsr.image_models.kandinsky_sr.lowmem import (
             LowMemoryPlan,
@@ -352,7 +362,9 @@ def bundle_peak_bytes(
             _rocm_bf16_im2col_active,
         )
 
-        if compute_dtype is None and not _rocm_bf16_im2col_active(device_kind, "bf16"):
+        if compute_dtype is None and not _rocm_bf16_im2col_active(
+            device_kind, "bf16", device_index
+        ):
             return model.peak_vram_bytes
         return _resident_need_bytes(
             LowMemoryPlan(),
@@ -362,6 +374,7 @@ def bundle_peak_bytes(
             device_kind="cuda",
             compute_dtype=compute_dtype,
             sdpa_kind=sdpa_kind,
+            device_index=device_index,
         )
     return model.peak_vram_bytes if device_kind == "cuda" else model.peak_memory_bytes
 
@@ -414,7 +427,9 @@ def can_keep_resident(
 
     if free_memory is None:
         if kind == "cuda":
-            free_memory = int(torch.cuda.mem_get_info(_cuda_index(device))[0])
+            from localsr.core.video_memory import cuda_effective_mem_get_info
+
+            free_memory = int(cuda_effective_mem_get_info(_cuda_index(device))[0])
         elif kind == "mps":
             host_memory = read_host_memory(unified=True)
             if host_memory.pressure == "critical":
@@ -425,7 +440,13 @@ def can_keep_resident(
 
     resident = bundle_weights_bytes(model)
     sdpa_kind = _resolve_cuda_sdpa_kind(kind, device, compute_name, cuda_bf16=cuda_bf16)
-    peak = bundle_peak_bytes(model, kind, compute_dtype=compute_name, sdpa_kind=sdpa_kind)
+    peak = bundle_peak_bytes(
+        model,
+        kind,
+        compute_dtype=compute_name,
+        sdpa_kind=sdpa_kind,
+        device_index=target_device.index,
+    )
     required_free = max(max(0, peak - resident), max(0, int(preprocess_peak_bytes)))
     if free_memory < required_free:
         return False
@@ -474,6 +495,8 @@ def _smallest_cuda_plan_need_bytes(
     model: CatalogPhotoModel,
     compute_dtype: object,
     sdpa_kind: str | None,
+    *,
+    device_index: int | None = None,
 ) -> int:
     from localsr.image_models.kandinsky_sr.lowmem import (
         _resident_need_bytes,
@@ -482,7 +505,7 @@ def _smallest_cuda_plan_need_bytes(
     )
 
     if is_flash(model):
-        return _flash_resident_need(model, "cuda", compute_dtype)
+        return _flash_resident_need(model, "cuda", compute_dtype, device_index=device_index)
     if resident_only(model):
         return _resident_need_bytes(
             *plan_ladder("cuda", quantized=True)[0],
@@ -491,6 +514,7 @@ def _smallest_cuda_plan_need_bytes(
             device_kind="cuda",
             compute_dtype=compute_dtype,
             sdpa_kind=sdpa_kind,
+            device_index=device_index,
         )
     plan, activations = plan_ladder("cuda", quantized=model.quantized)[-1]
     return plan_need_bytes(
@@ -500,6 +524,7 @@ def _smallest_cuda_plan_need_bytes(
         device_kind="cuda",
         compute_dtype=compute_dtype,
         sdpa_kind=sdpa_kind,
+        device_index=device_index,
     )
 
 
@@ -571,9 +596,11 @@ def admit(
     elif kind == "cuda" and loaded_on != torch.device(device):
         total_vram: int | None = None if cuda_total is None else int(cuda_total)
         if cuda_free is None:
+            from localsr.core.video_memory import cuda_effective_mem_get_info
+
             _release_cuda_cache(device)
             try:
-                free_info, total_info = torch.cuda.mem_get_info(_cuda_index(device))
+                free_info, total_info = cuda_effective_mem_get_info(_cuda_index(device))
             except (AssertionError, AttributeError, RuntimeError) as error:
                 budget = None
                 reason = f"{device} did not say how much memory is free ({error})"
@@ -604,7 +631,12 @@ def admit(
             kind, device, precision, model.quantized, cuda_bf16=cuda_bf16, flash=is_flash(model)
         )
         sdpa_kind = _resolve_cuda_sdpa_kind(kind, device, resolved_dtypes[0], cuda_bf16=cuda_bf16)
-        smallest_need = _smallest_cuda_plan_need_bytes(model, resolved_dtypes[0], sdpa_kind)
+        smallest_need = _smallest_cuda_plan_need_bytes(
+            model,
+            resolved_dtypes[0],
+            sdpa_kind,
+            device_index=torch.device(device).index,
+        )
         if total_vram is not None and total_vram > 0 and total_vram < smallest_need:
             raise KandinskyRefused(
                 f"{shown_name(model)} needs {_ceil_tenths_gb(smallest_need)} GB of GPU memory. "
@@ -740,7 +772,9 @@ def memory_reading(device: str, *, held_bytes: int = 0) -> tuple[int | None, str
     reusable = max(0, int(held_bytes))
     try:
         if kind == "cuda":
-            free = max(0, int(torch.cuda.mem_get_info(_cuda_index(device))[0]) + reusable)
+            from localsr.core.video_memory import cuda_effective_mem_get_info
+
+            free = max(0, int(cuda_effective_mem_get_info(_cuda_index(device))[0]) + reusable)
             where = f"free on {device}"
         elif kind == "mps" and mps_usable():
             recommended = int(torch.mps.recommended_max_memory())
@@ -821,6 +855,7 @@ def _choose_plan(
     peak: int | None,
     compute_dtype: object,
     sdpa_kind: str | None,
+    device_index: int | None = None,
 ):
     """lowmem.choose_plan over the device's ladder, or the resident plan alone for a bundle
     that has no other plans (``resident_only``): ``(plan or None, need)``."""
@@ -838,6 +873,7 @@ def _choose_plan(
             device_kind=kind,
             compute_dtype=compute_dtype,
             sdpa_kind=sdpa_kind,
+            device_index=device_index,
         )
     plan, activations = plan_ladder(kind, quantized=True)[0]
     need = _resident_need_bytes(
@@ -848,6 +884,7 @@ def _choose_plan(
         device_kind=kind,
         compute_dtype=compute_dtype,
         sdpa_kind=sdpa_kind,
+        device_index=device_index,
     )
     return (plan if budget >= need else None), need
 
@@ -870,19 +907,32 @@ def _flash_resident_need(
     kind: str,
     compute_dtype: object,
     output_shape: tuple[int, int] | None = None,
+    *,
+    device_index: int | None = None,
 ) -> int:
     """Memory a Flash job needs on ``kind`` for a result of ``output_shape`` (height, width):
     Flash holds the whole photo as one latent, so unlike the 4B's fixed tiles its working set
     grows with the result. Without a shape, the need of the smallest result (the floor)."""
-    return _flash_plan(kind, compute_dtype, output_shape)[1]
+    return _flash_plan(kind, compute_dtype, output_shape, device_index=device_index)[1]
 
 
-def _flash_plan(kind: str, compute_dtype: object, output_shape: tuple[int, int] | None):
+def _flash_plan(
+    kind: str,
+    compute_dtype: object,
+    output_shape: tuple[int, int] | None,
+    *,
+    device_index: int | None = None,
+):
     """Choose the VAE patch size and charge the larger of the VAE and transformer peaks."""
     from localsr.core.cuda_precision import normalize_compute_dtype
-    from localsr.image_models.kandinsky_sr.lowmem import LowMemoryPlan, _rocm_im2col_active
+    from localsr.image_models.kandinsky_sr.lowmem import (
+        LowMemoryPlan,
+        _parse_cuda_device,
+        _rocm_im2col_active,
+    )
 
-    im2col = _rocm_im2col_active(kind)
+    kind, device_index = _parse_cuda_device(kind, device_index)
+    im2col = _rocm_im2col_active(kind, device_index)
     plan = LowMemoryPlan(vae_tile=512 if im2col else None)
     pixels = flash_output_pixels(output_shape)
     fixed = FLASH_FIXED_BYTES
@@ -919,19 +969,20 @@ def choose_memory_plan(
     import psutil
 
     from localsr.image_models.kandinsky_sr.lowmem import (
+        _parse_cuda_device,
         _resident_need_bytes,
         plan_ladder,
         plan_need_bytes,
     )
 
-    kind = device.split(":", 1)[0]
+    kind, device_index = _parse_cuda_device(device)
     if is_flash(model):
-        plan, need = _flash_plan(kind, compute_dtype, output_shape)
+        plan, need = _flash_plan(kind, compute_dtype, output_shape, device_index=device_index)
         if budget is None:
             raise KandinskyRefused(_unreadable_memory_refusal(model, device, reason))
         if budget < need:
             if kind == "cuda" and plan.vae_tile:
-                floor = _flash_resident_need(model, kind, compute_dtype)
+                floor = _flash_resident_need(model, kind, compute_dtype, device_index=device_index)
                 raise KandinskyRefused(
                     _graphics_memory_refusal(model, need, budget, at_floor=need == floor)
                 )
@@ -951,6 +1002,7 @@ def choose_memory_plan(
         device_kind=kind,
         compute_dtype=compute_dtype,
         sdpa_kind=sdpa_kind,
+        device_index=device_index,
     )
     if budget is None:
         raise KandinskyRefused(_unreadable_memory_refusal(model, device, reason))
@@ -976,6 +1028,7 @@ def choose_memory_plan(
                         device_kind=kind,
                         compute_dtype=compute_dtype,
                         sdpa_kind=sdpa_kind,
+                        device_index=device_index,
                     )
                     if budget >= stream_need and available_host >= stream_host_need_bytes(
                         quantized=True
@@ -983,7 +1036,13 @@ def choose_memory_plan(
                         return MemoryChoice(candidate, stream_need, resident_need, reason)
                     break
     plan, need = _choose_plan(
-        model, budget, kind, peak=peak, compute_dtype=compute_dtype, sdpa_kind=sdpa_kind
+        model,
+        budget,
+        kind,
+        peak=peak,
+        compute_dtype=compute_dtype,
+        sdpa_kind=sdpa_kind,
+        device_index=device_index,
     )
     if plan is None:
         if kind == "cuda":
@@ -1175,8 +1234,10 @@ def preview_photo_plans(
 
     from localsr.core import seedvr2_photo, vosr_sr
     from localsr.core.model_catalog import PHOTO_MODEL_CATALOG
+    from localsr.core.video_memory import cuda_effective_mem_get_info
+    from localsr.image_models.kandinsky_sr.lowmem import _parse_cuda_device
 
-    kind = device.split(":", 1)[0]
+    kind, device_index = _parse_cuda_device(device)
     vm = None if (total_ram is not None and ram_free is not None) else psutil.virtual_memory()
     resolved_total_ram = int(vm.total) if total_ram is None else int(total_ram)
     resolved_ram_free = int(vm.available) if ram_free is None else int(ram_free)
@@ -1187,7 +1248,7 @@ def preview_photo_plans(
             import torch
 
             if torch.cuda.is_available():
-                resolved_device_total = int(torch.cuda.mem_get_info(_cuda_index(device))[1])
+                resolved_device_total = int(cuda_effective_mem_get_info(_cuda_index(device))[1])
         except (AssertionError, AttributeError, RuntimeError):
             resolved_device_total = None
 
@@ -1279,7 +1340,9 @@ def preview_photo_plans(
                 )
                 continue
             if not own_gate:
-                smallest_need = _smallest_cuda_plan_need_bytes(model, compute_name, sdpa_kind)
+                smallest_need = _smallest_cuda_plan_need_bytes(
+                    model, compute_name, sdpa_kind, device_index=device_index
+                )
                 if resolved_device_total < smallest_need:
                     results.append(
                         _preview_entry(
@@ -1358,13 +1421,19 @@ def preview_photo_plans(
             continue
 
         if is_flash(model):
-            plan, need = _flash_plan(kind, compute_name, output_shape)
+            plan, need = _flash_plan(kind, compute_name, output_shape, device_index=device_index)
             if budget < need:
                 plan = None
         else:
             peak = _resident_peak(model, kind)
             plan, need = _choose_plan(
-                model, budget, kind, peak=peak, compute_dtype=compute_name, sdpa_kind=sdpa_kind
+                model,
+                budget,
+                kind,
+                peak=peak,
+                compute_dtype=compute_name,
+                sdpa_kind=sdpa_kind,
+                device_index=device_index,
             )
         if plan is None:
             reason_code = (
@@ -1594,12 +1663,13 @@ def _choice_for_plan(
     sdpa_kind: str | None,
 ) -> MemoryChoice:
     from localsr.image_models.kandinsky_sr.lowmem import (
+        _parse_cuda_device,
         _resident_need_bytes,
         plan_ladder,
         plan_need_bytes,
     )
 
-    kind = device.split(":", 1)[0]
+    kind, device_index = _parse_cuda_device(device)
     peak = _resident_peak(model, kind)
     ladder = plan_ladder(kind, quantized=model.quantized)
     resident_need = _resident_need_bytes(
@@ -1609,6 +1679,7 @@ def _choice_for_plan(
         device_kind=kind,
         compute_dtype=compute_dtype,
         sdpa_kind=sdpa_kind,
+        device_index=device_index,
     )
     if plan.is_resident:
         return MemoryChoice(plan, resident_need, resident_need, reason)
@@ -1620,6 +1691,7 @@ def _choice_for_plan(
         device_kind=kind,
         compute_dtype=compute_dtype,
         sdpa_kind=sdpa_kind,
+        device_index=device_index,
     )
     return MemoryChoice(plan, need, resident_need, reason)
 
@@ -1684,7 +1756,8 @@ def load(
     sdpa_kind = _resolve_cuda_sdpa_kind(admission.device.type, device, admission.compute_dtype)
     # A forced resident plan must not restore 1024 px Flash patches on ROCm.
     if forced_plan is not None and not (
-        is_flash(model) and _rocm_im2col_active(admission.device.type)
+        is_flash(model)
+        and _rocm_im2col_active(admission.device.type, getattr(admission.device, "index", None))
     ):
         choice = _choice_for_plan(
             model,
