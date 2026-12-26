@@ -585,3 +585,75 @@ def test_compare_window_reports_each_sides_own_length(tmp_path):
     assert manifest["duration"] == pytest.approx(5, abs=0.01)
     assert [slot["frames"] for slot in manifest["slots"]] == [5, 5, 5]
     assert [slot["duration"] for slot in manifest["slots"]] == pytest.approx([40, 30, 35])
+
+
+def test_compare_main_encodes_image_sequence_first_frame_and_folder_against_video(tmp_path):
+    """C3-02: Image Sequence -> MP4/WebM comparison works from either first frame or folder."""
+    import json
+
+    from PIL import Image
+
+    from localsr.core.video_playback import compare_main
+
+    seq_dir = tmp_path / "seq"
+    seq_dir.mkdir()
+    for idx in range(1, 25):
+        Image.new("RGB", (32, 24), (idx * 5, 80, 140)).save(seq_dir / f"frame_{idx:04d}.png")
+    (seq_dir / "sequence.json").write_text(
+        json.dumps({"first_frame": "frame_0001.png", "frame_rate": 12, "frame_count": 24}),
+        encoding="utf-8",
+    )
+    enhanced = _make_solid_clip(
+        tmp_path / "frame_0001_video_2x.webm", width=64, height=48, fps=12, frames=24
+    )
+
+    for label, source_path, explicit_fps, expected_fps, window_start in [
+        ("first-frame-override", seq_dir / "frame_0001.png", 24.0, 24.0, 0),
+        ("folder-sidecar", seq_dir, None, 12.0, 1),
+    ]:
+        work = tmp_path / label
+        work.mkdir()
+        result_clip = (
+            _make_solid_clip(work / "enhanced_24.webm", width=64, height=48, fps=24, frames=24)
+            if expected_fps == 24.0
+            else enhanced
+        )
+        req = work / "request.json"
+        out_video = work / "combined.webm"
+        out_manifest = work / "manifest.json"
+        req.write_text(
+            json.dumps(
+                {
+                    "sources": [
+                        {
+                            "path": str(source_path),
+                            "image_sequence": True,
+                            "sequence_fps": explicit_fps,
+                            "kept_frames": None,
+                            "start_frame": None,
+                            "end_frame": None,
+                        },
+                        {
+                            "path": str(result_clip),
+                            "kept_frames": None,
+                            "start_frame": None,
+                            "end_frame": None,
+                        },
+                    ],
+                    "output_video": str(out_video),
+                    "fallback_video": str(out_video),
+                    "output_manifest": str(out_manifest),
+                    "window_start": window_start,
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert compare_main([str(req)]) == 0
+        manifest = json.loads(out_manifest.read_text(encoding="utf-8"))
+        assert out_video.is_file() and out_video.stat().st_size > 0
+        assert len(manifest["slots"]) == 2
+        assert manifest["slots"][0]["fps"] == pytest.approx(expected_fps)
+        assert manifest["slots"][1]["fps"] == pytest.approx(expected_fps)
+        expected_frames = 24 if window_start == 0 else 12
+        assert manifest["slots"][0]["frames"] == expected_frames
+        assert manifest["slots"][1]["frames"] == expected_frames

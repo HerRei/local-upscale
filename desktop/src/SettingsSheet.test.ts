@@ -1036,7 +1036,7 @@ describe('SettingsSheet', () => {
       expect(props.setPreference).toHaveBeenCalledWith('photo_recover', true);
     });
 
-    it('says on Recover and Expand that a computer without a usable GPU cannot run them, in Linux words (GUI R2 C2-12)', () => {
+    it('says on Recover, Flash and Expand that a computer without a usable GPU cannot run them, separated by a space (GUI R2 C2-12, C3-09)', () => {
       const restore = withPlatform('Linux x86_64');
       try {
         const snapshot = demoSnapshot();
@@ -1045,7 +1045,12 @@ describe('SettingsSheet', () => {
           minimum_protocol_version: 1,
           engine_id: 'test',
           engine_version: '0.8.0',
-          features: ['image_seedvr2_recover_labs', 'edit_expand'],
+          features: [
+            'image_seedvr2_recover_labs',
+            'image_kandinsky_sr',
+            'image_kandinsky_sr_flash_labs',
+            'edit_expand',
+          ],
           model_formats: [],
           video_engines: ['seedvr2'],
         };
@@ -1054,13 +1059,35 @@ describe('SettingsSheet', () => {
           devices: macCapabilities.devices.filter((device) => device.id === 'cpu'),
         };
         renderSheet({ section: 'labs', snapshot, capabilities: cpuOnly });
-        const recover = document.getElementById('settings-photo-recover-desc')!.textContent ?? '';
-        const expand = document.getElementById('settings-expand-desc')!.textContent ?? '';
+        const recover = (document.getElementById('settings-photo-recover-desc')!.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const flash = (document.getElementById('settings-photo-flash-desc')!.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const expand = (document.getElementById('settings-expand-desc')!.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
         const none = 'This computer has no GPU it can run on, so it won’t run here.';
-        expect(recover).toContain(none);
-        expect(expand).toContain(none);
-        expect(recover).not.toContain('Mac');
-        expect(recover).toContain('It needs an NVIDIA or AMD graphics card with 6 GB of memory.');
+        expect(recover).toContain(
+          `It needs an NVIDIA or AMD graphics card with 6 GB of memory. ${none}`,
+        );
+        expect(flash).toContain(`8 GB. ${none}`);
+        expect(expand).toContain(`AI composite. ${none}`);
+
+        cleanup();
+        setLocalePreference('de');
+        renderSheet({ section: 'labs', snapshot, capabilities: cpuOnly });
+        const recoverDe = (
+          document.getElementById('settings-photo-recover-desc')!.textContent ?? ''
+        )
+          .replace(/\s+/g, ' ')
+          .trim();
+        const expandDe = (document.getElementById('settings-expand-desc')!.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        expect(recoverDe).toContain('6 GB Speicher. Dieser Computer');
+        expect(expandDe).toContain('KI-Komposit markiert. Dieser Computer');
       } finally {
         restore();
       }

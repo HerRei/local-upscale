@@ -8300,11 +8300,15 @@ fn canonical_result_video(path: PathBuf) -> AppResult<PathBuf> {
     canonical_video(path)
 }
 
-/// The real path of a video file, or the message that it is gone (a deleted or moved
-/// file) instead of the system's own error text.
+/// The real path of a video file (or image-sequence folder), or the message that it is gone
+/// (a deleted or moved file) instead of the system's own error text.
 fn canonical_video(path: PathBuf) -> AppResult<PathBuf> {
+    canonical_media_video(path, false)
+}
+
+fn canonical_media_video(path: PathBuf, image_sequence: bool) -> AppResult<PathBuf> {
     match fs::canonicalize(path) {
-        Ok(real) if real.is_file() => Ok(real),
+        Ok(real) if real.is_file() || (image_sequence && real.is_dir()) => Ok(real),
         _ => Err(AppError::Validation(
             "the original or enhanced video is no longer available".into(),
         )),
@@ -8318,6 +8322,8 @@ struct VideoComparisonTarget {
     start_frame: Option<u64>,
     end_frame: Option<u64>,
     kept_frames: Option<u64>,
+    image_sequence: bool,
+    sequence_fps: Option<f64>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -8365,7 +8371,9 @@ fn resolve_video_comparison_target(
     }
     state.grants.check_media_input(Path::new(&media.path))?;
     let selected = database.media_video_result(media_id, result_id)?;
-    let original = canonical_video(PathBuf::from(media.path))?;
+    let image_sequence = media.image_sequence;
+    let sequence_fps = media.sequence_fps;
+    let original = canonical_media_video(PathBuf::from(media.path), image_sequence)?;
     let (enhanced, enhanced_recorded, start_frame, end_frame, kept_frames) = match selected {
         Some(found) => {
             let recorded = PathBuf::from(found.output_path);
@@ -8387,6 +8395,8 @@ fn resolve_video_comparison_target(
         start_frame,
         end_frame,
         kept_frames,
+        image_sequence,
+        sequence_fps,
     })
 }
 
@@ -8425,7 +8435,11 @@ fn video_comparison_sources(
     // Whether the codec probe accepted each file of the pair as it is (PA-07), once known.
     let mut pair_playable: Option<[bool; 2]> = None;
     if let Some(path) = enhanced.as_ref() {
-        if !force_compatible && target.start_frame.is_none() && target.end_frame.is_none() {
+        if !target.image_sequence
+            && !force_compatible
+            && target.start_frame.is_none()
+            && target.end_frame.is_none()
+        {
             let inputs = [original.as_path(), path.as_path()];
             if let Ok(info) = state.video_preview.probe_finished_pair(
                 &inputs,
@@ -8457,12 +8471,16 @@ fn video_comparison_sources(
                 kept_frames: None,
                 start_frame: target.start_frame,
                 end_frame: target.end_frame,
+                image_sequence: target.image_sequence,
+                sequence_fps: target.sequence_fps,
             },
             crate::video_preview::ComparePlaybackInput {
                 path: enhanced_path.clone(),
                 kept_frames: target.kept_frames,
                 start_frame: None,
                 end_frame: None,
+                image_sequence: false,
+                sequence_fps: None,
             },
         ];
         if defer_conversion
@@ -8527,7 +8545,8 @@ fn video_comparison_sources(
                     Some(playable) => playable,
                     // A section clip skipped the probe above: ask it now, for files the
                     // fallback could play at all.
-                    None if !force_compatible
+                    None if !target.image_sequence
+                        && !force_compatible
                         && inputs
                             .iter()
                             .all(|path| !crate::video_preview::needs_conversion(path)) =>
@@ -8565,7 +8584,8 @@ fn video_comparison_sources(
         // the whole clip (issue #269).
         // MP4 and MOV are probed too (PA-07): WebView2 without the HEVC Video Extensions, and the
         // Linux AppImage for H.264/HEVC, open them but show no picture.
-        let directly_playable = !force_compatible
+        let directly_playable = !target.image_sequence
+            && !force_compatible
             && crate::video_preview::may_play_directly(&original)
             && state
                 .video_preview
@@ -8595,6 +8615,8 @@ fn video_comparison_sources(
                     kept_frames: None,
                     start_frame: None,
                     end_frame: None,
+                    image_sequence: target.image_sequence,
+                    sequence_fps: target.sequence_fps,
                 }];
                 if defer_conversion
                     && !state.video_preview.is_compare_cached(
@@ -8745,7 +8767,11 @@ fn windowed_comparison_sources(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (original_url, enhanced_url, combined_video_url, combined_audio_urls) =
         with_media_server(state, |server| {
-            let orig_url = Some(server.url_for(original)?);
+            let orig_url = if original.is_file() {
+                Some(server.url_for(original)?)
+            } else {
+                None
+            };
             let enh_url = enhanced.map(|path| server.url_for(path)).transpose()?;
             let video_url = Some(server.url_for(&prepared.video_path)?);
             let audio_urls = prepared
@@ -8852,7 +8878,7 @@ fn compare_video_sources(
             canonical_result_video(path)?
         } else {
             state.grants.check_media_input(&path)?;
-            canonical_video(path)?
+            canonical_media_video(path, input.image_sequence)?
         };
         ready_positions.push(index);
         compare_inputs.push(crate::video_preview::ComparePlaybackInput {
@@ -8860,6 +8886,8 @@ fn compare_video_sources(
             kept_frames: input.kept_frames,
             start_frame: None,
             end_frame: None,
+            image_sequence: input.image_sequence,
+            sequence_fps: input.sequence_fps_bits.map(f64::from_bits),
         });
     }
     if compare_inputs.is_empty() {
@@ -8998,11 +9026,13 @@ fn allow_video_preview_pair(
     // forbid_file is a permanent deny, not the inverse of allow_file: revoking
     // on selection change prevented every subsequent visit to the same video.
     // The unmounted player releases its media elements; no folder is authorized.
-    scope.allow_file(original).map_err(|error| {
-        AppError::Config(format!(
-            "could not authorize the original video preview: {error}"
-        ))
-    })?;
+    if original.is_file() {
+        scope.allow_file(original).map_err(|error| {
+            AppError::Config(format!(
+                "could not authorize the original video preview: {error}"
+            ))
+        })?;
+    }
     let Some(enhanced) = enhanced else {
         return Ok(());
     };

@@ -494,4 +494,25 @@ describe('the too-large reason names the output format (GUI campaign A-08)', () 
       }),
     );
   });
+
+  it('shows the inline warning when a native scale exceeds the 1 GP pixel limit even within 65535 px per side (C3-07)', () => {
+    const tooLarge = translate('targetSize.error.tooLarge', {
+      width: 12000,
+      height: 8400,
+      outW: 48000,
+      outH: 33600,
+    });
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'png', [12000, 8400])).toBe(
+      tooLarge,
+    );
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'jpg', [12000, 8400])).toBe(
+      tooLarge,
+    );
+    expect(resultFormatWarning({ output_scale: 2, task: 'upscale' }, 'png', [12000, 8400])).toBe(
+      '',
+    );
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'webp', [12000, 8400])).toBe(
+      '4× makes this photo 48000 px wide. A WebP image holds at most 16383 pixels on a side.',
+    );
+  });
 });

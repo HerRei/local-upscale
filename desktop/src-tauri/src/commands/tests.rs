@@ -20940,3 +20940,61 @@ fn a_picked_output_folder_with_little_room_says_how_much_a_job_may_use() {
     system.free = crate::disk_room::reserve(&system) + 300_000_000;
     assert_eq!(output_folder_room_on(&system), Some(300_000_000));
 }
+
+#[test]
+fn video_comparison_target_resolves_folder_and_first_frame_image_sequences_with_rate() {
+    let directory = tempfile::tempdir().unwrap();
+    let canonical_root = fs::canonicalize(directory.path()).unwrap();
+    let (state, _models) = trial_state(&canonical_root.join("app"), 1, upscaler);
+
+    for (index, use_first_frame) in [false, true].into_iter().enumerate() {
+        let seq_dir = canonical_root.join(format!("seq_{index}"));
+        fs::create_dir(&seq_dir).unwrap();
+        let first = seq_dir.join("frame_0001.png");
+        fs::write(&first, b"\x89PNG\r\n\x1a\n").unwrap();
+        fs::write(seq_dir.join("frame_0002.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let source = if use_first_frame {
+            first.as_path()
+        } else {
+            seq_dir.as_path()
+        };
+        let encoded = insert_image_sequence(&state, source).unwrap();
+        let media_id = {
+            let db = lock(&state.database).unwrap();
+            db.update_media_probe(
+                &encoded,
+                "video",
+                64,
+                48,
+                2,
+                24.0,
+                2.0 / 24.0,
+                "prev",
+                "",
+                "",
+                false,
+                "progressive",
+            )
+            .unwrap();
+            let id = db.get_media_by_path(&encoded).unwrap().unwrap().id;
+            db.set_image_sequence_fps(&id, Some(24.0)).unwrap();
+            id
+        };
+
+        let out_mp4 = canonical_root.join(format!("frame_0001_video_2x_{index}.mp4"));
+        fs::write(&out_mp4, b"fake mp4").unwrap();
+        let job_id = format!("seq-job-{index}");
+        {
+            let db = lock(&state.database).unwrap();
+            db.insert_job(&job_id, &media_id, "{}").unwrap();
+            db.finish_job(&job_id, "completed", &out_mp4.to_string_lossy(), "")
+                .unwrap();
+        }
+
+        let target = resolve_video_comparison_target(&state, &media_id, Some(&job_id)).unwrap();
+        assert_eq!(target.original, fs::canonicalize(source).unwrap());
+        assert_eq!(target.enhanced, Some(out_mp4));
+        assert!(target.image_sequence);
+        assert_eq!(target.sequence_fps, Some(24.0));
+    }
+}

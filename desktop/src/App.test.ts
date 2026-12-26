@@ -21841,7 +21841,7 @@ describe('Dust & scratches', () => {
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('.status-actions .start')];
     expect(buttons.map((button) => button.textContent?.trim())).toEqual([
       'Restore this one',
-      'Restore all 0',
+      'Restore',
     ]);
     for (const button of buttons) {
       expect(button.disabled).toBe(true);
@@ -22989,7 +22989,9 @@ describe('Format limits', () => {
     const one = (await screen.findByRole('button', {
       name: 'Upscale this one',
     })) as HTMLButtonElement;
-    const all = (await screen.findByRole('button', { name: 'Upscale all 2' })) as HTMLButtonElement;
+    const all = (await screen.findByRole('button', {
+      name: 'Upscale 1 file',
+    })) as HTMLButtonElement;
     await waitFor(() => expect(one.disabled).toBe(false));
     expect(all.disabled).toBe(false);
     expect(all.title).toContain(
@@ -26551,7 +26553,7 @@ describe('Status line and row state after stops and damaged batches', () => {
     await mountWith(state);
 
     const allButton = (await screen.findByRole('button', {
-      name: 'Restore all 0',
+      name: 'Restore',
     })) as HTMLButtonElement;
     expect(allButton.disabled).toBe(true);
     expect(allButton.title).toBe(
@@ -26679,10 +26681,10 @@ describe('Status line and row state after stops and damaged batches', () => {
       name: 'Upscale this one',
     })) as HTMLButtonElement;
     const allBtn = (await screen.findByRole('button', {
-      name: 'Upscale all 2',
+      name: 'Upscale 1 file',
     })) as HTMLButtonElement;
     expect(oneBtn.disabled).toBe(false);
-    // W-26 (L73): one oversize photo is skipped at Start rather than blocking Upscale all 2.
+    // W-26 (L73) + C3-06: one oversize photo is skipped at Start and omitted from the batch count.
     expect(allBtn.disabled).toBe(false);
     expect(allBtn.title).toContain(
       '1 photo is skipped: A WebP image holds at most 16383 pixels on a side.',
@@ -26789,16 +26791,17 @@ describe('Status line and row state after stops and damaged batches', () => {
     });
     const user = await mountWith(state);
     const allBtn = (await screen.findByRole('button', {
-      name: 'Upscale all 2',
+      name: 'Upscale 1 file',
     })) as HTMLButtonElement;
     expect(allBtn.disabled).toBe(false);
     expect(allBtn.title).toContain(
       '1 photo is skipped: A WebP image holds at most 16383 pixels on a side.',
     );
 
-    // Reducing scale to 2× (12000 × 8000 <= 16383) clears the skip note.
+    // Reducing scale to 2× (12000 × 8000 <= 16383) clears the skip note and restores Upscale all 2.
     await user.click(screen.getByRole('radio', { name: '2×' }));
-    await waitFor(() => expect(allBtn.title).not.toContain('16383'));
+    const unblockedBtn = await screen.findByRole('button', { name: 'Upscale all 2' });
+    await waitFor(() => expect(unblockedBtn.getAttribute('title') ?? '').not.toContain('16383'));
   });
 
   it('hipc: cancelling a non-active batch photo does not freeze active photo progress or disable Cancel queue', async () => {
@@ -30879,7 +30882,7 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
     Object.assign(state.settings, { task: 'upscale', output_scale: 4, target_size: null });
     await mountWith(state);
     const allBtn = (await screen.findByRole('button', {
-      name: 'Upscale all 4',
+      name: 'Upscale all 2',
     })) as HTMLButtonElement;
     expect(allBtn.title).toContain('2 photos are skipped. Their rows say why.');
     const rows = document.querySelectorAll<HTMLElement>('.media-row');
@@ -30940,7 +30943,7 @@ describe('W-26 queue end summary, skipped photo and disabled Start reason', () =
     });
 
     const allBtn = (await screen.findByRole('button', {
-      name: 'Upscale all 3',
+      name: 'Upscale all 2',
     })) as HTMLButtonElement;
     expect(allBtn.disabled).toBe(false);
     expect(allBtn.title).toContain(`1 photo is skipped: ${reason}`);
@@ -32075,6 +32078,61 @@ describe('Expand (Labs) from the window', () => {
       true,
     );
   });
+  it('blocks Expand and hides Download, then expand on a CPU-fallback host where FLUX.2 klein 4B runs Change on CPU (C3-01)', async () => {
+    const snapshot = expandSnapshot({ model: false, addon: false });
+    snapshot.engine!.features.push('edit_memory_preview', 'edit_cpu_fallback');
+    snapshot.edit.models.forEach((model) => {
+      if (model.cpu_fallback) model.cpu_only = true;
+    });
+    const cpu = snapshot.capabilities.devices.find((device) => device.id === 'cpu')!;
+    snapshot.capabilities.devices = [cpu];
+    snapshot.settings.device_id = 'cpu';
+    api.previewEditMemory.mockImplementation(async (device, candidates) => ({
+      device,
+      busy: false,
+      results: candidates.map((candidate) => {
+        const klein = candidate.model_id.startsWith('flux2_klein_4b');
+        return {
+          model_id: candidate.model_id,
+          device: 'cpu',
+          plan: klein
+            ? {
+                max_dimension: 768,
+                required_ram: 7 * 1024 ** 3,
+                reserve_ram: 3 * 1024 ** 3,
+                gpu_budget: 0,
+                text_encoder: 'cpu' as const,
+                vae: 'cpu' as const,
+                offload: false,
+              }
+            : null,
+          automatic: candidate.model_id === 'flux2_klein_4b_q4_0',
+          reason: klein ? '' : 'unsupported_device',
+          message: klein ? '' : 'This model needs an Apple or NVIDIA/AMD GPU.',
+          required_bytes: 0,
+          available_ram: 10 * 1024 ** 3,
+          available_gpu: 0,
+          missing_bytes: 0,
+          ceiling: klein ? 768 : 0,
+          smaller_size: null,
+          sizes: klein ? [512, 768] : [],
+        };
+      }),
+    }));
+    const user = await withExpand(snapshot);
+    const gpuLine = 'Expand needs an Apple, NVIDIA or AMD GPU, and none can be used here.';
+    expect(await screen.findAllByText(gpuLine)).not.toHaveLength(0);
+    expect(screen.queryByRole('button', { name: /then expand/ })).toBeNull();
+    expect(document.querySelector('.panel-foot')?.textContent ?? '').not.toContain(
+      'runs on the CPU',
+    );
+    const expandBtn = screen.getByRole('button', { name: 'Expand' }) as HTMLButtonElement;
+    expect(expandBtn.disabled).toBe(true);
+
+    // Switching back to Change mode still allows CPU fallback editing with FLUX.2 klein 4B.
+    await user.click(screen.getByRole('radio', { name: 'Change' }));
+    expect(await screen.findByRole('button', { name: /then edit$/ })).toBeTruthy();
+  });
   it('counts Upscale the result in the size line of an expand (GUI R2 C2-03)', async () => {
     const snapshot = expandSnapshot();
     snapshot.settings.then_upscale = true;
@@ -32382,5 +32440,165 @@ describe('real-app findings (lane 457)', () => {
     );
     const row = document.querySelector('.media-pane .media-row');
     expect(row?.textContent ?? '').toContain('Stopped by system');
+  });
+
+  it('clears a stale Could not start actionError when Start runs again and shows live progress (C3-03)', async () => {
+    const state = readySnapshot([image('photo', true)]);
+    state.settings.task = 'upscale';
+    api.startJobs.mockRejectedValueOnce('Not enough free disk space in "/small-out".');
+    const user = await mountWith(state);
+
+    await user.click(await screen.findByRole('button', { name: 'Upscale' }));
+    await waitFor(() =>
+      expect(document.querySelector('.status-line-2')?.textContent).toContain(
+        'Not enough free disk space',
+      ),
+    );
+
+    api.startJobs.mockImplementationOnce(async () => {
+      state.runtime.active_job_id = 'job-live';
+      state.runtime.status_title = 'Upscaling';
+      state.runtime.status_detail = 'Tile 2 of 8';
+      state.runtime.progress = 31;
+      state.jobs = [
+        {
+          id: 'job-live',
+          media_id: 'photo',
+          media_name: 'photo.png',
+          media_kind: 'image',
+          status: 'running',
+          progress: 31,
+          output_path: '',
+          error: '',
+          created_at: 10,
+        },
+      ];
+    });
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+
+    await user.click(screen.getByRole('button', { name: 'Upscale' }));
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toContain('Upscaling'),
+    );
+    expect(document.querySelector('.status-line-2')?.textContent ?? '').not.toContain(
+      'Could not start',
+    );
+    expect(document.querySelector('.status-line-2')?.textContent ?? '').toContain('Tile 2 of 8');
+  });
+
+  it('clears a stale folderScanNote across drops, clears and starts, and never hides Could not finish (C3-03)', async () => {
+    const state = readySnapshot([]);
+    const user = await mountWith(state);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(state));
+
+    api.addFolder.mockResolvedValueOnce({ mode: 'photos', media_ids: [], results_left_out: 0 });
+    dropFiles(['/media/folder with spaces']);
+    await waitFor(() =>
+      expect(document.querySelector('.status-line-2')?.textContent).toContain(
+        '“folder with spaces” holds no photos or videos of its own.',
+      ),
+    );
+
+    // Dropping a valid photo clears the stale folderScanNote.
+    api.addFolder.mockRejectedValueOnce('not a directory');
+    api.addMedia.mockImplementationOnce(async () => {
+      state.media = [image('p1', true)];
+      return { ids: ['p1'], skipped: [], skipped_message: '', skipped_detail: '' };
+    });
+    dropFiles(['/media/p1.png']);
+    await waitFor(() =>
+      expect(document.querySelector('.status-line-2')?.textContent ?? '').not.toContain(
+        'folder with spaces',
+      ),
+    );
+
+    // Re-seed folderScanNote, then verify Could not finish failure reason outranks folderScanNote.
+    api.addFolder.mockResolvedValueOnce({ mode: 'photos', media_ids: [], results_left_out: 0 });
+    dropFiles(['/media/folder with spaces']);
+    await waitFor(() =>
+      expect(document.querySelector('.status-line-2')?.textContent).toContain(
+        '“folder with spaces” holds no photos or videos of its own.',
+      ),
+    );
+
+    const readonlyMsg = "LocalSR cannot write in '/readonly-out' because that disk is read-only.";
+    state.runtime.status_title = 'Could not finish';
+    state.runtime.status_detail = readonlyMsg;
+    state.jobs = [
+      {
+        id: 'job-ro',
+        media_id: 'p1',
+        media_name: 'p1.png',
+        media_kind: 'image',
+        status: 'failed',
+        progress: 0,
+        output_path: '',
+        error: readonlyMsg,
+        created_at: 20,
+      },
+    ];
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    emitWorker({
+      type: 'job_failed',
+      data: { job_id: 'job-ro', error_message: readonlyMsg },
+    });
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toBe('Could not finish'),
+    );
+    expect(document.querySelector('.status-line-2')?.textContent ?? '').toContain('read-only');
+    expect(document.querySelector('.status-line-2')?.textContent ?? '').not.toContain(
+      'folder with spaces',
+    );
+
+    // Clear all media also clears folderScanNote.
+    state.runtime.status_title = 'Ready';
+    state.runtime.status_detail = '';
+    state.jobs = [];
+    api.clearMedia.mockImplementationOnce(async () => {
+      state.media = [];
+    });
+    const more = screen.getByRole('button', { name: 'More media actions' });
+    await user.click(more);
+    await user.click(await screen.findByRole('menuitem', { name: /Clear/ }));
+    const confirmDialog = await screen.findByRole('dialog');
+    await user.click(within(confirmDialog).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(api.clearMedia).toHaveBeenCalledTimes(1));
+    expect(document.querySelector('.status-line-2')?.textContent ?? '').not.toContain(
+      'folder with spaces',
+    );
+  });
+
+  it('excludes Skipped oversize photos from Upscale all N and never shows Upscale all 0 (C3-06)', async () => {
+    const p1 = image('p1', true);
+    const p2 = image('p2', false);
+    const giant = { ...image('giant', false), name: 'giant.jpg', width: 12000, height: 8400 };
+    const state = readySnapshot([p1, p2, giant]);
+    state.settings.task = 'upscale';
+    state.settings.output_scale = 4;
+    state.settings.output_format = 'png';
+    await mountWith(state);
+
+    // 2 runnable photos + 1 Skipped (> 1 GP at 4x): button reads "Upscale all 2", not "Upscale all 3".
+    expect(await screen.findByRole('button', { name: 'Upscale all 2' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Upscale all 3' })).toBeNull();
+
+    cleanup();
+    // 2 unreadable videos -> 0 runnable items: button reads "Upscale", never "Upscale all 0".
+    const bad1 = {
+      ...video('v1', true),
+      probe_status: 'failed' as const,
+      error: 'Patent codec.',
+    };
+    const bad2 = {
+      ...video('v2', false),
+      probe_status: 'failed' as const,
+      error: 'Patent codec.',
+    };
+    const blocked = readySnapshot([bad1, bad2]);
+    blocked.settings.task = 'video';
+    await mountWith(blocked);
+    expect(screen.queryByRole('button', { name: /all 0/i })).toBeNull();
+    const btns = [...document.querySelectorAll<HTMLButtonElement>('.status-actions .start')];
+    expect(btns.map((b) => b.textContent?.trim())).toEqual(['Upscale this one', 'Upscale']);
   });
 });

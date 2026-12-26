@@ -31,12 +31,14 @@ pub(crate) const PLAYBACK_CANCELLED_MESSAGE: &str =
 /// fault, not progress.
 const MAX_CONVERTER_LINE_BYTES: usize = 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ComparePlaybackInput {
     pub path: PathBuf,
     pub kept_frames: Option<u64>,
     pub start_frame: Option<u64>,
     pub end_frame: Option<u64>,
+    pub image_sequence: bool,
+    pub sequence_fps: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -312,6 +314,8 @@ impl VideoPreviewControl {
                     "kept_frames": entry.input.kept_frames,
                     "start_frame": entry.input.start_frame,
                     "end_frame": entry.input.end_frame,
+                    "image_sequence": entry.input.image_sequence,
+                    "sequence_fps": entry.input.sequence_fps,
                     "audio_path": work.path().join(format!(
                         "audio-{index}.{}",
                         if prefer_mp4 { "wav" } else { "webm" }
@@ -381,14 +385,45 @@ fn canonicalize_compare_inputs(
     let mut entries = Vec::with_capacity(inputs.len());
     for input in inputs {
         let metadata = input.path.metadata()?;
-        let modified_nanos = metadata
+        let mut modified_nanos = metadata
             .modified()?
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
+        let mut len = metadata.len();
+        if input.image_sequence {
+            let folder = if input.path.is_dir() {
+                Some(input.path.as_path())
+            } else {
+                input.path.parent()
+            };
+            if let Some(dir) = folder {
+                if let Ok(dir_meta) = dir.metadata() {
+                    modified_nanos = modified_nanos.max(
+                        dir_meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .unwrap_or_default()
+                            .as_nanos(),
+                    );
+                }
+                if let Ok(sidecar_meta) = dir.join("sequence.json").metadata() {
+                    len = len.wrapping_add(sidecar_meta.len());
+                    modified_nanos = modified_nanos.max(
+                        sidecar_meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .unwrap_or_default()
+                            .as_nanos(),
+                    );
+                }
+            }
+        }
         entries.push(CanonicalCompareEntry {
             input: input.clone(),
-            len: metadata.len(),
+            len,
             modified_nanos,
         });
     }
@@ -398,6 +433,8 @@ fn canonicalize_compare_inputs(
         let eb = &entries[b];
         (
             ea.input.path.as_os_str(),
+            ea.input.image_sequence,
+            ea.input.sequence_fps.map(f64::to_bits),
             ea.input.kept_frames,
             ea.input.start_frame,
             ea.input.end_frame,
@@ -406,6 +443,8 @@ fn canonicalize_compare_inputs(
         )
             .cmp(&(
                 eb.input.path.as_os_str(),
+                eb.input.image_sequence,
+                eb.input.sequence_fps.map(f64::to_bits),
                 eb.input.kept_frames,
                 eb.input.start_frame,
                 eb.input.end_frame,
@@ -419,6 +458,9 @@ fn canonicalize_compare_inputs(
         let entry = &entries[idx];
         let matches_last = canonical.last().is_some_and(|prev| {
             prev.input.path == entry.input.path
+                && prev.input.image_sequence == entry.input.image_sequence
+                && prev.input.sequence_fps.map(f64::to_bits)
+                    == entry.input.sequence_fps.map(f64::to_bits)
                 && prev.input.kept_frames == entry.input.kept_frames
                 && prev.input.start_frame == entry.input.start_frame
                 && prev.input.end_frame == entry.input.end_frame
@@ -447,14 +489,20 @@ fn canonicalize_compare_inputs(
         hash.update((path_bytes.len() as u64).to_le_bytes());
         hash.update(path_bytes);
         let opt = |value: Option<u64>| value.map_or_else(|| "-".to_owned(), |v| v.to_string());
+        let seq_tag = if entry.input.image_sequence {
+            format!("|seq:{}", opt(entry.input.sequence_fps.map(f64::to_bits)))
+        } else {
+            String::new()
+        };
         hash.update(
             format!(
-                "|{}|{}|{}|{}|{};",
+                "|{}|{}|{}|{}|{}{};",
                 entry.len,
                 entry.modified_nanos,
                 opt(entry.input.kept_frames),
                 opt(entry.input.start_frame),
                 opt(entry.input.end_frame),
+                seq_tag,
             )
             .as_bytes(),
         );
@@ -1478,12 +1526,16 @@ mod tests {
             kept_frames: None,
             start_frame: None,
             end_frame: None,
+            image_sequence: false,
+            sequence_fps: None,
         };
         let in_b = ComparePlaybackInput {
             path: b.clone(),
             kept_frames: Some(30),
             start_frame: None,
             end_frame: None,
+            image_sequence: false,
+            sequence_fps: None,
         };
         let (key_ab, map_ab, uniq_ab) =
             canonicalize_compare_inputs(&[in_a.clone(), in_b.clone()], false, None).unwrap();
@@ -1503,6 +1555,8 @@ mod tests {
             kept_frames: Some(45),
             start_frame: None,
             end_frame: None,
+            image_sequence: false,
+            sequence_fps: None,
         };
         let (key_diff_kept, _, _) =
             canonicalize_compare_inputs(&[in_a.clone(), in_b_more], false, None).unwrap();
@@ -1529,12 +1583,16 @@ mod tests {
                 kept_frames: None,
                 start_frame: None,
                 end_frame: None,
+                image_sequence: false,
+                sequence_fps: None,
             },
             ComparePlaybackInput {
                 path: b.clone(),
                 kept_frames: Some(24),
                 start_frame: None,
                 end_frame: None,
+                image_sequence: false,
+                sequence_fps: None,
             },
         ];
 
@@ -1804,6 +1862,8 @@ EOF
             kept_frames: None,
             start_frame: None,
             end_frame: None,
+            image_sequence: false,
+            sequence_fps: None,
         });
         let key = |inputs: &[ComparePlaybackInput], start| {
             canonicalize_compare_inputs(inputs, false, start).unwrap().0

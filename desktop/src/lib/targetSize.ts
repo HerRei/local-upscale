@@ -346,7 +346,16 @@ export function resultFormatWarning(
     return '';
   }
   const edge = resultEdge(settings, photo[0], photo[1]);
-  if (edge <= limit) return '';
+  if (edge <= limit) {
+    if (!target && settings.output_scale > 1) {
+      const outW = photo[0] * settings.output_scale;
+      const outH = photo[1] * settings.output_scale;
+      if (outW * outH > MAX_OUTPUT_PIXELS) {
+        return tr('targetSize.error.tooLarge', { width: photo[0], height: photo[1], outW, outH });
+      }
+    }
+    return '';
+  }
   if (!limitedFormatName(format)) {
     // PNG and TIFF: no format fact to name (A-08); the size LocalSR cannot write.
     const box = target ? targetBox(target, tr) : null;

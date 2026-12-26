@@ -2051,7 +2051,7 @@
   $: expandDeviceBlocked = Boolean(
     expandModeNow &&
     expandModelChoice &&
-    !expandModelChoice.cpu_only &&
+    (!expandModelChoice.cpu_only || Boolean(expandModelChoice.cpu_fallback)) &&
     !(editProbeDevice && editGpuDevice(editProbeDevice)),
   );
   $: expandNeedsModel = expandDeviceBlocked
@@ -5063,7 +5063,10 @@
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
   // The download line's "then …": an expand says expand, not edit (GUI R2 C2-16).
   $: prepareVerb = expandModeNow ? $t('startReasons.verbExpand') : startVerb;
-  $: allPhrase = startReasons.allPhrase({ startVerb, queueableMedia, settings }, $t);
+  $: allPhrase = startReasons.allPhrase(
+    { startVerb, queueableMedia, skippedIds: new Set(rowSkipReasons.keys()), settings },
+    $t,
+  );
   $: lockReason = startReasons.lockReason({ cancelling }, $t);
   $: headBlockReason = startReasons.headBlockReason(
     {
@@ -6534,6 +6537,7 @@
     batchOverride?: boolean,
   ): Promise<void> {
     if (!flushTargetSizeDraft()) return;
+    clearActionError();
     dismissQueueEndSummary();
     await tick();
     const settled = await planClient.settled();
@@ -6599,6 +6603,7 @@
 
   /** `Edit the other 3`: the photos of the last Edit batch that have no result yet. */
   async function startEditRest(): Promise<void> {
+    clearActionError();
     const settled = await planClient.settled();
     if (settled.status === 'error') return;
     await tick();
@@ -6628,6 +6633,7 @@
       finishStartAttempt(resumed?.attempt ?? null);
       return;
     }
+    clearActionError();
     const chainMultiplier = settings.task === 'edit' && settings.then_upscale ? 2 : 1;
     const targetIds = targetIdsForScope(batch);
     const intent = resumed?.intent ?? captureCurrentStartIntent(batch, targetIds);
@@ -7519,6 +7525,7 @@
       return;
     }
     const duringRun = runBusy;
+    if (paths.length) folderScanNote = '';
     const filePaths: string[] = [];
     let skipped: api.AddMediaReply | undefined;
     const questions: AddFolderQuestion[] = [];
@@ -7598,6 +7605,7 @@
     try {
       const paths = await api.chooseMediaFiles();
       if (!paths.length) return;
+      folderScanNote = '';
       skipped = await api.addMedia(paths, replace);
     } catch (error) {
       reportError($t('app.error.addFiles'), error);
@@ -7759,6 +7767,7 @@
     }
     try {
       await api.importImageSequence(firstFrame);
+      folderScanNote = '';
     } catch (error) {
       reportError($t('app.error.openSequence'), error);
       return;
@@ -9616,6 +9625,7 @@
     ) {
       return false;
     }
+    if (!adding) clearActionError();
     if (!mediaIds && !flushTargetSizeDraft()) {
       finishStartAttempt(resumed?.attempt ?? null);
       return false;
@@ -9635,6 +9645,7 @@
         return false;
       }
       downloadedNote = '';
+      folderScanNote = '';
       const attempt =
         resumed?.attempt ??
         beginOptimisticAttempt(Math.max(1, intent.targetIds.length), intent, false);
@@ -9707,6 +9718,7 @@
       downloadedNote = '';
       resumedQueueNote = '';
       skippedStartNote = '';
+      folderScanNote = '';
       dismissQueueEndSummary();
       clearSavedCopyNote();
       if (settings.task === 'edit') {
@@ -11173,6 +11185,7 @@
         clearActionError();
         try {
           await api.clearMedia();
+          folderScanNote = '';
           mediaSettingsWrites.clear();
           // The files a shared Content pick was for are gone; new ones are guessed again.
           if (manualContentByMediaId.has(SHARED_MANUAL_CONTENT_KEY)) {

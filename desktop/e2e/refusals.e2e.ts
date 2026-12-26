@@ -241,7 +241,7 @@ test('WebP 4× of a 24 MP photo in a batch of three: two run, one is skipped wit
   const notNow = page.getByRole('button', { name: 'Not now' });
   if (await notNow.isVisible()) await notNow.click();
 
-  const allBtn = page.getByRole('button', { name: 'Upscale all 3' });
+  const allBtn = page.getByRole('button', { name: 'Upscale all 2' });
   await expect(allBtn).toBeEnabled();
   await expect(allBtn).toHaveAttribute(
     'title',

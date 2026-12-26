@@ -1060,5 +1060,35 @@ cases(
       { queueableMedia: [{ id: 'a' } as never, { id: 'b' } as never] },
       'upscale all 2',
     ],
+    [
+      'subtracts skipped oversize items from the batch count (C3-06)',
+      {
+        queueableMedia: [{ id: 'a' } as never, { id: 'b' } as never, { id: 'c' } as never],
+        skippedIds: new Set(['c']),
+      },
+      'upscale all 2',
+    ],
+    [
+      'falls back to singular file wording when skipped items leave 1 runnable item (C3-06)',
+      {
+        queueableMedia: [{ id: 'a' } as never, { id: 'b' } as never],
+        skippedIds: new Set(['b']),
+      },
+      'upscale 1 file',
+    ],
+    ['omits all 0 when zero upscale items can run (C3-06)', { queueableMedia: [] }, 'upscale'],
+    [
+      'omits all 0 when zero restore items can run (C3-06)',
+      { queueableMedia: [], startVerb: 'restore', settings: { task: 'denoise' as const } },
+      'restore',
+    ],
+    [
+      'omits all 0 when all queued items are skipped (C3-06)',
+      {
+        queueableMedia: [{ id: 'a' } as never, { id: 'b' } as never],
+        skippedIds: new Set(['a', 'b']),
+      },
+      'upscale',
+    ],
   ],
 );
