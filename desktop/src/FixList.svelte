@@ -122,6 +122,8 @@
   export let models: readonly CatalogModel[];
   export let downloadMap: Map<string, ModelDownloadStatus>;
   export let settingsLocked: boolean;
+  export let hasOwnSettings = false;
+  export let sharedScopeTitle = '';
   export let activeDevice: DeviceInfo | undefined;
   /** Every device the engine reports: Low light runs on the CPU for some of them. */
   export let devices: readonly DeviceInfo[] = [];
@@ -455,6 +457,7 @@
   }
 
   function isRowDisabled(row: FixRow, hdrPreserved: boolean, ticked: boolean): boolean {
+    if (hasOwnSettings && row.source === 'setting') return true;
     if (row.id === AUDIO_STEP) return audioDisabled || slowMotion;
     if (lockedByDepth(row, ticked)) return true;
     // A stored step stays tickable off, so it can still be removed.
@@ -470,6 +473,7 @@
   }
 
   function rowTitle(row: FixRow, hdrPreserved: boolean, ticked: boolean, tr: Translator): string {
+    if (hasOwnSettings && row.source === 'setting' && sharedScopeTitle) return sharedScopeTitle;
     if (row.id === AUDIO_STEP) {
       if (audioDisabled) return tr('enhance.fix.audio.noAudioTrackTitle');
       if (slowMotion) return tr('enhance.fix.audio.noSoundSlowMotionTitle');
@@ -596,6 +600,7 @@
       }
       return;
     }
+    if (hasOwnSettings && row.source === 'setting') return;
     const field = SETTING_ROWS[row.id];
     if (field) updateSettings({ [field]: checked } as Partial<UiSettings>);
   }

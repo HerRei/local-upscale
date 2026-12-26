@@ -11,7 +11,14 @@
   import FindMarks from './FindMarks.svelte';
   import PaintBar from './PaintBar.svelte';
   import ExpandOverlay from './ExpandOverlay.svelte';
-  import { atSideLimit, isEmpty, NO_SIDES, sideLimit } from './lib/expand';
+  import {
+    atSideLimit,
+    isEmpty,
+    NO_SIDES,
+    shapeTooLarge,
+    sideLimit,
+    tooSmall as expandPhotoTooSmall,
+  } from './lib/expand';
   import { expandPhotoModelMissing, plannedRoom, viewMargin } from './lib/expandUi';
   import { expandShape, expandSides, setExpand } from './lib/expandStore';
   import RemoveFill from './RemoveFill.svelte';
@@ -481,6 +488,7 @@
   }
   // Painting shows the Original; the chosen view comes back when it ends.
   $: activeView = painting ? 'original' : comparisonView;
+  $: activeSingleFrame = painting ? null : singleFrame;
   $: peekSwapsView = holdingOriginal && !slowResult && !painting && !patchVisible;
   $: shownView = !peekSwapsView
     ? activeView
@@ -491,7 +499,7 @@
         : 'original';
   $: resultClip = loading
     ? 0
-    : singleFrame
+    : activeSingleFrame
       ? holdingOriginal
         ? 100
         : 0
@@ -536,7 +544,7 @@
         comparisonView:
           activeView === 'original' && shownView === 'enhanced' ? 'enhanced' : activeView,
         peeking: holdingOriginal && !painting,
-        singleFrame: Boolean(singleFrame),
+        singleFrame: Boolean(activeSingleFrame),
         referenceIsResult: pairShown,
         original:
           sourcePreviewWidth > 0 && sourcePreviewHeight > 0 && selectedMedia
@@ -580,14 +588,14 @@
       ? showingRegion
       : null;
   $: originalCropShown = Boolean(
-    currentOriginalRegion && !liveTilesShown && (!singleFrame || holdingOriginal),
+    currentOriginalRegion && !liveTilesShown && (!activeSingleFrame || holdingOriginal),
   );
   // Not drawn under its own crop, or a cut-out's crop shows it twice. A contained
   // Original (in a result's framing) does not fill the stage, so it keeps its clip.
   $: sourceImageClip = clipUnderCrop(
     sourceClip,
     { left: 0, right: sourceRight },
-    originalCropShown && currentOriginalRegion && selectedMedia && !singleFrame
+    originalCropShown && currentOriginalRegion && selectedMedia && !activeSingleFrame
       ? {
           bounds: currentOriginalRegion.bounds,
           image: { width: selectedMedia.width, height: selectedMedia.height },
@@ -676,7 +684,7 @@
   } else if (!pointerOverCanvas || holdingOriginal) {
     dismissHoldMHint();
   }
-  $: frameKey = singleFrame ? `${singleFrame.width}x${singleFrame.height}` : '';
+  $: frameKey = activeSingleFrame ? `${activeSingleFrame.width}x${activeSingleFrame.height}` : '';
   let laidOutFrame = '';
   $: if (frameKey !== laidOutFrame) {
     laidOutFrame = frameKey;
@@ -1231,11 +1239,23 @@
     if (sectionEmpty) return;
     const id = selectedMedia.id;
     const state = videoPlayer.playerState();
-    const duration = state.duration > 0 ? state.duration : selectedMedia.duration_seconds;
+    const effFps = sequenceFps(selectedMedia);
+    const seqDur =
+      playableSequence && selectedMedia.frame_count > 0 && effFps > 0
+        ? selectedMedia.frame_count / effFps
+        : 0;
+    const duration =
+      state.displayDuration > 0
+        ? state.displayDuration
+        : seqDur > 0
+          ? seqDur
+          : state.duration > 0
+            ? state.duration
+            : selectedMedia.duration_seconds;
     const kept = sectionRanges[id];
     let range: SectionRange | null = kept && kept.end <= duration + 1e-6 ? kept : null;
     if (!range) {
-      range = openingRange(videoPlayer.frameTime(), duration, selectedMedia.fps);
+      range = openingRange(videoPlayer.frameTime(), duration, effFps);
       if (!range) return;
     }
     sectionReturn = {
@@ -2802,12 +2822,17 @@
     void $expandSides[selectedMedia.id];
     refreshExpandMargin();
   }
+  $: expandTooSmallHere = Boolean(
+    selectedMedia?.kind === 'image' &&
+    selectedMedia.width > 0 &&
+    selectedMedia.height > 0 &&
+    (expandPhotoTooSmall(selectedMedia) ||
+      (sideLimit(selectedMedia, 'left') === 0 && sideLimit(selectedMedia, 'top') === 0)),
+  );
   $: expandHere = selectedMedia ? ($expandSides[selectedMedia.id] ?? NO_SIDES) : NO_SIDES;
   $: expandHint = !expandingHere
     ? ''
-    : selectedMedia &&
-        sideLimit(selectedMedia, 'left') === 0 &&
-        sideLimit(selectedMedia, 'top') === 0
+    : expandTooSmallHere
       ? $t('expand.panel.tooSmall')
       : isEmpty(expandHere)
         ? $t('expand.hint.start')
@@ -2868,11 +2893,11 @@
     // and every result is drawn into that source-shaped stage.
     const sourceWidth = Math.max(
       1,
-      singleFrame?.width || selectedMedia?.width || previewNaturalWidth,
+      activeSingleFrame?.width || selectedMedia?.width || previewNaturalWidth,
     );
     const sourceHeight = Math.max(
       1,
-      singleFrame?.height || selectedMedia?.height || previewNaturalHeight,
+      activeSingleFrame?.height || selectedMedia?.height || previewNaturalHeight,
     );
     const room = expandRoom;
     const whole = fitSize(
@@ -3346,8 +3371,8 @@
             bind:this={sourceImg}
             class="source-image"
             class:waiting-frame={waitingForVideoFrame}
-            class:contained={Boolean(singleFrame)}
-            class:covered={Boolean(singleFrame) && !holdingOriginal}
+            class:contained={Boolean(activeSingleFrame)}
+            class:covered={Boolean(activeSingleFrame) && !holdingOriginal}
             style={sourceImageClip}
             src={displayedSourcePreview}
             alt={processing && videoSourcePreview
@@ -3429,13 +3454,16 @@
         </SplitComparison>
         {#if expandShownHere && selectedMedia}
           {@const expandId = selectedMedia.id}
+          {@const pickedExpandShape = $expandShape[expandId] ?? 'free'}
           <ExpandOverlay
             media={{ width: selectedMedia.width, height: selectedMedia.height }}
             stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})${expandStageMotion}`}
             scale={(stageWidth * zoom) / Math.max(1, selectedMedia.width)}
             sides={expandHere}
-            shape={$expandShape}
-            editing={expandingHere}
+            shape={pickedExpandShape !== 'free' && shapeTooLarge(selectedMedia, pickedExpandShape)
+              ? 'free'
+              : pickedExpandShape}
+            editing={expandingHere && !expandTooSmallHere}
             onChange={(next) => setExpand(expandId, next)}
             onCommit={refreshExpandMargin}
           />

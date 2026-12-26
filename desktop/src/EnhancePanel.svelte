@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { newSize, NO_SIDES, type Shape, type Sides } from './lib/expand';
+  import { newSize, NO_SIDES, shapeTooLarge, type Shape, type Sides } from './lib/expand';
   import {
     expandAvailable,
     expandMode,
@@ -7,6 +7,7 @@
     expandShape,
     expandSides,
     setExpand,
+    setExpandShape,
   } from './lib/expandStore';
   import { expandAddonOf } from './lib/expandUi';
   import { onDestroy } from 'svelte';
@@ -176,6 +177,9 @@
   $: scopeSwitchShown = showScopeSwitch(settings.task, snapshot.media, selectedMedia);
   $: scopeLabels = scopeLabel(selectedMedia?.kind, isMixedMedia(snapshot.media), $t);
   $: hasOwnSettings = Boolean(selectedMedia?.own_settings);
+  $: sharedScopeTitle = hasOwnSettings
+    ? $t('enhance.scope.requiresSharedTitle', { all: scopeLabels.all })
+    : '';
   $: scopeTip = scopeHelpText(scopeLabels, $t);
   $: dropOwnTitle = hasOwnSettings ? dropOwnSettingsTitle(scopeLabels, $t) : undefined;
   $: promptExamples = examplesFor(editModel?.family, hasEditRefs && editRefModelLimit > 0, $t);
@@ -693,9 +697,14 @@
   function chooseExpandMode(on: boolean): void {
     expandMode.set(on);
   }
+  $: expandShapeHere = (() => {
+    if (!expandPhoto) return 'free' as Shape;
+    const picked = $expandShape[expandPhoto.id] ?? 'free';
+    return picked !== 'free' && shapeTooLarge(expandPhoto, picked) ? 'free' : picked;
+  })();
   function expandShapeChosen(shape: Shape, next: Sides): void {
     if (!expandPhoto) return;
-    expandShape.set(shape);
+    setExpandShape(expandPhoto.id, shape);
     setExpand(expandPhoto.id, next);
     expandChanged();
   }
@@ -2029,7 +2038,7 @@
               <ExpandSection
                 media={expandPhoto}
                 sides={(expandPhoto && $expandSides[expandPhoto.id]) || NO_SIDES}
-                shape={$expandShape}
+                shape={expandShapeHere}
                 bind:prompt={$expandPrompt}
                 downloadSize={expandDownload}
                 locked={settingsLocked}
@@ -2788,7 +2797,7 @@
                     selectedMemory && snapshot.runtime.active_job_id === selectedMemory.job_id,
                   )}
                   {outputDimensions}
-                  disabled={Boolean(snapshot.runtime.active_job_id)}
+                  disabled={Boolean(snapshot.runtime.active_job_id) || hasOwnSettings}
                   on:change={(event) => updateSettings({ video_low_memory: event.detail })}
                 />{/if}
               {#if selectedMedia && settings.video_target_resolution && settings.video_target_resolution < Math.min(selectedMedia.width, selectedMedia.height)}<p
@@ -2917,14 +2926,16 @@
                   </div>
                   <select
                     id="frame-rate"
-                    disabled={preservingHdr || !interpolationSupported}
-                    title={preservingHdr
-                      ? $t('enhance.finish.hdrPreservedReason')
-                      : !interpolationSupported
-                        ? $t('enhance.panel.frames.engineUnsupported')
-                        : highDepth
-                          ? highDepthReason
-                          : undefined}
+                    disabled={hasOwnSettings || preservingHdr || !interpolationSupported}
+                    title={hasOwnSettings
+                      ? sharedScopeTitle
+                      : preservingHdr
+                        ? $t('enhance.finish.hdrPreservedReason')
+                        : !interpolationSupported
+                          ? $t('enhance.panel.frames.engineUnsupported')
+                          : highDepth
+                            ? highDepthReason
+                            : undefined}
                     value={(settings.video_interpolation ?? 'off') === 'off'
                       ? 'off'
                       : slowMotion
@@ -2979,6 +2990,8 @@
                 </div>
                 <FixList
                   {preservingHdr}
+                  {hasOwnSettings}
+                  {sharedScopeTitle}
                   onlyIds={MOTION_FIX_IDS}
                   hideHead={true}
                   showAll={true}
@@ -3033,6 +3046,8 @@
               >
                 <FixList
                   {preservingHdr}
+                  {hasOwnSettings}
+                  {sharedScopeTitle}
                   excludeIds={VIDEO_CLEANUP_EXCLUDE}
                   heading={$t('enhance.panel.cleanUpAndDetail')}
                   showAll={true}
@@ -3110,6 +3125,8 @@
                 />
                 <FixList
                   {preservingHdr}
+                  {hasOwnSettings}
+                  {sharedScopeTitle}
                   onlyIds={AUDIO_FIX_IDS}
                   hideHead={true}
                   showAll={true}

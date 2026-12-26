@@ -94,8 +94,12 @@
   $: nextWindowStart =
     Math.floor(localStart / PREVIEW_WINDOW_SECONDS) * PREVIEW_WINDOW_SECONDS +
     PREVIEW_WINDOW_SECONDS;
-  // Windowed playback plays through; only a section or a clip loops.
-  $: continuesIntoNextWindow = windowed && !loops && !section && nextWindowStart < duration;
+  $: playbackEnd = section
+    ? sequenceDuration > 0
+      ? section.end * sequenceRateScale
+      : section.end
+    : duration;
+  $: continuesIntoNextWindow = windowed && nextWindowStart < playbackEnd;
   let windowLoading = false;
   let windowResume = false;
   let windowPrefetched = false;
@@ -189,6 +193,10 @@
   $: if ((combined?.video_url ?? '') !== lastCombinedUrl) {
     // The next window replaces this one in place: start again from the pane's start time.
     clearPendingSeeks();
+    if (lastCombinedUrl) {
+      originalLoaded = false;
+      enhancedLoaded = false;
+    }
     if (lastCombinedUrl && windowLoading) {
       started = false;
       originalMeta = false;
@@ -196,7 +204,7 @@
     }
     windowPrefetched = false;
     lastCombinedUrl = combined?.video_url ?? '';
-    combinedGlFailed = false;
+    combinedGlFailed = !useWebgl;
     combinedPainted = false;
     combinedAudioFallback = false;
     lastAudioSyncAt = 0;
@@ -664,7 +672,8 @@
       if (!combinedAudio.paused) combinedAudio.pause();
       return;
     }
-    if (combinedAudio.playbackRate !== playbackRate) combinedAudio.playbackRate = playbackRate;
+    if (combinedAudio.playbackRate !== effectivePlaybackRate)
+      combinedAudio.playbackRate = effectivePlaybackRate;
     const nowMs = performance.now();
     const threshold = combinedAudio.paused ? 0.04 : 0.45;
     const cooldown = combinedAudio.paused ? 0 : 1500;
@@ -746,7 +755,7 @@
     enhancedLoaded = false;
     loopAutoStarted = false;
     combinedPainted = false;
-    combinedGlFailed = false;
+    combinedGlFailed = !useWebgl;
     originalMeta = false;
     enhancedMeta = false;
     started = false;
@@ -856,10 +865,19 @@
   }
 
   /** The window ended while playing and the video goes on: load the next one and play on. */
-  function continueWindow(): void {
+  function continueWindow(targetTime = nextWindowStart): void {
     windowLoading = true;
     windowResume = true;
-    onWindowContinue(nextWindowStart, playbackRate);
+    onWindowContinue(targetTime, playbackRate);
+  }
+
+  function toMediaTime(displaySeconds: number): number {
+    return sequenceDuration > 0 ? displaySeconds * sequenceRateScale : displaySeconds;
+  }
+
+  function clampToDuration(video: HTMLMediaElement, seconds: number): number {
+    const cap = finiteDuration(video);
+    return cap > 0 ? Math.min(Math.max(0, seconds), cap) : Math.max(0, seconds);
   }
   $: if (keptDuration >= 0 && (originalLoaded || enhancedLoaded)) updateDuration();
 
@@ -874,10 +892,10 @@
     clearPendingSeeks();
     try {
       if (original) {
-        original.playbackRate = playbackRate;
-        const target = Math.min(
+        original.playbackRate = effectivePlaybackRate;
+        const target = clampToDuration(
+          original,
           (enhanced.currentTime || 0) + effectiveOriginalOffset,
-          finiteDuration(original),
         );
         if (Math.abs(original.currentTime - target) > 0.02) {
           applyVideoSeek('original', original, target);
@@ -888,7 +906,7 @@
           }
         }
       }
-      enhanced.playbackRate = playbackRate;
+      enhanced.playbackRate = effectivePlaybackRate;
       await Promise.all([original?.play(), enhanced.play()]);
       playing = true;
       if (useCombined) {
@@ -909,11 +927,17 @@
   }
 
   function alignDualOnPause(): void {
-    if (single || useCombined || !original || !enhanced || original.seeking) return;
-    const target = Math.min(
-      (enhanced.currentTime || 0) + effectiveOriginalOffset,
-      finiteDuration(original),
-    );
+    if (
+      single ||
+      useCombined ||
+      !original ||
+      !enhanced ||
+      original.seeking ||
+      enhanced.seeking ||
+      Boolean(pendingSeek.enhanced)
+    )
+      return;
+    const target = clampToDuration(original, (enhanced.currentTime || 0) + effectiveOriginalOffset);
     if (Number.isFinite(target) && Math.abs(original.currentTime - target) > 0.01) {
       applyVideoSeek('original', original, target);
     }
@@ -941,8 +965,8 @@
     }
     // Playing from outside the section, or from its end, starts at its start.
     if (section) {
-      if (currentTime < section.start || currentTime >= section.end - 0.02) {
-        seek(section.start);
+      if (displayTime < section.start || displayTime >= section.end - 0.02) {
+        seekDisplay(section.start);
       }
     } else if (windowed && currentTime >= windowEnd - 0.02 && continuesIntoNextWindow) {
       clearPendingSeeks();
@@ -1022,6 +1046,10 @@
       }
       if (pending.nudges >= MAX_SEEK_NUDGES) {
         clearSideSeek(which);
+        if (!playing) {
+          wantedPlay = false;
+          wantedPlaySilent = false;
+        }
         return;
       }
       pending.nudges += 1;
@@ -1041,7 +1069,7 @@
       clearSideSeek(which);
       return;
     }
-    const target = Math.min(seconds, finiteDuration(video));
+    const target = clampToDuration(video, seconds);
     if (video.seeking || Math.abs(video.currentTime - target) > 0.005) {
       pendingSeek[which] = { target, retries: 0, nudges: 0 };
       video.dataset.seekTarget = String(target);
@@ -1053,7 +1081,7 @@
   }
 
   function maybeStartLoop(): void {
-    if (!loops || loopAutoStarted) return;
+    if (!loops || loopAutoStarted || playbackError) return;
     loopAutoStarted = true;
     void startLoop();
   }
@@ -1089,7 +1117,7 @@
 
   function seek(seconds: number): void {
     const maxTime = duration || sequenceDuration || 0;
-    const target = Math.max(0, Math.min(maxTime, seconds));
+    const target = maxTime > 0 ? Math.max(0, Math.min(maxTime, seconds)) : Math.max(0, seconds);
     currentTime = target;
     if (windowed && (target < localStart || (target >= windowEnd && windowEnd < duration))) {
       onWindowSeek(target, playbackRate);
@@ -1155,6 +1183,8 @@
 
   function step(direction: -1 | 1): void {
     wantedPlay = false;
+    wantedPlaySilent = false;
+    clearPendingSeeks();
     enhanced.pause();
     original?.pause();
     combinedAudio?.pause();
@@ -1192,12 +1222,23 @@
       duration > 0 &&
       currentTime >= duration
     ) {
-      if (section) {
-        if (!enhanced.seeking) seek(section.start);
-        return;
-      }
-      if (loops) {
-        if (!enhanced.seeking) seek(localStart);
+      if (section || loops) {
+        if (!enhanced.seeking) {
+          const loopStart = section ? toMediaTime(section.start) : 0;
+          if (
+            windowed &&
+            (loopStart < localStart || (loopStart >= windowEnd && windowEnd < duration))
+          ) {
+            clearPendingSeeks();
+            enhanced.pause();
+            combinedAudio?.pause();
+            stopCombinedClock();
+            playing = false;
+            continueWindow(loopStart);
+          } else {
+            seek(loopStart);
+          }
+        }
         return;
       }
       enhanced.pause();
@@ -1222,18 +1263,20 @@
       exactDirect ? fps : 0,
     );
     if (decision.seekTo !== null)
-      original.currentTime = Math.min(
-        decision.seekTo + effectiveOriginalOffset,
-        finiteDuration(original),
-      );
+      original.currentTime = clampToDuration(original, decision.seekTo + effectiveOriginalOffset);
     if (original.playbackRate !== decision.playbackRate) {
       original.playbackRate = decision.playbackRate;
     }
   }
 
   /** What the pane remembers when it opens the section: where the player is and how fast. */
-  export function playerState(): { time: number; rate: number; duration: number } {
-    return { time: liveTime(), rate: playbackRate, duration };
+  export function playerState(): {
+    time: number;
+    rate: number;
+    duration: number;
+    displayDuration: number;
+  } {
+    return { time: liveTime(), rate: playbackRate, duration, displayDuration };
   }
 
   /** The time the video element has now; `currentTime` follows it a few times a second. */
@@ -1242,9 +1285,14 @@
     return typeof now === 'number' && Number.isFinite(now) ? now + localStart : currentTime;
   }
 
+  function liveDisplayTime(): number {
+    const time = liveTime();
+    return sequenceDuration > 0 && sequenceRateScale > 0 ? time / sequenceRateScale : time;
+  }
+
   /** The time of the frame the player shows, on the source's frame grid. */
   export function frameTime(): number {
-    const time = liveTime();
+    const time = liveDisplayTime();
     return sectionFps > 0
       ? Math.floor(time * sectionFps + 1e-6) / sectionFps
       : Math.round(time * 100) / 100;
@@ -1252,12 +1300,14 @@
 
   export function pausePlayer(): void {
     wantedPlay = false;
+    wantedPlaySilent = false;
     enhanced?.pause();
     original?.pause();
     combinedAudio?.pause();
     stopCombinedClock();
     playing = false;
     alignDualOnPause();
+    clearPendingSeeks();
   }
 
   export function goTo(seconds: number): void {
@@ -1275,39 +1325,39 @@
   function sectionHandle(handle: 'start' | 'end', range: SectionRange): void {
     onSectionChange(range);
     // The middle of the frame that starts (or follows) the end, so the picture is that frame.
-    seek(range[handle] + (sectionFps > 0 ? 0.5 / sectionFps : 0));
+    seekDisplay(range[handle] + (sectionFps > 0 ? 0.5 / sectionFps : 0));
   }
 
   /** I and O: the end at the frame the player shows. */
   export function markSection(handle: 'start' | 'end'): void {
-    if (!section || !(duration > 0)) return;
+    if (!section || !(displayDuration > 0)) return;
     const time = frameTime();
     onSectionChange(
       handle === 'start'
-        ? setIn(section, time, duration, sectionFps)
-        : setOut(section, time, duration, sectionFps),
+        ? setIn(section, time, displayDuration, sectionFps)
+        : setOut(section, time, displayDuration, sectionFps),
     );
   }
 
   /** Shift+I and Shift+O: the player goes to an end. */
   export function jumpToSection(handle: 'start' | 'end'): void {
-    if (section) seek(section[handle]);
+    if (section) seekDisplay(section[handle]);
   }
 
   /** A handle dragged: the range follows and the picture shows that frame. */
   function dragSection(handle: 'start' | 'end', time: number): void {
-    if (!section || !(duration > 0)) return;
+    if (!section || !(displayDuration > 0)) return;
     sectionHandle(
       handle,
       handle === 'start'
-        ? setIn(section, time, duration, sectionFps)
-        : setOut(section, time, duration, sectionFps),
+        ? setIn(section, time, displayDuration, sectionFps)
+        : setOut(section, time, displayDuration, sectionFps),
     );
   }
 
   function stepSection(handle: 'start' | 'end', direction: -1 | 1, by: 'frame' | 'second'): void {
-    if (!section || !(duration > 0)) return;
-    sectionHandle(handle, moveHandle(section, handle, direction, by, duration, sectionFps));
+    if (!section || !(displayDuration > 0)) return;
+    sectionHandle(handle, moveHandle(section, handle, direction, by, displayDuration, sectionFps));
   }
 
   // Playback stays inside the section: at its end it goes back to its start and plays on.
@@ -1315,15 +1365,30 @@
   $: if (section && playing && !watching) watching = requestAnimationFrame(watchSection);
   function watchSection(): void {
     watching = 0;
-    if (!section || !playing || !enhanced) return;
+    if (!section || !playing || !enhanced || windowLoading) return;
     // Leave natural media-end (`ended` / `paused`) to `on:ended`, or seeking would clear `ended`.
     if (
       !enhanced.seeking &&
       !enhanced.ended &&
       !enhanced.paused &&
-      (liveTime() >= section.end - 0.001 || liveTime() < section.start - 0.5)
+      (liveDisplayTime() >= section.end - 0.001 || liveDisplayTime() < section.start - 0.5)
     ) {
-      seek(section.start);
+      const loopStart = toMediaTime(section.start);
+      if (
+        windowed &&
+        (loopStart < localStart || (loopStart >= windowEnd && windowEnd < duration))
+      ) {
+        clearPendingSeeks();
+        windowLoading = true;
+        windowResume = true;
+        enhanced.pause();
+        combinedAudio?.pause();
+        stopCombinedClock();
+        playing = false;
+        onWindowContinue(loopStart, playbackRate);
+        return;
+      }
+      seek(loopStart);
     }
     watching = requestAnimationFrame(watchSection);
   }
@@ -1344,9 +1409,9 @@
       clearPendingSeeks();
       if (original) {
         original.playbackRate = effectivePlaybackRate;
-        const target = Math.min(
+        const target = clampToDuration(
+          original,
           (enhanced.currentTime || 0) + effectiveOriginalOffset,
-          finiteDuration(original),
         );
         if (Math.abs(original.currentTime - target) > 0.02) original.currentTime = target;
       }
@@ -1391,6 +1456,7 @@
       )
     )
       return;
+    if (playbackError) return;
     event.preventDefault();
     void togglePlayback();
   }
@@ -1420,11 +1486,16 @@
     playing = false;
     wantedPlay = false;
     wantedPlaySilent = false;
+    windowLoading = false;
+    windowResume = false;
+    clearPendingSeeks();
     original?.pause();
     enhanced.pause();
     combinedAudio?.pause();
     stopCombinedClock();
     stopCombinedSeekPaint();
+    stopDualClock();
+    clearDirectFrames();
     if (code === 3 || code === 4) dispatch('compatibilityneeded');
     const formattedCode = formatNumber(code, { useGrouping: false });
     playbackError = single
@@ -1543,25 +1614,35 @@
           if (continues) {
             continueWindow();
           } else if (shouldLoop) {
-            seek(windowed ? Math.max(localStart, section?.start ?? 0) : (section?.start ?? 0));
-            if (enhanced.seeking) {
-              wantedPlay = true;
-              wantedPlaySilent = true;
+            const loopStart = section ? toMediaTime(section.start) : 0;
+            if (
+              windowed &&
+              (loopStart < localStart || (loopStart >= windowEnd && windowEnd < duration))
+            ) {
+              continueWindow(loopStart);
             } else {
-              void startLoop();
+              seek(loopStart);
+              if (enhanced.seeking) {
+                wantedPlay = true;
+                wantedPlaySilent = true;
+              } else {
+                void startLoop();
+              }
             }
           }
         }}
         on:pause={() => {
           if (
-            enhanced.ended &&
-            (playing || wantedPlay) &&
-            (Boolean(section) || loops || continuesIntoNextWindow)
+            windowLoading ||
+            (enhanced.ended &&
+              (playing || wantedPlay) &&
+              (Boolean(section) || loops || continuesIntoNextWindow))
           )
             return;
           wantedPlay = false;
           wantedPlaySilent = false;
           playing = false;
+          clearPendingSeeks();
           combinedAudio?.pause();
           stopCombinedClock();
           paintCombined(true);
@@ -1660,7 +1741,7 @@
               original?.pause();
               // A section that reaches the end of the video, and a clip, loop from their start.
               if (shouldLoop) {
-                seek(section?.start ?? 0);
+                seek(section ? toMediaTime(section.start) : 0);
                 if (enhanced.seeking || original?.seeking) {
                   wantedPlay = true;
                   wantedPlaySilent = true;
@@ -1678,11 +1759,13 @@
               playing = false;
               original?.pause();
               alignDualOnPause();
+              clearPendingSeeks();
             }}
             on:playing={() => {
               scheduleDualClock('enhanced');
               if (original && original.paused && !original.seeking) {
-                if (original.playbackRate !== playbackRate) original.playbackRate = playbackRate;
+                if (original.playbackRate !== effectivePlaybackRate)
+                  original.playbackRate = effectivePlaybackRate;
                 void original.play().catch(() => undefined);
               }
             }}

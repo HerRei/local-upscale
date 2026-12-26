@@ -1803,6 +1803,28 @@ impl EnhanceSettings {
     /// file see them.
     pub fn over_settings(&self, shared: &UiSettings) -> UiSettings {
         let mut settings = shared.clone();
+        if settings.task == "upscale" || settings.task == "denoise" {
+            let upscale = self.output_scale > 1
+                || self.target_size.is_some()
+                || crate::catalog::photo_model_runs_at_1x(&self.selected_model_id);
+            settings.task = if upscale {
+                "upscale".into()
+            } else {
+                "denoise".into()
+            };
+        } else if settings.task == "video" {
+            let upscale = self.output_scale > 1
+                || (!self.selected_video_model_id.is_empty()
+                    && self.selected_video_model_id != "frame_by_frame");
+            settings.video_task = if upscale {
+                "upscale".into()
+            } else {
+                "denoise".into()
+            };
+            if !upscale {
+                settings.video_target_resolution = 0;
+            }
+        }
         settings.quality = self.quality.clone();
         settings.content = self.content.clone();
         settings.fixes = self.fixes.clone();
@@ -1821,6 +1843,28 @@ impl EnhanceSettings {
     /// name stays out: a recipe is shared.
     pub fn over_input(&self, shared: &StartBatchInput) -> StartBatchInput {
         let mut input = shared.clone();
+        if input.task == "upscale" || input.task == "denoise" {
+            let upscale = self.output_scale > 1
+                || self.target_size.is_some()
+                || crate::catalog::photo_model_runs_at_1x(&self.selected_model_id);
+            input.task = if upscale {
+                "upscale".into()
+            } else {
+                "denoise".into()
+            };
+        } else if input.task == "video" {
+            let upscale = self.output_scale > 1
+                || (!self.selected_video_model_id.is_empty()
+                    && self.selected_video_model_id != "frame_by_frame");
+            input.video_task = if upscale {
+                "upscale".into()
+            } else {
+                "denoise".into()
+            };
+            if !upscale {
+                input.video_target_resolution = 0;
+            }
+        }
         input.model_id = self.selected_model_id.clone();
         input.video_model_id = self.selected_video_model_id.clone();
         input.fix_stages = self.fix_stages.clone();

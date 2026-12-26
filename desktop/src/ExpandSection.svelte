@@ -17,6 +17,7 @@
     setField,
     SHAPES,
     shapeTooLarge,
+    tooSmall as photoTooSmall,
     type Shape,
     type Sides,
   } from './lib/expand';
@@ -64,8 +65,9 @@
   onDestroy(() => clearTimeout(announceTimer));
   $: widthRange = fieldRange(photo, 'width');
   $: heightRange = fieldRange(photo, 'height');
-  // A photo of a pixel or two has no room on any side: nothing to offer (GUI R2 C2-09).
-  $: tooSmall = Boolean(media) && widthRange.max <= photo.width && heightRange.max <= photo.height;
+  $: tooSmall =
+    Boolean(media) &&
+    (photoTooSmall(photo) || (widthRange.max <= photo.width && heightRange.max <= photo.height));
   $: sizeOff = off || tooSmall;
   $: shapeLabel = (id: Shape): string =>
     id === 'free'
@@ -91,7 +93,10 @@
       input.value = String(axis === 'width' ? size.width : size.height);
       return;
     }
-    onSides(setField(media, sides, axis, value, shape));
+    const next = setField(media, sides, axis, value, shape);
+    const nextSize = newSize(media, next);
+    onSides(next);
+    input.value = String(axis === 'width' ? nextSize.width : nextSize.height);
   }
 
   function fieldKey(axis: 'width' | 'height', event: KeyboardEvent): void {

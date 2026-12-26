@@ -487,6 +487,8 @@ export function photoModelUnavailable(
     const needed = model.min_vram_gb;
     const gpu = capabilities.devices.find((device) => device.id === deviceId);
     const memory = gpu ? Math.round(gpu.total_memory / GIB) : 0;
+    const flashRocmFloor = Math.floor(9.75 * GIB);
+    const flashReferenceNeed = Math.floor(4.04 * GIB) + 278 * 4096 * 4096 + Math.floor(1.5 * GIB);
     if (needed > 0 && memory > 0 && memory < needed) {
       return photoUnavailable(
         tr('modelLibrary.photoBundle.unavail.gpuTooSmallNoAlt', {
@@ -497,6 +499,34 @@ export function photoModelUnavailable(
         tr('modelLibrary.video.unavail.needsGpuTag', { needed: fmtInt(needed) }),
         true,
       );
+    }
+    if (model.family === FLASH_FAMILY && gpu) {
+      if (gpu.type === 'rocm' && gpu.total_memory > 0 && gpu.total_memory < flashRocmFloor) {
+        const rocmNeed = formatNeedGb(flashRocmFloor);
+        return photoUnavailable(
+          tr('modelLibrary.photoBundle.unavail.gpuTooSmallReason', {
+            name,
+            need: rocmNeed,
+            hasGb: fmtInt(memory),
+            alternative,
+          }),
+          tr('modelLibrary.video.unavail.needsGpuTag', { needed: rocmNeed }),
+          true,
+        );
+      }
+      if (gpu.free_memory > 0 && gpu.free_memory < flashReferenceNeed) {
+        const flashNeed = formatNeedGb(flashReferenceNeed);
+        return photoUnavailable(
+          tr('modelLibrary.photoBundle.unavail.busyGpuReason', {
+            name,
+            need: flashNeed,
+            avail: formatAvailableGb(gpu.free_memory),
+            alternative,
+          }),
+          tr('modelLibrary.photoBundle.unavail.busyGpuTag', { need: flashNeed }),
+          true,
+        );
+      }
     }
     // On ROCm with MIOpen FIND_MODE=FAST (lanes 526/533), whole-tile 1024 px FLUX VAE decode
     // adds a 4.50 GiB im2col workspace, raising the Kandinsky 4B resident VRAM floor in

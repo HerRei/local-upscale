@@ -7,7 +7,14 @@ import EditComposer from './EditComposer.svelte';
 import ExpandOverlay from './ExpandOverlay.svelte';
 import ExpandSection from './ExpandSection.svelte';
 import { NO_SIDES, type Sides } from './lib/expand';
-import { clearExpand, expandMode, expandPrompt, expandSides, setExpand } from './lib/expandStore';
+import {
+  clearExpand,
+  expandMode,
+  expandPrompt,
+  expandShape,
+  expandSides,
+  setExpand,
+} from './lib/expandStore';
 import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
 import { buildEditStartInput } from './lib/startInput';
 import type { EditModel, MediaItem, UiSettings } from './lib/types';
@@ -392,5 +399,37 @@ describe('the store', () => {
     setExpand('p1', { left: 5, top: 0, right: 0, bottom: 0 });
     clearExpand('p1');
     expect(get(expandSides)).toEqual({});
+  });
+  it('stores expandShape per mediaId and clears it in clearExpand', () => {
+    expect(get(expandShape)).toEqual({});
+    expandShape.set({ p1: '1:1', p2: '16:9' });
+    clearExpand('p1');
+    expect(get(expandShape)).toEqual({ p2: '16:9' });
+  });
+  it('disables Expand controls and shows tooSmall note for < 64 px photos, and re-syncs clamped input values', async () => {
+    const view = render(ExpandSection, {
+      media: { width: 48, height: 48 },
+      sides: NO_SIDES,
+      shape: 'free',
+      prompt: '',
+      onShape: vi.fn(),
+      onSides: vi.fn(),
+    });
+    expect(screen.getByText('This photo is too small to expand.')).toBeTruthy();
+    expect((screen.getByRole('combobox', { name: 'Shape' }) as HTMLSelectElement).disabled).toBe(
+      true,
+    );
+    expect((screen.getByLabelText('Width in pixels') as HTMLInputElement).disabled).toBe(true);
+
+    await view.rerender({
+      media: { width: 4000, height: 3000 },
+      sides: NO_SIDES,
+      shape: 'free',
+    });
+    const widthInput = screen.getByLabelText('Width in pixels') as HTMLInputElement;
+    expect(widthInput.disabled).toBe(false);
+    widthInput.value = '500';
+    await fireEvent.change(widthInput);
+    expect(widthInput.value).toBe('4000');
   });
 });

@@ -213,17 +213,25 @@ describe('ownSettings', () => {
       ...shared,
       task: 'video' as const,
       video_task: 'denoise' as const,
+      output_scale: 1,
       video_target_resolution: 1080,
     };
-    const clip: MediaItem = { ...makePhoto('v1', enhancePart(videoShared)), kind: 'video' };
+    const restoreClip: MediaItem = {
+      ...makePhoto('v1', enhancePart(videoShared)),
+      kind: 'video',
+    };
+    const upscaleClip: MediaItem = {
+      ...makePhoto('v2', enhancePart({ ...videoShared, video_task: 'upscale', output_scale: 4 })),
+      kind: 'video',
+    };
     expect(
-      incompatibleOwnSettingsReason(videoShared, clip, {
+      incompatibleOwnSettingsReason(videoShared, restoreClip, {
         video_task: 'upscale',
         selected_video_model_id: 'seedvr2_7b_fp8',
       }),
     ).toBe('video_task');
     expect(
-      incompatibleOwnSettingsReason({ ...videoShared, video_task: 'upscale' }, clip, {
+      incompatibleOwnSettingsReason({ ...videoShared, video_task: 'upscale' }, upscaleClip, {
         output_scale: 3,
         video_target_resolution: 0,
       }),
@@ -231,7 +239,7 @@ describe('ownSettings', () => {
     expect(
       incompatibleOwnSettingsReason(
         { ...videoShared, video_task: 'upscale', video_target_resolution: 0 },
-        clip,
+        upscaleClip,
         { output_scale: 3, video_target_resolution: 0 },
       ),
     ).toBeNull();
@@ -249,5 +257,73 @@ describe('ownSettings', () => {
       message:
         'Switching between a target resolution and a scale factor is shared. Switch to All videos first.',
     });
+  });
+
+  it('derives item-level task and video_task from own_settings even when shared switches Same <-> 2x/4x, and blocks shared video option mutations', () => {
+    const base = demoSnapshot().settings;
+    const upscaleOwn: EnhanceSettings = {
+      ...enhancePart({ ...base, task: 'upscale', output_scale: 4 }),
+      selected_model_id: 'localsr_quick_x4_v1',
+      output_scale: 4,
+    };
+    const restoreOwn: EnhanceSettings = {
+      ...enhancePart({ ...base, task: 'denoise', output_scale: 1 }),
+      selected_model_id: 'denoise_realplksr_1x',
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      output_scale: 1,
+    };
+    const kandinsky1xOwn: EnhanceSettings = {
+      ...upscaleOwn,
+      selected_model_id: 'kandinsky_imagesr_2_q8',
+      output_scale: 1,
+    };
+
+    // Shared flips to denoise (1x), yet the 4x own_settings photo and 1x Kandinsky photo stay upscale.
+    const sharedDenoise = { ...base, task: 'denoise' as const, output_scale: 1 };
+    expect(effectiveSettings(sharedDenoise, makePhoto('u', upscaleOwn)).task).toBe('upscale');
+    expect(effectiveSettings(sharedDenoise, makePhoto('k', kandinsky1xOwn)).task).toBe('upscale');
+
+    // Shared flips to upscale (4x), yet the 1x own_settings photo stays denoise.
+    const sharedUpscale = { ...base, task: 'upscale' as const, output_scale: 4 };
+    expect(effectiveSettings(sharedUpscale, makePhoto('r', restoreOwn)).task).toBe('denoise');
+
+    // Same derivation for videos: 1x frame-by-frame stays denoise while 2x or temporal stays upscale.
+    const videoUpscaleShared = {
+      ...base,
+      task: 'video' as const,
+      video_task: 'upscale' as const,
+      output_scale: 2,
+      video_target_resolution: 1080,
+      deflicker: false,
+      video_interpolation: 'off' as const,
+      video_clean_audio: false,
+    };
+    const videoRestoreClip: MediaItem = {
+      ...makePhoto('vr', { ...restoreOwn, selected_video_model_id: 'frame_by_frame' }),
+      kind: 'video',
+    };
+    const effVideoRestore = effectiveSettings(videoUpscaleShared, videoRestoreClip);
+    expect(effVideoRestore.video_task).toBe('denoise');
+    expect(effVideoRestore.video_target_resolution).toBe(0);
+
+    // Shared-only video toggles (deflicker, Frames, Clean up audio) are rejected under own_settings.
+    const videoUpscaleClip: MediaItem = {
+      ...makePhoto('vu', { ...upscaleOwn, selected_video_model_id: 'frame_by_frame' }),
+      kind: 'video',
+    };
+    expect(
+      incompatibleOwnSettingsReason(videoUpscaleShared, videoUpscaleClip, { deflicker: true }),
+    ).not.toBeNull();
+    expect(
+      incompatibleOwnSettingsReason(videoUpscaleShared, videoUpscaleClip, {
+        video_clean_audio: true,
+      }),
+    ).not.toBeNull();
+    expect(
+      incompatibleOwnSettingsReason(videoUpscaleShared, videoUpscaleClip, {
+        video_interpolation: 'x2',
+      }),
+    ).not.toBeNull();
   });
 });

@@ -124,6 +124,9 @@
     moved: boolean;
   } | null = null;
   let handleEl: HTMLButtonElement | undefined;
+  let viewSwitchEl: HTMLDivElement | undefined;
+  let originalViewBtn: HTMLButtonElement | undefined;
+  let resultViewBtn: HTMLButtonElement | undefined;
   let sideGroupEl: HTMLDivElement | undefined;
   let sideABtn: HTMLButtonElement | undefined;
   let sideBBtn: HTMLButtonElement | undefined;
@@ -734,13 +737,22 @@
       target?.closest(
         'button, a[href], [role="button"], [role="switch"], [role="slider"], [role="checkbox"], [role="radio"], [role="tab"]',
       ) &&
-      !target.closest('.patch-move-handle')
+      !target.closest('.patch-move-handle, .patch-view-btn')
     )
       return;
     event.preventDefault();
     if (event.repeat) return;
     dismissHint();
+    const active = document.activeElement;
+    const focusInsideSwitch = Boolean(
+      (viewSwitchEl && active instanceof Node && viewSwitchEl.contains(active)) ||
+      target?.closest('.patch-view-btn'),
+    );
+    const nextOriginal = !pickedOriginal;
     togglePreviewResult();
+    if (focusInsideSwitch) {
+      (nextOriginal ? originalViewBtn : resultViewBtn)?.focus();
+    }
   }
 
   function flipKey(event: KeyboardEvent): void {
@@ -875,8 +887,14 @@
           </span>
         </button>
         <span class="patch-handle-sep" aria-hidden="true"></span>
-        <div class="patch-view-switch" role="radiogroup" aria-label={$t('viewer.patch.toggleAria')}>
+        <div
+          bind:this={viewSwitchEl}
+          class="patch-view-switch"
+          role="radiogroup"
+          aria-label={$t('viewer.patch.toggleAria')}
+        >
           <button
+            bind:this={originalViewBtn}
             type="button"
             role="radio"
             class="patch-view-btn"
@@ -896,6 +914,7 @@
             {$t('modelExample.original')}
           </button>
           <button
+            bind:this={resultViewBtn}
             type="button"
             role="radio"
             class="patch-view-btn"

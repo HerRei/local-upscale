@@ -1587,4 +1587,62 @@ describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
     expect(unknownResult.unknownSize).toBe(true);
     expect(unknownResult.sizeLabel).toBe('');
   });
+
+  it('cancels an in-flight host preview when syncPatch(slot, null) follows holdPatch(slot)', () => {
+    const cancelPatchPreview = vi.mocked(api.cancelPatchPreview);
+    cancelPatchPreview.mockClear();
+    requestPatchPreview.mockReset();
+    requestPatchPreview.mockReturnValue(new Promise<void>(() => {}));
+
+    const { square } = setup();
+    square.syncPatch('a', request('a', 'localsr_quick_x4_v1'), '1');
+    expect(requestPatchPreview).toHaveBeenCalledTimes(1);
+
+    square.holdPatch('a');
+    square.syncPatch('a', null, '');
+    expect(cancelPatchPreview).toHaveBeenCalledWith('a');
+  });
+
+  it('keeps frameIndex in patchPlaces during slider drag so release does not force an immediate recompute', () => {
+    vi.useFakeTimers();
+    try {
+      requestPatchPreview.mockReset();
+      requestPatchPreview.mockResolvedValue(undefined);
+
+      const { square } = setup();
+      const baseReq = { ...request('a', 'localsr_quick_x4_v1'), frameIndex: 12 };
+      square.syncPatch('a', baseReq, '1');
+      expect(requestPatchPreview).toHaveBeenCalledTimes(1);
+      requestPatchPreview.mockClear();
+
+      // Dragging a step slider sends stageLimit != null without changing place.
+      square.syncPatch('a', { ...baseReq, stageLimit: 0 }, '1', false, true);
+      expect(requestPatchPreview).toHaveBeenCalledTimes(1);
+      expect(requestPatchPreview).toHaveBeenLastCalledWith(
+        expect.objectContaining({ stageLimit: 0, force: false }),
+      );
+      requestPatchPreview.mockClear();
+
+      // Releasing the slider (stageLimit cleared) on the same frame and region must debounce
+      // with force: false instead of mistaking the place as moved and firing force: true immediately.
+      square.syncPatch(
+        'a',
+        {
+          ...baseReq,
+          stageLimit: undefined,
+          input: { ...baseReq.input, tile_size: 192 },
+        },
+        '1',
+      );
+      expect(requestPatchPreview).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(400);
+      expect(requestPatchPreview).toHaveBeenCalledTimes(1);
+      expect(requestPatchPreview).toHaveBeenLastCalledWith(
+        expect.objectContaining({ force: false }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
