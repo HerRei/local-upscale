@@ -156,6 +156,20 @@
                 "items": { "type": "string", "minLength": 1 },
                 "maxItems": 8,
                 "description": "Additional reference image paths passed after the photo in order."
+              },
+              "user_loras": {
+                "type": ["array", "null"],
+                "maxItems": 6,
+                "items": {
+                  "type": "object",
+                  "required": ["path", "weight"],
+                  "properties": {
+                    "path": { "type": "string", "minLength": 1 },
+                    "weight": { "type": "number", "minimum": 0, "maximum": 2 }
+                  },
+                  "additionalProperties": false
+                },
+                "description": "User-selected .safetensors LoRA adapters with per-adapter strength, staged into a job-scoped --lora-model-dir; sent only to engines that list the edit_user_loras feature."
               }
             },
             "additionalProperties": false

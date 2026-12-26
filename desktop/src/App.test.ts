@@ -359,6 +359,9 @@ const api = vi.hoisted(() => ({
   chooseEditReferences: vi.fn(async () => undefined),
   addEditReferences: vi.fn(async () => ({ added: 0, skipped: 0 })),
   removeEditReferences: vi.fn(async () => undefined),
+  chooseEditUserLoras: vi.fn(async () => ({ added: [], errors: [] })),
+  removeEditUserLora: vi.fn(async () => undefined),
+  setEditUserLoraWeight: vi.fn(async () => undefined),
   openEditLink: vi.fn(async () => undefined),
   chooseEditRuntime: vi.fn(async (): Promise<string | null> => null),
   chooseEditModelFile: vi.fn(

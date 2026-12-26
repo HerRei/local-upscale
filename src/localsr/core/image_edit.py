@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,7 @@ from localsr.core.edit_memory import (
     runs_on_cpu,
     with_addon,
     with_expand_photo_model,
+    with_user_loras,
 )
 from localsr.core.face_compositing import load_mask
 from localsr.core.image_formats import (
@@ -87,6 +89,10 @@ STEP_MODEL_KIND = "step_model"
 # "full" runs the bundle's own steps and guidance; "lightning" adds the family's 4-step
 # LoRA from the catalog and runs its steps and guidance instead.
 EDIT_SPEEDS = ("full", "lightning")
+EDIT_USER_LORAS_FEATURE = "edit_user_loras"
+MAX_USER_LORAS = 6
+MIN_USER_LORA_WEIGHT = 0.0
+MAX_USER_LORA_WEIGHT = 2.0
 CUSTOM_EDIT_MODEL_ID = "__custom__"
 # The runtime loads every <lora:NAME:WEIGHT> in a prompt, from its LoRA folder or from
 # an absolute path, so an instruction never carries one, closed or not.
@@ -407,17 +413,31 @@ def preview_edits(
         preference = (True, True, True, 0)
         needs_native = not is_kandinsky_i2i(model)
         lightning = candidate.get("speed") == "lightning"
-        if (
+        preview_loras: list[dict[str, Any]] = []
+        missing_lora_message = ""
+        if needs_native and candidate.get("user_loras"):
+            try:
+                preview_loras = _preview_user_loras(candidate["user_loras"])
+            except (FileNotFoundError, ValueError) as error:
+                missing_lora_message = str(error)
+        has_user_loras = bool(preview_loras)
+        if missing_lora_message:
+            result.update(reason="missing_lora", message=missing_lora_message)
+        elif (
             runtime_path is not None
             and needs_native
-            and (runtime is None or (lightning and not lightning_available))
+            and (runtime is None or ((lightning or has_user_loras) and not lightning_available))
         ):
             result.update(
                 reason="runtime",
                 message=(
-                    "Lightning editing isn’t available with this runtime. Turn Lightning off."
-                    if runtime is not None and lightning
-                    else "Editing isn’t available in this build. Use Fix."
+                    "This editing runtime cannot load LoRAs. Reinstall LocalSR to get its own runtime back."
+                    if runtime is not None and has_user_loras and not lightning
+                    else (
+                        "Lightning editing isn’t available with this runtime. Turn Lightning off."
+                        if runtime is not None and lightning
+                        else "Editing isn’t available in this build. Use Fix."
+                    )
                 ),
             )
         elif not edit_device_supports(route, model):
@@ -436,6 +456,8 @@ def preview_edits(
             else:
                 addon = speed_addon(model["family"], "lightning") if lightning else None
                 planned = with_addon(model, addon) if addon else model
+                if preview_loras:
+                    planned = with_user_loras(planned, preview_loras)
                 options = _edit_plan_options(candidate)
                 preference = _preview_preference(model, addon, readings.get(device) or memory)
                 ceiling = edit_ceiling(planned, memory)
@@ -493,25 +515,23 @@ def plan_or_suggest_alternative(
     data: dict,
     *,
     bundle_dir: str | None = None,
+    user_loras: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
 ) -> EditPlan:
     """Plan the run and name a smaller, currently admissible alternative on refusal."""
     settings = _edit_plan_options(data)
     dimension = data.get("max_dimension", 512)
+    base = with_addon(model, addon) if addon else model
+    planned_model = with_user_loras(base, user_loras) if user_loras else base
     try:
-        return plan_edit(
-            with_addon(model, addon) if addon else model, memory, dimension, **settings
-        )
+        return plan_edit(planned_model, memory, dimension, **settings)
     except MemoryError as refusal:
         alternative = lighter_alternative(model)
         planned = None
         if alternative is not None:
             try:
-                planned = plan_edit(
-                    with_addon(alternative, addon) if addon else alternative,
-                    memory,
-                    dimension,
-                    **settings,
-                )
+                alt_base = with_addon(alternative, addon) if addon else alternative
+                alt_planned = with_user_loras(alt_base, user_loras) if user_loras else alt_base
+                planned = plan_edit(alt_planned, memory, dimension, **settings)
             except (MemoryError, ValueError):
                 pass
         if planned is None:
@@ -541,12 +561,13 @@ def plan_or_suggest_alternative(
                 if addon and candidate_addon is None:
                     continue
                 try:
-                    candidate_plan = plan_edit(
-                        with_addon(candidate, candidate_addon) if candidate_addon else candidate,
-                        memory,
-                        dimension,
-                        **settings,
+                    cand_base = (
+                        with_addon(candidate, candidate_addon) if candidate_addon else candidate
                     )
+                    cand_planned = (
+                        with_user_loras(cand_base, user_loras) if user_loras else cand_base
+                    )
+                    candidate_plan = plan_edit(cand_planned, memory, dimension, **settings)
                 except (MemoryError, ValueError):
                     continue
                 raise MemoryError(
@@ -578,6 +599,154 @@ def strip_lora_tags(prompt: str) -> str:
         if cleaned == prompt:
             return cleaned
         prompt = cleaned
+
+
+def sanitize_lora_stem(filename: str, index: int, prefix: str = "user_lora") -> str:
+    """Return a collision-free ASCII stem safe for sd-cli's <lora:NAME:WEIGHT> parser."""
+    stem = filename
+    if stem.lower().endswith(".safetensors"):
+        stem = stem[:-12]
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", stem).strip("_-")[:48]
+    if not cleaned:
+        cleaned = "adapter"
+    return f"{prefix}_{index}_{cleaned}"
+
+
+def _preview_user_loras(raw_loras: Any) -> list[dict[str, Any]]:
+    """Resolve user LoRA sizes for memory preview without exposing full paths in errors."""
+    if not raw_loras:
+        return []
+    if not isinstance(raw_loras, list):
+        raise ValueError("user_loras must be a list of LoRA adapters.")
+    if len(raw_loras) > MAX_USER_LORAS:
+        raise ValueError(f"You can add up to {MAX_USER_LORAS} LoRAs.")
+    resolved: list[dict[str, Any]] = []
+    for entry in raw_loras:
+        if not isinstance(entry, dict):
+            raise ValueError("user_loras entries must be objects.")
+        raw_size = entry.get("size_bytes")
+        raw_path = entry.get("path")
+        if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size > 0:
+            name = str(entry.get("filename") or (Path(raw_path).name if isinstance(raw_path, str) else "lora.safetensors"))
+            resolved.append({"filename": name, "size_bytes": raw_size})
+            continue
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\0" in raw_path:
+            raise ValueError("Choose a .safetensors file.")
+        path = Path(raw_path)
+        if path.suffix.lower() != ".safetensors":
+            raise ValueError("Choose a .safetensors file.")
+        try:
+            real = path.resolve(strict=True)
+        except OSError as error:
+            raise FileNotFoundError(
+                f"Can\u2019t find {path.name}. Remove it and add it again."
+            ) from error
+        if not real.is_file() or real.suffix.lower() != ".safetensors":
+            raise ValueError(f"Can\u2019t read {path.name}.")
+        size_bytes = real.stat().st_size
+        if size_bytes <= 0:
+            raise ValueError(f"{path.name} isn\u2019t a valid LoRA.")
+        resolved.append({"filename": path.name, "size_bytes": size_bytes})
+    return resolved
+
+
+def validate_user_loras(
+    raw_loras: Any, model: dict, *, expanding: bool = False
+) -> list[dict[str, Any]]:
+    """Validate user-selected .safetensors LoRAs and return canonicalized entries with sizes."""
+    if raw_loras is None:
+        return []
+    if not isinstance(raw_loras, list):
+        raise ValueError("user_loras must be a list of LoRA adapters.")
+    if not raw_loras:
+        return []
+    if is_kandinsky_i2i(model):
+        raise ValueError("LoRAs are unavailable for this model.")
+    if expanding:
+        raise ValueError("Expand cannot be combined with user LoRAs.")
+    if len(raw_loras) > MAX_USER_LORAS:
+        raise ValueError(f"You can add up to {MAX_USER_LORAS} LoRAs.")
+    seen: set[Path] = set()
+    validated: list[dict[str, Any]] = []
+    for entry in raw_loras:
+        if not isinstance(entry, dict):
+            raise ValueError("Each user LoRA must specify path and weight.")
+        raw_path = entry.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\0" in raw_path:
+            raise ValueError("Choose a .safetensors file.")
+        path = Path(raw_path)
+        if path.suffix.lower() != ".safetensors":
+            raise ValueError("Choose a .safetensors file.")
+        weight = entry.get("weight", 1.0)
+        if (
+            isinstance(weight, bool)
+            or not isinstance(weight, (int, float))
+            or not math.isfinite(weight)
+            or not MIN_USER_LORA_WEIGHT <= float(weight) <= MAX_USER_LORA_WEIGHT
+        ):
+            raise ValueError(
+                f"LoRA strength must be between {MIN_USER_LORA_WEIGHT:g} and {MAX_USER_LORA_WEIGHT:g}."
+            )
+        try:
+            real = path.resolve(strict=True)
+        except OSError as error:
+            raise FileNotFoundError(
+                f"Can\u2019t find {path.name}. Remove it and add it again."
+            ) from error
+        if not real.is_file():
+            raise ValueError(f"Can\u2019t read {path.name}.")
+        if real.suffix.lower() != ".safetensors":
+            raise ValueError("Choose a .safetensors file.")
+        size_bytes = real.stat().st_size
+        if size_bytes <= 0:
+            raise ValueError(f"{path.name} isn\u2019t a valid LoRA.")
+        if real in seen:
+            raise ValueError(f"{path.name} is already added.")
+        seen.add(real)
+        validated.append(
+            {
+                "path": str(real),
+                "filename": path.name,
+                "size_bytes": size_bytes,
+                "weight": float(weight),
+            }
+        )
+    return validated
+
+
+def _link_or_copy_lora(source: Path, destination: Path) -> None:
+    try:
+        os.symlink(source, destination)
+        return
+    except OSError:
+        pass
+    try:
+        os.link(source, destination)
+        return
+    except OSError:
+        pass
+    shutil.copyfile(source, destination)
+
+
+def stage_loras(
+    work: Path,
+    catalog_lora: Path | None,
+    user_loras: list[dict[str, Any]],
+) -> tuple[Path, list[tuple[str, float]]]:
+    """Stage all active catalog and user LoRAs into a job-scoped directory with ASCII stems."""
+    lora_dir = work / "loras"
+    lora_dir.mkdir(parents=True, exist_ok=True)
+    tags: list[tuple[str, float]] = []
+    if catalog_lora is not None:
+        stem = sanitize_lora_stem(catalog_lora.name, 0, prefix="catalog_lora")
+        _link_or_copy_lora(catalog_lora.resolve(), lora_dir / f"{stem}.safetensors")
+        tags.append((stem, 1.0))
+    for index, entry in enumerate(user_loras):
+        source = Path(entry["path"]).resolve(strict=True)
+        stem = sanitize_lora_stem(entry["filename"], index, prefix="user_lora")
+        _link_or_copy_lora(source, lora_dir / f"{stem}.safetensors")
+        tags.append((stem, float(entry["weight"])))
+    return lora_dir, tags
 
 
 def custom_edit_model(data: dict) -> dict:
@@ -726,6 +895,8 @@ def validate_request(data: dict) -> dict:
                 raise ValueError(f"{model['name']} takes no reference images.")
             noun = "reference" if limit == 1 else "references"
             raise ValueError(f"{model['name']} takes at most {limit} {noun}.")
+    if data.get("user_loras"):
+        validate_user_loras(data["user_loras"], model, expanding=expanding)
     return model
 
 
@@ -1147,14 +1318,21 @@ def build_edit_command(
     cfg_scale=None,
     extra_references=(),
     cond_file: Path | None = None,
+    lora_dir: Path | None = None,
+    lora_tags: list[tuple[str, float]] | tuple[tuple[str, float], ...] = (),
 ):
     """The sd-cli command line. A "lora" entry in `files` applies that speed LoRA, with
-    `cfg_scale` (its guidance) in place of the model's own. When `cond_file` is provided,
-    passes `--cond-file` and omits `--llm` so the text encoder is neither loaded nor run."""
+    `cfg_scale` (its guidance) in place of the model's own. When `lora_dir` and `lora_tags`
+    are provided, stages all active catalog and user LoRAs from `lora_dir`. When `cond_file`
+    is provided, passes `--cond-file` and omits `--llm` so the text encoder is neither loaded
+    nor run."""
     # The runtime reads <lora:...> tags from the prompt; only LocalSR's own may reach it.
     prompt = strip_lora_tags(prompt)
     lora = files.get("lora")
-    if lora is not None:
+    if lora_dir is not None and lora_tags:
+        for stem, weight in lora_tags:
+            prompt = f"{prompt} <lora:{stem}:{weight:g}>"
+    elif lora is not None:
         # The full file name matches that one file in --lora-model-dir and nothing else.
         prompt = f"{prompt} <lora:{Path(lora).name}:1>"
     guidance = model.get("cfg_scale", 2.5) if cfg_scale is None else cfg_scale
@@ -1227,7 +1405,10 @@ def build_edit_command(
         threads = cpu_edit_threads()
         if threads is not None:
             args += ["--threads", str(threads)]
-    if lora is not None:
+    if lora_dir is not None and lora_tags:
+        # "auto" applies every staged LoRA at run time to quantized weights instead of merging.
+        args += ["--lora-model-dir", str(lora_dir), "--lora-apply-mode", "auto"]
+    elif lora is not None:
         # "auto" applies the LoRA at run time to quantized weights instead of merging it.
         args += ["--lora-model-dir", str(Path(lora).parent), "--lora-apply-mode", "auto"]
     if model["family"] == "qwen-image-edit-2511":
@@ -1443,15 +1624,29 @@ class EditPlanChanged(MemoryError):
     """An agreed edit cannot load with the memory now available."""
 
 
-def _admit_edit_load(model: dict, addon: dict | None, memory: EditMemory, data: dict) -> EditPlan:
+def _admit_edit_load(
+    model: dict,
+    addon: dict | None,
+    memory: EditMemory,
+    data: dict,
+    *,
+    user_loras: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+) -> EditPlan:
     try:
         if not data.get("edit_exact_size"):
             plan = plan_or_suggest_alternative(
-                model, addon, memory, data, bundle_dir=data.get("bundle_dir")
+                model,
+                addon,
+                memory,
+                data,
+                bundle_dir=data.get("bundle_dir"),
+                user_loras=user_loras,
             )
         else:
+            base = with_addon(model, addon) if addon else model
+            planned = with_user_loras(base, user_loras) if user_loras else base
             plan = plan_edit(
-                with_addon(model, addon) if addon else model,
+                planned,
                 memory,
                 data.get("max_dimension", 512),
                 **_edit_plan_options(data),
@@ -1463,13 +1658,23 @@ def _admit_edit_load(model: dict, addon: dict | None, memory: EditMemory, data: 
             raise
         message = str(error)
         if not message.endswith("Use Fix."):
-            message = f"{message} {_edit_load_alternative(model, addon, memory, data)}"
+            message = (
+                f"{message} {_edit_load_alternative(model, addon, memory, data, user_loras=user_loras)}"
+            )
         raise EditPlanChanged(message) from error
 
 
-def _edit_load_alternative(model: dict, addon: dict | None, memory: EditMemory, data: dict) -> str:
+def _edit_load_alternative(
+    model: dict,
+    addon: dict | None,
+    memory: EditMemory,
+    data: dict,
+    *,
+    user_loras: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+) -> str:
     dimension = data.get("max_dimension", 512)
-    planned = with_addon(model, addon) if addon else model
+    base = with_addon(model, addon) if addon else model
+    planned = with_user_loras(base, user_loras) if user_loras else base
     options = _edit_plan_options(data)
     for limit in ALLOWED_EDIT_DIMENSIONS:
         if limit < dimension:
@@ -1495,6 +1700,7 @@ def _edit_load_alternative(model: dict, addon: dict | None, memory: EditMemory, 
                 "model_id": item["model_id"],
                 "max_dimension": dimension,
                 "speed": "lightning" if addon and item["family"] == model["family"] else "full",
+                **({"user_loras": list(user_loras)} if user_loras else {}),
             }
             for item in listed
         ],
@@ -1645,8 +1851,11 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         from localsr.core.image_expand import DEFAULT_PROMPT
 
         prompt = f"{DEFAULT_PROMPT}. {prompt}" if prompt else DEFAULT_PROMPT
-    # The plan counts the add-on's file with the bundle it runs with.
+    # The plan counts the add-on and any user LoRAs with the bundle they run with.
+    user_loras = validate_user_loras(data.get("user_loras"), model, expanding=expanding)
     planned = with_addon(model, addon) if addon else model
+    if user_loras:
+        planned = with_user_loras(planned, user_loras)
     device = str(data.get("device", "mps"))
     edit_vram_limit_mb = int(data.get("edit_vram_limit_mb", 0))
     initial = sampler(device)
@@ -1657,7 +1866,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 message=f"Ignoring edit_vram_limit_mb={edit_vram_limit_mb} MiB on unified memory.",
             )
         )
-    plan = _admit_edit_load(model, addon, initial, data)
+    plan = _admit_edit_load(model, addon, initial, data, user_loras=user_loras)
     if cancel.is_set():
         raise InterruptedError("Editing cancelled.")
     require_output_name(data["output_path"])
@@ -1669,6 +1878,8 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
             require_lora_support(runtime, "Expand")
         elif addon:
             require_lora_support(runtime)
+        elif user_loras:
+            require_lora_support(runtime, "LoRA")
     job_id = str(data["job_id"])
     emit(StageStarted(job_id, 0, 1, "edit", model["name"]))
     tracker = EditProgress(steps)
@@ -1723,8 +1934,10 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         )
     tracker.enter(1)
     # Re-admit after the potentially long checksum pass, without trusting stale free RAM.
+    if user_loras:
+        user_loras = validate_user_loras(data.get("user_loras"), model, expanding=expanding)
     initial = sampler(device)
-    plan = _admit_edit_load(model, addon, initial, data)
+    plan = _admit_edit_load(model, addon, initial, data, user_loras=user_loras)
     output = Path(data["output_path"])
     if output.exists():
         raise FileExistsError("The edit result already exists; choose a new output filename.")
@@ -1885,6 +2098,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                         files,
                         effective_cfg,
                         runtime_supports_cond_file=supports_cond_file(runtime),
+                        has_user_loras=bool(user_loras),
                     ):
                         clean_prompt = strip_lora_tags(prompt)
                         gpu_kind = "Vulkan" if backend == "VULKAN" else "CUDA"
@@ -1956,6 +2170,13 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                             )
                             cond_for_run = None
 
+                    staged_lora_dir: Path | None = None
+                    staged_lora_tags: list[tuple[str, float]] = []
+                    if user_loras:
+                        staged_lora_dir, staged_lora_tags = stage_loras(
+                            work, files.get("lora"), user_loras
+                        )
+
                     command = build_edit_command(
                         runtime,
                         model,
@@ -1974,6 +2195,8 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                         cfg_scale=addon["cfg_scale"] if addon else None,
                         extra_references=extra_references,
                         cond_file=cond_for_run,
+                        lora_dir=staged_lora_dir,
+                        lora_tags=staged_lora_tags,
                     )
 
                 def _on_runtime_line(line: str) -> None:
@@ -2106,6 +2329,11 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 output_path=str(output),
                 notes=placement_note(model, plan, device)
                 + (f" Lightning: {steps} steps." if addon and not expanding else "")
+                + (
+                    f" {len(user_loras)} LoRA{'s' if len(user_loras) != 1 else ''} applied."
+                    if user_loras
+                    else ""
+                )
                 + (
                     " The new area is AI generated; the file is marked as a composite with "
                     "trained algorithmic media."

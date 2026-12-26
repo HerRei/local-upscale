@@ -458,6 +458,9 @@ export interface EnhancePanelView {
   editBatchCount?: number;
   editPaintedCount?: number;
   editReferences?: readonly EditReference[];
+  editUserLoras?: readonly import('./types').EditUserLora[];
+  editUserLoraNote?: string;
+  editUserLorasPicking?: boolean;
   editDropCount?: number;
   editDropping?: boolean;
   /** One-square preview button next to Upscale (works for photos and frame-by-frame videos). */
@@ -531,6 +534,9 @@ export interface EnhancePanelActions {
   showEditMask?: (on: boolean) => void;
   addEditReferences?: () => void;
   removeEditReferences?: (ids: string[]) => void;
+  chooseEditUserLoras?: () => Promise<void>;
+  removeEditUserLora?: (id: string) => Promise<void>;
+  setEditUserLoraWeight?: (id: string, weight: number) => Promise<void>;
   setSize: (scale: 1 | 2 | 3 | 4) => void;
   openLibrary: (
     slot: 'primary' | 'fix' | 'face' | 'browse' | 'edit' | 'try',

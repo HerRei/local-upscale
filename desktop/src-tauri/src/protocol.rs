@@ -516,6 +516,12 @@ impl FromStr for EditSpeed {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct EditLoraSpec {
+    pub path: String,
+    pub weight: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct EditJobRequest {
     pub job_id: String,
     pub image_path: String,
@@ -582,6 +588,9 @@ pub struct EditJobRequest {
     /// resolved only when the job is sent, and left out when it is not installed (bicubic).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expand_upscale_model_path: Option<String>,
+    /// User-selected .safetensors LoRA adapters with per-adapter strength; left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_loras: Vec<EditLoraSpec>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

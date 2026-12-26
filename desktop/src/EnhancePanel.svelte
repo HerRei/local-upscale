@@ -14,6 +14,7 @@
   import AdvancedSettings from './AdvancedSettings.svelte';
   import CreativityRow from './CreativityRow.svelte';
   import EditComposer from './EditComposer.svelte';
+  import EditLorasRow from './EditLorasRow.svelte';
   import ExpandSection from './ExpandSection.svelte';
   import FileName from './FileName.svelte';
   import FinishList from './FinishList.svelte';
@@ -62,6 +63,7 @@
     editSizeFor,
     editStartNote,
     editSystemMemoryState,
+    editUserLoraBytes,
     editVariantName,
     EDIT_FAMILIES,
     FREE_MEMORY_UNKNOWN,
@@ -248,6 +250,9 @@
     expandChanged = () => {},
     addEditReferences,
     removeEditReferences,
+    chooseEditUserLoras,
+    removeEditUserLora,
+    setEditUserLoraWeight,
     setSequenceRate,
     setSize,
     resetPicks,
@@ -386,6 +391,9 @@
     editBatchCount,
     editPaintedCount,
     editReferences,
+    editUserLoras = [],
+    editUserLoraNote = '',
+    editUserLorasPicking = false,
     editDropCount,
     editDropping,
     contentAuto,
@@ -601,12 +609,20 @@
     editingDevice,
     snapshot.engine?.features ?? [],
   );
+  $: editActiveLoraBytes =
+    !expandModeOn &&
+    editModel &&
+    editModel.runtime !== 'kandinsky5_i2i' &&
+    engineFeatures.includes('edit_user_loras')
+      ? editUserLoraBytes(editUserLoras)
+      : 0;
   $: editRecommended = editRecommendedSize(
     editModel,
     snapshot.capabilities,
     editingDevice,
     editExpertState,
     editSpeed === 'lightning' ? editAddon : undefined,
+    editActiveLoraBytes,
   );
   $: editSizeShown =
     editMemoryPreview?.plan?.max_dimension ??
@@ -621,6 +637,7 @@
           editExpertState,
           editSpeed === 'lightning' ? editAddon : undefined,
           runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
+          editActiveLoraBytes,
         )
       : undefined;
   $: expertChanges = editExpertChanges(editExpertState, $t);
@@ -2191,6 +2208,26 @@
                 />
               </div>
             {/if}
+            {#if !expandModeOn}
+              <EditLorasRow
+                model={editModel}
+                features={engineFeatures}
+                loras={editUserLoras}
+                note={editUserLoraNote}
+                picking={editUserLorasPicking}
+                locked={settingsLocked}
+                {lockReason}
+                onAdd={async () => {
+                  await chooseEditUserLoras?.();
+                }}
+                onRemove={async (id) => {
+                  await removeEditUserLora?.(id);
+                }}
+                onWeight={async (id, weight) => {
+                  await setEditUserLoraWeight?.(id, weight);
+                }}
+              />
+            {/if}
             <div class="panel-row edit-after-row">
               <div class="panel-key">
                 <span class="panel-label">{$t('enhance.panel.after.label')}</span><HelpTip
@@ -3576,6 +3613,7 @@
             {editingDevice}
             speed={editSpeed}
             addon={editAddon}
+            extraLoraBytes={editActiveLoraBytes}
             capabilities={snapshot.capabilities}
             liveAvailableRam={runBusy
               ? FREE_MEMORY_UNKNOWN

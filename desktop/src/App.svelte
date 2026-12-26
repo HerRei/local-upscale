@@ -222,11 +222,17 @@
     editSpeedAddon,
     editStepsFor,
     editSystemMemoryState,
+    editUserLoraBytes,
     isEditModelId,
     recommendAnyEditModel,
     FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
   import { referenceBlockReason, referenceLimit } from './lib/editReferences';
+  import {
+    formatLoraErrors,
+    missingLoraBlockReason,
+    modelSupportsUserLoras,
+  } from './lib/editLoras';
   import {
     activeStepStages,
     choosePresetModel,
@@ -1759,6 +1765,7 @@
     editFeatures,
     expandModeNow ? 0 : (snapshot.edit.references?.length ?? 0),
     Boolean(editExpandNow),
+    expandModeNow ? [] : (snapshot.edit.user_loras ?? []).map((lora) => lora.id),
   );
   $: editRequestKey = editProbeDevice
     ? JSON.stringify([
@@ -1825,7 +1832,10 @@
     features: string[],
     references: number,
     expanding: boolean,
+    userLoraIds: string[] = [],
   ): EditPreviewCandidate[] {
+    const canSendUserLoras =
+      !expanding && features.includes('edit_user_loras') && userLoraIds.length > 0;
     return [...models, ...(custom?.installed ? [custom] : [])]
       .filter(
         (model) =>
@@ -1845,6 +1855,9 @@
           edit_allow_over_minimum:
             expert.allowOverMinimum && model.model_id === current.edit_model_id,
           ...expandPreviewFlag(expanding, model),
+          ...(canSendUserLoras && model.runtime !== 'kandinsky5_i2i'
+            ? { user_lora_ids: userLoraIds }
+            : {}),
         };
       });
   }
@@ -1930,6 +1943,7 @@
           editSpeedNow === 'lightning',
           editExpertState,
           editSpeedNow === 'lightning' ? editAddon : undefined,
+          editUserLoraBytesNow,
         )
       : 'unknown';
   $: editExpertState = editExpert(
@@ -1950,6 +1964,7 @@
     editingDevice,
     editExpertState,
     editSpeedNow === 'lightning' ? editAddon : undefined,
+    editUserLoraBytesNow,
   );
   $: editSizeShown =
     activeEditPreview?.plan?.max_dimension ??
@@ -1966,6 +1981,7 @@
           editExpertState,
           editSpeedNow === 'lightning' ? editAddon : undefined,
           runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
+          editUserLoraBytesNow,
         )
       : undefined;
   $: editRuntime = editRuntimeOverride || snapshot.edit.runtime_path;
@@ -2140,10 +2156,18 @@
   // The instruction Start sends: 1 to 4000 characters once trimmed.
   $: editReferences = snapshot.edit.references ?? [];
   $: editRefLimit = referenceLimit(editModel);
+  $: editUserLoras = snapshot.edit.user_loras ?? [];
+  $: editSupportsUserLoras =
+    settings.task === 'edit' &&
+    !expandModeNow &&
+    modelSupportsUserLoras(editModel, snapshot.engine?.features ?? []);
+  $: effectiveEditUserLoras = editSupportsUserLoras ? editUserLoras : [];
+  $: editUserLoraBytesNow = editUserLoraBytes(effectiveEditUserLoras);
+  $: editMissingLoraReason = editSupportsUserLoras ? missingLoraBlockReason(editUserLoras, $t) : '';
   $: editReferenceReasonBase =
-    settings.task === 'edit' && snapshot.engine?.features.includes('edit_references')
+    (settings.task === 'edit' && snapshot.engine?.features.includes('edit_references')
       ? referenceBlockReason(editReferences, editRefLimit)
-      : '';
+      : '') || editMissingLoraReason;
   // Expand (Labs): Edit › Mode = Expand (Labs on, the engine lists it), the add-on, the
   // expansion set on the open photo, and what it needs. Mode = Change never sends a size, even
   // one remembered for the photo.
@@ -3561,6 +3585,10 @@
               : null,
             referenceIds: expandModeNow ? [] : editReferences.map((ref) => ref.id),
             expand: editExpandNow ?? null,
+            userLoras: effectiveEditUserLoras.map((lora) => ({
+              id: lora.id,
+              weight: lora.weight,
+            })),
             textEncoder: editExpertState.textEncoder,
             vae: editExpertState.vae,
             vramLimitMb: editExpertState.vramLimitMb,
@@ -7798,6 +7826,55 @@
     await refresh();
   }
 
+  let editUserLoraNote = '';
+  let editUserLorasPicking = false;
+
+  async function chooseEditUserLoras(): Promise<void> {
+    if (!api.isTauri() || settingsLocked || editUserLorasPicking) return;
+    clearActionError();
+    editUserLorasPicking = true;
+    try {
+      const result = await api.chooseEditUserLoras();
+      if (result.errors.length > 0) {
+        editUserLoraNote = formatLoraErrors(result.errors, $t);
+      } else if (result.added.length > 0) {
+        editUserLoraNote = '';
+      }
+      if (result.added.length > 0) {
+        await refresh();
+      }
+    } catch (error) {
+      reportError($t('app.error.addLoras'), error);
+    } finally {
+      editUserLorasPicking = false;
+    }
+  }
+
+  async function removeEditUserLora(id: string): Promise<void> {
+    if (settingsLocked) return;
+    clearActionError();
+    editUserLoraNote = '';
+    try {
+      await api.removeEditUserLora(id);
+    } catch (error) {
+      reportError($t('app.error.removeLora'), error);
+      return;
+    }
+    await refresh();
+  }
+
+  async function setEditUserLoraWeight(id: string, weight: number): Promise<void> {
+    if (settingsLocked) return;
+    clearActionError();
+    try {
+      await api.setEditUserLoraWeight(id, weight);
+    } catch (error) {
+      reportError($t('app.error.setLoraWeight'), error);
+      return;
+    }
+    await refresh();
+  }
+
   async function removeEditReferences(ids: string[]): Promise<void> {
     clearActionError();
     try {
@@ -10226,6 +10303,7 @@
       // Expand uses the photo only: attached references stay for Change.
       referenceIds: expandModeNow ? [] : editReferences.map((ref) => ref.id),
       expand: editExpandNow ? toRequest(get(expandSides)[mediaId]) : undefined,
+      userLoras: effectiveEditUserLoras.map((lora) => ({ id: lora.id, weight: lora.weight })),
     });
   }
 
@@ -12200,6 +12278,9 @@
     showEditMask,
     addEditReferences: () => void addEditReferences(),
     removeEditReferences: (ids) => void removeEditReferences(ids),
+    chooseEditUserLoras,
+    removeEditUserLora,
+    setEditUserLoraWeight,
     setSize,
     openLibrary,
     moveFix,
@@ -12362,6 +12443,9 @@
     editBatchCount,
     editPaintedCount,
     editReferences,
+    editUserLoras,
+    editUserLoraNote,
+    editUserLorasPicking,
     editDropCount: canDropEditReference ? dropPathsCount : 0,
     editDropping: canDropEditReference && droppingOverComposer,
     patchOffered: Boolean(

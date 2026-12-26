@@ -148,6 +148,8 @@ pub struct AppState {
     pub edit_runtime: Mutex<String>,
     /// Session-only reference images attached to the Edit composer.
     pub edit_references: Mutex<Vec<crate::editing::StoredEditReference>>,
+    /// Session-only user LoRA adapters attached to the Edit panel.
+    pub edit_user_loras: Mutex<Vec<crate::editing::StoredEditUserLora>>,
     pub reference_copies: crate::reference_copies::ReferenceCopies,
     pub bundled_engine_path: Mutex<Option<PathBuf>>,
     pub worker: WorkerControl,
@@ -356,6 +358,7 @@ impl AppState {
             latest_benchmark: Mutex::new(latest_benchmark),
             edit_runtime: Mutex::new(String::new()),
             edit_references: Mutex::new(Vec::new()),
+            edit_user_loras: Mutex::new(Vec::new()),
             reference_copies: Default::default(),
             bundled_engine_path: Mutex::new(None),
             worker,
@@ -554,6 +557,10 @@ impl AppState {
             references: lock(&self.edit_references)?
                 .iter()
                 .map(crate::editing::StoredEditReference::to_public)
+                .collect(),
+            user_loras: lock(&self.edit_user_loras)?
+                .iter()
+                .map(crate::editing::StoredEditUserLora::to_public)
                 .collect(),
         };
         // A portable copy does not offer to add itself to this account's menu; the

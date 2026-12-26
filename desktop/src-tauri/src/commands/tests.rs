@@ -4749,6 +4749,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     speed: "full".into(),
                     reference_ids: Vec::new(),
                     expand: None,
+                    user_loras: Vec::new(),
                 },
             ),
         ),
@@ -4780,6 +4781,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     speed: "full".into(),
                     reference_ids: Vec::new(),
                     expand: None,
+                    user_loras: Vec::new(),
                 },
             ),
         ),
@@ -5720,6 +5722,7 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
             speed: "full".into(),
             reference_ids: Vec::new(),
             expand: None,
+            user_loras: Vec::new(),
         },
     )
     .unwrap();
@@ -5813,6 +5816,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
         speed: "full".into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
 
     // Old engine without edit_placement: auto succeeds and omits placement fields from the wire.
@@ -5972,6 +5976,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
         speed: speed.into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
 
@@ -6127,6 +6132,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
         speed: speed.into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
 
@@ -6385,6 +6391,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         speed: "full".into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
 
     // Old engine without edit_expert refuses non-default settings overrides.
@@ -8410,6 +8417,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         speed: "full".into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
     let custom_edit_model = crate::editing::EditModel {
         model_id: "__custom__".into(),
@@ -8440,6 +8448,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         speed: "full".into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
     let custom_files = std::collections::BTreeMap::from([
         ("diffusion".into(), "/custom/flux.gguf".into()),
@@ -8563,6 +8572,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 Vec::new(),
                 None,
+                Vec::new(),
             ))
             .unwrap(),
         ),
@@ -8589,6 +8599,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 Vec::new(),
                 None,
+                Vec::new(),
             ))
             .unwrap(),
         ),
@@ -8610,6 +8621,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 Vec::new(),
                 None,
+                Vec::new(),
             ))
             .unwrap(),
         ),
@@ -9414,6 +9426,7 @@ fn estimate_edit_needs_two_runs() {
         speed: speed.into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
     let ask =
         |speed: &str, steps: u32| estimate_edit_checked(&state, &input(speed, steps)).unwrap();
@@ -11365,6 +11378,7 @@ pub(crate) mod edit_batches {
             speed: "full".into(),
             reference_ids: Vec::new(),
             expand: None,
+            user_loras: Vec::new(),
         }
     }
 
@@ -20997,4 +21011,166 @@ fn video_comparison_target_resolves_folder_and_first_frame_image_sequences_with_
         assert!(target.image_sequence);
         assert_eq!(target.sequence_fps, Some(24.0));
     }
+}
+
+fn write_valid_safetensors(path: &Path) {
+    let header = br#"{"lora_down.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]}}"#;
+    let mut bytes = Vec::with_capacity(8 + header.len() + 8);
+    bytes.extend_from_slice(&(header.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(header);
+    bytes.extend_from_slice(&[0_u8; 8]);
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn user_loras_validate_grant_deduplicate_cap_and_resolve_for_preview_and_edit() {
+    let directory = tempfile::tempdir().unwrap();
+    let canonical_root = fs::canonicalize(directory.path()).unwrap();
+    let (state, _models) = trial_state(&canonical_root.join("app"), 1, upscaler);
+
+    let lora_dir = canonical_root.join("loras");
+    fs::create_dir(&lora_dir).unwrap();
+    let mut valid_paths = Vec::new();
+    for index in 0..7 {
+        let p = lora_dir.join(format!("style_{index}.safetensors"));
+        write_valid_safetensors(&p);
+        valid_paths.push(p);
+    }
+    let bad_ext = lora_dir.join("notes.txt");
+    fs::write(&bad_ext, b"plain text").unwrap();
+    let bad_header = lora_dir.join("corrupt.safetensors");
+    fs::write(&bad_header, b"not a safetensors header").unwrap();
+
+    // Mixed selection: rejects wrong extension, invalid header, duplicate, and > 6 cap.
+    let result = add_edit_user_loras_checked(
+        &state,
+        vec![
+            valid_paths[0].clone(),
+            bad_ext.clone(),
+            bad_header.clone(),
+            valid_paths[0].clone(),
+            valid_paths[1].clone(),
+            valid_paths[2].clone(),
+            valid_paths[3].clone(),
+            valid_paths[4].clone(),
+            valid_paths[5].clone(),
+            valid_paths[6].clone(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(result.added.len(), crate::editing::MAX_USER_LORAS);
+    let codes: Vec<&str> = result.errors.iter().map(|e| e.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        vec!["wrong_extension", "invalid", "duplicate", "over_limit"]
+    );
+    // Error names expose basenames only, never parent directories.
+    assert!(result
+        .errors
+        .iter()
+        .all(|e| !e.name.contains(std::path::MAIN_SEPARATOR)));
+    assert!(state.grants.check_model_file(&valid_paths[0]).is_ok());
+
+    // Weight update clamps/rounds and persists in session state.
+    let first_id = result.added[0].id.clone();
+    set_edit_user_lora_weight_checked(&state, &first_id, 0.754).unwrap();
+    assert!(set_edit_user_lora_weight_checked(&state, &first_id, 2.5).is_err());
+    assert!(set_edit_user_lora_weight_checked(&state, &first_id, -0.1).is_err());
+    let snapshot = state.snapshot().unwrap();
+    assert_eq!(snapshot.edit.user_loras[0].weight, 0.75);
+    assert!(!snapshot.edit.user_loras[0].missing);
+
+    // Preview resolution injects host-owned sizes for sd-cli models and strips them for Kandinsky.
+    let models = crate::editing::catalog_in(&state.model_root()).unwrap();
+    let mut flux_candidate = serde_json::json!({
+        "model_id": "flux2_klein_4b_q4_0",
+        "user_lora_ids": [first_id],
+        "user_loras": [{"path": "/untrusted/evil.safetensors", "weight": 1.0}]
+    });
+    user_lora_preview_input(&state, &mut flux_candidate, false, &models).unwrap();
+    assert!(flux_candidate.get("user_lora_ids").is_none());
+    let preview_loras = flux_candidate["user_loras"].as_array().unwrap();
+    assert_eq!(preview_loras.len(), 1);
+    assert_eq!(preview_loras[0]["filename"], "style_0.safetensors");
+    assert!(preview_loras[0]["size_bytes"].as_u64().unwrap() > 0);
+
+    let mut kandinsky_candidate = serde_json::json!({
+        "model_id": "kandinsky_5_i2i_lite_int8",
+        "user_lora_ids": [first_id]
+    });
+    user_lora_preview_input(&state, &mut kandinsky_candidate, false, &models).unwrap();
+    assert!(kandinsky_candidate.get("user_loras").is_none());
+
+    // Engine feature gating, Kandinsky refusal, and missing-file refusal.
+    let flux_model = models
+        .iter()
+        .find(|m| m.model_id == "flux2_klein_4b_q4_0")
+        .unwrap();
+    let kand_model = models
+        .iter()
+        .find(|m| m.model_id == "kandinsky_5_i2i_lite_int8")
+        .unwrap();
+    lock(&state.engine).unwrap().replace(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "0.8.1".into(),
+        features: vec!["image_edit".into()],
+        model_formats: vec![".safetensors".into()],
+        video_engines: vec![],
+    });
+    let req_loras = vec![crate::editing::StartEditLoraInput {
+        id: first_id.clone(),
+        weight: 0.75,
+    }];
+    assert!(resolve_edit_user_loras(&state, &req_loras, flux_model).is_err());
+
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push(EDIT_USER_LORAS_FEATURE.into());
+    assert!(resolve_edit_user_loras(&state, &req_loras, kand_model).is_err());
+    let resolved = resolve_edit_user_loras(&state, &req_loras, flux_model).unwrap();
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].0.weight, 0.75);
+
+    // request_model_paths picks up user_loras paths for grant holds & queue admission.
+    let fake_req = serde_json::json!({
+        "type": "edit_job_request",
+        "data": {
+            "user_loras": [{"path": valid_paths[0].to_string_lossy(), "weight": 0.75}]
+        }
+    });
+    assert!(request_model_paths(&fake_req).contains(&valid_paths[0]));
+    assert!(queued_engine_refusal(&state, &fake_req).is_none());
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .retain(|f| f != EDIT_USER_LORAS_FEATURE);
+    assert_eq!(
+        queued_engine_refusal(&state, &fake_req),
+        Some(EDIT_USER_LORAS_UNSUPPORTED)
+    );
+
+    // Deleting the file marks it missing in snapshot and blocks resolution.
+    fs::remove_file(&valid_paths[0]).unwrap();
+    let after_delete = state.snapshot().unwrap();
+    assert!(after_delete.edit.user_loras[0].missing);
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push(EDIT_USER_LORAS_FEATURE.into());
+    assert!(resolve_edit_user_loras(&state, &req_loras, flux_model).is_err());
+
+    remove_edit_user_lora_checked(&state, &first_id).unwrap();
+    assert_eq!(
+        state.snapshot().unwrap().edit.user_loras.len(),
+        crate::editing::MAX_USER_LORAS - 1
+    );
 }
