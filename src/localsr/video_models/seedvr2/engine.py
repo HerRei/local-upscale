@@ -106,6 +106,43 @@ class SeedVR2CancelledError(InterruptedError):
     pass
 
 
+_TRANSIENT_CTX_KEYS = (
+    "video_transform",
+    "true_target_dims",
+    "all_latents",
+    "all_upscaled_latents",
+    "all_ori_lengths",
+    "all_alpha_channels",
+    "all_input_rgb",
+    "decode_batch_info",
+    "total_padding_removed",
+    "batch_metadata",
+    "input_images",
+    "total_frames",
+    "is_rgba",
+    "actual_temporal_overlap",
+)
+
+
+def _clear_transient_ctx(ctx: dict | None) -> None:
+    if not isinstance(ctx, dict):
+        return
+    transform = ctx.pop("video_transform", None)
+    if transform is not None and hasattr(transform, "transforms"):
+        for step in transform.transforms:
+            for attr in ("cache", "_cache"):
+                if hasattr(step, attr):
+                    setattr(step, attr, None)
+            if hasattr(step, "__dict__"):
+                step.__dict__.clear()
+    for key in _TRANSIENT_CTX_KEYS:
+        value = ctx.pop(key, None)
+        if isinstance(value, list):
+            value.clear()
+    ctx["final_video"] = None
+    ctx["interrupt_fn"] = None
+
+
 def _select_dit(bundle_dir: Path) -> str:
     for filename in DIT_PREFERENCE:
         if (bundle_dir / filename).is_file():
@@ -517,6 +554,7 @@ class SeedVR2Engine:
         work but waste compute on mirror padding. Cancellation raises
         SeedVR2CancelledError between pipeline batches.
         """
+        _clear_transient_ctx(self.ctx)
         if cancel_event is not None:
 
             def interrupt() -> None:
@@ -536,112 +574,117 @@ class SeedVR2Engine:
         def phase_callback(stage: str):
             return lambda current, total, _frames, _name: report(stage, current, total)
 
-        # Upstream releases these after diffusion; reload for subsequent clips.
-        if not self.ctx.get("text_embeds"):
-            self.ctx["text_embeds"] = load_text_embeddings(
-                PACKAGE_DIR, self.ctx["dit_device"], self.ctx["compute_dtype"], self.debug
+        ctx = self.ctx
+        try:
+            # Upstream releases these after diffusion; reload for subsequent clips.
+            if not self.ctx.get("text_embeds"):
+                self.ctx["text_embeds"] = load_text_embeddings(
+                    PACKAGE_DIR, self.ctx["dit_device"], self.ctx["compute_dtype"], self.debug
+                )
+            self.ctx["final_video"] = None
+            report("preparing_clip")
+            stacked = np.stack([self.prepare_frame(frame, resolution) for frame in frames]).astype(
+                np.float32
             )
-        self.ctx["final_video"] = None
-        report("preparing_clip")
-        stacked = np.stack([self.prepare_frame(frame, resolution) for frame in frames]).astype(
-            np.float32
-        )
-        stacked /= 255.0
-        tensor = torch.from_numpy(stacked)
+            stacked /= 255.0
+            tensor = torch.from_numpy(stacked)
 
-        tensor, _info = compute_generation_info(
-            ctx=self.ctx,
-            images=tensor,
-            resolution=resolution,
-            max_resolution=0,
-            batch_size=batch_size,
-            uniform_batch_size=False,
-            seed=seed,
-            prepend_frames=0,
-            temporal_overlap=temporal_overlap,
-            debug=self.debug,
-        )
-        height, width = self.ctx.get("true_target_dims", (0, 0))
-        use_mlx_vae = (
-            getattr(self, "_mlx_vae_enabled", False)
-            and 0 < height * width <= 1280 * 720
-            and 0 < len(frames) <= 5
-            and 0 < batch_size <= 5
-        )
-        self.ctx["use_mlx_vae"] = use_mlx_vae
-        if getattr(self, "_mlx_dit_enabled", False):
-            self.ctx["use_mlx_dit"] = not use_mlx_vae
-        report("encoding")
-        with (
-            self._observe_tiles(
-                tile_callback, report, report_progress=progress_callback is not None
-            ),
-            self._mlx_vae_phase(self.ctx, encode=True),
-        ):
-            ctx = encode_all_batches(
-                self.runner,
+            tensor, _info = compute_generation_info(
                 ctx=self.ctx,
                 images=tensor,
-                debug=self.debug,
+                resolution=resolution,
+                max_resolution=0,
                 batch_size=batch_size,
                 uniform_batch_size=False,
                 seed=seed,
-                progress_callback=phase_callback("encoding"),
+                prepend_frames=0,
                 temporal_overlap=temporal_overlap,
-                resolution=resolution,
-                max_resolution=0,
-                input_noise_scale=0.0,
-                color_correction="lab",
+                debug=self.debug,
             )
-        self._release_phase_cache()
-        report("enhancing")
-        if tile_callback is not None:
-            height, width = ctx["true_target_dims"]
-            # DiT processes the whole clip, rather than independent image tiles.
-            tile_callback("enhancing", "started", 0, 1, 0, 0, width, height, width, height)
-        ctx = upscale_all_batches(
-            self.runner,
-            ctx=ctx,
-            debug=self.debug,
-            progress_callback=phase_callback("enhancing"),
-            seed=seed,
-            latent_noise_scale=0.0,
-            # Retain this job's structure on CPU between phases/clips. With
-            # False upstream destroys runner.dit/vae after the first clip.
-            cache_model=True,
-        )
-        self._release_phase_cache()
-        if tile_callback is not None:
-            tile_callback("enhancing", "completed", 1, 1, 0, 0, width, height, width, height)
-        report("decoding")
-        with (
-            self._observe_tiles(
-                tile_callback, report, report_progress=progress_callback is not None
-            ),
-            self._mlx_vae_phase(ctx, encode=False),
-        ):
-            ctx = decode_all_batches(
+            height, width = self.ctx.get("true_target_dims", (0, 0))
+            use_mlx_vae = (
+                getattr(self, "_mlx_vae_enabled", False)
+                and 0 < height * width <= 1280 * 720
+                and 0 < len(frames) <= 5
+                and 0 < batch_size <= 5
+            )
+            self.ctx["use_mlx_vae"] = use_mlx_vae
+            if getattr(self, "_mlx_dit_enabled", False):
+                self.ctx["use_mlx_dit"] = not use_mlx_vae
+            report("encoding")
+            with (
+                self._observe_tiles(
+                    tile_callback, report, report_progress=progress_callback is not None
+                ),
+                self._mlx_vae_phase(self.ctx, encode=True),
+            ):
+                ctx = encode_all_batches(
+                    self.runner,
+                    ctx=self.ctx,
+                    images=tensor,
+                    debug=self.debug,
+                    batch_size=batch_size,
+                    uniform_batch_size=False,
+                    seed=seed,
+                    progress_callback=phase_callback("encoding"),
+                    temporal_overlap=temporal_overlap,
+                    resolution=resolution,
+                    max_resolution=0,
+                    input_noise_scale=0.0,
+                    color_correction="lab",
+                )
+            self._release_phase_cache()
+            report("enhancing")
+            if tile_callback is not None:
+                height, width = ctx["true_target_dims"]
+                # DiT processes the whole clip, rather than independent image tiles.
+                tile_callback("enhancing", "started", 0, 1, 0, 0, width, height, width, height)
+            ctx = upscale_all_batches(
                 self.runner,
                 ctx=ctx,
                 debug=self.debug,
-                progress_callback=phase_callback("decoding"),
+                progress_callback=phase_callback("enhancing"),
+                seed=seed,
+                latent_noise_scale=0.0,
+                # Retain this job's structure on CPU between phases/clips. With
+                # False upstream destroys runner.dit/vae after the first clip.
                 cache_model=True,
             )
-        self._release_phase_cache()
-        report("finishing")
-        ctx = postprocess_all_batches(
-            ctx=ctx,
-            debug=self.debug,
-            progress_callback=phase_callback("finishing"),
-            color_correction="lab",
-            prepend_frames=0,
-            temporal_overlap=temporal_overlap,
-            batch_size=batch_size,
-        )
-        result = ctx["final_video"]
-        if result.device.type != "cpu":
-            result = result.cpu()
-        result = result.to(torch.float32).clamp_(0.0, 1.0)
-        output = (result * 255.0).round().to(torch.uint8).numpy()
-        ctx["final_video"] = None
-        return [np.ascontiguousarray(frame) for frame in output]
+            self._release_phase_cache()
+            if tile_callback is not None:
+                tile_callback("enhancing", "completed", 1, 1, 0, 0, width, height, width, height)
+            report("decoding")
+            with (
+                self._observe_tiles(
+                    tile_callback, report, report_progress=progress_callback is not None
+                ),
+                self._mlx_vae_phase(ctx, encode=False),
+            ):
+                ctx = decode_all_batches(
+                    self.runner,
+                    ctx=ctx,
+                    debug=self.debug,
+                    progress_callback=phase_callback("decoding"),
+                    cache_model=True,
+                )
+            self._release_phase_cache()
+            report("finishing")
+            ctx = postprocess_all_batches(
+                ctx=ctx,
+                debug=self.debug,
+                progress_callback=phase_callback("finishing"),
+                color_correction="lab",
+                prepend_frames=0,
+                temporal_overlap=temporal_overlap,
+                batch_size=batch_size,
+            )
+            result = ctx["final_video"]
+            if result.device.type != "cpu":
+                result = result.cpu()
+            result = result.to(torch.float32).clamp_(0.0, 1.0)
+            output = (result * 255.0).round().to(torch.uint8).numpy()
+            return [np.ascontiguousarray(frame) for frame in output]
+        finally:
+            _clear_transient_ctx(self.ctx)
+            if ctx is not self.ctx:
+                _clear_transient_ctx(ctx)

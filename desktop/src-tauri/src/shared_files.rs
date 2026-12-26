@@ -8,6 +8,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::{
@@ -129,11 +130,66 @@ pub(crate) fn has_candidate(sources: &[PathBuf], size_bytes: u64) -> bool {
         .any(|source| is_regular_file_of(source, size_bytes))
 }
 
+fn nearest_existing_dir(destination: &Path) -> Option<&Path> {
+    let mut dir = destination.parent();
+    while let Some(candidate) = dir {
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+        dir = candidate.parent();
+    }
+    None
+}
+
+/// Whether `destination` can be hard-linked from an existing candidate in `sources`
+/// without allocating a second copy's bytes on disk.
+pub(crate) fn can_hard_link(sources: &[PathBuf], destination: &Path, size_bytes: u64) -> bool {
+    static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let Some(probe_dir) = nearest_existing_dir(destination) else {
+        return false;
+    };
+    let pid = std::process::id();
+    for source in sources {
+        if !is_regular_file_of(source, size_bytes) {
+            continue;
+        }
+        let id = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let probe = probe_dir.join(format!(".localsr-link-probe-{pid}-{id}"));
+        if probe.symlink_metadata().is_ok() {
+            continue;
+        }
+        if try_hard_link(source, &probe).is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            return true;
+        }
+    }
+    false
+}
+
 /// Put a verified copy of the file at `temporary`: a hard link to the first source whose
-/// bytes hash to `sha256`, else a local copy of it (copy-on-write where the drive has it).
+/// bytes hash to `sha256`, else a local copy of it (copy-on-write where the drive has it)
+/// once `check_copy_room` confirms free disk space for the copied bytes.
 /// What is left at `temporary` has been hashed after it was made, so it is exactly the file
 /// the catalog pins; a source that does not hash to it (damaged, or half written) is left
 /// alone and never used. Blocking: it reads the whole file.
+pub(crate) fn link_verified_checked<E>(
+    sources: &[PathBuf],
+    temporary: &Path,
+    size_bytes: u64,
+    sha256: &str,
+    mut check_copy_room: impl FnMut() -> Result<(), E>,
+) -> Result<Option<LinkKind>, E> {
+    link_verified_inner(
+        sources,
+        temporary,
+        size_bytes,
+        sha256,
+        |path| std::fs::remove_file(path),
+        &mut check_copy_room,
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn link_verified(
     sources: &[PathBuf],
     temporary: &Path,
@@ -145,6 +201,39 @@ pub(crate) fn link_verified(
     })
 }
 
+#[cfg(test)]
+fn no_hard_link_dirs() -> &'static std::sync::Mutex<Vec<PathBuf>> {
+    static DIRS: std::sync::OnceLock<std::sync::Mutex<Vec<PathBuf>>> = std::sync::OnceLock::new();
+    DIRS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+#[cfg(test)]
+pub(crate) fn disable_hard_links_under(root: &Path) {
+    no_hard_link_dirs()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(root.to_path_buf());
+}
+
+fn try_hard_link(source: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    {
+        let blocked = no_hard_link_dirs()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .any(|dir| link.starts_with(dir) || source.starts_with(dir));
+        if blocked {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "hard links unsupported on test drive",
+            ));
+        }
+    }
+    std::fs::hard_link(source, link)
+}
+
+#[cfg(test)]
 fn link_verified_with(
     sources: &[PathBuf],
     temporary: &Path,
@@ -152,6 +241,28 @@ fn link_verified_with(
     sha256: &str,
     remove: impl Fn(&Path) -> std::io::Result<()>,
 ) -> Option<LinkKind> {
+    let mut allow_copy = || Ok::<(), ()>(());
+    link_verified_inner(
+        sources,
+        temporary,
+        size_bytes,
+        sha256,
+        remove,
+        &mut allow_copy,
+    )
+    .ok()
+    .flatten()
+}
+
+fn link_verified_inner<E>(
+    sources: &[PathBuf],
+    temporary: &Path,
+    size_bytes: u64,
+    sha256: &str,
+    remove: impl Fn(&Path) -> std::io::Result<()>,
+    check_copy_room: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<Option<LinkKind>, E> {
+    let mut copy_candidates = Vec::new();
     for source in sources {
         if !is_regular_file_of(source, size_bytes) {
             continue;
@@ -160,28 +271,41 @@ fn link_verified_with(
         if temporary.symlink_metadata().is_ok() {
             // A leftover that cannot be removed may itself be a hard link to another family's
             // copy; copying onto it would truncate that copy. Fall back to a normal download.
-            return None;
+            return Ok(None);
         }
-        let kind = if std::fs::hard_link(source, temporary).is_ok() {
-            LinkKind::Hard
+        if try_hard_link(source, temporary).is_ok() {
+            if verified_file(temporary, size_bytes, sha256) {
+                return Ok(Some(LinkKind::Hard));
+            }
+            let _ = std::fs::remove_file(temporary);
         } else {
-            // No link to be had (another drive, a drive without links): copy, but only
-            // from a source that is sound, so a damaged one costs no copy.
-            if !verified_file(source, size_bytes, sha256) {
-                continue;
-            }
-            if reflink_copy::reflink_or_copy(source, temporary).is_err() {
-                let _ = std::fs::remove_file(temporary);
-                continue;
-            }
-            LinkKind::Copy
-        };
+            copy_candidates.push(source);
+        }
+    }
+    if copy_candidates.is_empty() {
+        return Ok(None);
+    }
+    // No link to be had (another drive, a drive without links): require room for the copied
+    // bytes before copying, and only copy from a source whose contents hash to `sha256`.
+    check_copy_room()?;
+    for source in copy_candidates {
+        if !verified_file(source, size_bytes, sha256) {
+            continue;
+        }
+        let _ = remove(temporary);
+        if temporary.symlink_metadata().is_ok() {
+            return Ok(None);
+        }
+        if reflink_copy::reflink_or_copy(source, temporary).is_err() {
+            let _ = std::fs::remove_file(temporary);
+            continue;
+        }
         if verified_file(temporary, size_bytes, sha256) {
-            return Some(kind);
+            return Ok(Some(LinkKind::Copy));
         }
         let _ = std::fs::remove_file(temporary);
     }
-    None
+    Ok(None)
 }
 
 /// The installed catalog files that are one file on disk under more than one family folder:
@@ -394,5 +518,42 @@ mod tests {
         assert!(link_verified(&sources, &again, bytes.len() as u64, &sha(bytes)).is_some());
         std::fs::remove_file(root.path().join("b/e.bin")).unwrap();
         assert_eq!(std::fs::read(&again).unwrap(), bytes);
+    }
+
+    #[test]
+    fn copy_fallback_checks_disk_room_before_writing_to_a_drive_without_hard_links() {
+        let root = tempfile::tempdir().unwrap();
+        let bytes = b"shared vae bytes on exfat";
+        std::fs::create_dir_all(root.path().join("a")).unwrap();
+        std::fs::create_dir_all(root.path().join("b")).unwrap();
+        let source = root.path().join("a/vae.bin");
+        let destination = root.path().join("b/vae.bin");
+        let temporary = root.path().join("b/vae.bin.link");
+        std::fs::write(&source, bytes).unwrap();
+        let sources = vec![source];
+
+        assert!(can_hard_link(&sources, &destination, bytes.len() as u64));
+        disable_hard_links_under(root.path());
+        assert!(!can_hard_link(&sources, &destination, bytes.len() as u64));
+
+        let refused = link_verified_checked(
+            &sources,
+            &temporary,
+            bytes.len() as u64,
+            &sha(bytes),
+            || Err("not enough disk space"),
+        );
+        assert_eq!(refused, Err("not enough disk space"));
+        assert!(!temporary.exists());
+
+        let copied = link_verified_checked(
+            &sources,
+            &temporary,
+            bytes.len() as u64,
+            &sha(bytes),
+            || Ok::<(), &'static str>(()),
+        );
+        assert_eq!(copied, Ok(Some(LinkKind::Copy)));
+        assert_eq!(std::fs::read(&temporary).unwrap(), bytes);
     }
 }

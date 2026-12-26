@@ -717,18 +717,44 @@ _ROCM_BF16_IM2COL_Q8_NEED_MIB = {
 }
 
 
-def _rocm_im2col_active(device_kind: str) -> bool:
+def _parse_cuda_device(
+    device: str | torch.device, device_index: int | None = None
+) -> tuple[str, int | None]:
+    if isinstance(device, torch.device):
+        return device.type, device.index if device_index is None else device_index
+    kind, sep, rest = str(device).strip().partition(":")
+    if device_index is None and sep and rest:
+        try:
+            device_index = int(rest)
+        except ValueError:
+            device_index = None
+    return kind, device_index
+
+
+def _rocm_im2col_active(device_kind: str, device_index: int | None = None) -> bool:
     import os
 
-    return (
-        device_kind == "cuda"
-        and bool(getattr(torch.version, "hip", None))
-        and os.environ.get("MIOPEN_DEBUG_CONV_GEMM", "").strip() != "0"
-    )
+    from localsr.core.rocm_env import is_rocm_gfx906
+
+    kind, index = _parse_cuda_device(device_kind, device_index)
+    if kind != "cuda" or not bool(getattr(torch.version, "hip", None)):
+        return False
+    gemm = os.environ.get("MIOPEN_DEBUG_CONV_GEMM", "").strip()
+    if gemm == "0":
+        return False
+    if not gemm:
+        if index is None:
+            try:
+                index = torch.cuda.current_device()
+            except (AssertionError, AttributeError, RuntimeError):
+                index = 0
+        if is_rocm_gfx906("cuda", index, torch_module=torch):
+            return False
+    return True
 
 
-def _rocm_bf16_im2col_active(device_kind: str, dtype: str) -> bool:
-    return dtype == "bf16" and _rocm_im2col_active(device_kind)
+def _rocm_bf16_im2col_active(device_kind: str, dtype: str, device_index: int | None = None) -> bool:
+    return dtype == "bf16" and _rocm_im2col_active(device_kind, device_index)
 
 
 # Allocator and kernel workspace on top of the live tensors: the resident Q8 plan counts 7033 MiB
@@ -778,11 +804,13 @@ def plan_need_bytes(
     device_kind: str = "cuda",
     compute_dtype: object = "bf16",
     sdpa_kind: str | None = None,
+    device_index: int | None = None,
 ) -> int:
     """Memory one tile needs under ``plan`` on ``device_kind`` (weights on the device, live
     tensors, margin)."""
     from localsr.core.cuda_precision import normalize_compute_dtype, normalize_sdpa_kind
 
+    device_kind, device_index = _parse_cuda_device(device_kind, device_index)
     dtype = normalize_compute_dtype(compute_dtype)
     sdpa = normalize_sdpa_kind(sdpa_kind)
     is_cuda_fp32 = device_kind == "cuda" and dtype == "fp32"
@@ -813,7 +841,10 @@ def plan_need_bytes(
             * _OVERHEAD
             * _MIB
         )
-        if _rocm_im2col_active(device_kind) and activations in ("resident", "whole_vae"):
+        if _rocm_im2col_active(device_kind, device_index) and activations in (
+            "resident",
+            "whole_vae",
+        ):
             # FP32 doubles the 4.50 GiB workspace and ~2.45 GiB of live VAE activations.
             # Keep the T38 margin and substitute the actual FP32 weight sizes.
             base = _ROCM_BF16_IM2COL_Q8_NEED_MIB[activations]
@@ -821,7 +852,7 @@ def plan_need_bytes(
             need = max(need, int((base + extra + _VAE_MIB + (4.50 + 2.45) * 1024) * _MIB))
         return need
     im2col_need = 0
-    if _rocm_bf16_im2col_active(device_kind, dtype):
+    if _rocm_bf16_im2col_active(device_kind, dtype, device_index):
         extra_weights = weights - transformer_weights(True)
         im2col_need = int((_ROCM_BF16_IM2COL_Q8_NEED_MIB[activations] + extra_weights) * _MIB)
     if device_kind == "cuda" and dtype == "bf16" and sdpa == "math":
@@ -920,9 +951,11 @@ def _resident_need_bytes(
     device_kind: str,
     compute_dtype: object,
     sdpa_kind: str | None,
+    device_index: int | None = None,
 ) -> int:
     from localsr.core.cuda_precision import normalize_compute_dtype, normalize_sdpa_kind
 
+    device_kind, device_index = _parse_cuda_device(device_kind, device_index)
     dtype = normalize_compute_dtype(compute_dtype)
     sdpa = normalize_sdpa_kind(sdpa_kind)
     formula = plan_need_bytes(
@@ -932,11 +965,12 @@ def _resident_need_bytes(
         device_kind=device_kind,
         compute_dtype=dtype,
         sdpa_kind=sdpa,
+        device_index=device_index,
     )
     if device_kind == "cuda" and (
         dtype == "fp32"
         or (dtype == "bf16" and sdpa == "math")
-        or _rocm_bf16_im2col_active(device_kind, dtype)
+        or _rocm_bf16_im2col_active(device_kind, dtype, device_index)
     ):
         return max(int(resident_peak_bytes or 0), formula)
     if resident_peak_bytes:
@@ -952,10 +986,12 @@ def choose_plan(
     device_kind: str = "cuda",
     compute_dtype: object = "bf16",
     sdpa_kind: str | None = None,
+    device_index: int | None = None,
 ) -> tuple[LowMemoryPlan | None, int]:
     """The first plan of the ladder for ``device_kind`` that fits ``free_bytes``, and what it
     needs; ``(None, need of the smallest plan)`` when none fits. The resident plan needs the
     catalog's measured peak when one is given (unless CUDA FP32, math SDPA or MIOpen needs more)."""
+    device_kind, device_index = _parse_cuda_device(device_kind, device_index)
     need = 0
     for plan, activations in plan_ladder(device_kind, quantized=quantized):
         if plan.is_resident:
@@ -967,6 +1003,7 @@ def choose_plan(
                 device_kind=device_kind,
                 compute_dtype=compute_dtype,
                 sdpa_kind=sdpa_kind,
+                device_index=device_index,
             )
         else:
             need = plan_need_bytes(
@@ -976,6 +1013,7 @@ def choose_plan(
                 device_kind=device_kind,
                 compute_dtype=compute_dtype,
                 sdpa_kind=sdpa_kind,
+                device_index=device_index,
             )
         if free_bytes >= need:
             return plan, need

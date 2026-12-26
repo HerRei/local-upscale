@@ -243,7 +243,9 @@ def rocm_free_memory_bytes(device: str = "cuda") -> int:
     """
     import torch
 
-    free, total = torch.cuda.mem_get_info(device)
+    from localsr.core.video_memory import cuda_effective_mem_get_info
+
+    free, total = cuda_effective_mem_get_info(device)
     own_vram = 0
     try:
         if torch.cuda.is_available():
