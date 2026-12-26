@@ -1346,6 +1346,27 @@ def test_windows_arm_edition_lists_no_edit_features(monkeypatch):
     assert not is_intel_mac_edition()
 
 
+def test_is_windows_arm_edition_checks_platform_arch_and_env(monkeypatch):
+    """T21: is_windows_arm_edition matches native win32 arm64/aarch64 or LOCALSR_EDITION,
+    never macOS/Linux arm64 or Windows x64 emulation."""
+    from localsr.core.edition import (
+        INTEL_MAC_MISSING_FEATURES,
+        is_windows_arm_edition,
+        missing_features,
+    )
+
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
+    assert is_windows_arm_edition(sys_platform="win32", machine="ARM64") is True
+    assert is_windows_arm_edition(sys_platform="win32", machine="aarch64") is True
+    assert is_windows_arm_edition(sys_platform="win32", machine="AMD64") is False
+    assert is_windows_arm_edition(sys_platform="darwin", machine="arm64") is False
+    assert is_windows_arm_edition(sys_platform="linux", machine="aarch64") is False
+
+    monkeypatch.setenv("LOCALSR_EDITION", "  WINDOWS-ARM ")
+    assert is_windows_arm_edition(sys_platform="win32", machine="AMD64") is True
+    assert missing_features() == INTEL_MAC_MISSING_FEATURES
+
+
 def test_automatic_never_picks_an_unmeasured_gpu_over_a_measured_cpu(monkeypatch, tmp_path):
     """Issue 268: the GTX 850M measured slower than the CPU and was dropped; the unmeasured
     HD 4600 then won by rank. A GPU nobody timed must not replace a CPU that was timed."""

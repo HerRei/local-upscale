@@ -3244,6 +3244,10 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.automatic_device_migrated = current.automatic_device_migrated;
     incoming.trusted_checkpoint_sha256 = current.trusted_checkpoint_sha256.clone();
     incoming.appearance = current.appearance.clone();
+    incoming.preserved_appearance = current.preserved_appearance.clone();
+    for (key, value) in &current.extra {
+        incoming.extra.insert(key.clone(), value.clone());
+    }
     incoming.colour_blind_palette = current.colour_blind_palette;
     incoming.contrast = current.contrast.clone();
     incoming.viewer_background = current.viewer_background.clone();
@@ -3434,6 +3438,7 @@ fn apply_privacy_choice(state: &AppState, choices: SetupChoices) -> AppResult<()
         let mut settings = lock(&state.settings)?;
         let previous = settings.clone();
         settings.appearance = choices.appearance;
+        settings.preserved_appearance = None;
         settings.colour_blind_palette = choices.colour_blind_palette;
         settings.contrast = choices.contrast;
         settings.check_updates_at_launch = choices.check_at_launch;
@@ -3527,9 +3532,10 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             "appearance" => {
                 let appearance = value
                     .as_str()
-                    .filter(|s| matches!(*s, "dark" | "black" | "light" | "system" | "christmas"))
+                    .filter(|s| crate::types::is_known_appearance(s))
                     .ok_or_else(|| AppError::Validation("unknown appearance".into()))?;
                 settings.appearance = appearance.into();
+                settings.preserved_appearance = None;
             }
             "interface_font" => {
                 let font = value

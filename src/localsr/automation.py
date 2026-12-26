@@ -405,6 +405,9 @@ class AutomationRunner:
                 "Review its terms and pass --accept-model-terms to use it."
             )
         model_info = self.adapter.inspect(model_path)
+        # Match the desktop app (estimate.rs, image_job.py): never run below the model's
+        # minimum halo (e.g. DAT2 requires halo >= 32 for edge-tile attention parity).
+        effective_halo = max(halo, int(getattr(model, "recommended_halo", 0) or 0))
         native_scale = int(model_info.scale)
         if not 1 <= output_scale <= native_scale:
             raise AutomationError(
@@ -463,7 +466,7 @@ class AutomationRunner:
                     device_str=device,
                     precision_str=precision,
                     tile_size=tile_size,
-                    halo=halo,
+                    halo=effective_halo,
                     safe_memory=True,
                     container=video_container,
                     video_codec=video_codec,
@@ -585,7 +588,7 @@ class AutomationRunner:
                         device_str=device,
                         precision_str=precision,
                         tile_size=tile_size,
-                        halo=halo,
+                        halo=effective_halo,
                         cancel_event=self.cancel_event,
                         progress_callback=lambda done, total, active: self.reporter.emit(
                             "progress",

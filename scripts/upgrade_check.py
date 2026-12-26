@@ -79,6 +79,9 @@ OLDER_RELEASES = (
 # GitHub Releases because they contained NVIDIA profiling libraries that may not be
 # redistributed. Releases from v0.7.0-beta onward carry clean CUDA assets.
 CUDA_MIN_RELEASE = "v0.7.0-beta"
+# The Intel Mac (x86_64 CPU, Labs) edition shipped for the first time in v0.8.0-beta;
+# earlier tags have no darwin-x86_64-cpu-native assets or Intel update identity.
+INTEL_MAC_MIN_RELEASE = "v0.8.0-beta"
 NEW_HOST_TEST = (
     "updates::tests::"
     "upgrade_check_the_new_host_records_and_starts_the_engine_an_older_updater_installed"
@@ -479,6 +482,10 @@ def _prune_old_cargo_target(cargo_target: Path) -> None:
     Leaves `cargo_target/release` (where `engine-chunks` may have been built) intact.
     """
     shutil.rmtree(cargo_target / "debug", ignore_errors=True)
+    if cargo_target.is_dir():
+        for child in cargo_target.iterdir():
+            if child.is_dir() and child.name not in {"debug", "release"}:
+                shutil.rmtree(child / "debug", ignore_errors=True)
 
 
 def check_from(
@@ -717,8 +724,9 @@ def fetch_release_seed(
     include_app: bool = False,
 ) -> tuple[Path, Path, Path | None]:
     """Download and unpack `tag`'s published engine (and optional macOS `.app`) into `dest`."""
-    if _cuda_assets_withdrawn(tag, target_id):
-        raise ValueError(f"{tag} ({target_id}): CUDA assets withdrawn before {CUDA_MIN_RELEASE}")
+    unavailable = _target_unavailable_in_release(tag, target_id)
+    if unavailable is not None:
+        raise ValueError(f"{tag} ({target_id}): {unavailable}")
     entry = target(target_id)
     rel_version = tag.removeprefix("v")
     files = update_files(entry, rel_version)
@@ -921,15 +929,28 @@ def _is_cuda_target(target_id: str) -> bool:
     return target(target_id)["update"]["backend"] == "cuda"
 
 
+def _is_intel_mac_target(target_id: str) -> bool:
+    entry = target(target_id)
+    return entry["platform"] == "macos" and entry["architecture"] == "x86_64"
+
+
 def _cuda_assets_withdrawn(tag: str, target_id: str) -> bool:
     return _is_cuda_target(target_id) and _older(tag, CUDA_MIN_RELEASE)
+
+
+def _target_unavailable_in_release(tag: str, target_id: str) -> str | None:
+    if _cuda_assets_withdrawn(tag, target_id):
+        return f"CUDA assets withdrawn before {CUDA_MIN_RELEASE}"
+    if _is_intel_mac_target(target_id) and _older(tag, INTEL_MAC_MIN_RELEASE):
+        return f"Intel Mac edition introduced in {INTEL_MAC_MIN_RELEASE}"
+    return None
 
 
 def older_releases_for(
     target_id: str, releases: tuple[str, ...] | list[str] = OLDER_RELEASES
 ) -> tuple[str, ...]:
-    """Older releases to check for `target_id` (excludes withdrawn pre-0.7 CUDA releases)."""
-    return tuple(tag for tag in releases if not _cuda_assets_withdrawn(tag, target_id))
+    """Older releases to check for `target_id` (excludes pre-0.7 CUDA and pre-0.8 Intel Mac)."""
+    return tuple(tag for tag in releases if _target_unavailable_in_release(tag, target_id) is None)
 
 
 def _format_delta_summary(metrics: dict) -> list[str]:
@@ -1061,10 +1082,9 @@ def main() -> int:
         if not _older(tag, release_version):
             print(f"skip update {tag} -> {release_version}: not an older release")
             continue
-        if _cuda_assets_withdrawn(tag, args.target):
-            print(
-                f"update {tag} -> {release_version} ({args.target}): skipped: CUDA assets withdrawn"
-            )
+        skip_reason = _target_unavailable_in_release(tag, args.target)
+        if skip_reason is not None:
+            print(f"update {tag} -> {release_version} ({args.target}): skipped: {skip_reason}")
             continue
         try:
             if args.skip_parts_check:

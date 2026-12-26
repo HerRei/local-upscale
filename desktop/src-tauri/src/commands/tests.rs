@@ -1043,6 +1043,87 @@ fn a_full_settings_save_never_changes_host_owned_preferences() {
 }
 
 #[test]
+fn settings_from_090_custom_themes_validate_and_survive_preference_and_full_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(dir.path());
+    fs::create_dir_all(&paths.next_root).unwrap();
+    fs::create_dir_all(&paths.model_root).unwrap();
+
+    let theme_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let custom_themes = serde_json::json!([
+        {
+            "id": theme_id,
+            "format": "localsr-theme",
+            "version": 1,
+            "name": "Harbour night",
+            "based_on": "dark",
+            "colours": {
+                "background": "#0d1420",
+                "panels": "#131c2b",
+                "text": "#e6ecf5",
+                "accent": "#e0a030"
+            },
+            "contrast": "standard",
+            "shape": { "corners": "default", "edges": "flat", "density": "default" },
+            "font_hint": "plex"
+        }
+    ]);
+    let settings_090 = serde_json::json!({
+        "schema_version": 2,
+        "ui": {
+            "appearance": "custom",
+            "custom_theme_id": theme_id,
+            "custom_themes": custom_themes,
+            "tile_size": 256
+        },
+        "recipes": []
+    });
+    fs::write(
+        &paths.settings,
+        serde_json::to_vec_pretty(&settings_090).unwrap(),
+    )
+    .unwrap();
+
+    let state = AppState::from_paths(paths).unwrap();
+    let loaded = lock(&state.settings).unwrap().clone();
+    assert_eq!(loaded.appearance, "system");
+    assert!(validate_settings(&loaded).is_ok());
+
+    // Unrelated set_preference keeps appearance="custom" and the 0.9.0 custom-theme keys intact.
+    apply_preference(&state, "completion_sound", &serde_json::json!(true)).unwrap();
+    let after_pref: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state.paths.settings).unwrap()).unwrap();
+    assert_eq!(after_pref["ui"]["completion_sound"], true);
+    assert_eq!(after_pref["ui"]["appearance"], "custom");
+    assert_eq!(after_pref["ui"]["custom_theme_id"], theme_id);
+    assert_eq!(after_pref["ui"]["custom_themes"], custom_themes);
+
+    // Full save_settings from a window payload without unknown keys still preserves them.
+    save_settings_checked(
+        &state,
+        UiSettings {
+            tile_size: 512,
+            ..UiSettings::default()
+        },
+    )
+    .unwrap();
+    let after_full: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state.paths.settings).unwrap()).unwrap();
+    assert_eq!(after_full["ui"]["tile_size"], 512);
+    assert_eq!(after_full["ui"]["appearance"], "custom");
+    assert_eq!(after_full["ui"]["custom_theme_id"], theme_id);
+    assert_eq!(after_full["ui"]["custom_themes"], custom_themes);
+
+    // Explicitly choosing an appearance in 0.8.1 updates appearance while keeping custom_themes.
+    apply_preference(&state, "appearance", &serde_json::json!("light")).unwrap();
+    let after_explicit: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state.paths.settings).unwrap()).unwrap();
+    assert_eq!(after_explicit["ui"]["appearance"], "light");
+    assert_eq!(after_explicit["ui"]["custom_theme_id"], theme_id);
+    assert_eq!(after_explicit["ui"]["custom_themes"], custom_themes);
+}
+
+#[test]
 fn confirm_trash_output_defaults_true_and_round_trips() {
     let directory = tempfile::tempdir().unwrap();
     let paths = crate::paths::AppPaths::under(directory.path());

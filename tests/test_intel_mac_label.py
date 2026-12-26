@@ -26,12 +26,17 @@ import release_targets  # noqa: E402
 
 NOTE = "not yet run on an Intel Mac"
 # Every place in this repository that describes the Intel Mac download.
-LABELLED_DOCS = (
-    "docs/hardware-support.md",
-    "docs/download.md",
-    "docs/platforms.md",
-    "docs/intel-mac.md",
-    "docs/releases/v0.8.0-beta.md",
+LABELLED_DOCS = tuple(
+    dict.fromkeys(
+        (
+            "docs/hardware-support.md",
+            "docs/download.md",
+            "docs/platforms.md",
+            "docs/intel-mac.md",
+            "docs/releases/v0.8.0-beta.md",
+            f"docs/releases/v{release_targets.version()}.md",
+        )
+    )
 )
 
 

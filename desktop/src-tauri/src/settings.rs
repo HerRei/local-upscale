@@ -248,7 +248,15 @@ fn parse_document_with_notice(contents: &str) -> Option<(SettingsDocument, Optio
     read_domain_content(&mut value);
     read_v070_format_and_edit_shims(&mut value);
     let faces_notice = drop_the_old_faces_step(&mut value);
-    let doc = serde_json::from_value(value).ok()?;
+    let preserved_appearance = value
+        .get("ui")
+        .and_then(Value::as_object)
+        .and_then(|ui| ui.get("appearance"))
+        .and_then(Value::as_str)
+        .filter(|appearance| !crate::types::is_known_appearance(appearance))
+        .map(str::to_owned);
+    let mut doc: SettingsDocument = serde_json::from_value(value).ok()?;
+    doc.ui.preserved_appearance = preserved_appearance;
     Some((doc, faces_notice))
 }
 
@@ -879,6 +887,28 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
         recipes: recipes.to_vec(),
     };
     let mut value = serde_json::to_value(&document)?;
+    if let (Some(raw), Some(ui_obj)) = (
+        settings
+            .preserved_appearance
+            .as_deref()
+            .filter(|_| settings.appearance == "system"),
+        value.get_mut("ui").and_then(Value::as_object_mut),
+    ) {
+        ui_obj.insert("appearance".into(), Value::String(raw.to_owned()));
+    }
+    if let Some(existing_top) = effective_document_path(paths)
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|contents| serde_json::from_str::<Value>(&contents).ok())
+        .and_then(|existing| existing.as_object().cloned())
+    {
+        if let Some(target_top) = value.as_object_mut() {
+            for (key, entry) in existing_top {
+                if !matches!(key.as_str(), "schema_version" | "ui" | "recipes") {
+                    target_top.entry(key).or_insert(entry);
+                }
+            }
+        }
+    }
     write_automatic_precision(&mut value);
     write_domain_content(&mut value);
     write_v070_format_and_edit_shims(&mut value);
@@ -1124,7 +1154,76 @@ mod tests {
         assert_eq!(restored.appearance, "system");
         assert!(restored.colour_blind_palette);
         let unknown: UiSettings = serde_json::from_str(r#"{"appearance":"sepia"}"#).unwrap();
-        assert_eq!(unknown.appearance, "dark");
+        assert_eq!(unknown.appearance, "system");
+    }
+
+    #[test]
+    fn custom_themes_from_090_load_as_system_and_survive_round_trip_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        fs::create_dir_all(&paths.next_root).unwrap();
+
+        let theme_id = "11111111-2222-4333-8444-555555555555";
+        let custom_themes = serde_json::json!([
+            {
+                "id": theme_id,
+                "format": "localsr-theme",
+                "version": 1,
+                "name": "Harbour night",
+                "based_on": "dark",
+                "colours": {
+                    "background": "#0d1420",
+                    "panels": "#131c2b",
+                    "text": "#e6ecf5",
+                    "accent": "#e0a030"
+                },
+                "contrast": "standard",
+                "shape": { "corners": "default", "edges": "flat", "density": "default" },
+                "font_hint": "plex"
+            }
+        ]);
+        let doc_090 = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "future_top_level": { "flag": true },
+            "ui": {
+                "appearance": "custom",
+                "custom_theme_id": theme_id,
+                "custom_themes": custom_themes,
+                "tile_size": 256
+            },
+            "recipes": []
+        });
+        fs::write(
+            &paths.settings,
+            serde_json::to_vec_pretty(&doc_090).unwrap(),
+        )
+        .unwrap();
+
+        let (mut loaded, recipes) = load(&paths);
+        assert_eq!(loaded.appearance, "system");
+        assert_eq!(loaded.preserved_appearance.as_deref(), Some("custom"));
+        assert_eq!(loaded.extra["custom_theme_id"], theme_id);
+        assert_eq!(loaded.extra["custom_themes"], custom_themes);
+
+        // Saving an unrelated setting keeps appearance="custom", custom_themes and top-level keys.
+        loaded.tile_size = 512;
+        save(&paths, &loaded, &recipes).unwrap();
+        let raw_after: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        assert_eq!(
+            raw_after["future_top_level"],
+            serde_json::json!({ "flag": true })
+        );
+        assert_eq!(raw_after["ui"]["appearance"], "custom");
+        assert_eq!(raw_after["ui"]["custom_theme_id"], theme_id);
+        assert_eq!(raw_after["ui"]["custom_themes"], custom_themes);
+        assert_eq!(raw_after["ui"]["tile_size"], 512);
+
+        // A second load still treats the unknown appearance as Match system.
+        let (reloaded, _) = load(&paths);
+        assert_eq!(reloaded.appearance, "system");
+        assert_eq!(reloaded.preserved_appearance.as_deref(), Some("custom"));
+        assert_eq!(reloaded.extra["custom_themes"], custom_themes);
     }
 
     #[test]

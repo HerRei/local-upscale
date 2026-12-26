@@ -560,6 +560,94 @@ def test_cli_colour_model_runs_a_video_as_the_colour_stage(tmp_path, monkeypatch
     assert stage.halo == 16
 
 
+def test_cli_halo_floors_at_model_recommended_halo_for_images_and_videos(tmp_path, monkeypatch):
+    """C3 follow-up: CLI --halo respects the model's recommended_halo floor (e.g. DAT2 32 px)
+    just like the desktop app, while preserving explicit values above that minimum."""
+    from types import SimpleNamespace
+
+    import numpy as np
+    from PIL import Image
+
+    from localsr import automation
+    from localsr.core import video_pipeline
+    from localsr.core.model_catalog import CATALOG_BY_ID
+    from localsr.core.output_writer import OutputWriter
+
+    dat2 = CATALOG_BY_ID["bhi_dat2_real_x4"]
+    assert dat2.recommended_halo == 32
+
+    monkeypatch.setattr(
+        automation,
+        "_trusted_model",
+        lambda _model_id: (dat2, tmp_path / "dat2.safetensors"),
+    )
+    runner = automation.AutomationRunner(Reporter())
+    monkeypatch.setattr(
+        runner.adapter, "inspect", lambda _path: SimpleNamespace(scale=4, architecture="DAT")
+    )
+
+    image = tmp_path / "arch.png"
+    Image.new("RGB", (16, 16), (120, 130, 140)).save(image)
+    image_halos: list[int] = []
+
+    def fake_process_image(**kwargs):
+        image_halos.append(kwargs["halo"])
+        writer = OutputWriter((3, 64, 64), dtype=np.uint8, temporary_directory=str(tmp_path))
+        writer.mmap[:] = 128
+        writer.mmap.flush()
+        return writer
+
+    monkeypatch.setattr(runner.engine, "process_image", fake_process_image)
+
+    # Default CLI halo (16) and smaller explicit values are raised to DAT2's 32 px floor;
+    # an explicit halo above the floor (48) is kept.
+    for requested in (8, 16, 48):
+        runner.process(
+            image,
+            tmp_path / f"out-img-{requested}",
+            model_id="bhi_dat2_real_x4",
+            device="cpu",
+            output_scale=4,
+            output_format="png",
+            video_container="mp4",
+            tile_size=256,
+            halo=requested,
+            precision="fp32",
+            preserve_metadata=False,
+            jpeg_quality=95,
+            crf=20,
+        )
+    assert image_halos == [32, 32, 48]
+
+    # Video jobs apply the same recommended_halo floor.
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"not decoded: the job is captured")
+    video_halos: list[int] = []
+
+    def capture_video(config, *_args, **_kwargs):
+        video_halos.append(config.halo)
+        return SimpleNamespace(elapsed_seconds=0.0)
+
+    monkeypatch.setattr(video_pipeline, "run_video_job", capture_video)
+    for requested in (16, 48):
+        runner.process(
+            clip,
+            tmp_path / f"out-vid-{requested}",
+            model_id="bhi_dat2_real_x4",
+            device="cpu",
+            output_scale=4,
+            output_format="png",
+            video_container="mp4",
+            tile_size=256,
+            halo=requested,
+            precision="fp32",
+            preserve_metadata=False,
+            jpeg_quality=95,
+            crf=20,
+        )
+    assert video_halos == [32, 48]
+
+
 def test_cli_refuses_terms_gated_model_without_explicit_accept_flag(tmp_path, monkeypatch):
     import hashlib
     from dataclasses import replace

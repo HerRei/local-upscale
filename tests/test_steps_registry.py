@@ -94,9 +94,9 @@ def test_step_registry_matches_current_pipeline_and_catalog() -> None:
 
     features = set(_engine_features())
     assert LIMITS.multi_fix_feature in features
-    from localsr.core.edition import INTEL_MAC_MISSING_FEATURES, is_intel_mac_edition
+    from localsr.core.edition import missing_features
 
-    absent = set(INTEL_MAC_MISSING_FEATURES) if is_intel_mac_edition() else set()
+    absent = set(missing_features())
     for feature in REQUIRED_STEP_FEATURES:
         assert (feature in features) is (feature not in absent), feature
 

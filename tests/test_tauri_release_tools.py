@@ -3063,15 +3063,19 @@ def test_previous_engine_files_add_records_release_version_and_passes_gate(tmp_p
 def test_upgrade_check_prune_removes_debug_and_keeps_release(tmp_path: Path) -> None:
     upgrade = load_script("upgrade_check")
     debug_bin = tmp_path / "debug" / "deps" / "old.pdb"
+    triple_debug_bin = tmp_path / "x86_64-apple-darwin" / "debug" / "deps" / "old-x86.rlib"
     release_bin = tmp_path / "release" / "engine-chunks"
     debug_bin.parent.mkdir(parents=True)
+    triple_debug_bin.parent.mkdir(parents=True)
     release_bin.parent.mkdir(parents=True)
     debug_bin.write_bytes(b"pdb")
+    triple_debug_bin.write_bytes(b"rlib")
     release_bin.write_bytes(b"bin")
 
     upgrade._prune_old_cargo_target(tmp_path)
 
     assert not (tmp_path / "debug").exists()
+    assert not (tmp_path / "x86_64-apple-darwin" / "debug").exists()
     assert release_bin.is_file()
 
 
@@ -3152,16 +3156,25 @@ def test_windows_installers_workflow_smokes_the_newest_update_and_keeps_regressi
 
 def test_upgrade_check_cuda_targets_skip_pre_070_withdrawn_releases() -> None:
     assert upgrade_check.CUDA_MIN_RELEASE == "v0.7.0-beta"
+    assert upgrade_check.INTEL_MAC_MIN_RELEASE == "v0.8.0-beta"
     pre_07 = tuple(
         tag for tag in upgrade_check.OLDER_RELEASES if upgrade_check._older(tag, "v0.7.0-beta")
     )
     from_07 = tuple(
         tag for tag in upgrade_check.OLDER_RELEASES if not upgrade_check._older(tag, "v0.7.0-beta")
     )
+    pre_08 = tuple(
+        tag for tag in upgrade_check.OLDER_RELEASES if upgrade_check._older(tag, "v0.8.0-beta")
+    )
+    from_08 = tuple(
+        tag for tag in upgrade_check.OLDER_RELEASES if not upgrade_check._older(tag, "v0.8.0-beta")
+    )
     assert pre_07, "expected pre-0.7 releases in OLDER_RELEASES"
     assert "v0.6.4-beta" in pre_07
     assert "v0.7.0-beta" in from_07
     assert "v0.7.4-beta" in from_07
+    assert "v0.7.4-beta" in pre_08
+    assert "v0.8.0-beta" in from_08
 
     for entry in release_targets.targets():
         target_id = entry["id"]
@@ -3169,6 +3182,9 @@ def test_upgrade_check_cuda_targets_skip_pre_070_withdrawn_releases() -> None:
         if entry["update"]["backend"] == "cuda":
             assert selected == from_07, target_id
             assert all(tag not in selected for tag in pre_07), target_id
+        elif entry["platform"] == "macos" and entry["architecture"] == "x86_64":
+            assert selected == from_08, target_id
+            assert all(tag not in selected for tag in pre_08), target_id
         else:
             assert selected == upgrade_check.OLDER_RELEASES, target_id
 
@@ -3268,6 +3284,37 @@ def test_upgrade_check_main_prints_withdrawn_skip_for_cuda_and_keeps_non_cuda(
     assert fetched == from_07
     assert "skipped: CUDA assets withdrawn" not in out
 
+    # Intel Mac (x86_64) skips pre-0.8 tags and checks v0.8.0-beta onward.
+    pre_08 = [
+        tag for tag in upgrade_check.OLDER_RELEASES if upgrade_check._older(tag, "v0.8.0-beta")
+    ]
+    from_08 = [
+        tag for tag in upgrade_check.OLDER_RELEASES if not upgrade_check._older(tag, "v0.8.0-beta")
+    ]
+    code, out, checked, fetched = run_main_for(
+        "macos-x86_64-cpu", ("macos", "x86_64"), "localsr-worker"
+    )
+    assert code == 0
+    assert checked == from_08
+    assert fetched == from_08
+    for tag in pre_08:
+        assert any(
+            tag in line and "Intel Mac edition introduced in v0.8.0-beta" in line
+            for line in out.splitlines()
+        ), f"missing pre-0.8 Intel Mac skip line for {tag}:\n{out}"
+
+    # Explicit --from on Intel Mac also skips pre-0.8 tags cleanly.
+    code, out, checked, fetched = run_main_for(
+        "macos-x86_64-cpu",
+        ("macos", "x86_64"),
+        "localsr-worker",
+        extra_args=["--from", "v0.7.4-beta"],
+    )
+    assert code == 0
+    assert checked == []
+    assert fetched == []
+    assert "v0.7.4-beta" in out and "Intel Mac edition introduced in v0.8.0-beta" in out
+
 
 def test_upgrade_check_fetch_release_seed_refuses_withdrawn_cuda_releases(
     tmp_path: Path, monkeypatch
@@ -3279,12 +3326,15 @@ def test_upgrade_check_fetch_release_seed_refuses_withdrawn_cuda_releases(
     for target_id in ("windows-x86_64-cuda", "linux-x86_64-cuda"):
         with pytest.raises(ValueError, match="CUDA assets withdrawn"):
             upgrade_check.fetch_release_seed("v0.6.4-beta", target_id, tmp_path / target_id)
+    with pytest.raises(ValueError, match="Intel Mac edition introduced in v0.8.0-beta"):
+        upgrade_check.fetch_release_seed("v0.7.4-beta", "macos-x86_64-cpu", tmp_path / "intel")
 
 
 def test_workflow_upgrade_probe_cache_keys_use_target_older_releases() -> None:
     for rel in (
         ".github/workflows/windows-installers.yml",
         ".github/workflows/linux-appimages.yml",
+        ".github/workflows/intel-mac-smoke.yml",
     ):
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert "upgrade_check.older_releases_for" in text, rel
@@ -3683,19 +3733,19 @@ def test_l7_verify_prepared_release_enforces_macos_x86_64_bundle_notices(tmp_pat
     # End-to-end through verify_prepared.verify(): when macos-x86_64-cpu is in a prepared
     # release and its source bundle lacks required notices, verify() refuses the release.
     manifest_path = ROOT / "ci/tauri-release-artifacts.json"
-    prev_list = tmp_path / "previous-engine-files.txt"
-    prev_list.write_text("# Releases: 0.7.4-beta\nlocalsr-engine-id.txt\n", encoding="utf-8")
+    current_version = release_targets.version()
+    prev_list = _valid_previous_engine_files(tmp_path)
     all_ids = [t["id"] for t in release_targets.targets()]
     bad_dir = tmp_path / "prepared-bad"
     bad_dir.mkdir()
     bad_src = write_source_archive(
-        bad_dir / "LocalSR-v0.8.0-beta-macOS-x86_64-source-and-notices.tar.gz",
+        bad_dir / f"LocalSR-v{current_version}-macOS-x86_64-source-and-notices.tar.gz",
         notices=b"# empty\n",
     )
     bad_digest = hashlib.sha256(bad_src.read_bytes()).hexdigest()
     index = {
         "repository_commit": COMMIT,
-        "version": "0.8.0-beta",
+        "version": current_version,
         "installers": [{"id": tid} for tid in all_ids],
         "source_matrix": {
             tid: (bad_src.name if tid == "macos-x86_64-cpu" else f"{tid}-source.tar.gz")
@@ -3752,21 +3802,21 @@ def test_verify_prepared_release_fails_when_the_intel_source_bundle_is_missing(
     """An Intel Mac installer in a prepared release needs its source bundle on disk: the
     notices check never skips quietly (regression review L16)."""
     manifest_path = ROOT / "ci/tauri-release-artifacts.json"
-    prev_list = tmp_path / "previous-engine-files.txt"
-    prev_list.write_text("# Releases: 0.7.4-beta\nlocalsr-engine-id.txt\n", encoding="utf-8")
+    current_version = release_targets.version()
+    prev_list = _valid_previous_engine_files(tmp_path)
     all_ids = [t["id"] for t in release_targets.targets()]
     out = tmp_path / "prepared"
     out.mkdir()
-    asset = out / "LocalSR-v0.8.0-beta-Windows-CPU-x86_64.exe"
+    asset = out / f"LocalSR-v{current_version}-Windows-CPU-x86_64.exe"
     asset.write_bytes(b"installer")
     digest = hashlib.sha256(asset.read_bytes()).hexdigest()
     index = {
         "repository_commit": COMMIT,
-        "version": "0.8.0-beta",
+        "version": current_version,
         "installers": [{"id": tid} for tid in all_ids],
         "source_matrix": {
             tid: (
-                "LocalSR-v0.8.0-beta-macOS-x86_64-source-and-notices.tar.gz"
+                f"LocalSR-v{current_version}-macOS-x86_64-source-and-notices.tar.gz"
                 if tid == "macos-x86_64-cpu"
                 else f"{tid}-source.tar.gz"
             )

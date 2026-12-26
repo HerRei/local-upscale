@@ -1045,6 +1045,14 @@ pub struct UiSettings {
     /// Show subtle falling snow while the Christmas theme is active.
     #[serde(default = "default_true")]
     pub festive_snow: bool,
+    /// Unknown appearance value from a newer LocalSR (e.g. 0.9.0 `"custom"` or `"retro"`),
+    /// kept so settings writes in 0.8.x preserve it until the user picks an appearance here.
+    #[serde(skip)]
+    pub(crate) preserved_appearance: Option<String>,
+    /// Unknown UI settings from a newer LocalSR (e.g. 0.9.0 `custom_themes`, `custom_theme_id`),
+    /// carried through loads and saves unchanged.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 pub const MAX_RECIPES: usize = 100;
@@ -1207,20 +1215,19 @@ fn deserialize_stopped_job_result<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+pub(crate) fn is_known_appearance(value: &str) -> bool {
+    matches!(value, "dark" | "black" | "light" | "system" | "christmas")
+}
+
 fn deserialize_appearance<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
-    Ok(
-        if matches!(
-            value.as_str(),
-            "dark" | "black" | "light" | "system" | "christmas"
-        ) {
-            value
-        } else {
-            default_appearance()
-        },
-    )
+    Ok(if is_known_appearance(&value) {
+        value
+    } else {
+        "system".into()
+    })
 }
 
 fn deserialize_contrast<'de, D: serde::Deserializer<'de>>(
@@ -1407,6 +1414,8 @@ impl Default for UiSettings {
             open_output_on_finish: false,
             auto_recipe_on_open: false,
             festive_snow: true,
+            preserved_appearance: None,
+            extra: serde_json::Map::new(),
         }
     }
 }
