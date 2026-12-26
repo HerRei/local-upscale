@@ -240,6 +240,8 @@ pub struct CompareVideoInput {
     pub path: String,
     pub is_result: bool,
     pub kept_frames: Option<u64>,
+    pub image_sequence: bool,
+    pub sequence_fps_bits: Option<u64>,
 }
 
 /// Host-resolved video inputs for the current Compare generation, aligned 1:1 with `compare.slots`.
@@ -263,16 +265,30 @@ pub fn video_inputs(
             inputs.push(None);
             continue;
         }
-        let (is_result, kept_frames) = match &slot.pick {
-            ComparePick::Original { .. } => (false, None),
-            ComparePick::Output { media_id, job_id } => {
-                (true, db.media_result_kept_frames(media_id, job_id)?)
+        let (is_result, kept_frames, image_sequence, sequence_fps_bits) = match &slot.pick {
+            ComparePick::Original { media_id } => {
+                let media = db.get_media(media_id)?;
+                let is_seq = media.as_ref().is_some_and(|m| m.image_sequence);
+                let fps_bits = media
+                    .as_ref()
+                    .filter(|m| m.image_sequence)
+                    .and_then(|m| m.sequence_fps)
+                    .map(f64::to_bits);
+                (false, None, is_seq, fps_bits)
             }
+            ComparePick::Output { media_id, job_id } => (
+                true,
+                db.media_result_kept_frames(media_id, job_id)?,
+                false,
+                None,
+            ),
         };
         inputs.push(Some(CompareVideoInput {
             path: slot.path.clone(),
             is_result,
             kept_frames,
+            image_sequence,
+            sequence_fps_bits,
         }));
     }
     Ok(inputs)

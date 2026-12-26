@@ -865,21 +865,40 @@ def _sequence_probe(sequence: ImageSequence, rgb: np.ndarray) -> VideoProbe:
     )
 
 
-def _sequence_frames(sequence, start, end, cancel_event, high_depth, note_callback):
+def _sequence_frames(
+    sequence, start, end, cancel_event, high_depth, note_callback, time_window=None
+):
     step = 1 / sequence.rate
     timestamp = sum(sequence.intervals[:start], Fraction(0)) if sequence.intervals else start * step
-    first = read_frame(sequence.files[0], note=note_callback)
+    lower = None
+    upper = None
+    if time_window is not None:
+        start_time, length = time_window
+        tolerance = min(0.002, 0.25 / float(sequence.rate))
+        lower = start_time - tolerance
+        upper = start_time + length - tolerance
+    first = None
     stop = len(sequence.files) if end is None else min(end + 1, len(sequence.files))
     for index in range(start, stop):
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("video job cancelled")
+        duration = sequence.intervals[index] if sequence.intervals else step
+        ts_seconds = float(timestamp)
+        if upper is not None and ts_seconds >= upper:
+            break
+        if lower is not None and ts_seconds < lower:
+            timestamp += duration
+            continue
         file = sequence.files[index]
-        rgb = read_frame(file, note=note_callback) if index else first
+        if first is None:
+            first = read_frame(sequence.files[0], note=note_callback)
+            rgb = first if index == 0 else read_frame(file, note=note_callback)
+        else:
+            rgb = read_frame(file, note=note_callback)
         if rgb.shape != first.shape:
             raise ValueError(
                 f"Sequence frame {file.name} has different dimensions from the first frame."
             )
-        duration = sequence.intervals[index] if sequence.intervals else step
         if high_depth:
             rgb = rgb.astype(np.float32) / np.iinfo(rgb.dtype).max
         else:
@@ -1038,7 +1057,13 @@ def decode_timed_frames(
     if isinstance(path, ImageSequence) or image_sequence or Path(path).is_dir():
         sequence = path if isinstance(path, ImageSequence) else open_sequence(path, sequence_fps)
         yield from _sequence_frames(
-            sequence, start, end_frame, cancel_event, high_depth, note_callback
+            sequence,
+            start,
+            end_frame,
+            cancel_event,
+            high_depth,
+            note_callback,
+            time_window=time_window,
         )
         return
     with _video_decoder(

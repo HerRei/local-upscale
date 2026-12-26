@@ -227,7 +227,11 @@
 
   $: line2 = ((): Line2 => {
     if (view.booting || view.startingEngine) return { text: '' };
-    if (view.actionError) {
+    const staleStartError =
+      Boolean(view.runtime.active_job_id || view.optimisticRun) &&
+      (view.actionError?.title === $t('app.error.start') ||
+        view.actionError?.title === $t('app.error.startEdit'));
+    if (view.actionError && !staleStartError) {
       return actionErrorLine2(view.actionError);
     }
     if (view.livePreviewWarning) {
@@ -380,6 +384,11 @@
     if (view.skippedStartNote) {
       return { text: view.skippedStartNote, title: view.skippedStartNote, role: 'status' };
     }
+    const isFailureLine = Boolean(
+      view.runtime.engine_retry ||
+      view.runtime.worker === 'failed' ||
+      isCouldNotFinishTitle(view.effectiveStatusTitle, $t),
+    );
     // Under "11 done · 1 failed": which photo failed, and why (A2-14).
     if (showingQueueSummary && view.queueEndFailure)
       return { text: view.queueEndFailure, title: view.queueEndFailure, role: 'status' };
@@ -387,13 +396,13 @@
     if (view.panelNote) return { text: view.panelNote, title: view.panelNote, role: 'status' };
     if (view.resumedQueueNote)
       return { text: view.resumedQueueNote, title: view.resumedQueueNote, role: 'status' };
-    if (view.folderScanNote)
+    if (view.folderScanNote && !isFailureLine)
       return { text: view.folderScanNote, title: view.folderScanNote, role: 'status' };
     const fallback = view.runtime.output_fallbacks?.[0];
     const fallbackNote = fallback ? outputFallbackText(fallback, $t) : '';
     if (fallbackNote) return { text: fallbackNote, title: fallbackNote, role: 'status' };
     if (showingQueueSummary) return { text: '' };
-    if (view.downloadedNote)
+    if (view.downloadedNote && !isFailureLine)
       return { text: view.downloadedNote, title: view.downloadedNote, role: 'status' };
     if (view.visibleStoppedNote)
       return { text: view.visibleStoppedNote, title: view.visibleStoppedNote };
@@ -441,11 +450,6 @@
           : undefined,
       };
     }
-    const isFailureLine = Boolean(
-      view.runtime.engine_retry ||
-      view.runtime.worker === 'failed' ||
-      isCouldNotFinishTitle(view.effectiveStatusTitle, $t),
-    );
     // An expansion is set: Ready says what the new size is.
     const expandLine =
       expanding && view.expand && isReadyTitle(view.effectiveStatusTitle, $t)

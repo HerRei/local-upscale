@@ -502,27 +502,35 @@ export function allPhrase(
   {
     startVerb,
     queueableMedia,
+    skippedIds,
     settings,
   }: {
     startVerb: string;
     queueableMedia: readonly MediaItem[];
+    skippedIds?: ReadonlySet<string>;
     settings: Pick<UiSettings, 'task'>;
   },
   tr: Translator = translate,
 ) {
-  const count = queueableMedia.length;
+  const count = skippedIds?.size
+    ? queueableMedia.filter((media) => !skippedIds.has(media.id)).length
+    : queueableMedia.length;
   const verb = startVerb === 'start video' ? 'upscale' : startVerb;
   void settings;
   if (verb === 'edit' || verb === tr('startReasons.verbEdit')) {
-    return tr('startReasons.allPhraseEdit', { count });
+    return count <= 0 ? tr('startReasons.verbEdit') : tr('startReasons.allPhraseEdit', { count });
   }
   if (verb === 'restore' || verb === tr('startReasons.verbRestore')) {
-    return tr('startReasons.allPhraseRestore', { count });
+    return count <= 0
+      ? tr('startReasons.verbRestore')
+      : tr('startReasons.allPhraseRestore', { count });
   }
   if (verb === 'upscale' || verb === tr('startReasons.verbUpscale')) {
-    return tr('startReasons.allPhraseUpscale', { count });
+    return count <= 0
+      ? tr('startReasons.verbUpscale')
+      : tr('startReasons.allPhraseUpscale', { count });
   }
-  return `${verb} all ${count}`;
+  return count <= 0 ? verb : `${verb} all ${count}`;
 }
 
 export function lockReason({ cancelling }: { cancelling: boolean }, tr: Translator = translate) {

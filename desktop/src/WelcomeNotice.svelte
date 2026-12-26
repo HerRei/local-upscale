@@ -24,12 +24,21 @@
     }
   }
 
+  function markSeen(): void {
+    try {
+      window.localStorage.setItem(SEEN_KEY, '1');
+    } catch {
+      // Restricted storage: the notice simply returns next launch.
+    }
+  }
+
   let dismissed = seen();
   let suppressedBySetup = setupPending || setupFinishedInSession;
   let guideError: unknown = null;
 
   $: if (setupPending || setupFinishedInSession) {
     suppressedBySetup = true;
+    markSeen();
   }
   export let visible = false;
   $: visible = !dismissed && !suppressedBySetup && !setupPending && !setupFinishedInSession;
@@ -48,11 +57,7 @@
 
   function close(): void {
     dismissed = true;
-    try {
-      window.localStorage.setItem(SEEN_KEY, '1');
-    } catch {
-      // Restricted storage: the notice simply returns next launch.
-    }
+    markSeen();
   }
 </script>
 

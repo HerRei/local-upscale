@@ -1863,8 +1863,7 @@
               </label>
               <p class="setting-desc" id="settings-photo-recover-desc">
                 {$t('settings.labs.photoRecover.desc')}
-                {photoRecoverNeeds}{#if !labsGpuHere}
-                  {$t('settings.labs.noGpuHere')}{/if}
+                {photoRecoverNeeds}{#if !labsGpuHere}{' '}{$t('settings.labs.noGpuHere')}{/if}
               </p>
             </div>
             <input
@@ -1886,7 +1885,9 @@
                 {$t('settings.labs.photoFlash.label')}
               </label>
               <p class="setting-desc" id="settings-photo-flash-desc">
-                {$t('settings.labs.photoFlash.desc')}
+                {$t('settings.labs.photoFlash.desc')}{#if !labsGpuHere}{' '}{$t(
+                    'settings.labs.noGpuHere',
+                  )}{/if}
               </p>
             </div>
             <input
@@ -1976,8 +1977,9 @@
                 {$t('settings.labs.expand.label')}
               </label>
               <p class="setting-desc" id="settings-expand-desc">
-                {$t('settings.labs.expand.desc')}{#if !labsGpuHere}
-                  {$t('settings.labs.noGpuHere')}{/if}
+                {$t('settings.labs.expand.desc')}{#if !labsGpuHere}{' '}{$t(
+                    'settings.labs.noGpuHere',
+                  )}{/if}
               </p>
             </div>
             <input

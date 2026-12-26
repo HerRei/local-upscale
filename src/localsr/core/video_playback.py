@@ -49,6 +49,8 @@ class CompareSource:
     audio_path: Path | None = None
     start_frame: int | None = None
     end_frame: int | None = None
+    image_sequence: bool = False
+    sequence_fps: float | None = None
 
 
 @dataclass(frozen=True)
@@ -102,10 +104,50 @@ def preview_stream_info(path: str | Path) -> dict:
         }
 
 
-def _section_times(item: CompareSource, info: dict, cancel_event=None) -> tuple[float, float]:
+def _open_compare_sequence(item: CompareSource):
+    if not (item.image_sequence or item.path.is_dir()):
+        return None
+    from .image_sequence import open_sequence
+
+    return open_sequence(str(item.path), item.sequence_fps)
+
+
+def _sequence_stream_info(sequence) -> dict:
+    frames = len(sequence.files)
+    duration = float(
+        sum(sequence.intervals) if sequence.intervals else Fraction(frames) / sequence.rate
+    )
+    return {
+        "codec": "image_sequence",
+        "tag": "",
+        "fps": float(sequence.rate),
+        "frames": frames,
+        "duration": duration,
+        "start_pts": 0.0,
+    }
+
+
+def _section_times(
+    item: CompareSource, info: dict, cancel_event=None, *, sequence=None
+) -> tuple[float, float]:
     """Resolve frame-index section bounds before seeking on the timestamp grid."""
     if item.start_frame is None and item.end_frame is None:
         return info["start_pts"], info["duration"]
+    if sequence is not None:
+        first = max(0, int(item.start_frame or 0))
+        if first >= len(sequence.files):
+            raise ValueError("The preview section contains no frames.")
+        stop = (
+            len(sequence.files)
+            if item.end_frame is None
+            else min(int(item.end_frame) + 1, len(sequence.files))
+        )
+        if stop <= first:
+            raise ValueError("The preview section contains no frames.")
+        step = Fraction(1) / sequence.rate
+        start = sum(sequence.intervals[:first], Fraction(0)) if sequence.intervals else first * step
+        end = sum(sequence.intervals[:stop], Fraction(0)) if sequence.intervals else stop * step
+        return float(start), float(end - start)
     first = item.start_frame or 0
     last = item.end_frame
     with av.open(
@@ -731,20 +773,24 @@ def prepare_compare_playback(
     report = progress or (lambda _data: None)
     started = time.monotonic()
 
+    sequences = [_open_compare_sequence(item) for item in sources]
     windows = None
     full_duration = None
     if window_start is not None:
         if not 0 <= window_start < float("inf"):
             raise ValueError("Invalid preview window.")
-        infos = [preview_stream_info(item.path) for item in sources]
+        infos = [
+            _sequence_stream_info(seq) if seq is not None else preview_stream_info(item.path)
+            for item, seq in zip(sources, sequences, strict=True)
+        ]
         durations = []
         section_origins = []
         own_lengths = []
-        for info, item in zip(infos, sources, strict=True):
+        for info, item, seq in zip(infos, sources, sequences, strict=True):
             fps = info["fps"]
             if fps <= 0:
                 raise ValueError("The preview source has no frame rate.")
-            origin, available = _section_times(item, info, cancel_event)
+            origin, available = _section_times(item, info, cancel_event, sequence=seq)
             section_origins.append(origin)
             own_lengths.append(available)
             if item.kept_frames:
@@ -764,13 +810,13 @@ def prepare_compare_playback(
         ]
 
     with ExitStack() as stack:
-        opened: list[tuple[Path, Path]] = []
-        for index, item in enumerate(sources):
+        opened: list[tuple[object, Path | None]] = []
+        for index, (item, seq) in enumerate(zip(sources, sequences, strict=True)):
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
             frame_src, audio_src = stack.enter_context(
                 decodable_source(
-                    str(item.path),
+                    seq if seq is not None else str(item.path),
                     ffmpeg=external_ffmpeg,
                     temporary_directory=str(destination.parent),
                     cancel_event=cancel_event,
@@ -786,9 +832,17 @@ def prepare_compare_playback(
                     ),
                 )
             )
-            opened.append((Path(frame_src), Path(audio_src)))
+            opened.append(
+                (
+                    frame_src if seq is not None else Path(frame_src),
+                    Path(audio_src) if audio_src is not None else None,
+                )
+            )
 
-        probes = [probe_video(str(frame_src)) for frame_src, _ in opened]
+        probes = [
+            probe_video(frame_src if not isinstance(frame_src, Path) else str(frame_src))
+            for frame_src, _ in opened
+        ]
         for probe in probes:
             if probe.width * probe.height > 80_000_000:
                 raise ValueError("This video's dimensions exceed the playback conversion limit.")
@@ -856,7 +910,7 @@ def prepare_compare_playback(
             nonlocal last_report, total_duration
             streams = [
                 decode_timed_frames(
-                    str(frame_src),
+                    frame_src if not isinstance(frame_src, Path) else str(frame_src),
                     start_frame=start if start > 0 else None,
                     end_frame=effective_end(start, end, kept) if windows is None else None,
                     cancel_event=cancel_event,
@@ -1015,7 +1069,7 @@ def prepare_compare_playback(
         ):
             has_audio = False
             audio_file = None
-            if item.audio_path is not None and probe.has_audio:
+            if item.audio_path is not None and audio_src is not None and probe.has_audio:
                 origin_seconds = float(origins[idx] or 0)
                 slot_end = origin_seconds + end_limit if end_limit != float("inf") else float("inf")
                 try:
@@ -1086,6 +1140,8 @@ def compare_main(arguments):
                 audio_path=Path(entry["audio_path"]) if entry.get("audio_path") else None,
                 start_frame=entry.get("start_frame"),
                 end_frame=entry.get("end_frame"),
+                image_sequence=bool(entry.get("image_sequence")),
+                sequence_fps=entry.get("sequence_fps"),
             )
             for entry in request["sources"]
         ]

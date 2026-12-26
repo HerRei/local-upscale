@@ -2950,6 +2950,7 @@ select:focus-visible {
   max-width: 0;
   opacity: 0;
   overflow: hidden;
+  visibility: hidden;
   pointer-events: none;
   transition: opacity var(--dur-1) var(--ease);
 }
@@ -2958,6 +2959,7 @@ select:focus-visible {
   max-width: 320px;
   opacity: 1;
   overflow: visible;
+  visibility: visible;
   pointer-events: auto;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -4756,6 +4758,7 @@ select {
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
+  overflow: hidden;
 }
 .status-alert-icon {
   display: inline-flex;
@@ -4764,6 +4767,7 @@ select {
   color: var(--danger);
 }
 .status-copy span.status-detail {
+  flex: 0 1000 auto;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -4777,13 +4781,20 @@ select {
   color: var(--text);
 }
 .status-line-2 .link-button {
-  flex: none;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text);
   font-size: var(--text-sm);
   line-height: var(--leading-ui, 1.3);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+.status-line-2 .link-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 .sheet-action-error {
   flex: none;
@@ -5861,9 +5872,17 @@ select {
 .video-comparison:has(.video-hud) :is(.viewer-banner, .viewer-inline-message, .video-error) {
   bottom: var(--video-hud-room, 58px);
 }
-/* Without a video bar (an image sequence shown by its first frame) the banner sits above the
-   Original / Split / Result switch instead of on it. */
-.canvas-well:has(.comparison-view-pill):not(:has(.video-hud)) .viewer-banner {
+/* Without a video bar (an image sequence shown by its first frame, or a failed playback load)
+   full-width banners sit above the Original / Split / Result switch instead of on it. */
+.canvas-well:has(.comparison-view-pill):not(:has(.video-hud))
+  :is(
+    .viewer-banner,
+    .viewer-inline-message,
+    .playback-preparation,
+    .comparison-error,
+    .video-comparison-load-error,
+    .video-error
+  ) {
   bottom: calc(max(16px, var(--notice-room, 0px)) + 42px);
 }
 /* With a video bar the switch sits just above the bar, so the notes and banners go above the
@@ -6775,6 +6794,7 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
+  flex-shrink: 0;
   min-height: 30px;
   padding: var(--space-1) 10px;
   border: 0;
@@ -6806,6 +6826,7 @@ select {
   font-variant-numeric: tabular-nums;
 }
 .rail-sep {
+  flex-shrink: 0;
   margin: var(--space-2) 10px;
   border: 0;
   border-top: 1px solid var(--hairline);

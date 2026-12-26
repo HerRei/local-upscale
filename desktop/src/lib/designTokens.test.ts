@@ -397,4 +397,32 @@ describe('design tokens: base fixes', () => {
       `signatures: ${[...signatures].sort().join(', ')}`,
     ).toBeLessThanOrEqual(10);
   });
+
+  it('guards 150% rail/status overflow, viewer error banner clearance, and collapsed zoom HUD visibility (C3-02, C3-04, C3-11)', () => {
+    const rules = [...parseRules(readFileSync(STYLES_PATH, 'utf8'))];
+    const bodyOf = (pattern: RegExp) =>
+      rules
+        .filter(({ selector }) => pattern.test(selector.replace(/\s+/g, ' ')))
+        .map(({ body }) => body)
+        .join('\n');
+
+    // C3-02: full-width inline errors lift above Original | Split | Result when no .video-hud is shown.
+    const noHudBannerRule = rules.find(({ selector }) =>
+      selector
+        .replace(/\s+/g, ' ')
+        .includes('.canvas-well:has(.comparison-view-pill):not(:has(.video-hud))'),
+    );
+    expect(noHudBannerRule?.selector).toContain('.viewer-inline-message');
+    expect(noHudBannerRule?.selector).toContain('.video-comparison-load-error');
+
+    // C3-04: .rail-item does not flex-shrink to 30px at 150% scale, and .status-line-2 clips/ellipsises its link.
+    expect(bodyOf(/^\.rail-item$/)).toMatch(/flex-shrink\s*:\s*0\b/);
+    expect(bodyOf(/^\.status-line-2$/)).toMatch(/overflow\s*:\s*hidden\b/);
+    expect(bodyOf(/^\.status-line-2 \.link-button$/)).toMatch(/overflow\s*:\s*hidden\b/);
+    expect(bodyOf(/^\.status-line-2 \.link-button$/)).toMatch(/text-overflow\s*:\s*ellipsis\b/);
+
+    // C3-11: collapsed .zoom-hud-actions hides off-screen children until .shown or :focus-within.
+    expect(bodyOf(/^\.zoom-hud-actions$/)).toMatch(/visibility\s*:\s*hidden\b/);
+    expect(bodyOf(/^\.zoom-hud\.shown \.zoom-hud-actions/)).toMatch(/visibility\s*:\s*visible\b/);
+  });
 });
