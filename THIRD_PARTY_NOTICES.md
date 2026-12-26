@@ -10,7 +10,7 @@ notice, not a replacement for their license texts.
 - **Desktop host** — Tauri 2 (`@tauri-apps/api` `2.13.0`, Apache-2.0 OR MIT) and Svelte
   (`svelte` `5.60.0`, MIT, with its locked JavaScript runtime dependencies in
   `desktop/package-lock.json`; verbatim notices reproduced in "Desktop frontend runtime notices"
-  below). Every external Rust crate locked in `desktop/src-tauri/Cargo.lock` (586 crates) is
+  below). Every external Rust crate locked in `desktop/src-tauri/Cargo.lock` (560 crates) is
   listed with its version, declared license, copyright attribution, upstream `NOTICE` files, and
   deduplicated verbatim license texts in `packaging/third-party/RUST_CRATES_NOTICES.md` (included
   in the frozen worker and corresponding-source bundle). The MPL-2.0 crates used unmodified by the

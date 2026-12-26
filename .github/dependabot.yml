@@ -57,6 +57,13 @@ updates:
       time: "05:00"
       timezone: Europe/Zurich
     open-pull-requests-limit: 0
+    # Platform locks pin index-specific PyTorch wheels (+cu132, +cu126, +rocm*, +xpu, +cpu),
+    # macos-x86_64-cpu.txt pins torch==2.2.2 (the last upstream x86_64 macOS PyPI wheel),
+    # and opencv is the licensing-clean build from packaging/ffmpeg.
+    ignore:
+      - dependency-name: torch
+      - dependency-name: torchvision
+      - dependency-name: opencv-python-headless
     groups:
       security:
         applies-to: security-updates
@@ -78,6 +85,8 @@ updates:
       # it supports 7.
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
+      # Pinned to mcr.microsoft.com/playwright:vX.Y.Z-noble in ci.yml (test_desktop_architecture.py).
+      - dependency-name: "@playwright/test"
     groups:
       dev-tools:
         # Test and lint tools only. Build tools (vite, esbuild, the Svelte plugin,
