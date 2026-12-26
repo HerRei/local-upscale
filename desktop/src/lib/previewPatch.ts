@@ -3,13 +3,29 @@ import { formatNumber, translate, type Translator } from './i18n';
 import { displayName, type PlanStage } from './plan';
 import { planLine } from './planLine';
 import { panBounds, type Point, type Size } from './viewport';
-import type { PatchRegion, PatchState, PatchStep, StartBatchInput, UiSettings } from './types';
+import type {
+  PatchRegion,
+  PatchState,
+  PatchStep,
+  PreviewPatchSize,
+  StartBatchInput,
+  UiSettings,
+} from './types';
 
-/** The patch is this many source pixels on a side, or the picture's shorter side when smaller. */
-export const PATCH_SIZE = 384;
+/** Default preview square side in source pixels, or the picture's shorter side when smaller. */
+export const PATCH_SIZE: PreviewPatchSize = 384;
+export const PREVIEW_PATCH_SIZES: readonly PreviewPatchSize[] = [192, 256, 384, 512, 768];
+const PATCH_PADDING = 32;
 const SNAP = 16;
 const STEP = 32;
 const STEP_SHIFT = 128;
+
+export function normalizePatchSize(value: unknown): PreviewPatchSize {
+  return typeof value === 'number' &&
+    (PREVIEW_PATCH_SIZES as readonly number[]).includes(value)
+    ? (value as PreviewPatchSize)
+    : PATCH_SIZE;
+}
 
 export interface PatchPixels {
   width: number;
@@ -18,8 +34,8 @@ export interface PatchPixels {
   data: ArrayLike<number>;
 }
 
-function sideFor(image: Size): number {
-  return Math.max(1, Math.min(PATCH_SIZE, image.width, image.height));
+export function sideFor(image: Size, preferredSize: number = PATCH_SIZE): number {
+  return Math.max(1, Math.min(normalizePatchSize(preferredSize), image.width, image.height));
 }
 
 function snapAxis(value: number, side: number, extent: number): number {
@@ -102,8 +118,9 @@ export function frameOnScreen(
 export function snapRegion(
   region: Pick<PatchRegion, 'x' | 'y'> & Partial<PatchRegion>,
   image: Size,
+  preferredSize: number = PATCH_SIZE,
 ): PatchRegion {
-  const side = sideFor(image);
+  const side = sideFor(image, preferredSize);
   return {
     x: snapAxis(region.x, side, image.width),
     y: snapAxis(region.y, side, image.height),
@@ -113,14 +130,33 @@ export function snapRegion(
 }
 
 /** The square centred on a point of the picture (source pixels), snapped and kept inside. */
-export function placeRegion(point: { x: number; y: number }, image: Size): PatchRegion {
-  const side = sideFor(image);
-  return snapRegion({ x: point.x - side / 2, y: point.y - side / 2 }, image);
+export function placeRegion(
+  point: { x: number; y: number },
+  image: Size,
+  preferredSize: number = PATCH_SIZE,
+): PatchRegion {
+  const side = sideFor(image, preferredSize);
+  return snapRegion({ x: point.x - side / 2, y: point.y - side / 2 }, image, preferredSize);
 }
 
-export function centreRegion(image: Size): PatchRegion {
-  const side = sideFor(image);
-  return snapRegion({ x: (image.width - side) / 2, y: (image.height - side) / 2 }, image);
+/** Resize the square while keeping its current centre as closely as 16 px snapping and bounds allow. */
+export function resizePatchRegion(
+  region: PatchRegion,
+  preferredSize: number,
+  image: Size,
+): PatchRegion {
+  const cx = region.x + region.width / 2;
+  const cy = region.y + region.height / 2;
+  return placeRegion({ x: cx, y: cy }, image, preferredSize);
+}
+
+export function centreRegion(image: Size, preferredSize: number = PATCH_SIZE): PatchRegion {
+  const side = sideFor(image, preferredSize);
+  return snapRegion(
+    { x: (image.width - side) / 2, y: (image.height - side) / 2 },
+    image,
+    preferredSize,
+  );
 }
 
 function luminance(pixels: PatchPixels, x: number, y: number): number {
@@ -133,12 +169,16 @@ function luminance(pixels: PatchPixels, x: number, y: number): number {
  * preview, weighted down towards the edges so a busy border does not beat the middle.
  * The centre when the preview cannot be read or has no detail at all.
  */
-export function pickPatchRegion(pixels: PatchPixels | null, image: Size): PatchRegion {
-  const centre = centreRegion(image);
+export function pickPatchRegion(
+  pixels: PatchPixels | null,
+  image: Size,
+  preferredSize: number = PATCH_SIZE,
+): PatchRegion {
+  const centre = centreRegion(image, preferredSize);
   if (!pixels || pixels.width < 2 || pixels.height < 2 || !image.width || !image.height) {
     return centre;
   }
-  const side = sideFor(image);
+  const side = sideFor(image, preferredSize);
   const cellW = Math.max(1, Math.round((side * pixels.width) / image.width));
   const cellH = Math.max(1, Math.round((side * pixels.height) / image.height));
   const maxX = Math.max(0, pixels.width - cellW);
@@ -178,6 +218,7 @@ export function pickPatchRegion(pixels: PatchPixels | null, image: Size): PatchR
   return snapRegion(
     { x: (best.x * image.width) / pixels.width, y: (best.y * image.height) / pixels.height },
     image,
+    preferredSize,
   );
 }
 
@@ -189,11 +230,42 @@ export function movePatch(
   key: PatchArrow,
   shift: boolean,
   image: Size,
+  preferredSize: number = region.width || PATCH_SIZE,
 ): PatchRegion {
   const step = shift ? STEP_SHIFT : STEP;
   const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
   const dy = key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0;
-  return snapRegion({ x: region.x + dx, y: region.y + dy }, image);
+  return snapRegion({ x: region.x + dx, y: region.y + dy }, image, preferredSize);
+}
+
+/**
+ * Nominal Kandinsky ImageSR 4B output-tile count for an interior crop of `preferredSize`
+ * (`1024` output-px tiles, `0.25` overlap, `+32 px` padding on each side bounded by `image`).
+ */
+export function kandinskyTileCountFor(
+  preferredSize: number,
+  image: Size,
+  outputScale: number,
+): number {
+  const factor = outputScale <= 1 ? 1 : outputScale <= 2 ? 2 : 4;
+  const lqTile = Math.floor(1024 / factor);
+  const stride = Math.max(1, Math.floor(lqTile * 0.75));
+  const side = sideFor(image, preferredSize);
+  const cropW = Math.min(Math.max(1, image.width), side + 2 * PATCH_PADDING);
+  const cropH = Math.min(Math.max(1, image.height), side + 2 * PATCH_PADDING);
+  const axisTiles = (extent: number): number => {
+    const padded = Math.max(extent, lqTile);
+    if (padded <= lqTile) return 1;
+    let count = 0;
+    let last = 0;
+    for (let pos = 0; pos < padded - lqTile; pos += stride) {
+      count++;
+      last = pos;
+    }
+    if (count === 0 || last + lqTile < padded) count++;
+    return count;
+  };
+  return axisTiles(cropW) * axisTiles(cropH);
 }
 
 /** The id a step is known by while the plan keeps it. */
@@ -296,7 +368,11 @@ export function matchedSteps(
   return plan.map((entry, index) => {
     const step = state?.steps[index];
     const sameKey = !entry.key || !step || patchStepKey(step) === entry.key;
-    const sameModel = !entry.modelId || !step?.model_id || step.model_id === entry.modelId;
+    const sameModel =
+      !entry.modelId ||
+      !step?.model_id ||
+      step.model_id === entry.modelId ||
+      (step.state === 'missing' && step.model_id === 'taef1');
     if (step && sameKey && sameModel) return step;
     return {
       kind: entry.key ?? '',
@@ -374,7 +450,12 @@ export function sideMark(
   if (state.state === 'failed') return tr('viewer.patch.sideFailed');
   const missing = state.steps.find((step) => step.state === 'missing');
   if (missing) {
-    const name = missing.model_id ? modelName(missing.model_id) : '';
+    const name =
+      missing.model_id === 'taef1'
+        ? tr('enhance.panel.fastPreviewDecoder.label')
+        : missing.model_id
+          ? modelName(missing.model_id)
+          : '';
     return tr('viewer.patch.sideNotDownloaded', {
       name: name || missing.fix || missing.kind || tr('viewer.patch.sideModelFallback'),
     });
@@ -464,6 +545,13 @@ export function patchStepDone(
   stageLimit: number,
 ): boolean {
   if (!state || state.media_id !== mediaId || !state.region) return false;
-  if (state.region.x !== region.x || state.region.y !== region.y) return false;
+  if (
+    state.region.x !== region.x ||
+    state.region.y !== region.y ||
+    state.region.width !== region.width ||
+    state.region.height !== region.height
+  ) {
+    return false;
+  }
   return state.steps[stageLimit - 1]?.state === 'done';
 }

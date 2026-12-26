@@ -1781,3 +1781,121 @@ def test_fix_only_prefix_with_upscale_output_scale_runs_without_primary_stage(ha
     messages = harness.run([_fix(harness.noise)], output_scale=2)
     assert _types(messages)[-1] == "patch_completed"
     assert len(_done(messages)) == 1
+
+
+def test_taef1_is_in_step_downloads_and_fast_preview_decoder_never_downloads_silently(
+    tmp_path, monkeypatch
+):
+    from localsr.core import kandinsky_sr, model_catalog
+    from localsr.core.model_catalog import KANDINSKY_TAEF1, STEP_DOWNLOADS, ModelStore
+    from localsr.image_models.kandinsky_sr import engine as k_engine
+
+    assert STEP_DOWNLOADS.get("taef1") is KANDINSKY_TAEF1
+
+    download_called = []
+    monkeypatch.setattr(
+        model_catalog,
+        "download_model",
+        lambda *args, **kwargs: download_called.append((args, kwargs)),
+    )
+    bundle_dir = tmp_path / "models" / "kandinsky_imagesr_2_q8"
+    bundle_dir.mkdir(parents=True)
+
+    class DummyPipeline:
+        device = torch.device("cpu")
+        vae_dtype = torch.float32
+
+    with pytest.raises(FileNotFoundError, match="TAEF1"):
+        kandinsky_sr.fast_preview_decoder(DummyPipeline(), bundle_dir, None)
+    assert download_called == []
+
+    store = ModelStore(bundle_dir.parent)
+    taef1_path = store.path_for(KANDINSKY_TAEF1)
+    taef1_path.parent.mkdir(parents=True, exist_ok=True)
+    taef1_path.write_bytes(b"verified-taef1")
+    monkeypatch.setattr(ModelStore, "is_installed", lambda self, model: model.model_id == "taef1")
+    loaded = []
+    monkeypatch.setattr(
+        k_engine,
+        "load_taef1",
+        lambda path, device, dtype: (loaded.append((Path(path), device, dtype)) or "tiny-taef1"),
+    )
+    assert kandinsky_sr.fast_preview_decoder(DummyPipeline(), bundle_dir, None) == "tiny-taef1"
+    assert loaded == [(taef1_path, torch.device("cpu"), torch.float32)]
+
+
+def test_configurable_patch_sizes_192_through_768_and_small_image_clamping(harness):
+    from localsr.image_models.kandinsky_sr import plan_tiles
+
+    assert plan_tiles(192 + 64, 192 + 64, 4).count == 1
+    assert plan_tiles(384 + 64, 384 + 64, 4).count == 4
+
+    harness.image = _picture(harness.tmp / "large.png", (1024, 900))
+    for side in (192, 256, 384, 512, 768):
+        messages = harness.run(
+            [_upscale(harness.up2)],
+            region={"x": 32, "y": 32, "width": side, "height": side},
+            output_scale=2,
+        )
+        done = _done(messages)[0]
+        assert (done["data"]["width"], done["data"]["height"]) == (side * 2, side * 2)
+        assert _png(done).shape == (side * 2, side * 2, 3)
+
+    harness.image = _picture(harness.tmp / "small.png", (420, 340))
+    clamped = harness.run(
+        [_fix(harness.noise)],
+        region={"x": 0, "y": 0, "width": 768, "height": 768},
+    )
+    done_clamped = _done(clamped)[0]
+    assert (done_clamped["data"]["width"], done_clamped["data"]["height"]) == (420, 340)
+
+
+def test_generative_patch_steps_down_region_when_live_memory_cannot_fit_large_crop(
+    harness, monkeypatch
+):
+    from localsr.core import kandinsky_sr
+    from localsr.worker import patch_preview
+
+    harness.image = _picture(harness.tmp / "wide.png", (1200, 1000))
+
+    def fake_preview_plans(device, *, precision="auto", output_shape=(4096, 4096), **kwargs):
+        # 384 + 64 = 448 -> 448 * 4 = 1792 output side fits; 512+ (2304+) does not.
+        admitted = max(output_shape) <= 1792
+        return [
+            {
+                "model_id": "kandinsky_imagesr_2_flash_q8",
+                "admitted": admitted,
+                "reason_code": "" if admitted else "busy_gpu",
+            }
+        ]
+
+    monkeypatch.setattr(kandinsky_sr, "preview_photo_plans", fake_preview_plans)
+
+    def fake_primary(self, chip, pipeline, working, scale, job, *, position=None):
+        factor = int(job.get("output_scale") or 4)
+        out = np.repeat(np.repeat(working, factor, axis=1), factor, axis=2)
+        return out, scale * factor
+
+    monkeypatch.setattr(patch_preview.PatchRunner, "_primary", fake_primary)
+
+    stage = {
+        "kind": "upscale",
+        "role": "primary",
+        "model_id": "kandinsky_imagesr_2_flash_q8",
+        "model_path": str(harness.tmp / "flash"),
+    }
+    messages = harness.run(
+        [stage],
+        region={"x": 208, "y": 112, "width": 768, "height": 768},
+        output_scale=4,
+    )
+    assert _types(messages)[-1] == "patch_completed"
+    done = _done(messages)[0]
+    assert (done["data"]["width"], done["data"]["height"]) == (384 * 4, 384 * 4)
+    assert "Preview reduced to 384 px to fit memory." in done["data"]["note"]
+    completed = messages[-1]["data"]
+    assert completed["region"]["width"] == 384
+    assert completed["region"]["height"] == 384
+    # Center of (208, 112, 768, 768) is (592, 496) -> 384 square starts at (400, 304).
+    assert (completed["region"]["x"], completed["region"]["y"]) == (400, 304)
+

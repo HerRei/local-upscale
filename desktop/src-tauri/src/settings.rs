@@ -1278,12 +1278,23 @@ mod tests {
         let older: UiSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(older.preview_patch, "auto");
         assert!(!older.preview_patch_shown);
-        let unknown: UiSettings = serde_json::from_str(r#"{"preview_patch":"sometimes"}"#).unwrap();
+        assert_eq!(older.preview_patch_size, 384);
+        let unknown: UiSettings = serde_json::from_str(
+            r#"{"preview_patch":"sometimes","preview_patch_size":"huge"}"#,
+        )
+        .unwrap();
         assert_eq!(unknown.preview_patch, "auto");
-        let chosen: UiSettings =
-            serde_json::from_str(r#"{"preview_patch":"off","preview_patch_shown":true}"#).unwrap();
+        assert_eq!(unknown.preview_patch_size, 384);
+        let out_of_range: UiSettings =
+            serde_json::from_str(r#"{"preview_patch_size":999}"#).unwrap();
+        assert_eq!(out_of_range.preview_patch_size, 384);
+        let chosen: UiSettings = serde_json::from_str(
+            r#"{"preview_patch":"off","preview_patch_shown":true,"preview_patch_size":512}"#,
+        )
+        .unwrap();
         assert_eq!(chosen.preview_patch, "off");
         assert!(chosen.preview_patch_shown);
+        assert_eq!(chosen.preview_patch_size, 512);
     }
 
     #[test]

@@ -2926,8 +2926,8 @@ _KANDINSKY_FLASH_LICENSES = (
 # TAEF1, the optional tiny autoencoder with FLUX.1's latent API (madebyollin/taef1, MIT), pinned
 # at b1b2d00e9e440cfbf3dedb34266864da86016ceb; size and SHA-256 are that revision's LFS metadata.
 # Infrastructure like the detectors above: no bundle lists it (installed Kandinsky bundles stay
-# installed), and the engine fetches it on the first Kandinsky ImageSR job that asks for it,
-# through download_model's HTTPS, size, hash and atomic-install policy.
+# installed), and it is registered in STEP_DOWNLOADS so the desktop window downloads and verifies
+# it explicitly for preview patches without adding it to full export prerequisites.
 KANDINSKY_TAEF1 = CatalogModel(
     model_id="taef1",
     name="TAEF1 (tiny FLUX.1 autoencoder)",
@@ -2951,6 +2951,7 @@ KANDINSKY_TAEF1 = CatalogModel(
     commercial_use_status="allowed",
     preset_eligible=False,
 )
+STEP_DOWNLOADS[KANDINSKY_TAEF1.model_id] = KANDINSKY_TAEF1
 _VOSR_BASE = "https://huggingface.co/CSWRY/VOSR/resolve/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3"
 _VOSR_LICENSES = (
     ComponentLicense(
