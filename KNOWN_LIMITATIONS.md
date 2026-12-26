@@ -124,8 +124,9 @@ Labs features work, but each has a known gap:
   FlashVSR+ runs on NVIDIA CUDA and AMD ROCm only.
 - **Live ×2** (video, Apple silicon Neural Engine): doubles videos up to 1280×720 only.
 - **Kandinsky ImageSR 2.0** (including **Flash** and AMD **INT8**), **VOSR 2.0** and **Recover**
-  (photos): generative diffusion upscalers and one-step restoration can invent fine texture and
-  alter small faces or lettering, and need substantial GPU or Mac unified memory.
+  (photos): generative diffusion upscalers and one-step restoration redraw the photo, can invent
+  fine texture and alter faces or lettering, and need substantial GPU or Mac unified memory
+  (Kandinsky ImageSR 2.0 Q8 took about 13 minutes for a 1 MP photo at 4× on an M1 Pro).
 - **TreeNet RAW denoise** and **Expand**: TreeNet works on supported camera RAW files before
   development; Expand enlarges single photos by up to half per side without masks or reference
   images and marks the file as an AI composite.
@@ -133,11 +134,10 @@ Labs features work, but each has a known gap:
 - **De-flicker** removes part of the shimmer of a frame-by-frame upscale (about 40 % on test
   clips).
 - **HDR preservation**: the models were trained on SDR, so judge the HDR result by eye.
-- **Kandinsky ImageSR 2.0** (photos) redraws the photo and invents detail, faces included. It
-  needs a graphics card and took 13 minutes for a 1 MP photo at 4× on an M1 Pro.
 - **Reflections** (photos) requires an Apple silicon GPU or a supported discrete CUDA or ROCm GPU,
   with 8 to 16 GB of graphics memory.
-- **Low light** (photos) needs about 7.8 GB of graphics memory, or a Mac with 16 GB.
+- **Low light** (photos) needs 6 GB of graphics memory on discrete NVIDIA CUDA or AMD ROCm cards
+  (about 7.8 GB on Intel XPU), about 8 GB on the CPU, or a Mac with 16 GB.
 - **Faces** can change how a face looks on a poor source; turn the strength down if it does.
 - **Suggestions** (Settings → Labs) rarely suggests a noise fix for real camera noise yet.
 - **RealPLKSR ×4 HFA2k** (anime) can soften fine lines, darken paper and wash out colour

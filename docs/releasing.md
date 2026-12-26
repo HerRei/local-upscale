@@ -204,7 +204,8 @@ macOS build, from the workflow runs at the same commit:
 4. `LOCALSR_REQUIRE_ENGINE_CHUNKS=1 LOCALSR_REQUIRE_APP_CHUNKS=1 python
    scripts/verify_prepared_release.py --feed build/release-<version>/beta.json
    --commit <sha> --files build/release-<version> --files
-   build/release-<version>/platforms` must pass: one entry per release
+   build/release-<version>-x86_64 --files build/release-<version>/platforms`
+   must pass: one entry per release
    target except the .deb, with its backend, kind, protocol, engine id, engine package and
    chunk store (`*.engine-chunks.json.zst` and `*.engine-chunks.pack-*`), and every
    statement and signature verified against the public key over the local files.

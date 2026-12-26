@@ -390,3 +390,50 @@ def test_changelog_documents_lossless_embedded_audio_passthrough() -> None:
     assert "Lossless embedded-audio passthrough." in flat
     assert "audio clean-up" in flat
     assert "FLAC or Opus" in flat
+
+
+def test_080_catalog_locales_and_docs_hardware_facts_stay_accurate() -> None:
+    from localsr.core.kandinsky_sr import _unsupported_backend_refusal
+    from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID, VIDEO_MODEL_CATALOG
+
+    flash = PHOTO_CATALOG_BY_ID["kandinsky_imagesr_2_flash_q8"]
+    int8 = PHOTO_CATALOG_BY_ID["kandinsky_imagesr_2_int8"]
+    flashvsr = next(m for m in VIDEO_MODEL_CATALOG if m.model_id == "flashvsr_v11")
+
+    assert (
+        "8 GB on NVIDIA CUDA or about 10 GB of free graphics memory on AMD ROCm"
+        in flash.description
+    )
+    assert "on Linux" not in int8.description
+    assert "on Linux" not in flashvsr.description
+    assert "under Linux only" not in _unsupported_backend_refusal(int8)
+    assert "supported AMD graphics cards with ROCm only" in _unsupported_backend_refusal(int8)
+
+    for locale_name in ("en.json", "de.json", "zh-CN.json"):
+        loc = json.loads(
+            (ROOT / "desktop" / "src" / "locales" / locale_name).read_text(encoding="utf-8")
+        )
+        assert "10 GB" in loc["settings.labs.photoFlash.desc"], locale_name
+        assert "10 GB" in loc["modelCatalog.kandinsky_imagesr_2_flash_q8.description"], locale_name
+        assert "Linux" not in loc["modelLibrary.photoBundle.unavail.amdOnlyReason"], locale_name
+        assert "Linux" not in loc["modelCatalog.kandinsky_imagesr_2_int8.description"], locale_name
+        assert "Linux" not in loc["modelCatalog.flashvsr_v11.description"], locale_name
+
+    changelog = _collapse((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
+    release_080 = _collapse(
+        (ROOT / "docs" / "releases" / "v0.8.0-beta.md").read_text(encoding="utf-8")
+    )
+    known_limits = _collapse((ROOT / "KNOWN_LIMITATIONS.md").read_text(encoding="utf-8"))
+    releasing = _collapse((ROOT / "docs" / "releasing.md").read_text(encoding="utf-8"))
+
+    assert "8 GB on NVIDIA CUDA or about 10 GB of free graphics memory on AMD ROCm" in changelog
+    for label, text in (("CHANGELOG.md", changelog), ("v0.8.0-beta.md", release_080)):
+        assert (
+            "bring Kandinsky ImageSR Q8, VOSR 2.0, FlashVSR and FLUX.2 klein 4B Q4_0 to 8 GB Macs"
+            not in text
+        ), label
+        assert "16 GB+ Macs" in text, label
+    assert "MIT- and BSD-3-Clause-licensed rocBLAS `gfx906` Tensile library" in release_080
+    assert known_limits.count("**Kandinsky ImageSR 2.0**") == 1
+    assert "6 GB of graphics memory on discrete NVIDIA CUDA or AMD ROCm cards" in known_limits
+    assert "--files build/release-<version>-x86_64" in releasing
