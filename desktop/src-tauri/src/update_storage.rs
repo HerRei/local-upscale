@@ -6,7 +6,7 @@ use crate::{
     process_tree::{lead_own_group, ProcessTree},
 };
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::process::Command;
 use std::{
     fs,

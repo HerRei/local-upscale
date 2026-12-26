@@ -310,6 +310,8 @@ def test_gpu_probe_failure_reaches_worker(fake_xpu, monkeypatch, message, restar
     ],
 )
 def test_fatal_cpu_probe_errors_propagate(fake_xpu, monkeypatch, error):
+    from localsr.core import gpu_fallback
+
     def run(model, sample, device, dtype, **kwargs):
         if device.type == "cpu":
             raise error
@@ -319,7 +321,11 @@ def test_fatal_cpu_probe_errors_propagate(fake_xpu, monkeypatch, error):
     built, _, _ = engine()
     with pytest.raises(type(error)) as caught:
         built.load_model("span.safetensors", "xpu:0", "auto", INFO)
-    assert caught.value is error
+    if gpu_fallback.applies() and gpu_fallback.is_native_route_failure(error):
+        assert isinstance(caught.value, gpu_fallback.RouteFailure)
+        assert caught.value.__cause__ is error
+    else:
+        assert caught.value is error
     assert not stored()
 
 

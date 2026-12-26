@@ -26,7 +26,13 @@ import torch
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-FFMPEG = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+
+
+def _require_ffmpeg() -> str:
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        pytest.skip("ffmpeg binary not installed")
+    return ffmpeg
 
 
 # ---------------------------------------------------------------------------
@@ -635,9 +641,10 @@ def test_needs_audio_transcode_rejects_mkv_unsupported_pcm(tmp_path):
     # Create a real WAV/MOV with pcm_mulaw which audio_copy_allowed("pcm_mulaw", "mkv") says True
     # for, but stream_copy_supported(stream, "mkv") is False.
     wav_path = tmp_path / "mulaw.wav"
+    ffmpeg = _require_ffmpeg()
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -726,9 +733,10 @@ def test_system_stream_export_passes_first_origin_start_seconds(tmp_path):
     from localsr.core.video_io import TimedVideoFrame
 
     audio_mkv = tmp_path / "audio_only.mkv"
+    ffmpeg = _require_ffmpeg()
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -788,9 +796,10 @@ def test_decode_audio_stream_bounds_delayed_silence_padding_and_checks_cancel(tm
 
     # Create an audio track delayed by +100 seconds
     delayed = tmp_path / "delayed.mkv"
+    ffmpeg = _require_ffmpeg()
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -850,11 +859,12 @@ def test_decode_audio_stream_bounds_delayed_silence_padding_and_checks_cancel(tm
 def test_undecodable_dts_and_wma_rejected_for_mp4_and_mov(tmp_path, monkeypatch):
     from localsr.core import media_codecs
 
+    ffmpeg = _require_ffmpeg()
     # Create real DTS-in-MKV and WMA-in-ASF files and simulate undecodable streams (codec_context=None)
     dts_path = tmp_path / "dts.mkv"
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -873,7 +883,7 @@ def test_undecodable_dts_and_wma_rejected_for_mp4_and_mov(tmp_path, monkeypatch)
     wma_path = tmp_path / "wma.asf"
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -905,11 +915,12 @@ def test_master_soundtrack_and_media_bridge_preserve_24bit_pcm_in_mov(tmp_path):
     from localsr.core.system_codecs import SystemCodecs
     from localsr.core.video_io import _MasterSoundtrack
 
+    ffmpeg = _require_ffmpeg()
     # Source with 24-bit PCM audio in MOV/MKV
     src = tmp_path / "pcm24.mkv"
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -932,7 +943,7 @@ def test_master_soundtrack_and_media_bridge_preserve_24bit_pcm_in_mov(tmp_path):
     pic = tmp_path / "pic.mov"
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -983,11 +994,12 @@ def test_master_soundtrack_and_media_bridge_preserve_24bit_pcm_in_mov(tmp_path):
 def test_partial_stop_never_transcodes_native_mp4_alac_to_opus(tmp_path):
     from localsr.core.video_io import _remux_source_streams
 
+    ffmpeg = _require_ffmpeg()
     video = tmp_path / "vid.mp4"
     src = tmp_path / "alac.mov"
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -1003,7 +1015,7 @@ def test_partial_stop_never_transcodes_native_mp4_alac_to_opus(tmp_path):
     )
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -1035,10 +1047,11 @@ def test_system_stream_export_disk_full_remux_fallback_keeps_video(tmp_path, mon
     from localsr.core import video_io
     from localsr.core.video_io import TimedVideoFrame
 
+    ffmpeg = _require_ffmpeg()
     audio_src = tmp_path / "tone.mp4"
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -1094,11 +1107,12 @@ def test_remux_shifts_negative_cts_for_short_bframe_hevc_clip(tmp_path, monkeypa
     from localsr.core import video_io
     from localsr.core.video_io import _remux_source_streams
 
+    ffmpeg = _require_ffmpeg()
     vid = tmp_path / "short_hevc.mp4"
     encoder = "hevc_videotoolbox" if sys.platform == "darwin" else "libx264"
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -1119,7 +1133,7 @@ def test_remux_shifts_negative_cts_for_short_bframe_hevc_clip(tmp_path, monkeypa
     audio = tmp_path / "a.mp4"
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -1168,11 +1182,12 @@ def test_remux_shifts_negative_cts_for_short_bframe_hevc_clip(tmp_path, monkeypa
 def test_matroska_master_drops_aac_priming_packets(tmp_path):
     from localsr.core.video_io import _encode_video
 
+    ffmpeg = _require_ffmpeg()
     # Create MP4 with AAC (which has a negative-PTS priming packet at -1024 samples)
     src = tmp_path / "aac_src.mp4"
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -1213,11 +1228,12 @@ def test_audio_for_route_passes_per_stream_copy_flags(tmp_path, monkeypatch):
     from localsr.core import external_ffmpeg as user_ffmpeg
     from localsr.core import video_io
 
+    ffmpeg = _require_ffmpeg()
     # Mixed MOV: track 0 = AAC (native), track 1 = pcm_f32be (MKV-unsupported)
     mixed = tmp_path / "mixed.mov"
     subprocess.run(
         [
-            FFMPEG,
+            ffmpeg,
             "-y",
             "-v",
             "error",
@@ -1249,7 +1265,7 @@ def test_audio_for_route_passes_per_stream_copy_flags(tmp_path, monkeypatch):
         return real_inter(*args, **kwargs)
 
     monkeypatch.setattr(user_ffmpeg, "_intermediate_arguments", spy_inter)
-    ff = user_ffmpeg.load_external_ffmpeg(FFMPEG)
+    ff = user_ffmpeg.load_external_ffmpeg(ffmpeg)
     with video_io._audio_for_route(
         str(mixed),
         "mkv",

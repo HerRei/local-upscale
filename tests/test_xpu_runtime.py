@@ -540,8 +540,15 @@ def test_appimage_build_keeps_engine_elfs_untouched_when_linuxdeploy_rewrites_rp
         '[project]\nname = "localsr"\nversion = "0.8.0-beta"\n',
         encoding="utf-8",
     )
-    for notice in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
-        (root / notice).write_text(notice, encoding="utf-8")
+    for notice in (
+        "LICENSE",
+        "LICENSE-EXCEPTIONS",
+        "THIRD_PARTY_NOTICES.md",
+        "packaging/third-party/RUST_CRATES_NOTICES.md",
+    ):
+        target = root / notice
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(notice, encoding="utf-8")
 
     config_path = tmp_path / "build" / "tauri-worker.conf.json"
     cargo_target = tmp_path / "cargo-target"
