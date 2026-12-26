@@ -4158,6 +4158,7 @@ class WorkerServer:
                 validate_output(str(data.get("video_codec", "av1")), container)
                 validate_export(external, str(data.get("video_codec", "av1")), container)
                 source = str(data["video_path"])
+                original_source = source
                 if data.get("image_sequence") or Path(source).is_dir():
                     source = open_sequence(source, data.get("sequence_fps"))
                 with decodable_source(
@@ -4179,6 +4180,9 @@ class WorkerServer:
                             **data,
                             "video_path": frame_source,
                             "audio_path": audio_source,
+                            "_original_video_path": (
+                                original_source if isinstance(source, str) else None
+                            ),
                             "_external_ffmpeg": external,
                             "image_sequence": not isinstance(source, str),
                         },
@@ -4709,6 +4713,23 @@ class WorkerServer:
                 if hasattr(engine, "encoder_threads_for")
                 else 0
             )
+            from localsr.core.video_io import resolve_job_subtitles
+
+            def warn_fn(message: str) -> None:
+                send_message(LogMessage(level="warning", message=message))
+
+            resolved_subtitle_source = resolve_job_subtitles(
+                data.get("_original_video_path")
+                or (video_path.path if hasattr(video_path, "path") else video_path),
+                effective_audio_source,
+                raw_audio_source,
+                keep_streams=data.get("fps") is None,
+                reencode_audio=reencode_audio,
+                external_ffmpeg=data.get("_external_ffmpeg"),
+                container=str(data.get("container", "mp4")),
+                note_callback=export_notes.append,
+                warning_callback=warn_fn,
+            )
             written_path = encode_video(
                 all_frames(),
                 output_path,
@@ -4722,17 +4743,13 @@ class WorkerServer:
                 height=int(out_height),
                 encoder_threads=encoder_threads,
                 audio_source=effective_audio_source if data.get("fps") is None else None,
-                subtitle_source=(
-                    raw_audio_source if data.get("fps") is None and reencode_audio else None
-                ),
+                subtitle_source=resolved_subtitle_source,
                 reencode_audio=reencode_audio,
                 external_ffmpeg=data.get("_external_ffmpeg"),
                 stage_callback=lambda stage: report(stage),
                 preserve_timing=data.get("fps") is None,
                 cancel_event=self.cancel_event,
-                warning_callback=lambda message: send_message(
-                    LogMessage(level="warning", message=message)
-                ),
+                warning_callback=warn_fn,
                 sdr_bt709=bool(probe.hdr_format and data.get("hdr_mode") == "tone_map"),
                 temporary_directory=_video_scratch_directory(data),
                 keep_partial=lambda: (

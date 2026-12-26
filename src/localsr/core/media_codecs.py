@@ -325,6 +325,7 @@ MOV_NATIVE_PLAYER_INT_PCM = frozenset(
 )
 MOV_NATIVE_PLAYER_FLOAT_PCM = frozenset({"pcm_f32le", "pcm_f32be", "pcm_f64le"})
 _MP4_MOV_NATIVE_EBML_AUDIO_CODECS = frozenset({"A_AAC", "A_EAC3", "A_AC3", "A_MPEG/L3", "A_ALAC"})
+_BITMAP_EBML_SUBTITLE_CODECS = frozenset({"S_HDMV/PGS", "S_VOBSUB", "S_DVBSUB"})
 
 
 def _read_ebml_vint(data: bytes, pos: int, *, mask_marker: bool) -> tuple[int, int] | None:
@@ -438,14 +439,16 @@ def subtitle_is_text(stream) -> bool:
 
 def subtitle_is_bitmap(stream) -> bool:
     """Whether ``stream`` is a bitmap subtitle stream (such as PGS, VobSub or DVB)."""
+    if getattr(stream, "type", None) != "subtitle":
+        return False
     codec = (
         stream.codec_context.codec if stream_decodable(stream) else getattr(stream, "codec", None)
     )
-    if codec is None:
-        return False
-    from av.codec.codec import Properties
+    if codec is not None:
+        from av.codec.codec import Properties
 
-    return bool(codec.properties & Properties.BITMAP_SUB.value)
+        return bool(codec.properties & Properties.BITMAP_SUB.value)
+    return _undecodable_matroska_codec_id(stream) in _BITMAP_EBML_SUBTITLE_CODECS
 
 
 def needs_subtitle_transcode(stream, container: str) -> bool:
@@ -457,6 +460,15 @@ def needs_subtitle_transcode(stream, container: str) -> bool:
         and subtitle_is_text(stream)
         and stream.codec_context.name != "mov_text"
     )
+
+
+def needs_webm_subtitle_transcode(stream, container: str) -> bool:
+    """Whether a text subtitle track must become ``webvtt`` for ``webm``."""
+    if normalize_container(container) != "webm":
+        return False
+    if is_mov_text(stream):
+        return True
+    return subtitle_is_text(stream) and stream.codec_context.name != "webvtt"
 
 
 # The tx3g sample description FFmpeg's own mov_text encoder writes: display flags,
@@ -541,6 +553,14 @@ def add_subrip_stream(output, template):
     return stream
 
 
+def add_webvtt_stream(output, template):
+    """A WebVTT stream for ``template``'s captions in WebM, written from plain UTF-8 cue
+    packets without requiring a subtitle encoder."""
+    stream = output.add_mux_stream("webvtt", time_base=template.time_base or Fraction(1, 1000))
+    copy_stream_tags(stream, template)
+    return stream
+
+
 def mov_text_to_subrip(payload: bytes) -> bytes | None:
     """The text of one ``mov_text`` sample (a 16-bit big-endian length, the UTF-8 text,
     then optional style boxes) as a SubRip packet; None for an empty (clearing) sample."""
@@ -551,9 +571,20 @@ def mov_text_to_subrip(payload: bytes) -> bytes | None:
     return text if text.strip() else None
 
 
-def subtitle_omitted_note(container: str, *, bitmap: bool = False) -> str:
-    """User-facing note when subtitles cannot be stored in ``container``."""
-    label = normalize_container(container).upper()
+def subtitle_omitted_note(
+    container: str,
+    *,
+    bitmap: bool = False,
+    encoder_unsupported: bool = False,
+    system_unreadable: bool = False,
+) -> str:
+    """User-facing note when subtitles cannot be carried into ``container``."""
+    normalized = normalize_container(container)
+    label = "WebM" if normalized == "webm" else normalized.upper()
     if bitmap:
         return f"Bitmap subtitles cannot be stored in {label} and were omitted."
+    if encoder_unsupported:
+        return "Subtitles could not be encoded by the selected video encoder and were omitted."
+    if system_unreadable:
+        return "Subtitles could not be carried on this system-codec export route and were omitted."
     return f"Subtitles incompatible with {label} were omitted."

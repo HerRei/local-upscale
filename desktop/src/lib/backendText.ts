@@ -222,6 +222,10 @@ const detailKeys: Readonly<Record<string, MessageKey>> = {
     'backend.detail.stopping',
   "Stopping this image's run at the next model step. Other images stay queued.":
     'backend.detail.stoppingImage',
+  'Subtitles could not be encoded by the selected video encoder and were omitted.':
+    'backend.detail.subtitlesEncoderOmitted',
+  'Subtitles could not be carried on this system-codec export route and were omitted.':
+    'backend.detail.subtitlesSystemOmitted',
   'Work stopped; temporary output removed. Restarting engine…': 'backend.detail.stoppedRestart',
   'Downloaded and checked.': 'backend.detail.downloaded',
   'What was downloaded is kept. The next download continues from there.':
@@ -518,6 +522,16 @@ const patterns: readonly DetailPattern[] = [
     pattern: /^Audio in a format LocalSR does not include is converted by (.+)\.$/,
     key: 'backend.format.audioConvertExternal',
     params: (m) => ({ program: m[1] }),
+  },
+  {
+    pattern: /^The (\d+)-channel audio was mixed down to stereo on this export route\.$/,
+    key: 'backend.format.audioDownmixedStereo',
+    params: (m) => ({ channels: decimal(m[1]) }),
+  },
+  {
+    pattern: /^The (\d+)-channel audio was mixed down to (.+) on this export route\.$/,
+    key: 'backend.format.audioDownmixed',
+    params: (m) => ({ channels: decimal(m[1]), layout: m[2] }),
   },
   {
     pattern: /^Subtitles incompatible with (.+) were omitted\.$/,

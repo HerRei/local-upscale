@@ -441,7 +441,21 @@ def decodable_source(
     try:
         intermediate = Path(directory) / "source.mkv"
         if stream_video and time_window is None and not plan.video_decodable:
-            yield _streamed_source(provider, path, intermediate, cancel_event), str(intermediate)
+            reuse_original_audio = (
+                not decode_audio
+                and not plan.audio_needs_conversion
+                and normalize_container(output_container) in {"mp4", "mov"}
+            )
+            yield (
+                _streamed_source(
+                    provider,
+                    path,
+                    intermediate,
+                    cancel_event,
+                    audio=not reuse_original_audio,
+                ),
+                str(path) if reuse_original_audio else str(intermediate),
+            )
             return
         if not plan.video_decodable:
             ensure_free_space(directory, 2_000_000_000, "a lossless copy of the source video")
@@ -467,25 +481,38 @@ def _streamed_source(
     path: str,
     reference: Path,
     cancel_event: threading.Event | None,
+    *,
+    audio: bool = True,
 ) -> StreamedVideo:
-    """Write the soundtrack and first frame of ``path`` losslessly; the rest is read later."""
+    """Write the first frame (and, when ``audio`` is true, the soundtrack) of ``path``
+    losslessly; the remaining video frames are read straight from the helper later."""
     from dataclasses import replace
 
     from .video_io import StreamedVideo, probe_video
 
     info = provider.probe(path)
-    track = info.get("audio") or {}
-    # The helper writes the soundtrack as 16-bit PCM WAV (at most stereo), then FLAC.
+    duration_est = float(info.get("duration") or 0.0)
+    raw_tracks = info.get("audio_tracks")
+    tracks = (
+        [t for t in raw_tracks if isinstance(t, dict)]
+        if isinstance(raw_tracks, list)
+        else ([info["audio"]] if isinstance(info.get("audio"), dict) else [])
+    )
     pcm = (
-        float(info.get("duration") or 0.0)
-        * float(track.get("sample_rate") or 0)
-        * min(int(track.get("channels") or 0), 2)
-        * 2
+        sum(
+            duration_est
+            * float(track.get("sample_rate") or 0)
+            * min(int(track.get("channels") or 0), 8)
+            * 2
+            for track in tracks
+        )
+        if audio
+        else 0.0
     )
     ensure_free_space(
         reference.parent, int(2 * pcm) + 100_000_000, "the soundtrack of the source video"
     )
-    provider.convert_source(path, reference, frames=1, audio=True, cancel_event=cancel_event)
+    provider.convert_source(path, reference, frames=1, audio=audio, cancel_event=cancel_event)
     probe = probe_video(str(reference))
     # A full copy ends with its last frame or its soundtrack, whichever is later.
     video_end = float((info.get("video") or {}).get("duration") or 0.0)
@@ -495,7 +522,11 @@ def _streamed_source(
         path=path,
         reference=str(reference),
         probe=replace(
-            probe, frame_count=frames, duration_seconds=duration, frame_count_estimated=True
+            probe,
+            frame_count=frames,
+            duration_seconds=duration,
+            frame_count_estimated=True,
+            has_audio=probe.has_audio or bool(tracks),
         ),
         decoder=provider,
     )
@@ -622,6 +653,7 @@ def transcode_output(
         return
     import tempfile
 
+    from .disk_space import disk_full_from
     from .media_codecs import normalize_container
     from .mp4_language import set_audio_languages
     from .video_io import (
@@ -629,6 +661,8 @@ def transcode_output(
         _copies_surround,
         _has_subtitle_streams,
         _helper_muxes_stream_audio,
+        _mov_pcm_preserves_more_channels,
+        _mux_soundtracks_with_stereo_fallback,
         _owned_output_temporary,
         _remove_system_sidecars,
         _remux_source_streams,
@@ -636,11 +670,13 @@ def transcode_output(
     )
 
     # The helper encodes the picture and any non-native sound; captions and compatible
-    # native tracks (24-bit PCM in MOV, ALAC, E-AC-3, MP3, AAC) are remuxed bit-exact.
+    # native tracks (24-bit PCM in MOV, ALAC, E-AC-3, MP3, AAC, plus 7.1 PCM in MOV)
+    # are remuxed without lossy downmix.
     source_path = Path(source)
     copy_all_sound = (not reencode_audio) and (
         _copies_surround(source_path, container)
         or _all_native_player_audio_copyable(source_path, container)
+        or _mov_pcm_preserves_more_channels(source_path, provider, container)
     )
     mux_plan: list[tuple[set[int], set[int]]] = []
     mixed_sound = (
@@ -654,23 +690,97 @@ def transcode_output(
     copy_sound = copy_all_sound or mixed_sound
     remux = copy_sound or _has_subtitle_streams(source_path)
     encoded = _owned_output_temporary(Path(destination), "picture") if remux else Path(destination)
+    stereo_fallback_mux = False
     try:
-        provider.transcode_output(
-            source,
-            encoded,
-            video_codec=video_codec,
-            container=container,
-            crf=crf,
-            hdr_format=hdr_format,
-            width=width,
-            height=height,
-            fps=fps,
-            cancel_event=cancel_event,
-            progress=progress,
-            hdr_metadata=hdr_metadata,
-            **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
-            **({"soundtrack": False} if copy_sound else {}),
-        )
+        try:
+            provider.transcode_output(
+                source,
+                encoded,
+                video_codec=video_codec,
+                container=container,
+                crf=crf,
+                hdr_format=hdr_format,
+                width=width,
+                height=height,
+                fps=fps,
+                cancel_event=cancel_event,
+                progress=progress,
+                hdr_metadata=hdr_metadata,
+                **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
+                **({"soundtrack": False} if copy_sound else {}),
+            )
+        except SystemCodecsError as error:
+            if (
+                copy_sound
+                or not getattr(provider, "muxes_soundtracks", False)
+                or disk_full_from(error, encoded.parent) is not None
+                or (cancel_event is not None and cancel_event.is_set())
+                or downmix_note(source_path, None) is None
+            ):
+                raise
+            stereo_fallback_mux = True
+            if not remux:
+                remux = True
+                encoded = _owned_output_temporary(Path(destination), "picture")
+            provider.transcode_output(
+                source,
+                encoded,
+                video_codec=video_codec,
+                container=container,
+                crf=crf,
+                hdr_format=hdr_format,
+                width=width,
+                height=height,
+                fps=fps,
+                cancel_event=cancel_event,
+                progress=progress,
+                hdr_metadata=hdr_metadata,
+                soundtrack=False,
+                **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
+            )
+        if stereo_fallback_mux:
+            video_seconds = written_seconds(str(encoded))
+            with tempfile.TemporaryDirectory(
+                prefix="localsr-media-", dir=Path(destination).parent
+            ) as scratch:
+                decoded_tracks = provider._master_audios_with_languages(
+                    source_path,
+                    Path(scratch) / "audio.wav",
+                    cancel_event,
+                    windows=provider.label == "Windows",
+                    layout=lambda _rate, channels: "mono" if channels == 1 else "stereo",
+                    max_seconds=video_seconds if video_seconds > 0 else None,
+                )
+                wavs = [path for _, path, _ in decoded_tracks]
+                mux_languages = [language for _, _, language in decoded_tracks]
+                if wavs:
+                    sounded = Path(scratch) / f"sound{Path(destination).suffix}"
+                    provider.mux_soundtracks(
+                        encoded,
+                        wavs,
+                        sounded,
+                        container=container,
+                        cancel_event=cancel_event,
+                    )
+                    set_audio_languages(sounded, mux_languages)
+                    if note_callback is not None and (note := downmix_note(source_path, None)):
+                        note_callback(note)
+                    os.replace(sounded, encoded)
+            if not (
+                _has_subtitle_streams(source_path)
+                and _remux_source_streams(
+                    encoded,
+                    source_path,
+                    Path(destination),
+                    container_format=container,
+                    include_source_audio=False,
+                    cancel_event=cancel_event,
+                    note_callback=note_callback,
+                    warning_callback=warning_callback,
+                )
+            ):
+                os.replace(encoded, destination)
+            return
         if not copy_sound:
             set_audio_languages(encoded, decoded_audio_languages(source_path))
             if note_callback is not None and (note := downmix_note(source_path, provider)):
@@ -681,35 +791,18 @@ def transcode_output(
             with tempfile.TemporaryDirectory(
                 prefix="localsr-media-", dir=Path(destination).parent
             ) as scratch:
-                decoded_tracks = provider._master_audios_with_languages(
+                aac_temp, replaced_map = _mux_soundtracks_with_stereo_fallback(
+                    provider,
+                    encoded,
                     source_path,
-                    Path(scratch) / "audio.wav",
-                    cancel_event,
-                    windows=provider.label == "Windows",
-                    layout=provider.wav_layout,
+                    scratch=Path(scratch),
+                    suffix=Path(destination).suffix,
+                    container_format=container,
+                    cancel_event=cancel_event,
+                    note_callback=note_callback,
                     max_seconds=video_seconds if video_seconds > 0 else None,
                     stream_indices=helper_indices,
                 )
-                wavs = [path for _, path, _ in decoded_tracks]
-                mux_languages = [language for _, _, language in decoded_tracks]
-                replaced_map: dict[int, int | None] = {idx: None for idx in helper_indices}
-                aac_temp: Path | None = None
-                if wavs:
-                    if note_callback is not None and (
-                        note := downmix_note(source_path, provider, stream_indices=helper_indices)
-                    ):
-                        note_callback(note)
-                    aac_temp = Path(scratch) / f"helper-aac{Path(destination).suffix}"
-                    provider.mux_soundtracks(
-                        encoded,
-                        wavs,
-                        aac_temp,
-                        container=container,
-                        cancel_event=cancel_event,
-                    )
-                    set_audio_languages(aac_temp, mux_languages)
-                    for ordinal, (src_idx, _, _) in enumerate(decoded_tracks):
-                        replaced_map[src_idx] = ordinal
                 if not _remux_source_streams(
                     encoded,
                     source_path,
