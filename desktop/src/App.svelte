@@ -711,8 +711,12 @@
       await tick();
       const current = document.activeElement;
       if (!current || current === document.body) {
+        const activeButton = Array.from(
+          document.querySelectorAll<HTMLElement>('.preview-pane button:not(:disabled)'),
+        ).find((el) => !el.closest('[inert]'));
         (
-          document.querySelector<HTMLElement>('.preview-pane button:not(:disabled)') ??
+          activeButton ??
+          document.querySelector<HTMLElement>('.preview-pane [tabindex="0"]') ??
           document.querySelector<HTMLElement>('.preview-pane .canvas-well')
         )?.focus();
       }
@@ -794,10 +798,13 @@
       return (await mediaQueue?.focusSelectedRow()) ?? false;
     }
 
+    const isFocusable = (el: HTMLElement): boolean =>
+      !el.closest('[inert]') &&
+      el.getClientRects().length > 0 &&
+      getComputedStyle(el).visibility !== 'hidden';
+
     const firstActive = (selector: string): HTMLElement | null =>
-      Array.from(document.querySelectorAll<HTMLElement>(selector)).find(
-        (el) => !el.closest('[inert]'),
-      ) ?? null;
+      Array.from(document.querySelectorAll<HTMLElement>(selector)).find(isFocusable) ?? null;
 
     if (pane === 'viewer') {
       if (
@@ -813,6 +820,8 @@
             firstActive('.compare-pane button:not(:disabled)') ??
             firstActive('.compare-pane .compare-well'))
           : (firstActive('.preview-pane button:not(:disabled)') ??
+            firstActive('.preview-pane [tabindex="0"]') ??
+            firstActive('.preview-pane .canvas-well') ??
             firstActive('.main-area button:not(:disabled)'));
       if (target) {
         target.focus();

@@ -146,8 +146,7 @@ test('B-3 view-switch segments use roving tabindex and E-5 moves readout+Fit+1:1
   await expect(hud.getByRole('button', { name: /^Viewer background:/ })).toHaveCount(1);
   await expect(hud.getByRole('button', { name: 'Fit', exact: true })).toHaveCount(0);
 
-  // Narrow viewer container (< 560 px): readout + Fit + 1:1 move into the HUD, readout stays visible,
-  // and collapsed actions stay out of the accessibility tree until pointer-over (C3-11).
+  // Narrow viewer container (< 560 px): readout + Fit + 1:1 move into the HUD, and readout stays visible.
   await page.locator('.main-area').evaluate((el) => {
     (el as HTMLElement).style.width = '500px';
   });
@@ -155,9 +154,6 @@ test('B-3 view-switch segments use roving tabindex and E-5 moves readout+Fit+1:1
   await expect(header.locator('.viewer-zoom-header')).toHaveCount(0);
   await expect(hud).toContainText('100%');
   await expect(hud.locator('.zoom-readout')).toBeVisible();
-  await expect(hud.getByRole('button', { name: 'Fit', exact: true })).toHaveCount(0);
-  await expect(hud.getByRole('button', { name: '1:1', exact: true })).toHaveCount(0);
-  await page.locator('.preview-pane .canvas-well').hover();
   await expect(hud.getByRole('button', { name: 'Fit', exact: true })).toHaveCount(1);
   await expect(hud.getByRole('button', { name: '1:1', exact: true })).toHaveCount(1);
 });

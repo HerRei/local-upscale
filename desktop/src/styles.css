@@ -2950,7 +2950,6 @@ select:focus-visible {
   max-width: 0;
   opacity: 0;
   overflow: hidden;
-  visibility: hidden;
   pointer-events: none;
   transition: opacity var(--dur-1) var(--ease);
 }
@@ -2959,7 +2958,6 @@ select:focus-visible {
   max-width: 320px;
   opacity: 1;
   overflow: visible;
-  visibility: visible;
   pointer-events: auto;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -6785,7 +6783,7 @@ select {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  padding: 10px var(--space-4) 9px;
+  padding: 10px var(--space-4);
   overflow: auto;
   border-right: 1px solid var(--hairline);
 }
@@ -7602,6 +7600,9 @@ select {
   /* 880 × 640 is the smallest window: the card spans the strip, and the nine entries fit. */
   .library-downloads-list {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .rail:not(.settings-rail) {
+    padding-block: var(--space-2);
   }
   .rail:not(.settings-rail) .rail-item {
     min-height: 26px;

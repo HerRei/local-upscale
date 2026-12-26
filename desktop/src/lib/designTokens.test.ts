@@ -398,7 +398,7 @@ describe('design tokens: base fixes', () => {
     ).toBeLessThanOrEqual(10);
   });
 
-  it('guards 150% rail/status overflow, viewer error banner clearance, and collapsed zoom HUD visibility (C3-02, C3-04, C3-11)', () => {
+  it('guards 150% rail/status overflow and viewer error banner clearance (C3-02, C3-04)', () => {
     const rules = [...parseRules(readFileSync(STYLES_PATH, 'utf8'))];
     const bodyOf = (pattern: RegExp) =>
       rules
@@ -420,9 +420,5 @@ describe('design tokens: base fixes', () => {
     expect(bodyOf(/^\.status-line-2$/)).toMatch(/overflow\s*:\s*hidden\b/);
     expect(bodyOf(/^\.status-line-2 \.link-button$/)).toMatch(/overflow\s*:\s*hidden\b/);
     expect(bodyOf(/^\.status-line-2 \.link-button$/)).toMatch(/text-overflow\s*:\s*ellipsis\b/);
-
-    // C3-11: collapsed .zoom-hud-actions hides off-screen children until .shown or :focus-within.
-    expect(bodyOf(/^\.zoom-hud-actions$/)).toMatch(/visibility\s*:\s*hidden\b/);
-    expect(bodyOf(/^\.zoom-hud\.shown \.zoom-hud-actions/)).toMatch(/visibility\s*:\s*visible\b/);
   });
 });

@@ -40,16 +40,6 @@
   function stopIfNeeded(event: Event): void {
     if (stopEvents) event.stopPropagation();
   }
-
-  function syncInert(node: HTMLElement, active: boolean) {
-    const apply = (on: boolean) => {
-      (node as HTMLElement & { inert?: boolean }).inert = on;
-      if (on) node.setAttribute('inert', '');
-      else node.removeAttribute('inert');
-    };
-    apply(active);
-    return { update: apply };
-  }
 </script>
 
 {#if placement === 'header'}
@@ -132,7 +122,7 @@
       </button>
       <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
     {:else}
-      <div class="zoom-hud-actions" use:syncInert={!shown}>
+      <div class="zoom-hud-actions">
         <button
           type="button"
           aria-label={$t('viewer.hud.zoomOutAria')}
@@ -144,7 +134,7 @@
         </button>
       </div>
       <span class="zoom-readout" title={readoutTitle}>{percent}%</span>
-      <div class="zoom-hud-actions" use:syncInert={!shown}>
+      <div class="zoom-hud-actions">
         <button
           type="button"
           aria-label={$t('viewer.hud.zoomInAria')}
