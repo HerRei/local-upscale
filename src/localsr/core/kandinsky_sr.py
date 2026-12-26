@@ -1061,25 +1061,43 @@ def choose_memory_plan(
 
 
 def _cached_photo_held(engine: Any, model: CatalogPhotoModel, device: str) -> tuple[int, int]:
-    """(device_bytes, host_bytes) held by ``engine`` if ``model`` is currently cached on ``device``."""
+    """(device_bytes, host_bytes) held by ``engine`` on ``device`` that ``model`` can reuse."""
     if engine is None:
         return 0, 0
     loaded_entry = getattr(engine, "loaded_entry", None)
     if not callable(loaded_entry):
         return 0, 0
-    try:
-        key = str(_store().bundle_dir_for(model).resolve())
-    except OSError:
-        return 0, 0
-    cached = loaded_entry(key)
-    if cached is None:
-        return 0, 0
     import torch
 
     target = torch.device(device)
+    try:
+        key = str(_store().bundle_dir_for(model).resolve())
+    except OSError:
+        key = ""
+    cached = loaded_entry(key) if key else None
+    if cached is None:
+        loaded_models = getattr(engine, "_loaded_models", None)
+        backend_ids = getattr(engine, "_loaded_backend_ids", None)
+        if isinstance(loaded_models, dict) and isinstance(backend_ids, dict):
+            for entry_key, entry in loaded_models.items():
+                if not str(backend_ids.get(entry_key, "")).startswith("seedvr2-"):
+                    continue
+                if entry[1] != target:
+                    continue
+                held_fn = getattr(entry[0], "held_bytes", None)
+                if callable(held_fn):
+                    from localsr.core import seedvr2_photo
+
+                    return int(held_fn(device, seedvr2_photo.backend_for(device))), 0
+        return 0, 0
     if cached[1] != target:
         return 0, 0
     pipeline = cached[0]
+    held_fn = getattr(pipeline, "held_bytes", None)
+    if callable(held_fn):
+        from localsr.core import seedvr2_photo
+
+        return int(held_fn(device, seedvr2_photo.backend_for(device))), 0
     dev_bytes = held_device_bytes(pipeline, target)
     if model.engine_kind == "vosr":
         host_bytes = held_device_bytes(pipeline, torch.device("cpu")) + int(
@@ -1394,7 +1412,10 @@ def preview_photo_plans(
         if is_recover:
             if kind == "mps" and device_free is _UNSET and ram_free is None:
                 # A live reading: the same figure the job's gate reads (seedvr2_photo).
-                budget = seedvr2_photo.device_memory(device)[1]
+                total_mps, free_mps = seedvr2_photo.device_memory(device)
+                budget = (
+                    min(total_mps, free_mps + held_dev) if total_mps > 0 else free_mps + held_dev
+                )
             results.append(
                 seedvr2_photo.preview_entry(
                     model,
@@ -1732,6 +1753,9 @@ def load(
     release_limit = getattr(engine, "release_gpu_memory_limit", None)
     if callable(release_limit):
         release_limit(admission.device)
+    release_recover = getattr(engine, "release_recover_cache", None)
+    if callable(release_recover):
+        release_recover()
     key = str(directory)
     cached = engine.loaded_entry(key)
     if cached is not None and not (

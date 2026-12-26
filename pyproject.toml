@@ -133,6 +133,7 @@ where = ["src"]
     "diagnosis_calibration.json",
     "edit_catalog.json",
     "fp16_gate.json",
+    "npu_int8_qparams.json",
 ]
 "localsr.protocol" = ["worker-protocol.schema.json"]
 "localsr.image_models.ddcolor" = ["*.md"]

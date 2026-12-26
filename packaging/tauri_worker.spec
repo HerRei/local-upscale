@@ -43,6 +43,7 @@ datas = spandrel_datas + [
     (str(SOURCE / "localsr" / "core" / "diagnosis_calibration.json"), "localsr/core"),
     (str(SOURCE / "localsr" / "core" / "edit_catalog.json"), "localsr/core"),
     (str(SOURCE / "localsr" / "core" / "fp16_gate.json"), "localsr/core"),
+    (str(SOURCE / "localsr" / "core" / "npu_int8_qparams.json"), "localsr/core"),
     (str(SOURCE / "localsr" / "core" / "benchmark_v4_workloads.json"), "localsr/core"),
     (str(SOURCE / "localsr" / "core" / "benchmark_profiles.json.gz"), "localsr/core"),
     (

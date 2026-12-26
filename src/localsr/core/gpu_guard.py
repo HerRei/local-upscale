@@ -100,6 +100,15 @@ def normalize_family(family: str | None) -> str | None:
     return _FAMILY_ALIASES.get(cleaned.casefold(), cleaned)
 
 
+def crash_target_id(device_id: str, device_identity: str | None = None) -> str:
+    """Crash-key device token: persistent DirectML adapter identity when known, else device_id."""
+    if device_id.startswith("directml:") and isinstance(device_identity, str):
+        cleaned = device_identity.strip()
+        if cleaned:
+            return f"directml:{cleaned.replace('|', '/')}"
+    return device_id
+
+
 def device_crash_key(
     device_id: str,
     *,
@@ -107,13 +116,15 @@ def device_crash_key(
     provider: str = "",
     family: str | None = None,
     app_version: str | None = None,
+    device_identity: str | None = None,
 ) -> str:
     """Deterministic key for a device crash/hang record, scoped by version, driver and family."""
     version = app_version or current_app_version()
     norm_family = normalize_family(family)
+    target = crash_target_id(device_id, device_identity)
     if provider and norm_family is None:
-        return "|".join((driver, device_id, provider, version))
-    return "|".join(("device-crash", device_id, driver, provider, norm_family or "*", version))
+        return "|".join((driver, target, provider, version))
+    return "|".join(("device-crash", target, driver, provider, norm_family or "*", version))
 
 
 def _parse_legacy_onnx_key(key: str) -> dict:
@@ -123,12 +134,15 @@ def _parse_legacy_onnx_key(key: str) -> dict:
         return {}
     identity, device_id, provider, version = parts
     if provider.endswith("ExecutionProvider") and device_id.startswith(_DEVICE_ID_PREFIXES):
-        return {
+        parsed = {
             "driver": identity,
             "device_id": device_id,
             "provider": provider,
             "app_version": version,
         }
+        if device_id.startswith("directml:") and "/" in device_id:
+            parsed["device_identity"] = device_id.removeprefix("directml:").replace("/", "|", 1)
+        return parsed
     return {}
 
 
@@ -215,6 +229,7 @@ class CrashNotes:
         cause: str,
         *,
         device_id: str | None = None,
+        device_identity: str | None = None,
         device_name: str | None = None,
         family: str | None = None,
         driver: str | None = None,
@@ -229,6 +244,8 @@ class CrashNotes:
         }
         if device_id:
             record["device_id"] = device_id
+        if isinstance(device_identity, str) and device_identity.strip():
+            record["device_identity"] = device_identity.strip()
         if device_name:
             record["device_name"] = device_name
         norm_family = normalize_family(family)
@@ -252,6 +269,7 @@ class CrashNotes:
         cause: str,
         *,
         family: str | None = None,
+        device_identity: str | None = None,
         device_name: str | None = None,
         driver: str = "",
         provider: str = "",
@@ -266,11 +284,13 @@ class CrashNotes:
             provider=provider,
             family=family,
             app_version=version,
+            device_identity=device_identity,
         )
         self.mark(
             resolved_key,
             cause,
             device_id=device_id,
+            device_identity=device_identity,
             device_name=device_name,
             family=family,
             driver=driver or None,
@@ -339,6 +359,33 @@ class CrashNotes:
             return True
         return False
 
+    @staticmethod
+    def _matches_device(
+        record: dict,
+        device_id: str,
+        device_identity: str | None = None,
+        *,
+        crash_key: str | None = None,
+    ) -> bool:
+        if crash_key and record.get("key") == crash_key:
+            return True
+        if device_id.startswith("directml:"):
+            raw_rec_ident = record.get("device_identity")
+            rec_ident = (
+                raw_rec_ident.strip()
+                if isinstance(raw_rec_ident, str) and raw_rec_ident.strip()
+                else None
+            )
+            wanted_ident = (
+                device_identity.strip()
+                if isinstance(device_identity, str) and device_identity.strip()
+                else None
+            )
+            if wanted_ident is not None:
+                return rec_ident == wanted_ident
+            return rec_ident is None and record.get("device_id") == device_id
+        return record.get("device_id") == device_id
+
     def active_crash(
         self,
         device_id: str,
@@ -347,6 +394,7 @@ class CrashNotes:
         driver: str | None = None,
         app_version: str | None = None,
         crash_key: str | None = None,
+        device_identity: str | None = None,
         prune_stale: bool = False,
     ) -> dict | None:
         """Active crash/hang record for ``device_id`` (and ``family``), or None."""
@@ -354,9 +402,7 @@ class CrashNotes:
         wanted_family = normalize_family(family)
         matched: dict | None = None
         for record in self.records():
-            if record.get("device_id") != device_id and (
-                not crash_key or record.get("key") != crash_key
-            ):
+            if not self._matches_device(record, device_id, device_identity, crash_key=crash_key):
                 continue
             if self._is_stale(record, app_version=version, driver=driver, crash_key=crash_key):
                 if prune_stale:
@@ -379,13 +425,14 @@ class CrashNotes:
         driver: str | None = None,
         app_version: str | None = None,
         crash_key: str | None = None,
+        device_identity: str | None = None,
         prune_stale: bool = False,
     ) -> dict[str, dict]:
         """Map of canonical model family -> active crash record for ``device_id``."""
         version = app_version or current_app_version()
         found: dict[str, dict] = {}
         for record in self.records():
-            if record.get("device_id") != device_id:
+            if not self._matches_device(record, device_id, device_identity):
                 continue
             if self._is_stale(record, app_version=version, driver=driver, crash_key=crash_key):
                 if prune_stale:
@@ -402,16 +449,38 @@ class CrashNotes:
         app_version: str | None = None,
         driver_by_device: dict[str, str] | None = None,
         crash_key_by_device: dict[str, str | None] | None = None,
+        driver_by_identity: dict[str, str] | None = None,
+        crash_key_by_identity: dict[str, str | None] | None = None,
+        has_identified_directml: bool = False,
     ) -> int:
         """Delete crash records invalidated by an app or driver update."""
         version = app_version or current_app_version()
         drivers = driver_by_device or {}
         crash_keys = crash_key_by_device or {}
+        ident_drivers = driver_by_identity or {}
+        ident_crash_keys = crash_key_by_identity or {}
         removed = 0
         for record in self.records():
             dev_id = record.get("device_id")
-            driver = drivers.get(dev_id) if isinstance(dev_id, str) else None
-            crash_key = crash_keys.get(dev_id) if isinstance(dev_id, str) else None
+            raw_ident = record.get("device_identity")
+            rec_ident = (
+                raw_ident.strip() if isinstance(raw_ident, str) and raw_ident.strip() else None
+            )
+            if (
+                has_identified_directml
+                and rec_ident is None
+                and isinstance(dev_id, str)
+                and dev_id.startswith("directml:")
+            ):
+                self._delete_record(record)
+                removed += 1
+                continue
+            if rec_ident is not None:
+                driver = ident_drivers.get(rec_ident)
+                crash_key = ident_crash_keys.get(rec_ident)
+            else:
+                driver = drivers.get(dev_id) if isinstance(dev_id, str) else None
+                crash_key = crash_keys.get(dev_id) if isinstance(dev_id, str) else None
             if self._is_stale(record, app_version=version, driver=driver, crash_key=crash_key):
                 self._delete_record(record)
                 removed += 1
@@ -423,12 +492,13 @@ class CrashNotes:
         *,
         family: str | None = None,
         all_families: bool = False,
+        device_identity: str | None = None,
     ) -> int:
         """Clear crash records for ``device_id`` (on successful run or Try again)."""
         wanted_family = normalize_family(family)
         cleared = 0
         for record in self.records():
-            if record.get("device_id") != device_id:
+            if not self._matches_device(record, device_id, device_identity):
                 continue
             rec_family = normalize_family(record.get("family"))
             should_clear = (
@@ -442,11 +512,15 @@ class CrashNotes:
             cleared += 1
         # Also clear in-process preflight/compile-timeout caches for this device when retrying.
         if all_families or wanted_family is None:
+            targets = {device_id, crash_target_id(device_id, device_identity)}
             for cache in (_PREFLIGHT_TRIED, _PREFLIGHT_TIMEOUTS, COMPILE_TIMEOUTS):
                 to_drop = {
                     key
                     for key in cache
-                    if f"|{device_id}|" in key or key.startswith(f"device-crash|{device_id}|")
+                    if any(
+                        f"|{target}|" in key or key.startswith(f"device-crash|{target}|")
+                        for target in targets
+                    )
                 }
                 cache.difference_update(to_drop)
         return cleared
@@ -494,6 +568,9 @@ class CrashNotes:
                     device_id=note.get("device_id")
                     if isinstance(note.get("device_id"), str)
                     else None,
+                    device_identity=note.get("device_identity")
+                    if isinstance(note.get("device_identity"), str)
+                    else None,
                     device_name=note.get("device_name")
                     if isinstance(note.get("device_name"), str)
                     else None,
@@ -518,6 +595,7 @@ class CrashNotes:
         key: str,
         *,
         device_id: str | None = None,
+        device_identity: str | None = None,
         device_name: str | None = None,
         family: str | None = None,
         driver: str | None = None,
@@ -536,6 +614,8 @@ class CrashNotes:
         payload: dict[str, object] = {"key": key, "pid": os.getpid()}
         if device_id:
             payload["device_id"] = device_id
+        if isinstance(device_identity, str) and device_identity.strip():
+            payload["device_identity"] = device_identity.strip()
         if device_name:
             payload["device_name"] = device_name
         norm_family = normalize_family(family)

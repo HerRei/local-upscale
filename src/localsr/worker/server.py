@@ -628,6 +628,15 @@ def _release_engine_under_pressure(engine) -> None:
         release()
 
 
+def _release_recover_cache(engine) -> None:
+    """Release any cached SeedVR2 Recover runner held in ``engine``."""
+    if engine is None:
+        return
+    release_recover = getattr(engine, "release_recover_cache", None)
+    if callable(release_recover):
+        release_recover()
+
+
 # Models stay loaded between jobs so the next one starts at once; after this long
 # without any request they go back to the system.
 IDLE_RELEASE_SECONDS = 600.0
@@ -1142,6 +1151,7 @@ class WorkerServer:
             self._prepare_install_once(data, stop)
             return
         model_kind = str(data.get("model_kind") or "spandrel_image")
+        _release_recover_cache(self._engine)
         if model_kind == "kandinsky_sr":
             self._prepare_kandinsky_sr(data, stop)
             return
@@ -2874,7 +2884,10 @@ class WorkerServer:
 
                 elif req_type == "clear_device_crash_request":
                     from localsr.core.gpu_guard import CrashNotes, gate_cache_directory
-                    from localsr.core.hardware import get_capability_report
+                    from localsr.core.hardware import (
+                        device_persistent_identity,
+                        get_capability_report,
+                    )
 
                     device_id = str(data.get("device_id") or "").strip()
                     family = data.get("family")
@@ -2882,15 +2895,26 @@ class WorkerServer:
                         str(family).strip() if isinstance(family, str) and family.strip() else None
                     )
                     if device_id:
+                        dev_identity = device_persistent_identity(
+                            device_id, self.engine.available_devices
+                        )
                         CrashNotes(gate_cache_directory()).clear_device(
                             device_id,
                             family=family_str,
                             all_families=family_str is None,
+                            device_identity=dev_identity,
                         )
+                        cleared_ids = {device_id}
+                        if dev_identity:
+                            cleared_ids.update(
+                                str(entry.get("id"))
+                                for entry in self.engine.available_devices
+                                if isinstance(entry, dict) and entry.get("identity") == dev_identity
+                            )
                         self.engine._announced_auto_skips = {
                             entry
                             for entry in self.engine._announced_auto_skips
-                            if entry[0] != device_id
+                            if entry[0] not in cleared_ids
                         }
                     report = get_capability_report()
                     self.last_capabilities = report
@@ -2953,6 +2977,7 @@ class WorkerServer:
                             self.pending_cancel_job_ids.discard(requested_job_id)
                             self.pending_cancel_keep_partial.pop(requested_job_id, None)
                             self.pending_cancel_whole_batch.discard(requested_job_id)
+                    _release_recover_cache(self._engine)
 
                 elif req_type == "image_batch_request":
                     self._run_image_batch(data.get("jobs"))
@@ -3084,6 +3109,7 @@ class WorkerServer:
 
         # A prepare stops within a step; one still running then is in native code (main()).
         self.preparer.finish(timeout=PREPARE_EXIT_SECONDS)
+        _release_recover_cache(self._engine)
         self.result_previews.close()
         self.compare_regions.close()
         self.diagnosis.close()
@@ -3820,6 +3846,7 @@ class WorkerServer:
         try:
             if in_batch:
                 if not self._activate_batch_member(job_id):
+                    _release_recover_cache(self._engine)
                     return  # Cancelled while it waited; the desktop was told then.
             else:
                 self._activate_job(job_id)
@@ -5170,6 +5197,7 @@ class WorkerServer:
 
             if converts_to_hdr:
                 raise ValueError("SDR to HDR works with the frame-by-frame engine in this version.")
+            _release_engine_under_pressure(self._engine)
             run_live_video_job(self, job_id, data)
             return
         if model_kind == "seedvr2":
@@ -5263,6 +5291,7 @@ class WorkerServer:
                 engine_factory = partial(
                     engine_factory, model_id=str(data.get("video_model_id") or "")
                 )
+            _release_engine_under_pressure(self._engine)
             self._run_temporal_video_job(job_id, data, engine_factory)
             return
 

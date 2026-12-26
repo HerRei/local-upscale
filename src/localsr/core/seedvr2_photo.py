@@ -342,12 +342,203 @@ def device_memory(device: str) -> tuple[int, int]:
     return int(values.get("device_total_memory", 0)), int(values.get("device_free_memory", 0))
 
 
+def _normalize_device(device: str) -> str:
+    return "mps" if device.startswith("mps") else device
+
+
+def _normalize_precision(precision: str | None) -> str:
+    cleaned = str(precision or "auto").strip().lower()
+    return cleaned or "auto"
+
+
+def _module_tensor_bytes(obj: Any, *, device_kind: str | None = None) -> int:
+    """Bytes held by PyTorch tensors or MLX arrays inside a SeedVR2 component."""
+    total = 0
+    seen: set[int] = set()
+
+    def add_tensor(tensor: Any) -> None:
+        nonlocal total
+        if tensor is None or id(tensor) in seen:
+            return
+        seen.add(id(tensor))
+        if hasattr(tensor, "element_size") and hasattr(tensor, "numel"):
+            if device_kind is not None:
+                t_dev = getattr(getattr(tensor, "device", None), "type", None)
+                if t_dev != device_kind:
+                    return
+            total += int(tensor.numel()) * int(tensor.element_size())
+        elif device_kind in (None, "mps") and hasattr(tensor, "nbytes"):
+            total += int(tensor.nbytes)
+
+    if hasattr(obj, "parameters") and hasattr(obj, "buffers"):
+        for param in obj.parameters():
+            add_tensor(param)
+        for buf in obj.buffers():
+            add_tensor(buf)
+        return total
+    if isinstance(obj, dict):
+        for val in obj.values():
+            total += _module_tensor_bytes(val, device_kind=device_kind)
+        return total
+    if isinstance(obj, (list, tuple)):
+        for val in obj:
+            total += _module_tensor_bytes(val, device_kind=device_kind)
+        return total
+    for attr in (
+        "blocks",
+        "vid_in",
+        "txt_in",
+        "emb_in",
+        "vid_out",
+        "weight",
+        "scales",
+        "biases",
+        "bias",
+    ):
+        child = getattr(obj, attr, None)
+        if child is not None:
+            if hasattr(child, "nbytes") or (
+                hasattr(child, "numel") and hasattr(child, "element_size")
+            ):
+                add_tensor(child)
+            else:
+                total += _module_tensor_bytes(child, device_kind=device_kind)
+    return total
+
+
+class _CachedRecover:
+    """A loaded SeedVR2Engine kept across consecutive Recover photo jobs."""
+
+    def __init__(
+        self,
+        engine: Any,
+        *,
+        bundle_dir: str,
+        model_id: str,
+        device: str,
+        precision: str,
+        max_pass_pixels: int,
+    ) -> None:
+        self.engine = engine
+        self.bundle_dir = bundle_dir
+        self.model_id = model_id
+        self.device = device
+        self.precision = precision
+        self.max_pass_pixels = max_pass_pixels
+        self.closed = False
+
+    def matches_config(
+        self, *, bundle_dir: str, model_id: str, device: str, precision: str
+    ) -> bool:
+        return (
+            not self.closed
+            and self.bundle_dir == bundle_dir
+            and self.model_id == model_id
+            and self.device == device
+            and self.precision == precision
+        )
+
+    def held_bytes(self, device: str, backend: str) -> int:
+        """Bytes already held in the target pool by this cached SeedVR2Engine."""
+        if self.closed:
+            return 0
+        runner = getattr(self.engine, "runner", None)
+        ctx = getattr(self.engine, "ctx", None)
+        if backend in ("cuda", "rocm"):
+            held = _module_tensor_bytes(getattr(runner, "dit", None), device_kind="cuda")
+            held += _module_tensor_bytes(getattr(runner, "vae", None), device_kind="cuda")
+            if isinstance(ctx, dict):
+                held += _module_tensor_bytes(ctx.get("text_embeds"), device_kind="cuda")
+            import torch
+
+            if torch.cuda.is_available():
+                try:
+                    reserved = int(torch.cuda.memory_reserved(device))
+                    allocated = int(torch.cuda.memory_allocated(device))
+                except (AttributeError, RuntimeError, ValueError):
+                    reserved = allocated = 0
+                held += max(0, reserved - allocated)
+            return held
+        if backend == "mps":
+            from localsr.core import hardware
+
+            level = hardware.macos_vm_pressure_level()
+            if level is not None and level != 1:
+                return 0
+            held = _module_tensor_bytes(getattr(runner, "dit", None))
+            held += _module_tensor_bytes(getattr(runner, "vae", None))
+            if isinstance(ctx, dict):
+                held += _module_tensor_bytes(ctx.get("text_embeds"))
+            return held
+        return 0
+
+    def can_reuse_for_pass(
+        self, pass_size: tuple[int, int], *, effective_free: int, backend: str
+    ) -> bool:
+        """Whether the loaded runner's memory plan safely covers ``pass_size``."""
+        if self.closed:
+            return False
+        pass_pixels = pass_size[0] * pass_size[1]
+        if pass_pixels <= self.max_pass_pixels:
+            return True
+        plan = getattr(self.engine, "memory_plan", None)
+        if backend in ("cuda", "rocm") and plan is not None:
+            if getattr(plan, "keep_dit_resident", False) and not getattr(plan, "blocks_to_swap", 0):
+                width, height = pass_size
+                padded = ((width + 15) // 16 * 16) * ((height + 15) // 16 * 16)
+                activation_bytes = int((3.5 + 2 * (padded / (1280 * 720))) * GIB)
+                dit_bytes = _module_tensor_bytes(
+                    getattr(getattr(self.engine, "runner", None), "dit", None)
+                )
+                if dit_bytes > 0 and effective_free < dit_bytes + activation_bytes:
+                    return False
+        if backend == "mps" and getattr(self.engine, "_mlx_dit_enabled", False):
+            from localsr.core.video_memory import seed_mps_peak_estimate
+
+            if effective_free < seed_mps_peak_estimate(pass_size, mlx=True) + GIB:
+                return False
+        self.max_pass_pixels = max(self.max_pass_pixels, pass_pixels)
+        return True
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        close = getattr(self.engine, "close", None)
+        if callable(close):
+            close()
+
+
+def release_cached(cache: Any) -> int:
+    """Evict and close any cached Recover runner held in ``cache`` (an InferenceEngine)."""
+    if cache is None:
+        return 0
+    loaded = getattr(cache, "_loaded_models", None)
+    release = getattr(cache, "release_model", None)
+    if not isinstance(loaded, dict) or not callable(release):
+        return 0
+    keys = [key for key, entry in list(loaded.items()) if isinstance(entry[0], _CachedRecover)]
+    for key in keys:
+        release(key)
+    return len(keys)
+
+
+def _torch_cache_device(device: str) -> Any:
+    import torch
+
+    kind = device.split(":", 1)[0]
+    if kind in ("cuda", "mps", "cpu"):
+        return torch.device(device)
+    return torch.device("cpu")
+
+
 def recover_photo(
     image: np.ndarray,
     scale: int,
     *,
     bundle_dir: str,
     device: str,
+    precision: str = "auto",
     seed: int = 42,
     overlap: int = DEFAULT_OVERLAP,
     cancel_event: threading.Event | None = None,
@@ -356,19 +547,53 @@ def recover_photo(
     engine_factory: Callable[..., Any] | None = None,
     memory: tuple[int, int] | None = None,
     log: Callable[[str], None] | None = None,
+    cache: Any = None,
+    cache_key: str | None = None,
 ) -> np.ndarray:
-    """Recover one photo (uint8 HxWx3) at ``scale`` x: admit, load SeedVR2 3B Q4 for the
-    admitted pass size, run one frame per tile, release the model."""
+    """Recover one photo (uint8 HxWx3) at ``scale`` x: admit, load or reuse SeedVR2 3B Q4
+    for the admitted pass size, run one frame per tile, and release (unless cached)."""
     if scale not in SCALES:
         raise RecoverRefused(f"Recover enlarges 1x, 2x or 4x, not {scale}x.")
     height, width = image.shape[:2]
+    backend = backend_for(device)
+    norm_device = _normalize_device(device)
+    norm_precision = _normalize_precision(precision)
+    key = cache_key or str(bundle_dir)
+    cached: _CachedRecover | None = None
+    if cache is not None:
+        release_except = getattr(cache, "release_models_except", None)
+        if callable(release_except):
+            release_except({key})
+        loaded_entry = getattr(cache, "loaded_entry", None)
+        existing = loaded_entry(key) if callable(loaded_entry) else None
+        if existing is not None:
+            if isinstance(existing[0], _CachedRecover) and existing[0].matches_config(
+                bundle_dir=str(bundle_dir),
+                model_id=MODEL_ID,
+                device=norm_device,
+                precision=norm_precision,
+            ):
+                cached = existing[0]
+            else:
+                cache.release_model(key)
+
     total, free = memory if memory is not None else device_memory(device)
-    plan = admit(
-        backend_for(device),
-        total_bytes=total,
-        free_bytes=free,
-        output_pixels=height * width * scale * scale,
-    )
+    held = cached.held_bytes(norm_device, backend) if cached is not None else 0
+    effective_free = min(total, free + held) if total > 0 else free + held
+    admitted = False
+    try:
+        plan = admit(
+            backend,
+            total_bytes=total,
+            free_bytes=effective_free,
+            output_pixels=height * width * scale * scale,
+        )
+        _check_cancel(cancel_event)
+        admitted = True
+    finally:
+        if not admitted and cache is not None and cached is not None:
+            cache.release_model(key)
+
     out_h, out_w = height * scale, width * scale
     if out_h * out_w <= plan.tile_pixels:
         pass_size = (out_w, out_h)
@@ -379,16 +604,87 @@ def recover_photo(
         log(plan.sentence(height * width * scale * scale))
     if engine_factory is None:
         engine_factory = _engine_class()
-    _check_cancel(cancel_event)
-    swap_at_start = _swap_used() if backend_for(device) == "mps" else None
-    engine = engine_factory(
-        bundle_dir, device, "auto", model_id=MODEL_ID, output_size=pass_size, total_frames=1
-    )
+    swap_at_start = _swap_used() if backend == "mps" else None
+
+    if cached is not None and not cached.can_reuse_for_pass(
+        pass_size, effective_free=effective_free, backend=backend
+    ):
+        cache.release_model(key)
+        cached = None
+
+    if cache is None:
+        engine = engine_factory(
+            bundle_dir,
+            device,
+            norm_precision,
+            model_id=MODEL_ID,
+            output_size=pass_size,
+            total_frames=1,
+        )
+        try:
+            run = engine_runner(engine, scale, seed=seed, cancel_event=cancel_event)
+            if backend == "mps":
+                run = _stop_past_swap_ceiling(run, swap_at_start, total_bytes=total)
+            return recover(
+                image,
+                scale,
+                run,
+                tile_pixels=plan.tile_pixels,
+                overlap=overlap,
+                progress=progress,
+                cancel_event=cancel_event,
+                on_tile_done=on_tile_done,
+            )
+        finally:
+            engine.close()
+
+    if cached is None:
+        if log is not None:
+            log("Loading Recover (SeedVR2-3B Q4)...")
+        raw_engine = engine_factory(
+            bundle_dir,
+            device,
+            norm_precision,
+            model_id=MODEL_ID,
+            output_size=pass_size,
+            total_frames=1,
+        )
+        cached = _CachedRecover(
+            raw_engine,
+            bundle_dir=str(bundle_dir),
+            model_id=MODEL_ID,
+            device=norm_device,
+            precision=norm_precision,
+            max_pass_pixels=pass_size[0] * pass_size[1],
+        )
+        import torch
+
+        cache.keep_loaded(
+            key,
+            cached,
+            _torch_cache_device(norm_device),
+            torch.float32,
+            f"seedvr2-{backend}",
+        )
+    else:
+        import torch
+
+        if log is not None:
+            log("Using cached Recover (SeedVR2-3B Q4)...")
+        cache.keep_loaded(
+            key,
+            cached,
+            _torch_cache_device(norm_device),
+            torch.float32,
+            f"seedvr2-{backend}",
+        )
+
+    succeeded = False
     try:
-        run = engine_runner(engine, scale, seed=seed, cancel_event=cancel_event)
-        if backend_for(device) == "mps":
-            run = _stop_past_swap_ceiling(run, swap_at_start)
-        return recover(
+        run = engine_runner(cached.engine, scale, seed=seed, cancel_event=cancel_event)
+        if backend == "mps":
+            run = _stop_past_swap_ceiling(run, swap_at_start, total_bytes=total)
+        output = recover(
             image,
             scale,
             run,
@@ -398,8 +694,11 @@ def recover_photo(
             cancel_event=cancel_event,
             on_tile_done=on_tile_done,
         )
+        succeeded = True
+        return output
     finally:
-        engine.close()
+        if not succeeded:
+            cache.release_model(key)
 
 
 SWAP_STOP = (
@@ -417,15 +716,18 @@ def _swap_used() -> int | None:
 
 
 def _stop_past_swap_ceiling(
-    run: Callable[[np.ndarray], np.ndarray], swap_at_start: int | None = None
+    run: Callable[[np.ndarray], np.ndarray],
+    swap_at_start: int | None = None,
+    *,
+    total_bytes: int | None = None,
 ) -> Callable:
-    """``run`` that refuses the next pass once swap is past hardware.MACOS_SWAP_CEILING: the
+    """``run`` that refuses the next pass once swap is past hardware.macos_swap_ceiling: the
     gate reads memory once, at the start, and other apps can keep growing. Swap rarely
     shrinks on macOS, so a job that starts past the ceiling stops only once it has grown
     by SWAP_GROWTH_LIMIT since ``swap_at_start``."""
     from localsr.core import hardware
 
-    limit = hardware.MACOS_SWAP_CEILING
+    limit = hardware.macos_swap_ceiling(total_bytes)
     if swap_at_start is not None and swap_at_start > limit:
         limit = swap_at_start + SWAP_GROWTH_LIMIT
 
@@ -458,10 +760,13 @@ def run_into(
     *,
     bundle_dir: str,
     device: str,
+    precision: str = "auto",
     cancel_event: threading.Event | None = None,
     on_tile_started: Callable[[int, int], None] | None = None,
     on_tile_done: Callable[[Any, np.ndarray, int, int], None] | None = None,
     log: Callable[[str], None] | None = None,
+    cache: Any = None,
+    cache_key: str | None = None,
 ) -> int:
     """Recover ``image`` (C, H, W float 0..1, RGB first) at ``factor`` into ``target``
     (3, H*f, W*f, 8 or 16 bit). Returns the number of passes."""
@@ -489,10 +794,13 @@ def run_into(
         factor,
         bundle_dir=bundle_dir,
         device=device,
+        precision=precision,
         cancel_event=cancel_event,
         progress=progress,
         on_tile_done=finished,
         log=log,
+        cache=cache,
+        cache_key=cache_key,
     )
     planes = result.transpose(2, 0, 1)
     if target.dtype == np.uint16:

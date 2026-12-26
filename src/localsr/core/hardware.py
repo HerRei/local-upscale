@@ -179,7 +179,7 @@ def _macos_vm_counters() -> tuple[_VmStatistics64, int] | None:
         return None
 
 
-def _macos_sysctl(name: str, value: ctypes.Structure | ctypes.c_int) -> bool:
+def _macos_sysctl(name: str, value: ctypes.Structure | ctypes.c_int | ctypes.c_uint64) -> bool:
     try:
         size = ctypes.c_size_t(ctypes.sizeof(value))
         failed = _macos_kernel().sysctlbyname(
@@ -197,7 +197,7 @@ def _macos_reclaimable(counters: _VmStatistics64, page_size: int) -> int:
     return int(pages) * page_size
 
 
-# What a large job (Recover, SeedVR2) may count on taking from a Mac's unified memory.
+# What a large job (Recover, SeedVR2, Edit) may count on taking from a Mac's unified memory.
 # The reclaimable pages above leave out the memory macOS frees on demand by compressing other
 # apps' memory and swapping compressed pages ("Compressed" and "Swap Used" in Activity
 # Monitor): on the 16 GB M1 Pro with a browser and mail open they read 4.6-5.4 GiB, which
@@ -205,22 +205,65 @@ def _macos_reclaimable(counters: _VmStatistics64, page_size: int) -> int:
 # not see other apps at all. Lane 441's 0.5 MP passes needed ~0.75 GiB beyond the reclaimable
 # pages and swap grew 0.57-0.83 GiB; lane 447's 4 MP run grew it 1.8 GiB on a busier Mac.
 # So the extra counts up to half of the apps' anonymous memory (compression stores ~2.2 pages
-# per page here) and no more than the room left below MACOS_SWAP_CEILING (mac-mem-guard's
-# danger line on that Mac), with swap still fitting on the startup disk above
-# MACOS_DISK_RESERVE, and nothing while the kernel's memory pressure is above normal. This is
-# a start condition: Recover also stops between passes past the ceiling (seedvr2_photo).
+# per page here) and no more than the room left below the swap ceiling (3/8 of physical RAM:
+# 3 GiB on 8 GB, 6 GiB on 16 GB matching mac-mem-guard's danger line, 12 GiB on 32 GB, and
+# 24 GiB on 64 GB+), with swap still fitting on the startup disk above MACOS_DISK_RESERVE,
+# and nothing while the kernel's memory pressure is above normal. This is a start condition:
+# Recover also stops between passes past the ceiling (seedvr2_photo).
 MACOS_SWAP_CEILING = 6 * 1024**3
+MACOS_SWAP_CEILING_MIN = 2 * 1024**3
+MACOS_SWAP_CEILING_MAX = 24 * 1024**3
 MACOS_DISK_RESERVE = 10 * 1024**3
 _MACOS_PRESSURE_NORMAL = 1  # kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical
 
 
+def macos_swap_ceiling(total_ram: int | None = None) -> int:
+    """Swap ceiling (bytes) scaled with physical RAM (3/8 of RAM, 6 GiB on 16 GB Macs)."""
+    if total_ram is None or total_ram <= 0:
+        return MACOS_SWAP_CEILING
+    scaled = (int(total_ram) * 3) // 8
+    return min(MACOS_SWAP_CEILING_MAX, max(MACOS_SWAP_CEILING_MIN, scaled))
+
+
+def _macos_total_ram() -> int | None:
+    if sys.platform != "darwin":
+        return None
+    memsize = ctypes.c_uint64()
+    if _macos_sysctl("hw.memsize", memsize) and memsize.value > 0:
+        return int(memsize.value)
+    sysconf = getattr(os, "sysconf", None)
+    if sysconf is not None:
+        try:
+            total = int(sysconf("SC_PAGE_SIZE")) * int(sysconf("SC_PHYS_PAGES"))
+            if total > 0:
+                return total
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def macos_vm_pressure_level() -> int | None:
+    """Kernel VM pressure level (1 normal, 2 warn, 4 critical); None off macOS or unreadable."""
+    if sys.platform != "darwin":
+        return None
+    level = ctypes.c_int()
+    return int(level.value) if _macos_sysctl("kern.memorystatus_vm_pressure_level", level) else None
+
+
 def macos_obtainable(
-    *, reclaimable: int, app_bytes: int, swap_used: int, pressure_level: int, disk_free: int
+    *,
+    reclaimable: int,
+    app_bytes: int,
+    swap_used: int,
+    pressure_level: int,
+    disk_free: int,
+    total_ram: int | None = None,
 ) -> int:
     """Reclaimable pages plus what compression and swap can free below the swap ceiling."""
     if pressure_level != _MACOS_PRESSURE_NORMAL:
         return reclaimable
-    room = min(MACOS_SWAP_CEILING - swap_used, disk_free - MACOS_DISK_RESERVE)
+    ceiling = macos_swap_ceiling(total_ram)
+    room = min(ceiling - swap_used, disk_free - MACOS_DISK_RESERVE)
     return reclaimable + max(0, min(app_bytes // 2, room))
 
 
@@ -232,7 +275,7 @@ def macos_swap_used() -> int | None:
     return int(swap.used) if _macos_sysctl("vm.swapusage", swap) else None
 
 
-def macos_obtainable_memory() -> int | None:
+def macos_obtainable_memory(total_ram: int | None = None) -> int | None:
     """``macos_obtainable`` from the kernel's counters now; None off macOS or if unreadable."""
     if sys.platform != "darwin":
         return None
@@ -242,20 +285,22 @@ def macos_obtainable_memory() -> int | None:
     counters, page_size = read
     reclaimable = _macos_reclaimable(counters, page_size)
     swap_used = macos_swap_used()
-    level = ctypes.c_int()
-    if swap_used is None or not _macos_sysctl("kern.memorystatus_vm_pressure_level", level):
+    level = macos_vm_pressure_level()
+    if swap_used is None or level is None:
         return reclaimable
     try:
         disk_free = shutil.disk_usage("/").free
     except OSError:
         return reclaimable
+    resolved_total = _macos_total_ram() if total_ram is None else int(total_ram)
     app_pages = max(0, int(counters.internal_page_count) - int(counters.purgeable_count))
     return macos_obtainable(
         reclaimable=reclaimable,
         app_bytes=app_pages * page_size,
         swap_used=swap_used,
-        pressure_level=int(level.value),
+        pressure_level=level,
         disk_free=int(disk_free),
+        total_ram=resolved_total,
     )
 
 
@@ -1305,6 +1350,11 @@ def _matching_device_verdicts(device: dict, verdicts: dict):
     dev_id = device["id"]
     dev_label = display_name(device["name"])
     dev_raw = device["name"]
+    is_directml = device["type"] == "directml"
+    raw_identity = device.get("identity") if is_directml else None
+    dev_identity = (
+        raw_identity.strip() if isinstance(raw_identity, str) and raw_identity.strip() else None
+    )
     is_xpu = device["type"] == "xpu"
     if is_xpu:
         from .gpu_guard import current_app_version
@@ -1319,7 +1369,32 @@ def _matching_device_verdicts(device: dict, verdicts: dict):
             continue
         entry_id = entry.get("device_id")
         entry_label = entry.get("device")
-        if entry_id:
+        raw_entry_identity = entry.get("device_identity")
+        entry_identity = (
+            raw_entry_identity.strip()
+            if isinstance(raw_entry_identity, str) and raw_entry_identity.strip()
+            else None
+        )
+        if is_directml:
+            if dev_identity is not None:
+                if entry_identity != dev_identity:
+                    continue
+            else:
+                if entry_identity is not None:
+                    continue
+                if entry_id:
+                    if entry_id != dev_id:
+                        continue
+                elif entry_label not in {dev_label, dev_raw}:
+                    continue
+                if (
+                    isinstance(entry_label, str)
+                    and entry_label
+                    and entry_label not in {dev_label, dev_raw}
+                    and clean_device_name(entry_label) != clean_device_name(dev_raw)
+                ):
+                    continue
+        elif entry_id:
             if entry_id != dev_id:
                 continue
         elif entry_label not in {dev_label, dev_raw}:
@@ -1481,18 +1556,48 @@ def device_driver_fingerprint(device: dict) -> str | None:
     return None
 
 
+def device_persistent_identity(
+    device_or_id: dict | str, devices: list[dict] | tuple[dict, ...] | None = None
+) -> str | None:
+    """Persistent DirectML adapter identity for a device dict or ``directml:N`` id, or None."""
+    if isinstance(device_or_id, dict):
+        ident = device_or_id.get("identity")
+        if isinstance(ident, str) and ident.strip():
+            return ident.strip()
+        dev_id = str(device_or_id.get("id") or "")
+    else:
+        dev_id = str(device_or_id or "")
+    if not dev_id.startswith("directml:"):
+        return None
+    if devices:
+        for entry in devices:
+            if isinstance(entry, dict) and entry.get("id") == dev_id:
+                ident = entry.get("identity")
+                if isinstance(ident, str) and ident.strip():
+                    return ident.strip()
+    try:
+        from .inference import _onnx_route
+
+        route = _onnx_route(dev_id)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return None
+    return route.adapter_identity or None
+
+
 def _device_onnx_crash_key(device: dict) -> str | None:
     dev_id = str(device.get("id") or "")
     if not dev_id.startswith(("directml:", "openvino:", "qnn:")):
         return None
     try:
-        from .gpu_guard import current_app_version
+        from .gpu_guard import crash_target_id, current_app_version
         from .inference import _onnx_route
 
         route = _onnx_route(dev_id)
         if route is None:
             return None
-        return "|".join((route.identity, route.device, route.provider, current_app_version()))
+        ident = route.adapter_identity or device_persistent_identity(device)
+        target = crash_target_id(route.device, ident)
+        return "|".join((route.identity, target, route.provider, current_app_version()))
     except Exception:  # noqa: BLE001
         return None
 
@@ -1516,14 +1621,35 @@ def select_automatic_device(
 
     notes = crash_notes if crash_notes is not None else CrashNotes(gate_cache_directory())
     drivers: dict[str, str] = {}
+    drivers_by_identity: dict[str, str] = {}
     crash_keys: dict[str, str | None] = {}
+    crash_keys_by_identity: dict[str, str | None] = {}
+    identities: dict[str, str | None] = {}
     for device in devices:
         dev_id = device["id"]
+        ident = (
+            device.get("identity")
+            if device.get("type") == "directml" and isinstance(device.get("identity"), str)
+            else None
+        )
+        ident = ident.strip() if ident and ident.strip() else None
+        identities[dev_id] = ident
         fp = device_driver_fingerprint(device)
         if fp:
             drivers[dev_id] = fp
-        crash_keys[dev_id] = _device_onnx_crash_key(device)
-    notes.prune_stale(driver_by_device=drivers, crash_key_by_device=crash_keys)
+            if ident:
+                drivers_by_identity[ident] = fp
+        ck = _device_onnx_crash_key(device)
+        crash_keys[dev_id] = ck
+        if ident:
+            crash_keys_by_identity[ident] = ck
+    notes.prune_stale(
+        driver_by_device=drivers,
+        crash_key_by_device=crash_keys,
+        driver_by_identity=drivers_by_identity,
+        crash_key_by_identity=crash_keys_by_identity,
+        has_identified_directml=bool(identities and any(identities.values())),
+    )
 
     resolved_verdicts = _read_verdicts() if verdicts is None else verdicts
     crashed_records: dict[str, dict] = {}
@@ -1534,6 +1660,7 @@ def select_automatic_device(
             family=family,
             driver=drivers.get(dev_id),
             crash_key=crash_keys.get(dev_id),
+            device_identity=identities.get(dev_id),
             prune_stale=True,
         )
         if rec is not None:
@@ -1627,11 +1754,19 @@ def _device_choice(devices: list[dict]) -> dict:
         if device["type"] == "cpu":
             continue
         fp = device_driver_fingerprint(device)
+        ident = (
+            device.get("identity").strip()
+            if device.get("type") == "directml"
+            and isinstance(device.get("identity"), str)
+            and device.get("identity").strip()
+            else None
+        )
         families.update(
             notes.active_family_crashes(
                 device["id"],
                 driver=fp,
                 crash_key=_device_onnx_crash_key(device),
+                device_identity=ident,
                 prune_stale=True,
             ).keys()
         )
