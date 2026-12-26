@@ -4052,6 +4052,7 @@
   "viewer.patch.sideModelFallback": "某个模型",
   "viewer.patch.sideNotDownloaded": "{{name}}尚未下载。",
   "viewer.patch.sideStale": "等待点击“更新预览”。",
+  "viewer.patch.sideTitle": "{{side}}：{{name}} · {{detail}}",
   "viewer.patch.sizeAria": "预览大小，{{size}} 像素",
   "viewer.patch.sizeImageLimitedTitle": "{{width}} × {{height}} px · 受图片尺寸限制（偏好：{{preferred}} px）",
   "viewer.patch.sizeMemoryLimitedTitle": "为适应可用内存已使用 {{size}} px（偏好：{{preferred}} px）",

@@ -1008,7 +1008,12 @@
     const nextZoom = squareOpeningZoom(image, fitted, region.width, zoom);
     const zoomedOut = nextZoom < zoom - 0.001;
     const pillEl = paneRoot?.querySelector<HTMLElement>('.patch-handle-bar');
-    const pillWidth = pillEl?.offsetWidth ?? (patchCompare ? 360 : 196);
+    const pillWidth =
+      pillEl && pillEl.offsetWidth > 0
+        ? pillEl.offsetWidth
+        : patchCompare && patchCompare.kind !== 'plan'
+          ? 460
+          : 196;
     const pillHeight = pillEl && pillEl.offsetHeight > 0 ? pillEl.offsetHeight + 4 : 32;
     zoom = nextZoom;
     const bounded = panSquareIntoView({

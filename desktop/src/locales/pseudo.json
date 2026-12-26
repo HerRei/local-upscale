@@ -4144,6 +4144,7 @@
   "viewer.patch.sideModelFallback": "[Å ɱöðëĺ ~]",
   "viewer.patch.sideNotDownloaded": "[{{name}} ïš ñöţ ðöŵñĺöåðëð. ~åëïöü]",
   "viewer.patch.sideStale": "[Ŵåïţš ƒöŕ Üþðåţë þŕëṽïëŵ. ~åëïöü~å]",
+  "viewer.patch.sideTitle": "[{{side}}: {{name}} · {{detail}} ~]",
   "viewer.patch.sizeAria": "[Þŕëṽïëŵ šïžë, {{size}} þïẋëĺš ~åëïöü]",
   "viewer.patch.sizeImageLimitedTitle": "[{{width}} × {{height}} þẋ · Ĺïɱïţëð ƀÿ ïɱåĝë šïžë (þŕëƒëŕŕëð: {{preferred}} þẋ) ~åëïöü~åëïöü~åë]",
   "viewer.patch.sizeMemoryLimitedTitle": "[Üšïñĝ {{size}} þẋ ţö ƒïţ åṽåïĺåƀĺë ɱëɱöŕÿ (þŕëƒëŕŕëð: {{preferred}} þẋ) ~åëïöü~åëïöü~åëïö]",

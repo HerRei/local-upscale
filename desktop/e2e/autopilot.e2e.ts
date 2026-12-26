@@ -525,7 +525,7 @@ test('plan comparison uses the same square pill with no A/B and shows the progre
   await library.getByRole('button', { name: 'Try on this photo' }).click();
   await expect(library).toHaveCount(0);
   await showPane(page, 'preview');
-  await expect(controls.getByRole('group', { name: 'Compare models' })).toBeVisible();
+  await expect(controls.getByRole('radiogroup', { name: 'Compare models' })).toBeVisible();
   await expect(controls.getByRole('button', { name: 'Use B' })).toBeEnabled();
   await expect(controls.getByRole('button', { name: 'Keep A' })).toHaveCount(0);
   await expect(loading).toHaveCount(0);

@@ -2710,16 +2710,16 @@ describe('Patch', () => {
       'left: 40.8%; top: 30.4%; width: 19.2%; height: 38.4%',
     );
     expect(frame(view.container)?.classList.contains('dashed')).toBe(false);
-    const toggleGroup = screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+    const toggleGroup = screen.getByRole('radiogroup', { name: 'Compare models' });
     const origRadio = within(toggleGroup).getByRole('radio', { name: 'Original' });
-    const resultRadio = within(toggleGroup).getByRole('radio', { name: 'Result' });
-    expect(resultRadio.getAttribute('aria-checked')).toBe('true');
+    const aRadio = within(toggleGroup).getByRole('radio', { name: /^A\b/ });
+    expect(aRadio.getAttribute('aria-checked')).toBe('true');
     await fireEvent.click(origRadio);
     expect(origRadio.getAttribute('aria-checked')).toBe('true');
-    expect(resultRadio.getAttribute('aria-checked')).toBe('false');
+    expect(aRadio.getAttribute('aria-checked')).toBe('false');
     expect(frame(view.container)?.querySelector('img')).toBeNull();
-    await fireEvent.click(resultRadio);
-    expect(resultRadio.getAttribute('aria-checked')).toBe('true');
+    await fireEvent.click(aRadio);
+    expect(aRadio.getAttribute('aria-checked')).toBe('true');
     expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
       'asset://step2.png',
     );
@@ -3812,24 +3812,25 @@ describe('Patch', () => {
         },
         patchSide: 'b',
       });
-      const switcher = screen.getByRole('group', { name: 'Compare models' });
-      const [a, b] = [...switcher.querySelectorAll('button')];
-      expect(a.getAttribute('aria-pressed')).toBe('false');
-      expect(b.getAttribute('aria-pressed')).toBe('true');
+      const switcher = screen.getByRole('radiogroup', { name: 'Compare models' });
+      const [original, a, b] = [...switcher.querySelectorAll('[role="radio"]')];
+      expect(original.getAttribute('aria-checked')).toBe('false');
+      expect(a.getAttribute('aria-checked')).toBe('false');
+      expect(b.getAttribute('aria-checked')).toBe('true');
       expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
         'asset://b-up.png',
       );
 
       await fireEvent.keyDown(window, { key: 'x' });
-      expect(a.getAttribute('aria-pressed')).toBe('true');
-      expect(b.getAttribute('aria-pressed')).toBe('false');
+      expect(a.getAttribute('aria-checked')).toBe('true');
+      expect(b.getAttribute('aria-checked')).toBe('false');
       expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
         'asset://a-up.png',
       );
 
       await fireEvent.keyDown(window, { key: 'x' });
-      expect(a.getAttribute('aria-pressed')).toBe('false');
-      expect(b.getAttribute('aria-pressed')).toBe('true');
+      expect(a.getAttribute('aria-checked')).toBe('false');
+      expect(b.getAttribute('aria-checked')).toBe('true');
       expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
         'asset://b-up.png',
       );

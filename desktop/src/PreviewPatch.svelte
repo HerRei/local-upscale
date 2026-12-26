@@ -6,7 +6,7 @@
    * the picture and the 1 px line sit exactly on the source pixels. A comparison uses the same
    * pill as the single square (the owner's pick 2026-12-07: one look for every preview).
    */
-  import { afterUpdate, onDestroy } from 'svelte';
+  import { afterUpdate, beforeUpdate, onDestroy } from 'svelte';
   import { claimPatchKeysHint } from './lib/holdMHint';
   import { cropStyle } from './lib/compareRegions';
   import { activeLocale, formatNumber, t, translateTemplate } from './lib/i18n';
@@ -160,9 +160,10 @@
   let sizeMenuEl: HTMLDivElement | undefined;
   let sizeMenuOpen = false;
   let focusedSizePreset: PreviewPatchSize = PATCH_SIZE;
-  let sideGroupEl: HTMLDivElement | undefined;
   let sideABtn: HTMLButtonElement | undefined;
   let sideBBtn: HTMLButtonElement | undefined;
+  let wasModelCompare = false;
+  let hadModelRadioFocus = false;
   let windowWidth = typeof window !== 'undefined' ? window.innerWidth : 1440;
   let compareEndedNotice = '';
   let compareEndedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -189,9 +190,23 @@
   /** The pill's width, so it stays inside the canvas when the square is near an edge. */
   let pillWidth = 184;
   let pillEl: HTMLDivElement | undefined;
+  beforeUpdate(() => {
+    if (wasModelCompare && !modelCompare) {
+      const active = document.activeElement;
+      hadModelRadioFocus = Boolean(active && (active === sideABtn || active === sideBBtn));
+    }
+  });
   afterUpdate(() => {
     const width = pillEl?.offsetWidth ?? 0;
     if (width > 0 && width !== pillWidth) pillWidth = width;
+    if (hadModelRadioFocus && !modelCompare) {
+      hadModelRadioFocus = false;
+      const active = document.activeElement;
+      if (!active || active === document.body || active === document.documentElement) {
+        (endResultReady ? (originalNow ? originalViewBtn : resultViewBtn) : handleEl)?.focus();
+      }
+    }
+    wasModelCompare = modelCompare;
   });
 
   export function focusSquare(): void {
@@ -278,6 +293,20 @@
     current.region.height === shown.height &&
     (frameIndex < 0 || current.frame_index === undefined || current.frame_index === frameIndex),
   );
+  type ModelView = 'original' | 'a' | 'b';
+  $: modelCompare = Boolean(compare && compare.kind !== 'plan');
+  $: aSteps = patch?.state === 'failed' ? [] : matchedSteps(patch, plan);
+  $: bSteps = patchB?.state === 'failed' ? [] : matchedSteps(patchB, bEntries);
+  $: aHasMissing = aSteps.some((step) => step.state === 'missing');
+  $: bHasMissing = bSteps.some((step) => step.state === 'missing');
+  $: aDownloading = Boolean(
+    downloadProgress &&
+      (aHasMissing || (patch?.state !== 'ready' && patch?.state !== 'running')),
+  );
+  $: bDownloading = Boolean(
+    downloadProgress &&
+      (bHasMissing || (patchB?.state !== 'ready' && patchB?.state !== 'running')),
+  );
   $: failed = current?.state === 'failed';
   $: steps = failed ? [] : matchedSteps(current, slotPlan);
   $: slotPending = compare && side === 'b' ? pending.b : pending.a;
@@ -286,7 +315,7 @@
   $: slotMissing =
     missingIndex >= 0 || (Boolean(pendingDownload) && !compare && current?.state !== 'running');
   $: slotDownloading = Boolean(
-    downloadProgress && (!compare || current?.state !== 'ready' || missingIndex >= 0),
+    downloadProgress && (!compare ? true : side === 'b' ? bDownloading : aDownloading),
   );
   $: targetCount =
     !compare && current && current.steps.length > 0 && current.steps.length < slotPlan.length
@@ -335,6 +364,17 @@
     dismissHint();
   }
   $: pickedOriginal = picked === 'original';
+  $: selectedView = (pickedOriginal ? 'original' : side) as ModelView;
+  $: effectiveView = (
+    !holdingOriginal
+      ? selectedView
+      : selectedView !== 'original'
+        ? 'original'
+        : endResultReady
+          ? side
+          : 'original'
+  ) as ModelView;
+  $: suppressModelStatus = modelCompare && pickedOriginal;
   $: shownIndex = pickedOriginal
     ? -1
     : compare
@@ -347,7 +387,11 @@
     moving !== null ||
     slotDownloading ||
     !pictureHere ||
-    (holdingOriginal ? !pickedOriginal || peekResultIndex < 0 : shownIndex < 0);
+    (holdingOriginal
+      ? modelCompare
+        ? effectiveView === 'original'
+        : !pickedOriginal || peekResultIndex < 0
+      : shownIndex < 0);
   $: picture = showOriginal
     ? null
     : (steps[holdingOriginal && pickedOriginal ? peekResultIndex : shownIndex] ?? null);
@@ -502,7 +546,7 @@
     wasComputing = true;
     patchRunSince = Date.now();
     now = patchRunSince;
-    if (picked === 'original') picked = null;
+    if (picked === 'original' && !modelCompare) picked = null;
   } else if (!patchComputing && wasComputing) {
     wasComputing = false;
     patchRunSince = 0;
@@ -688,6 +732,16 @@
     picked = showOriginal ? 'original' : null;
   }
 
+  function selectModelView(view: ModelView): void {
+    dismissHint();
+    if (view === 'original') {
+      picked = 'original';
+    } else {
+      side = view;
+      picked = null;
+    }
+  }
+
   function handlePointerDown(event: PointerEvent): void {
     if (event.button !== 0 || !canDragHandle) return;
     if (stage.width <= 0 || stage.height <= 0 || zoom <= 0) return;
@@ -820,12 +874,15 @@
     return { kind: 'idle' };
   })();
 
-  $: disabledResultTitle = slotDownloading
-    ? downloadProgress?.phase === 'verifying'
+  $: downloadPhaseTitle =
+    downloadProgress?.phase === 'verifying'
       ? $t('viewer.patch.verifyingFilesTitle')
       : downloadProgress?.phase === 'preparing'
         ? $t('viewer.patch.preparingFilesTitle')
-        : $t('viewer.patch.downloadingFilesTitle')
+        : $t('viewer.patch.downloadingFilesTitle');
+
+  $: disabledResultTitle = slotDownloading
+    ? downloadPhaseTitle
     : slotMissing && !missingEntry?.needsPanel
       ? offline
         ? $t('viewer.patch.offlineDownloadTitle')
@@ -913,8 +970,29 @@
   const nameIn = (entries: readonly PatchPlanEntry[]) => (id: string) =>
     entries.find((entry) => entry.modelId === id)?.modelName ?? id;
 
+  function sideReasonFor(
+    state: PatchState | null,
+    isPending: boolean,
+    mark: string,
+    downloading: boolean,
+    phaseTitle: string,
+    tr: typeof $t,
+  ): string {
+    if (downloading) return phaseTitle;
+    if (mark) return mark;
+    if (state?.state === 'running' || isPending) return tr('viewer.patch.generatingTitle');
+    if (state?.state === 'idle' || state?.state === 'busy') return tr('viewer.patch.notReadyTitle');
+    return '';
+  }
+
   $: aMark = compare && plan.length > 0 ? sideMark(patch, pending.a, nameIn(plan), $t) : '';
   $: bMark = compare ? sideMark(patchB, pending.b, nameIn(bEntries), $t) : '';
+  $: aReason = modelCompare
+    ? sideReasonFor(patch, pending.a, aMark, aDownloading, downloadPhaseTitle, $t)
+    : '';
+  $: bReason = modelCompare
+    ? sideReasonFor(patchB, pending.b, bMark, bDownloading, downloadPhaseTitle, $t)
+    : '';
   $: aComplete =
     !compare ||
     plan.length === 0 ||
@@ -934,7 +1012,7 @@
    */
   function spaceKey(event: KeyboardEvent, target: Element | null): void {
     if (painting || spacePanning || event.defaultPrevented) return;
-    if (!showFrame || loadingPhoto || !endResultReady) return;
+    if (!showFrame || loadingPhoto || (!modelCompare && !endResultReady)) return;
     if (!keyInViewer(event)) return;
     if (
       target?.closest(
@@ -951,6 +1029,19 @@
       (viewSwitchEl && active instanceof Node && viewSwitchEl.contains(active)) ||
       target?.closest('.patch-view-btn'),
     );
+    if (modelCompare) {
+      const nextView: ModelView = pickedOriginal ? side : 'original';
+      selectModelView(nextView);
+      if (focusInsideSwitch) {
+        (nextView === 'original'
+          ? originalViewBtn
+          : nextView === 'a'
+            ? sideABtn
+            : sideBBtn
+        )?.focus();
+      }
+      return;
+    }
     const nextOriginal = !pickedOriginal;
     togglePreviewResult();
     if (focusInsideSwitch) {
@@ -982,14 +1073,14 @@
       return;
     }
     if (event.repeat || event.defaultPrevented) return;
-    if (compare && compare.kind !== 'plan' && event.key.toLowerCase() === 'x') {
+    if (modelCompare && event.key.toLowerCase() === 'x') {
       event.preventDefault();
       const nextSide = side === 'a' ? 'b' : 'a';
       const active = document.activeElement;
       const focusInside = Boolean(
-        sideGroupEl && active instanceof Node && sideGroupEl.contains(active),
+        viewSwitchEl && active instanceof Node && viewSwitchEl.contains(active),
       );
-      side = nextSide;
+      selectModelView(nextSide);
       if (focusInside) (nextSide === 'a' ? sideABtn : sideBBtn)?.focus();
     }
   }
@@ -1015,8 +1106,10 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="patch-frame"
-        class:dashed={dashed || (pickedOriginal && !holdingOriginal) || Boolean(frameDrag?.active)}
-        class:computing={patchComputing}
+        class:dashed={dashed ||
+          (modelCompare ? effectiveView === 'original' : pickedOriginal && !holdingOriginal) ||
+          Boolean(frameDrag?.active)}
+        class:computing={patchComputing && !suppressModelStatus}
         class:dragging={Boolean(frameDrag?.active)}
         class:unmeasured={!screenRect}
         role="group"
@@ -1035,8 +1128,10 @@
     {#if screenRect}
       <div
         class="patch-frame-outline"
-        class:dashed={dashed || (pickedOriginal && !holdingOriginal) || Boolean(frameDrag?.active)}
-        class:computing={patchComputing}
+        class:dashed={dashed ||
+          (modelCompare ? effectiveView === 'original' : pickedOriginal && !holdingOriginal) ||
+          Boolean(frameDrag?.active)}
+        class:computing={patchComputing && !suppressModelStatus}
         aria-hidden="true"
         style={`left:${screenRect.left}px;top:${screenRect.top}px;width:${Math.max(0, screenRect.right - screenRect.left)}px;height:${Math.max(0, screenRect.bottom - screenRect.top)}px`}
       ></div>
@@ -1101,47 +1196,124 @@
           </span>
         </button>
         <span class="patch-handle-sep" aria-hidden="true"></span>
-        <div
-          bind:this={viewSwitchEl}
-          class="patch-view-switch"
-          role="radiogroup"
-          aria-label={$t('viewer.patch.toggleAria')}
-        >
-          <button
-            bind:this={originalViewBtn}
-            type="button"
-            role="radio"
-            class="patch-view-btn"
-            class:active={endResultReady ? originalNow : true}
-            aria-checked={endResultReady ? originalNow : true}
-            tabindex={originalNow || !endResultReady ? 0 : -1}
-            disabled={!endResultReady}
-            aria-keyshortcuts={painting ? undefined : 'Space'}
-            title={!endResultReady
-              ? $t('viewer.patch.showingOriginalTitle')
-              : $t('viewer.patch.showOriginalPeekTitle')}
-            on:keydown={radioGroupKeydown}
-            on:click={() => selectPreviewOriginal(true)}
+        {#if modelCompare && compare}
+          <div
+            bind:this={viewSwitchEl}
+            class="patch-view-switch"
+            role="radiogroup"
+            aria-label={compare.groupLabel ?? $t('viewer.patch.compareModelsAria')}
           >
-            {$t('modelExample.original')}
-          </button>
-          <button
-            bind:this={resultViewBtn}
-            type="button"
-            role="radio"
-            class="patch-view-btn"
-            class:active={switchOn}
-            aria-checked={switchOn}
-            tabindex={switchOn ? 0 : -1}
-            disabled={!endResultReady}
-            aria-keyshortcuts={painting ? undefined : 'Space'}
-            title={!endResultReady ? disabledResultTitle : $t('viewer.patch.showResultPeekTitle')}
-            on:keydown={radioGroupKeydown}
-            on:click={() => selectPreviewOriginal(false)}
+            <button
+              bind:this={originalViewBtn}
+              type="button"
+              role="radio"
+              class="patch-view-btn"
+              class:active={effectiveView === 'original'}
+              aria-checked={effectiveView === 'original'}
+              tabindex={selectedView === 'original' ? 0 : -1}
+              aria-keyshortcuts={painting ? undefined : 'Space'}
+              title={$t('viewer.patch.showOriginalPeekTitle')}
+              on:keydown={radioGroupKeydown}
+              on:click={() => selectModelView('original')}
+            >
+              {$t('modelExample.original')}
+            </button>
+            <button
+              bind:this={sideABtn}
+              type="button"
+              role="radio"
+              class="patch-view-btn patch-view-model"
+              class:active={effectiveView === 'a'}
+              class:incomplete={Boolean(aMark)}
+              aria-checked={effectiveView === 'a'}
+              tabindex={selectedView === 'a' ? 0 : -1}
+              aria-describedby={aReason ? 'patch-side-a-status' : undefined}
+              aria-keyshortcuts={painting ? 'X' : 'Space X'}
+              title={$t('viewer.patch.sideTitle', {
+                side: 'A',
+                name: compare.aName,
+                detail: aReason || $t('viewer.patch.flipTitle'),
+              })}
+              on:keydown={radioGroupKeydown}
+              on:click={() => selectModelView('a')}
+            >
+              <b>A</b>
+              <span class="patch-view-name">{compare.aName}</span>
+            </button>
+            <button
+              bind:this={sideBBtn}
+              type="button"
+              role="radio"
+              class="patch-view-btn patch-view-model"
+              class:active={effectiveView === 'b'}
+              class:incomplete={Boolean(bMark)}
+              aria-checked={effectiveView === 'b'}
+              tabindex={selectedView === 'b' ? 0 : -1}
+              aria-describedby={bReason ? 'patch-side-b-status' : undefined}
+              aria-keyshortcuts={painting ? 'X' : 'Space X'}
+              title={$t('viewer.patch.sideTitle', {
+                side: 'B',
+                name: compare.bName,
+                detail: bReason || $t('viewer.patch.flipTitle'),
+              })}
+              on:keydown={radioGroupKeydown}
+              on:click={() => selectModelView('b')}
+            >
+              <b>B</b>
+              <span class="patch-view-name">{compare.bName}</span>
+            </button>
+          </div>
+          {#if aReason}
+            <span id="patch-side-a-status" class="visually-hidden">{aReason}</span>
+          {/if}
+          {#if bReason}
+            <span id="patch-side-b-status" class="visually-hidden">{bReason}</span>
+          {/if}
+        {:else}
+          <div
+            bind:this={viewSwitchEl}
+            class="patch-view-switch"
+            role="radiogroup"
+            aria-label={$t('viewer.patch.toggleAria')}
           >
-            {$t('modelExample.resultFallback')}
-          </button>
-        </div>
+            <button
+              bind:this={originalViewBtn}
+              type="button"
+              role="radio"
+              class="patch-view-btn"
+              class:active={endResultReady ? originalNow : true}
+              aria-checked={endResultReady ? originalNow : true}
+              tabindex={originalNow || !endResultReady ? 0 : -1}
+              disabled={!endResultReady}
+              aria-keyshortcuts={painting ? undefined : 'Space'}
+              title={!endResultReady
+                ? $t('viewer.patch.showingOriginalTitle')
+                : $t('viewer.patch.showOriginalPeekTitle')}
+              on:keydown={radioGroupKeydown}
+              on:click={() => selectPreviewOriginal(true)}
+            >
+              {$t('modelExample.original')}
+            </button>
+            <button
+              bind:this={resultViewBtn}
+              type="button"
+              role="radio"
+              class="patch-view-btn"
+              class:active={switchOn}
+              aria-checked={switchOn}
+              tabindex={switchOn ? 0 : -1}
+              disabled={!endResultReady}
+              aria-keyshortcuts={painting ? undefined : 'Space'}
+              title={!endResultReady
+                ? disabledResultTitle
+                : $t('viewer.patch.showResultPeekTitle')}
+              on:keydown={radioGroupKeydown}
+              on:click={() => selectPreviewOriginal(false)}
+            >
+              {$t('modelExample.resultFallback')}
+            </button>
+          </div>
+        {/if}
         <span class="patch-handle-sep" aria-hidden="true"></span>
         <span bind:this={sizeAnchorEl} class="patch-size-anchor">
           <button
@@ -1242,42 +1414,7 @@
             </div>
           {/if}
         </span>
-        {#if compare && compare.kind !== 'plan'}
-          <!-- A suggestion's Preview shows the suggestion; On/Off compares it with the original.
-               Two models cannot be said with On/Off, so a model comparison keeps A/B and Use B. -->
-          <span class="patch-handle-sep" aria-hidden="true"></span>
-          <div
-            bind:this={sideGroupEl}
-            class="patch-side-group"
-            role="group"
-            aria-label={compare.groupLabel ?? $t('viewer.patch.compareModelsAria')}
-            title={$t('viewer.patch.flipTitle')}
-          >
-            <button
-              bind:this={sideABtn}
-              type="button"
-              class="patch-side-btn"
-              class:incomplete={Boolean(aMark)}
-              aria-pressed={side === 'a'}
-              title={aMark || `A: ${compare.aName}`}
-              on:click={() => (side = 'a')}
-            >
-              <b>A</b>
-              {compare.aName}
-            </button>
-            <button
-              bind:this={sideBBtn}
-              type="button"
-              class="patch-side-btn"
-              class:incomplete={Boolean(bMark)}
-              aria-pressed={side === 'b'}
-              title={bMark || `B: ${compare.bName}`}
-              on:click={() => (side = 'b')}
-            >
-              <b>B</b>
-              {compare.bName}
-            </button>
-          </div>
+        {#if modelCompare && compare}
           <!-- A model tried from the library has no card, so its pill says Use B. Close keeps A. -->
           <span class="patch-handle-sep" aria-hidden="true"></span>
           <button
@@ -1327,7 +1464,7 @@
       </div>
     {/if}
     {#if statusPos && !frameDrag?.active}
-      {#if patchComputing}
+      {#if !suppressModelStatus && patchComputing}
         <div
           class="patch-status-pill loading"
           class:with-eta={showLongRunHud}
@@ -1353,7 +1490,7 @@
             </div>
           {/if}
         </div>
-      {:else if barState.kind === 'downloading'}
+      {:else if !suppressModelStatus && barState.kind === 'downloading'}
         <div
           class="patch-status-pill loading downloading"
           role="status"
@@ -1390,7 +1527,7 @@
                       })}
           </span>
         </div>
-      {:else if barState.kind === 'waiting'}
+      {:else if !suppressModelStatus && barState.kind === 'waiting'}
         <div
           class="patch-status-pill"
           role="group"
@@ -1411,7 +1548,7 @@
               : $t('viewer.patch.updateButton')}
           </button>
         </div>
-      {:else if barState.kind === 'missing'}
+      {:else if !suppressModelStatus && barState.kind === 'missing'}
         {@const rawMissingLabel = barState.onlyTaef1
           ? $t('enhance.panel.fastPreviewDecoder.label')
           : (pendingDownload?.targetsCount ?? 0) > 1
@@ -1449,7 +1586,7 @@
                 : $t('viewer.patch.downloadAction')}
           </button>
         </div>
-      {:else if barState.kind === 'needsFile'}
+      {:else if !suppressModelStatus && barState.kind === 'needsFile'}
         <div
           class="patch-status-pill"
           role="status"
@@ -1465,7 +1602,7 @@
             </button>
           {/if}
         </div>
-      {:else if barState.kind === 'empty'}
+      {:else if !suppressModelStatus && barState.kind === 'empty'}
         <div
           class="patch-status-pill"
           role="status"
@@ -1474,7 +1611,7 @@
         >
           <span class="patch-status-text">{barState.reason}</span>
         </div>
-      {:else if barState.kind === 'failed'}
+      {:else if !suppressModelStatus && barState.kind === 'failed'}
         <div
           class="patch-status-pill error"
           role="alert"

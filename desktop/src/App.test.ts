@@ -19067,12 +19067,13 @@ describe('Patch, two models', () => {
     expect(request.replace).toEqual({ slot: 'b', fix: 'upscale', model_id: 'hat_s_x4' });
     // The first request of a slot goes out at once, forced, like opening the square.
     expect(request).toMatchObject({ mediaId: 'photo', force: true });
-    const compare = within(tab).getByRole('group', { name: 'Compare models' });
-    const [a, b] = within(compare).getAllByRole('button');
+    const compare = within(tab).getByRole('radiogroup', { name: 'Compare models' });
+    const [original, a, b] = within(compare).getAllByRole('radio');
+    expect(original.textContent?.trim()).toBe('Original');
     expect(a.textContent).toMatch(/^\s*A .+/);
-    expect(b.textContent).toMatch(/B HAT-S ×4/);
-    expect(b.getAttribute('aria-pressed')).toBe('true');
-    expect(compare.getAttribute('title')).toBe('Press X to flip');
+    expect(b.textContent).toMatch(/B\s+HAT-S ×4/);
+    expect(b.getAttribute('aria-checked')).toBe('true');
+    expect(b.getAttribute('title')).toContain('HAT-S ×4');
   });
 
   it('the button is hidden without the engine feature and disabled without a photo or download', async () => {
@@ -19103,25 +19104,25 @@ describe('Patch, two models', () => {
     expect(button.title).toBe('');
   });
 
-  it('X flips the pressed side, but not while typing in a field', async () => {
+  it('X flips the checked side, but not while typing in a field', async () => {
     const user = await mountWith(pairSnapshot());
     const tab = await tryUpscalerOnPhoto(user, /^HAT-S ×4/);
-    const compare = within(tab).getByRole('group', { name: 'Compare models' });
-    const pressed = () =>
+    const compare = within(tab).getByRole('radiogroup', { name: 'Compare models' });
+    const checked = () =>
       within(compare)
-        .getAllByRole('button')
-        .map((button) => button.getAttribute('aria-pressed'));
-    expect(pressed()).toEqual(['false', 'true']);
+        .getAllByRole('radio')
+        .map((button) => button.getAttribute('aria-checked'));
+    expect(checked()).toEqual(['false', 'false', 'true']);
     await user.keyboard('x');
-    expect(pressed()).toEqual(['true', 'false']);
+    expect(checked()).toEqual(['false', 'true', 'false']);
     await user.keyboard('x');
-    expect(pressed()).toEqual(['false', 'true']);
+    expect(checked()).toEqual(['false', 'false', 'true']);
     const field = document.createElement('input');
     document.body.append(field);
     field.focus();
     await user.keyboard('x');
     field.remove();
-    expect(pressed()).toEqual(['false', 'true']);
+    expect(checked()).toEqual(['false', 'false', 'true']);
   });
 
   it('Use B applies the candidate like Use for this job and the second row goes', async () => {
@@ -19168,7 +19169,9 @@ describe('Patch, two models', () => {
         expect.objectContaining({ selected_model_id: 'hat_s_x4' }),
       ),
     );
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole('radiogroup', { name: 'Compare models' })).toBeNull(),
+    );
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
   });
 
@@ -19187,7 +19190,7 @@ describe('Patch, two models', () => {
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(api.requestPatchPreview).not.toHaveBeenCalled();
-    expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Compare models' })).toBeNull();
   });
 
   it('Close ends the model comparison, cancels both slots, and keeps A', async () => {
@@ -19197,7 +19200,7 @@ describe('Patch, two models', () => {
     api.saveSettings.mockClear();
     await user.click(within(tab).getByRole('button', { name: 'Close preview' }));
     await waitFor(
-      () => expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull(),
+      () => expect(screen.queryByRole('radiogroup', { name: 'Compare models' })).toBeNull(),
       { timeout: 4000 },
     );
     expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull();
@@ -19425,7 +19428,7 @@ describe('Suggestion preview (W3.9 - W3.12)', () => {
     const library = await openUpscalerLibrary(user2);
     await user2.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
     await user2.click(within(library).getByRole('button', { name: 'Try on this photo' }));
-    await screen.findByRole('group', { name: 'Compare models' });
+    await screen.findByRole('radiogroup', { name: 'Compare models' });
     const lastB = sent()
       .filter((r) => r.slot === 'b')
       .at(-1)!;

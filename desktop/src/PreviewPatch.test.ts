@@ -686,12 +686,15 @@ describe('PreviewPatch', () => {
     expect(container.querySelector('.patch-bar')).toBeNull();
     const controls = screen.getByRole('group', { name: 'Preview square controls' });
     expect(controls).toBeTruthy();
-    const compareGroup = screen.getByRole('group', { name: 'Compare models' });
-    const [aBtn, bBtn] = [...compareGroup.querySelectorAll('button')];
+    const compareGroup = screen.getByRole('radiogroup', { name: 'Compare models' });
+    const [origBtn, aBtn, bBtn] = [...compareGroup.querySelectorAll('[role="radio"]')];
+    expect(origBtn.textContent?.trim()).toBe('Original');
     expect(aBtn.textContent?.replace(/\s+/g, ' ').trim()).toBe('A Quick ×4');
     expect(bBtn.textContent?.replace(/\s+/g, ' ').trim()).toBe('B HAT-S ×4');
-    expect(aBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(bBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(origBtn.getAttribute('aria-checked')).toBe('false');
+    expect(aBtn.getAttribute('aria-checked')).toBe('false');
+    expect(bBtn.getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByRole('radio', { name: 'Result' })).toBeNull();
 
     // Status pill shows under the square while B is computing, and Use B is disabled.
     expect(screen.getByRole('status', { name: 'Previewing' })).toBeTruthy();
@@ -709,7 +712,7 @@ describe('PreviewPatch', () => {
     await fireEvent.click(useB);
     expect(onUseB).toHaveBeenCalledTimes(1);
 
-    // A suggestion's Preview (plan comparison) draws no A/B group and no Use B: just On/Off.
+    // A suggestion's Preview (plan comparison) draws no A/B radios and no Use B: just Original | Result.
     await rerender({
       compare: {
         kind: 'plan',
@@ -720,8 +723,8 @@ describe('PreviewPatch', () => {
       },
       patchB: donePatch(),
     });
-    expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /^[AB] / })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Compare plans' })).toBeNull();
+    expect(screen.queryByRole('radio', { name: /^[AB] / })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Use B' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Keep A' })).toBeNull();
     expect(screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' })).toBeTruthy();
@@ -759,7 +762,7 @@ describe('PreviewPatch', () => {
     }
   });
 
-  it('X moves focus with the pressed side', async () => {
+  it('X moves focus with the checked side inside the unified Original | A | B radiogroup', async () => {
     renderPatch({
       patch: donePatch(),
       patchB: donePatch(),
@@ -772,24 +775,34 @@ describe('PreviewPatch', () => {
       },
       side: 'a',
     });
-    const compareGroup = screen.getByRole('group', { name: 'Compare models' });
-    const [aBtn, bBtn] = [...compareGroup.querySelectorAll('button')];
+    const compareGroup = screen.getByRole('radiogroup', { name: 'Compare models' });
+    const [origBtn, aBtn, bBtn] = [
+      ...compareGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ];
     aBtn.focus();
     expect(document.activeElement).toBe(aBtn);
 
     await fireEvent.keyDown(window, { key: 'x' });
-    expect(bBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(bBtn.getAttribute('aria-checked')).toBe('true');
     expect(document.activeElement).toBe(bBtn);
 
     await fireEvent.keyDown(window, { key: 'x' });
-    expect(aBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(aBtn.getAttribute('aria-checked')).toBe('true');
     expect(document.activeElement).toBe(aBtn);
 
-    // Focus outside the Compare models group is left untouched when pressing X.
+    // From Original (remembering A), X flips to B and activates it.
+    await fireEvent.click(origBtn);
+    origBtn.focus();
+    expect(origBtn.getAttribute('aria-checked')).toBe('true');
+    await fireEvent.keyDown(window, { key: 'x' });
+    expect(bBtn.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(bBtn);
+
+    // Focus outside the Compare models radiogroup is left untouched when pressing X.
     const handle = screen.getByRole('button', { name: 'Drag handle to move preview square' });
     handle.focus();
     await fireEvent.keyDown(window, { key: 'x' });
-    expect(bBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(aBtn.getAttribute('aria-checked')).toBe('true');
     expect(document.activeElement).toBe(handle);
   });
 
@@ -921,7 +934,7 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
     expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
   });
 
-  it('a model comparison keeps A/B and Use B', () => {
+  it('a model comparison unifies Original | A | B into one radiogroup and keeps Use B', () => {
     renderPatch({
       patch: donePatch(),
       patchB: donePatch(),
@@ -934,8 +947,9 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
       },
       side: 'b',
     });
-    const group = screen.getByRole('group', { name: 'Compare models' });
-    expect(group.querySelectorAll('button')).toHaveLength(2);
+    const group = screen.getByRole('radiogroup', { name: 'Compare models' });
+    expect(group.querySelectorAll('[role="radio"]')).toHaveLength(3);
+    expect(screen.queryByRole('radiogroup', { name: 'Toggle enhanced preview' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Use B' })).toBeTruthy();
   });
 
@@ -1165,7 +1179,8 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
     expect(screen.getByRole('status').textContent).toContain('Preparing (68%)');
   });
 
-  it('keeps side A inspectable while side B downloads during an A/B model comparison', async () => {
+  it('handles per-side download readiness in unified Original | A | B without blocking selection', async () => {
+    const onDownload = vi.fn();
     const bMissing: PatchState = {
       media_id: 'm1',
       state: 'ready',
@@ -1186,7 +1201,7 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
         },
       ],
     };
-    renderPatch({
+    const { rerender } = renderPatch({
       patch: donePatch(),
       patchB: bMissing,
       compare: {
@@ -1197,22 +1212,144 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
         modelId: 'hat_s_x4',
       },
       side: 'a',
-      downloadProgress: { phase: 'downloading', percent: 55, started: true },
+      pendingDownload: {
+        targetsCount: 1,
+        fileCount: 1,
+        onlyTaef1: false,
+        resumable: false,
+        singleName: 'HAT-S ×4',
+        sizeLabel: '82 MB',
+        tooltip: 'HAT-S ×4 (82 MB)',
+      },
+      onDownload,
     });
 
-    // Side A is ready: its result stays visible and Original | Result stays enabled.
+    const compareGroup = screen.getByRole('radiogroup', { name: 'Compare models' });
+    const [origBtn, aBtn, bBtn] = [
+      ...compareGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ];
+    expect(origBtn.disabled).toBe(false);
+    expect(aBtn.disabled).toBe(false);
+    expect(bBtn.disabled).toBe(false);
+    expect(bBtn.classList.contains('incomplete')).toBe(true);
+    expect(bBtn.getAttribute('aria-describedby')).toBe('patch-side-b-status');
+
+    // Side A is ready: its result stays visible with no download pill.
+    expect(aBtn.getAttribute('aria-checked')).toBe('true');
     expect(screen.getByTestId('patch-frame').querySelector('img')?.getAttribute('src')).toBe(
       'data:image/png;base64,AAAA',
     );
-    expect((screen.getByRole('radio', { name: 'Result' }) as HTMLButtonElement).disabled).toBe(
-      false,
-    );
+    expect(screen.queryByRole('button', { name: 'Download 82 MB' })).toBeNull();
 
-    // Flipping to side B shows the live download progress over the original.
-    await fireEvent.click(screen.getByRole('button', { name: /HAT-S ×4/ }));
+    // Selecting B shows B's download CTA pill over original pixels.
+    await fireEvent.click(bBtn);
+    expect(bBtn.getAttribute('aria-checked')).toBe('true');
     expect(screen.getByTestId('patch-frame').querySelector('img')).toBeNull();
+    const dlBtn = screen.getByRole('button', { name: 'Download 82 MB' });
+    await fireEvent.click(dlBtn);
+    expect(onDownload).toHaveBeenCalledTimes(1);
+
+    // Selecting Original suppresses B's download CTA pill and keeps Original checked.
+    await fireEvent.click(origBtn);
+    expect(origBtn.getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByRole('button', { name: 'Download 82 MB' })).toBeNull();
+
+    // Space returns to remembered incomplete side B and restores its download CTA.
+    await fireEvent.keyDown(window, { key: ' ' });
+    expect(bBtn.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Download 82 MB' })).toBeTruthy();
+
+    // While B is actively downloading, A stays inspectable and B shows live download progress.
+    await rerender({
+      side: 'b',
+      downloadProgress: { phase: 'downloading', percent: 55, started: true },
+    });
     expect(screen.getByRole('status').textContent).toContain('Downloading');
     expect(screen.getByRole('status').textContent).toContain('55%');
+
+    await fireEvent.click(aBtn);
+    expect(aBtn.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByTestId('patch-frame').querySelector('img')?.getAttribute('src')).toBe(
+      'data:image/png;base64,AAAA',
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+
+    await fireEvent.click(bBtn);
+    expect(screen.getByTestId('patch-frame').querySelector('img')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('55%');
+  });
+
+  it('supports arrow navigation, Space toggle, Hold M peek, and focus restore in unified Original | A | B', async () => {
+    const doneB = donePatch();
+    doneB.steps[0].model_id = 'hat_s_x4';
+    doneB.steps[0].url = 'data:image/png;base64,BBBB';
+    const { rerender } = renderPatch({
+      patch: donePatch(),
+      patchB: doneB,
+      compare: {
+        kind: 'model',
+        aName: 'Quick ×4',
+        bName: 'HAT-S ×4',
+        fix: 'upscale',
+        modelId: 'hat_s_x4',
+      },
+      side: 'a',
+    });
+
+    const compareGroup = screen.getByRole('radiogroup', { name: 'Compare models' });
+    const [origBtn, aBtn, bBtn] = [
+      ...compareGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ];
+    const frame = screen.getByTestId('patch-frame');
+
+    // ArrowRight wraps Original -> A -> B -> Original.
+    aBtn.focus();
+    await fireEvent.keyDown(aBtn, { key: 'ArrowRight' });
+    expect(bBtn.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(bBtn);
+    expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,BBBB');
+
+    await fireEvent.keyDown(bBtn, { key: 'ArrowRight' });
+    expect(origBtn.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(origBtn);
+    expect(frame.querySelector('img')).toBeNull();
+
+    // Space toggles between Original and remembered side B with roving focus.
+    const spaceToB = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+    origBtn.dispatchEvent(spaceToB);
+    await Promise.resolve();
+    expect(bBtn.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(bBtn);
+
+    // Hold M on B peeks Original without losing remembered side B; release restores B.
+    await rerender({ side: 'b', holdingOriginal: true });
+    expect(origBtn.getAttribute('aria-checked')).toBe('true');
+    expect(bBtn.getAttribute('aria-checked')).toBe('false');
+    expect(frame.querySelector('img')).toBeNull();
+    await rerender({ side: 'b', holdingOriginal: false });
+    expect(bBtn.getAttribute('aria-checked')).toBe('true');
+    expect(frame.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,BBBB');
+
+    // Starting background computation on B while Original is explicitly selected does not yank off Original.
+    await fireEvent.click(origBtn);
+    expect(origBtn.getAttribute('aria-checked')).toBe('true');
+    await rerender({ side: 'b', picked: 'original', patchB: runningPatch() });
+    expect(origBtn.getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByRole('status', { name: 'Previewing' })).toBeNull();
+
+    // Hold M from Original while remembered side B is not ready stays on Original.
+    await rerender({ side: 'b', picked: 'original', patchB: runningPatch(), holdingOriginal: true });
+    expect(origBtn.getAttribute('aria-checked')).toBe('true');
+    expect(frame.querySelector('img')).toBeNull();
+    await rerender({ side: 'b', picked: 'original', holdingOriginal: false, patchB: doneB });
+
+    // Leaving model comparison while a model radio is focused restores focus to the two-way control.
+    await fireEvent.click(aBtn);
+    aBtn.focus();
+    expect(document.activeElement).toBe(aBtn);
+    await rerender({ side: 'a', picked: null, compare: null });
+    expect(screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Result' }));
   });
 
   it('selects preview patch sizes, lists Kandinsky 4B tile counts, and surfaces image and memory limits', async () => {

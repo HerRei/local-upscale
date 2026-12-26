@@ -4144,6 +4144,7 @@
   "viewer.patch.sideModelFallback": "A model",
   "viewer.patch.sideNotDownloaded": "{{name}} is not downloaded.",
   "viewer.patch.sideStale": "Waits for Update preview.",
+  "viewer.patch.sideTitle": "{{side}}: {{name}} · {{detail}}",
   "viewer.patch.sizeAria": "Preview size, {{size}} pixels",
   "viewer.patch.sizeImageLimitedTitle": "{{width}} × {{height}} px · Limited by image size (preferred: {{preferred}} px)",
   "viewer.patch.sizeMemoryLimitedTitle": "Using {{size}} px to fit available memory (preferred: {{preferred}} px)",
