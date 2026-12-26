@@ -188,7 +188,7 @@ def _num(value, where: str, lo: float, hi: float, integer=False, nullable=False)
         raise Invalid(f"{where} must be a whole number")
     if not lo <= value <= hi:
         raise Invalid(f"{where} out of range")
-    return int(value) if integer else float(value)
+    return int(value) if integer else (float(value) + 0.0)
 
 
 def _bool(value, where: str) -> bool:
@@ -595,11 +595,13 @@ def group_key(sub: dict) -> str:
     hw = sub["hardware"]
     gpu = hw["gpu"] or {}
     cpu = hw["cpu"]["name"]
+    vram = str(gpu.get("vram_gb") or 0) if hw["gpu"] and not gpu.get("unified_memory") else ""
     return "|".join(
         [
             # One processor under its registry string and its clean name is one group.
             _chip(clean_cpu_name(cpu) or cpu),
             _chip(gpu.get("name")),
+            vram,
             (gpu.get("backend") or "").strip().lower(),
             _chip((hw["npu"] or {}).get("name")),
             str(hw["ram_gb"]),
@@ -645,7 +647,29 @@ class Store:
             "PRAGMA secure_delete=ON"
         )  # a deleted run is overwritten, not just unlinked
         self.db.executescript(SCHEMA)
+        self._recompute_group_keys()
         self.lock = threading.Lock()
+
+    def _recompute_group_keys(self) -> None:
+        rows = self.db.execute("SELECT id,group_key,payload FROM submissions").fetchall()
+        updates = []
+        for row_id, stored_key, raw_payload in rows:
+            try:
+                expected = group_key(json.loads(raw_payload))
+            except (ValueError, KeyError, TypeError):
+                continue
+            if stored_key != expected:
+                updates.append((expected, row_id))
+        if not updates:
+            return
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.executemany("UPDATE submissions SET group_key=? WHERE id=?", updates)
+            self.db.execute("COMMIT")
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
 
     def add(
         self,
@@ -1449,10 +1473,14 @@ def make_handler(app: App):
 
         def client(self) -> str:
             peer = self.client_address[0]
-            if peer in ("127.0.0.1", "::1"):  # Caddy on this host sets the real address
-                fwd = self.headers.get("X-Forwarded-For", "")
-                if fwd:
-                    return fwd.split(",")[-1].strip()[:64]
+            if peer in (
+                "127.0.0.1",
+                "::1",
+                "::ffff:127.0.0.1",
+            ):  # Caddy on this host sets the real address
+                fwds = [h for h in (self.headers.get_all("X-Forwarded-For") or []) if h.strip()]
+                if fwds:
+                    return fwds[-1].split(",")[-1].strip()[:64]
             return peer
 
         def send_parts(self, status, parts, ctype: str, extra=None):

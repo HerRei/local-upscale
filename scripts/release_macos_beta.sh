@@ -20,6 +20,8 @@ TEAM_ID="Z2TU844D84"
 IDENTITY="Developer ID Application: Hermes Reisner ($TEAM_ID)"
 PROFILE=LocalSR-Z2TU844D84-notary
 OUT="$PWD/build/release-$VERSION"
+TARGET_DIR="${CARGO_TARGET_DIR:-desktop/src-tauri/target}"
+TARGET_DIR="${TARGET_DIR%/}"
 UPGRADE_CARGO_TARGET="$PWD/build/upgrade-check-target"
 UPGRADE_PROBE_CACHE="$PWD/build/upgrade-probe-cache"
 mkdir -p "$OUT"
@@ -120,7 +122,7 @@ python scripts/check_locked_environment.py --lock "$LOCK_FILE" --freeze "$OUT/ma
 step "build worker and app"
 python scripts/build_tauri_preview.py --skip-checks --bundles app > "$OUT/build.log" 2>&1
 APP="$OUT/$APP_NAME"
-rm -rf "$APP" && ditto "desktop/src-tauri/target/release/bundle/macos/$APP_NAME" "$APP"
+rm -rf "$APP" && ditto "$TARGET_DIR/release/bundle/macos/$APP_NAME" "$APP"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" -c "Set :CFBundleVersion $SHORT_VERSION" "$APP/Contents/Info.plist"
 python scripts/verify_codec_allowlist.py --tree "$APP" --output "$OUT/app-policy.json"
 # New native files since the previous release that match a review_on_new entry need a review.
@@ -217,7 +219,7 @@ python scripts/prepare_engine_payload.py --target macos-arm64-mps --output "$ENG
   --engine "$APP/Contents/Resources/engine" --version "$VERSION" --commit "$COMMIT" \
   --engine-id "$LOCALSR_ENGINE_ID"
 cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --features release-tools --bin engine-chunks
-ENGINE_CHUNKS_BIN="desktop/src-tauri/target/release/engine-chunks"
+ENGINE_CHUNKS_BIN="$TARGET_DIR/release/engine-chunks"
 # Verify the signed Mac app archive with the app's own Rust reader (step 0 release gate).
 "$ENGINE_CHUNKS_BIN" verify-app-archive --archive "$UPDATE" --engine-files "$ENGINE_OUT/$ENGINE_FILES"
 # Build and verify the content-defined engine chunk store (step 1).
@@ -232,7 +234,7 @@ rm -f "$OUT/$APP_CHUNKS" "$OUT/$APP_CHUNKS.sig" "$OUT/$ENGINE_STEM.app-chunks.pa
   --engine-files "$ENGINE_OUT/$ENGINE_FILES" --out-dir "$OUT" --stem "$ENGINE_STEM" \
   --version "$VERSION" --channel "beta" --target "darwin-aarch64-mps-native" \
   --backend "mps" --kind "native" --engine-id "$LOCALSR_ENGINE_ID" \
-  --executable-relpath "Contents/MacOS/localsr-next" \
+  --arch "aarch64" --executable-relpath "Contents/MacOS/localsr-next" \
   > "$OUT/$ENGINE_STEM.app-chunks.report.json"
 "$ENGINE_CHUNKS_BIN" verify-app --index "$OUT/$APP_CHUNKS" --archive "$UPDATE" \
   --engine-files "$ENGINE_OUT/$ENGINE_FILES" --packs-dir "$OUT" \

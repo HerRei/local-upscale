@@ -6,10 +6,12 @@ use crate::{
     process_tree::{lead_own_group, ProcessTree},
 };
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::process::Command;
 use std::{
     fs,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -104,7 +106,7 @@ pub fn extract_portable(archive: &Path, destination: &Path, maximum: u64) -> App
 }
 
 pub fn smoke(executable: &Path, timeout: Duration) -> AppResult<()> {
-    let mut command = Command::new(executable);
+    let mut command = crate::host_open::host_command(executable);
     command
         .arg("--headless-smoke-test")
         .stdin(Stdio::null())

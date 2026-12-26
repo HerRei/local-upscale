@@ -2305,6 +2305,12 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
     let _ = stale;
     if let Some(media) = existing {
         state.grants.revoke_media_file(Path::new(&media.path));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Ok(server) = state.media_server.lock() {
+            if let Some(server) = server.as_ref() {
+                server.revoke_path(Path::new(&media.path));
+            }
+        }
         state.run_outputs.forget(&media.path);
         if let Ok(mut identities) = state.verified_media_identities.lock() {
             identities.remove(&media.path);
@@ -2714,6 +2720,12 @@ pub(crate) fn clear_media_checked(state: &AppState) -> AppResult<()> {
     clear_all_media_and_previews(state)?;
     lock(&state.skip_reasons)?.clear();
     state.grants.clear_media();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Ok(server) = state.media_server.lock() {
+        if let Some(server) = server.as_ref() {
+            server.clear();
+        }
+    }
     state.run_outputs.clear();
     crate::repair_mask::remove_all_masks(&crate::repair_mask::masks_root(&state.paths.next_root));
     crate::found_marks::remove_all_found(&crate::found_marks::found_root(&state.paths.next_root));

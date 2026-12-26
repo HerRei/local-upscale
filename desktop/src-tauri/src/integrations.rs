@@ -592,7 +592,7 @@ fn macos_info_plist() -> String {
 #[cfg(any(target_os = "macos", test))]
 fn macos_workflow(app: &Path) -> String {
     let script = format!(
-        "choice=$(osascript -e 'choose from list {{\"Active App Settings\", \"Quick Preset (Fast)\", \"Best Quality Preset\"}} with title \"LocalSR\" with prompt \"Choose settings for the selected media:\"' 2>/dev/null) || exit 0\ncase \"$choice\" in\n  false|'') exit 0 ;;\n  \"Quick Preset (Fast)\") preset=(--preset quick) ;;\n  \"Best Quality Preset\") preset=(--preset best) ;;\n  *) preset=() ;;\nesac\nopen -n -a {} --args \"${{preset[@]}}\" --auto-start \"$@\"",
+        "choice=$(osascript -e 'choose from list {{\"Active App Settings\", \"Quick Preset (Fast)\", \"Best Quality Preset\"}} with title \"LocalSR\" with prompt \"Choose settings for the selected media:\"' 2>/dev/null) || exit 0\ncase \"$choice\" in\n  false|'') exit 0 ;;\n  \"Quick Preset (Fast)\") preset=(--preset quick) ;;\n  \"Best Quality Preset\") preset=(--preset best) ;;\n  *) preset=() ;;\nesac\nopen -n -a {} --args \"${{preset[@]}}\" --auto-start -- \"$@\"",
         shell_quote(app)
     );
     format!(
@@ -608,7 +608,7 @@ fn macos_workflow(app: &Path) -> String {
 fn linux_desktop_entry(executable: &Path) -> String {
     let executable = desktop_exec_quote(executable);
     format!(
-        "[Desktop Entry]\nVersion=1.0\nType=Application\nName={DISPLAY_NAME}\nGenericName=Local AI Image and Video Restoration\nComment=Enhance media locally with external AI models\nExec={executable} %F\nIcon=localsr-next\nTerminal=false\nCategories=Graphics;Photography;AudioVideo;Video;\nMimeType=image/png;image/jpeg;image/webp;image/tiff;image/x-adobe-dng;video/mp4;video/quicktime;video/x-matroska;video/webm;video/mpeg;video/mp2t;video/x-ms-wmv;video/x-ms-asf;video/x-flv;video/3gpp;video/3gpp2;video/ogg;video/x-msvideo;inode/directory;\nStartupNotify=true\nStartupWMClass=LocalSR\nActions=QuickUpscale;BestQuality;\n\n[Desktop Action QuickUpscale]\nName=Quick Upscale\nExec={executable} --preset quick --auto-start %F\n\n[Desktop Action BestQuality]\nName=Best Quality Upscale\nExec={executable} --preset best --auto-start %F\n"
+        "[Desktop Entry]\nVersion=1.0\nType=Application\nName={DISPLAY_NAME}\nGenericName=Local AI Image and Video Restoration\nComment=Enhance media locally with external AI models\nExec={executable} -- %F\nIcon=localsr-next\nTerminal=false\nCategories=Graphics;Photography;AudioVideo;Video;\nMimeType=image/png;image/jpeg;image/webp;image/tiff;image/x-adobe-dng;video/mp4;video/quicktime;video/x-matroska;video/webm;video/mpeg;video/mp2t;video/x-ms-wmv;video/x-ms-asf;video/x-flv;video/3gpp;video/3gpp2;video/ogg;video/x-msvideo;inode/directory;\nStartupNotify=true\nStartupWMClass=LocalSR\nActions=QuickUpscale;BestQuality;\n\n[Desktop Action QuickUpscale]\nName=Quick Upscale\nExec={executable} --preset quick --auto-start -- %F\n\n[Desktop Action BestQuality]\nName=Best Quality Upscale\nExec={executable} --preset best --auto-start -- %F\n"
     )
 }
 
@@ -617,7 +617,7 @@ fn linux_kde_service_menu(executable: &Path, picker: &Path) -> String {
     let executable = desktop_exec_quote(executable);
     let picker = desktop_exec_quote(picker);
     format!(
-        "[Desktop Entry]\nType=Service\nServiceTypes=KonqPopupMenu/Plugin\nMimeType=image/png;image/jpeg;image/webp;image/tiff;image/x-adobe-dng;video/mp4;video/quicktime;video/x-matroska;video/webm;video/mpeg;video/mp2t;video/x-ms-wmv;video/x-ms-asf;video/x-flv;video/3gpp;video/3gpp2;video/ogg;inode/directory;\nActions=LocalSRNextActive;LocalSRNextQuick;LocalSRNextBest;LocalSRNextPicker;\nX-KDE-Submenu=Enhance with LocalSR\nX-KDE-Icon=localsr-next\n\n[Desktop Action LocalSRNextActive]\nName=Active App Settings\nExec={executable} --auto-start %F\n\n[Desktop Action LocalSRNextQuick]\nName=Quick Preset (Fast)\nExec={executable} --preset quick --auto-start %F\n\n[Desktop Action LocalSRNextBest]\nName=Best Quality Preset\nExec={executable} --preset best --auto-start %F\n\n[Desktop Action LocalSRNextPicker]\nName=Choose Recipe…\nExec={picker} %F\n"
+        "[Desktop Entry]\nType=Service\nServiceTypes=KonqPopupMenu/Plugin\nMimeType=image/png;image/jpeg;image/webp;image/tiff;image/x-adobe-dng;video/mp4;video/quicktime;video/x-matroska;video/webm;video/mpeg;video/mp2t;video/x-ms-wmv;video/x-ms-asf;video/x-flv;video/3gpp;video/3gpp2;video/ogg;inode/directory;\nActions=LocalSRNextActive;LocalSRNextQuick;LocalSRNextBest;LocalSRNextPicker;\nX-KDE-Submenu=Enhance with LocalSR\nX-KDE-Icon=localsr-next\n\n[Desktop Action LocalSRNextActive]\nName=Active App Settings\nExec={executable} --auto-start -- %F\n\n[Desktop Action LocalSRNextQuick]\nName=Quick Preset (Fast)\nExec={executable} --preset quick --auto-start -- %F\n\n[Desktop Action LocalSRNextBest]\nName=Best Quality Preset\nExec={executable} --preset best --auto-start -- %F\n\n[Desktop Action LocalSRNextPicker]\nName=Choose Recipe…\nExec={picker} %F\n"
     )
 }
 
@@ -632,9 +632,9 @@ elif command -v kdialog >/dev/null 2>&1; then
   choice=$(kdialog --combobox 'Choose settings:' 'Active App Settings' 'Quick Preset (Fast)' 'Best Quality Preset' --title 'LocalSR' 2>/dev/null)
 fi
 case "$choice" in
-  'Quick Preset (Fast)') exec {} --preset quick --auto-start "$@" ;;
-  'Best Quality Preset') exec {} --preset best --auto-start "$@" ;;
-  'Active App Settings') exec {} --auto-start "$@" ;;
+  'Quick Preset (Fast)') exec {} --preset quick --auto-start -- "$@" ;;
+  'Best Quality Preset') exec {} --preset best --auto-start -- "$@" ;;
+  'Active App Settings') exec {} --auto-start -- "$@" ;;
 esac
 "#,
         shell_quote(executable),
@@ -725,17 +725,17 @@ fn windows_registry_entries(
         (
             "Active",
             "Active App Settings",
-            "--auto-start \"%1\"".to_owned(),
+            "--auto-start -- \"%1\"".to_owned(),
         ),
         (
             "Quick",
             "Quick Preset (Fast)",
-            "--preset quick --auto-start \"%1\"".to_owned(),
+            "--preset quick --auto-start -- \"%1\"".to_owned(),
         ),
         (
             "Best",
             "Best Quality Preset",
-            "--preset best --auto-start \"%1\"".to_owned(),
+            "--preset best --auto-start -- \"%1\"".to_owned(),
         ),
         (
             "Picker",
@@ -818,8 +818,8 @@ if ($form.ShowDialog() -ne 'OK') {{ exit 0 }}
 $preset = @()
 if ($combo.SelectedItem -eq 'Quick Preset (Fast)') {{ $preset = @('--preset', 'quick') }}
 if ($combo.SelectedItem -eq 'Best Quality Preset') {{ $preset = @('--preset', 'best') }}
-$quotedFiles = $args | ForEach-Object {{ '"' + $_ + '"' }}
-$nativeArguments = ($preset + @('--auto-start') + $quotedFiles) -join ' '
+$quotedFiles = $args | ForEach-Object {{ '"' + ($_ -replace '(\\*)$', '$1$1') + '"' }}
+$nativeArguments = ($preset + @('--auto-start', '--') + $quotedFiles) -join ' '
 Start-Process -FilePath '{}' -ArgumentList $nativeArguments
 "#,
         executable
@@ -873,12 +873,12 @@ mod tests {
             assert!(output.status.success());
             String::from_utf8(output.stdout).unwrap()
         };
-        assert_eq!(run("Quick Preset (Fast)"), "-n\n-a\n/Applications/LocalSR.app\n--args\n--preset\nquick\n--auto-start\n/tmp/photo.png\n");
+        assert_eq!(run("Quick Preset (Fast)"), "-n\n-a\n/Applications/LocalSR.app\n--args\n--preset\nquick\n--auto-start\n--\n/tmp/photo.png\n");
         assert_eq!(run("false"), "");
         assert_eq!(run(""), "");
         assert_eq!(
             run("Active App Settings"),
-            "-n\n-a\n/Applications/LocalSR.app\n--args\n--auto-start\n/tmp/photo.png\n"
+            "-n\n-a\n/Applications/LocalSR.app\n--args\n--auto-start\n--\n/tmp/photo.png\n"
         );
     }
 
@@ -888,9 +888,8 @@ mod tests {
         let desktop = linux_desktop_entry(executable);
         assert!(desktop.contains("Name=LocalSR\n"));
         assert!(desktop.contains("--preset quick --auto-start"));
-        assert!(
-            desktop.contains("Exec=\"/Applications/LocalSR.app/Contents/MacOS/localsr-next\" %F")
-        );
+        assert!(desktop
+            .contains("Exec=\"/Applications/LocalSR.app/Contents/MacOS/localsr-next\" -- %F"));
         assert!(desktop.contains("inode/directory"));
         assert!(desktop.contains("Icon=localsr-next"));
         assert!(!desktop.contains("%U"));
@@ -1020,7 +1019,7 @@ mod tests {
         // The temporary folder differs per platform (and Windows backslashes are
         // escaped in desktop files), so check the quoted AppImage at the end.
         assert!(desktop.contains("\nExec=\""));
-        assert!(desktop.contains("LocalSR 0.5.2.AppImage\" %F\n"));
+        assert!(desktop.contains("LocalSR 0.5.2.AppImage\" -- %F\n"));
         assert!(desktop.contains("Icon=localsr-next\n"));
         assert!(desktop.contains("Terminal=false\n"));
         assert!(desktop.contains("StartupWMClass=LocalSR\n"));
@@ -1094,5 +1093,66 @@ mod tests {
             "{picker}"
         );
         assert!(!picker.contains(r"\\?\"), "{picker}");
+    }
+
+    #[test]
+    fn file_manager_launchers_insert_double_dash_and_escape_windows_trailing_backslashes() {
+        let executable = Path::new("/opt/LocalSR/localsr-next");
+        let picker_path = Path::new("/opt/LocalSR/recipe_picker.sh");
+        let desktop = linux_desktop_entry(executable);
+        assert!(desktop.contains("-- %F\n"), "{desktop}");
+        assert!(
+            desktop.contains("--preset quick --auto-start -- %F\n"),
+            "{desktop}"
+        );
+        assert!(
+            desktop.contains("--preset best --auto-start -- %F\n"),
+            "{desktop}"
+        );
+
+        let kde = linux_kde_service_menu(executable, picker_path);
+        assert!(kde.contains("--auto-start -- %F\n"), "{kde}");
+        assert!(kde.contains("--preset quick --auto-start -- %F\n"), "{kde}");
+        assert!(kde.contains("--preset best --auto-start -- %F\n"), "{kde}");
+
+        let linux_picker = linux_recipe_picker(executable);
+        assert!(
+            linux_picker.contains("--preset quick --auto-start -- \"$@\""),
+            "{linux_picker}"
+        );
+        assert!(
+            linux_picker.contains("--preset best --auto-start -- \"$@\""),
+            "{linux_picker}"
+        );
+        assert!(
+            linux_picker.contains("'/opt/LocalSR/localsr-next' --auto-start -- \"$@\""),
+            "{linux_picker}"
+        );
+
+        let workflow = macos_workflow(Path::new("/Applications/LocalSR.app"));
+        assert!(
+            workflow.contains("--auto-start -- &quot;$@&quot;"),
+            "{workflow}"
+        );
+
+        let win_exe = Path::new(r"C:\Program Files\LocalSR\localsr-next.exe");
+        let win_picker = Path::new(r"C:\Users\Alice\AppData\Local\LocalSR\recipe_picker.ps1");
+        let registry =
+            windows_registry_entries(win_exe, win_picker, Path::new(r"C:\Windows\System32"));
+        for suffix in [
+            "LocalSRNext.Active\\command",
+            "LocalSRNext.Quick\\command",
+            "LocalSRNext.Best\\command",
+        ] {
+            let cmd = registry.iter().find(|e| e.key.ends_with(suffix)).unwrap();
+            assert!(
+                cmd.value.contains("--auto-start -- \"%1\""),
+                "{}",
+                cmd.value
+            );
+        }
+        let ps1 = windows_recipe_picker(win_exe);
+        assert!(ps1.contains("'--auto-start', '--'"), "{ps1}");
+        assert!(ps1.contains(r"-replace '(\\*)$', '$1$1'"), "{ps1}");
     }
 }

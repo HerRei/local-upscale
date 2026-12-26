@@ -50,7 +50,7 @@ def test_sample_is_consistent_with_the_clients_formulas(sample):
     assert lb.bucket_score(sample["workloads"], "npu") == 1003
     assert (
         lb.group_key(sample)
-        == "apple m1 pro|apple m1 pro|metal|apple neural engine|16|u|macos|standard|localsr-benchmark-v4"
+        == "apple m1 pro|apple m1 pro||metal|apple neural engine|16|u|macos|standard|localsr-benchmark-v4"
     )
 
 
@@ -2468,3 +2468,87 @@ def test_page_and_api_offer_the_source_under_the_agpl(monkeypatch):
         "Environment=LOCALSR_LEADERBOARD_SOURCE=https://github.com/HerRei/local-upscale/tree/"
         in unit
     )
+
+
+def test_client_uses_last_x_forwarded_for_header_and_accepts_ipv4_mapped_loopback(
+    served,
+):
+    import email.message
+    import http.client
+    from urllib.parse import urlsplit
+
+    app, base = served
+    parsed = urlsplit(base)
+    statuses = []
+    for i in range(4):
+        body = json.dumps(make(f"Multi XFF CPU {i}", 1 + i / 10)).encode("utf-8")
+        conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+        conn.putrequest("POST", "/v1/submissions")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(len(body)))
+        conn.putheader("X-Forwarded-For", f"198.51.100.{10 + i}")
+        conn.putheader("X-Forwarded-For", "203.0.113.99")
+        conn.endheaders()
+        conn.send(body)
+        resp = conn.getresponse()
+        resp.read()
+        statuses.append(resp.status)
+        conn.close()
+    assert statuses == [200, 200, 200, 429]
+
+    handler_cls = lb.make_handler(app)
+    dummy = handler_cls.__new__(handler_cls)
+    dummy.client_address = ("::ffff:127.0.0.1", 54321)
+    msg = email.message.Message()
+    msg.add_header("X-Forwarded-For", "198.51.100.7")
+    msg.add_header("X-Forwarded-For", "203.0.113.42")
+    dummy.headers = msg
+    assert dummy.client() == "203.0.113.42"
+
+
+def test_negative_zero_normalizes_to_positive_zero_for_dedup(tmp_path):
+    pos = make("Zero CV CPU")
+    for w in pos["workloads"]:
+        w["cv_percent"] = 0.0
+    pos["integrity"]["max_cv_percent"] = 0.0
+    neg = copy.deepcopy(pos)
+    for w in neg["workloads"]:
+        w["cv_percent"] = -0.0
+    neg["integrity"]["max_cv_percent"] = -0.0
+
+    v_pos = lb.validate(pos)
+    v_neg = lb.validate(neg)
+    assert lb.fingerprint(v_pos) == lb.fingerprint(v_neg)
+    store = lb.Store(tmp_path / "negzero.sqlite3")
+    assert store.add(v_pos, 1_790_000_000) == "added"
+    assert store.add(v_neg, 1_790_000_001) == "duplicate"
+
+
+def test_group_key_separates_discrete_gpu_vram_variants_and_recomputes_on_startup(
+    tmp_path,
+):
+    rtx_8 = windows_pc("Intel Core i5-12400F", 1.0, gpu="NVIDIA GeForce RTX 3060")
+    rtx_8["hardware"]["gpu"]["vram_gb"] = 8
+    rtx_12 = windows_pc("Intel Core i5-12400F", 1.15, gpu="NVIDIA GeForce RTX 3060")
+    rtx_12["hardware"]["gpu"]["vram_gb"] = 12
+    v8 = lb.validate(rtx_8)
+    v12 = lb.validate(rtx_12)
+    assert lb.group_key(v8) != lb.group_key(v12)
+
+    db_path = tmp_path / "vram.sqlite3"
+    store = lb.Store(db_path)
+    assert store.add(v8, 1_790_000_000) == "added"
+    assert store.add(v12, 1_790_000_001) == "added"
+    assert len(store.groups()) == 2
+    labels = {lb.combo_of(g["sub"]["hardware"]) for g in store.groups()}
+    assert any("(8 GB)" in label for label in labels)
+    assert any("(12 GB)" in label for label in labels)
+
+    # Simulate pre-upgrade rows sharing a legacy vram-less group_key, then reopen Store.
+    store.db.execute("UPDATE submissions SET group_key='legacy-shared-key'")
+    reopened = lb.Store(db_path)
+    assert len(reopened.groups()) == 2
+    stored_keys = {
+        row[0] for row in reopened.db.execute("SELECT group_key FROM submissions").fetchall()
+    }
+    assert stored_keys == {lb.group_key(v8), lb.group_key(v12)}

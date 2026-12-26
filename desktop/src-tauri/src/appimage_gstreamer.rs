@@ -6,8 +6,21 @@
 //! system's newer GStreamer with its own plugin paths; each side would keep
 //! rebuilding it for the other. The AppImage keeps a registry of its own instead.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+static INJECTED_REGISTRY: OnceLock<PathBuf> = OnceLock::new();
+const OWN_REGISTRY_SUFFIX: &str = "LocalSR/gstreamer-1.0/registry.x86_64.bin";
+
+/// Whether `value` is the private GStreamer registry path LocalSR sets for its AppImage.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn is_injected_registry(value: &OsStr) -> bool {
+    INJECTED_REGISTRY
+        .get()
+        .is_some_and(|injected| injected.as_os_str() == value)
+        || Path::new(value).ends_with(OWN_REGISTRY_SUFFIX)
+}
 
 /// Where the AppImage's GStreamer registry goes, or None when GStreamer should be
 /// left alone: outside an AppImage, without bundled plugins, or when the user has
@@ -55,7 +68,8 @@ pub fn use_own_registry() {
             return;
         }
     }
-    std::env::set_var("GST_REGISTRY_1_0", path);
+    std::env::set_var("GST_REGISTRY_1_0", &path);
+    let _ = INJECTED_REGISTRY.set(path);
 }
 
 #[cfg(test)]

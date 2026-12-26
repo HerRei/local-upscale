@@ -451,6 +451,7 @@ struct StagedUpdate {
 #[derive(Default)]
 pub struct UpdateControl {
     checked: std::sync::Mutex<Option<CheckedUpdate>>,
+    pub(crate) busy_gate: std::sync::Mutex<()>,
     pub busy: AtomicBool,
     pub installing: AtomicBool,
     pub cancel: AtomicBool,
@@ -472,10 +473,46 @@ impl Drop for Busy<'_> {
         self.0.store(false, Ordering::SeqCst);
     }
 }
+pub(crate) struct OwnedUpdateBusy(Arc<AppState>);
+impl Drop for OwnedUpdateBusy {
+    fn drop(&mut self) {
+        self.0.updates.busy.store(false, Ordering::SeqCst);
+    }
+}
 pub(crate) fn acquire(flag: &AtomicBool) -> AppResult<Busy<'_>> {
     flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .map_err(|_| invalid("An update operation is already running"))?;
     Ok(Busy(flag))
+}
+pub(crate) fn acquire_update_exclusive(state: &AppState) -> AppResult<Busy<'_>> {
+    let _gate = lock(&state.updates.busy_gate)?;
+    if state.engines.busy.load(Ordering::SeqCst) {
+        return Err(invalid("An engine installation is already running"));
+    }
+    acquire(&state.updates.busy)
+}
+pub(crate) fn acquire_update_exclusive_owned(state: &Arc<AppState>) -> AppResult<OwnedUpdateBusy> {
+    let _gate = lock(&state.updates.busy_gate)?;
+    if state.engines.busy.load(Ordering::SeqCst) {
+        return Err(invalid("An engine installation is already running"));
+    }
+    if state
+        .updates
+        .busy
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(invalid("An update operation is already running"));
+    }
+    Ok(OwnedUpdateBusy(state.clone()))
+}
+pub(crate) fn acquire_engine_exclusive(state: &AppState) -> AppResult<Busy<'_>> {
+    let _gate = lock(&state.updates.busy_gate)?;
+    if state.updates.busy.load(Ordering::SeqCst) || state.updates.installing.load(Ordering::SeqCst)
+    {
+        return Err(invalid("An app update operation is already running"));
+    }
+    acquire(&state.engines.busy)
 }
 pub(crate) fn invalid(message: impl Into<String>) -> AppError {
     AppError::Validation(message.into())
@@ -752,7 +789,7 @@ pub(crate) fn set_update_channel_checked(state: &AppState, chosen: &str) -> AppR
     if !matches!(chosen, "stable" | "beta") {
         return Err(invalid("Unknown update channel"));
     }
-    let _busy = acquire(&state.updates.busy)?;
+    let _busy = acquire_update_exclusive(state)?;
     require_no_swap_recovery_pending(&state.paths)?;
     if lock(&state.updates.staged)?.is_some() {
         return Err(invalid(
@@ -768,6 +805,7 @@ pub(crate) fn set_update_channel_checked(state: &AppState, chosen: &str) -> AppR
         chosen.as_bytes(),
     )?;
     *lock(&state.updates.checked)? = None;
+    state.engines.clear_for_channel_change(chosen);
     Ok(())
 }
 fn swap_recovery_pending(paths: &crate::paths::AppPaths) -> bool {
@@ -1923,10 +1961,7 @@ async fn download_application(
 pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
     require_self_update(&UpdateConfig::load(), state.paths.is_portable_copy())?;
-    if state.engines.busy.load(Ordering::SeqCst) {
-        return Err(invalid("An engine installation is already running"));
-    }
-    let _busy = acquire(&state.updates.busy)?;
+    let _busy = acquire_update_exclusive(&state)?;
     require_no_swap_recovery_pending(&state.paths)?;
     state.updates.cancel.store(false, Ordering::SeqCst);
     let (version, file, config, contract, engine_backend, engine_package, engine_unpacked_size) = {
@@ -2256,10 +2291,7 @@ pub fn cancel_update(state: State<'_, Arc<AppState>>) {
 #[tauri::command]
 pub fn discard_update(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
-    if state.engines.busy.load(Ordering::SeqCst) {
-        return Err(invalid("An engine installation is already running"));
-    }
-    let _busy = acquire(&state.updates.busy)?;
+    let _busy = acquire_update_exclusive(&state)?;
     require_no_swap_recovery_pending(&state.paths)?;
     let directory = state.paths.next_root.join("updates");
     if directory.exists() {
@@ -3848,13 +3880,12 @@ pub(crate) fn active_engine_for_host(
 pub async fn install_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
     require_self_update(&UpdateConfig::load(), state.paths.is_portable_copy())?;
-    if state.engines.busy.load(Ordering::SeqCst) {
-        return Err(invalid("An engine installation is already running"));
-    }
     let state = state.inner().clone();
+    // Acquire synchronously before scheduling blocking work so no engine operation can
+    // enter concurrently (Sol B4).
+    let busy = acquire_update_exclusive_owned(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
-        // A second request while one runs must not rewrite the first one's status.
-        let _busy = acquire(&state.updates.busy)?;
+        let _busy = busy;
         require_no_swap_recovery_pending(&state.paths)?;
         let result = install_checked(&state, &app);
         if let Err(error) = &result {
@@ -5164,6 +5195,9 @@ fn prepare_update_engine_for(
 
 /// The caller holds `updates.busy`.
 fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
+    if state.engines.busy.load(Ordering::SeqCst) {
+        return Err(invalid("An engine installation is already running"));
+    }
     let _installing = acquire(&state.updates.installing)?;
     // Scheduling and new settings/media mutations are blocked for the complete
     // transaction. Cancellation must have really finished, not merely been sent.
@@ -6315,7 +6349,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// way: a failed start leaves the user to reopen LocalSR, never to keep it running.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn relaunch(restored: &Path) -> bool {
-    if let Err(error) = std::process::Command::new(restored)
+    if let Err(error) = crate::host_open::host_command(restored)
         .args(std::env::args_os().skip(1))
         .spawn()
     {
@@ -6349,9 +6383,9 @@ pub(crate) fn running_appimage(
 /// and return its trimmed semver string.
 pub(crate) fn read_executable_update_version(executable: &Path) -> AppResult<String> {
     use std::io::{Seek, SeekFrom};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let mut output = tempfile::tempfile()?;
-    let mut command = Command::new(executable);
+    let mut command = crate::host_open::host_command(executable);
     command
         .arg("--headless-update-version")
         .stdin(Stdio::null())
@@ -6505,7 +6539,29 @@ fn restart_application(app: &AppHandle) -> AppResult<()> {
             app.exit(0);
             Ok(())
         }
-        RestartPlan::Respawn => app.restart(),
+        RestartPlan::Respawn => {
+            #[cfg(target_os = "linux")]
+            {
+                let env = tauri::Manager::env(app);
+                if let Ok(current) = std::env::current_exe() {
+                    if let Some(appimage) = running_appimage(
+                        env.appimage.map(PathBuf::from),
+                        env.appdir.map(PathBuf::from),
+                        &current,
+                    ) {
+                        if let Err(error) = crate::host_open::host_command(&appimage)
+                            .args(std::env::args_os().skip(1))
+                            .spawn()
+                        {
+                            eprintln!("LocalSR: update installed; reopen LocalSR: {error}");
+                        }
+                        app.exit(0);
+                        return Ok(());
+                    }
+                }
+            }
+            app.restart()
+        }
     }
 }
 

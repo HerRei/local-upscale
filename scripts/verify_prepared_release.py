@@ -214,7 +214,15 @@ def expected_assets(output: Path) -> dict[str, tuple[Path, str]]:
 
 def _semver_key(text: str) -> tuple:
     core, _, pre = normalize_release_version(text).partition("-")
-    return (*(int(part) for part in core.split(".")), 0 if pre else 1, pre)
+    pre_key = (
+        tuple(
+            (0, int(part)) if part.isascii() and part.isdigit() else (1, part)
+            for part in pre.split(".")
+        )
+        if pre
+        else ()
+    )
+    return (*(int(part) for part in core.split(".")), 0 if pre else 1, pre_key)
 
 
 def _published_releases() -> tuple[str, ...]:
@@ -714,10 +722,10 @@ def _find_engine_chunks_binary() -> Path | None:
     return None
 
 
-def _run_engine_chunks_cli(args: list[str], label: str) -> None:
+def _run_engine_chunks_cli(args: list[str], label: str, *, required: bool = False) -> None:
     binary = _find_engine_chunks_binary()
     if binary is None:
-        if os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1":
+        if required or os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1":
             raise ValueError(
                 f"{label}: engine-chunks verifier binary is required but was not found"
             )
@@ -1072,6 +1080,7 @@ def verify_feed(
                     str(app_pack_paths[0].parent),
                 ],
                 f"{key} macOS app chunks",
+                required=os.environ.get("LOCALSR_REQUIRE_APP_CHUNKS") == "1",
             )
         if has_chunks:
             pack_paths = [local(pack["name"]) for pack in chunk_packs]

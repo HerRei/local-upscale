@@ -86,12 +86,26 @@ _PINS = {
 }
 
 
+def _torch_is_cuda12() -> bool:
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        cuda_ver = str(getattr(getattr(torch, "version", None), "cuda", None) or "")
+        torch_ver = str(getattr(torch, "__version__", "") or "").lower()
+        return cuda_ver.startswith("12.") or "+cu12" in torch_ver
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+
+        torch_ver = version("torch").lower()
+    except PackageNotFoundError:
+        return False
+    return "+cu12" in torch_ver
+
+
 def platform_wheels() -> tuple[Wheel, ...]:
     if sys.version_info[:2] != (3, 11) or platform.machine().lower() not in ("amd64", "x86_64"):
         return ()
     # The Linux CUDA 12 (Legacy) worker's PyTorch is built for CUDA 12: these wheels are not.
-    torch = sys.modules.get("torch")
-    if str(getattr(getattr(torch, "version", None), "cuda", None) or "").startswith("12."):
+    if _torch_is_cuda12():
         return ()
     return tuple(
         Wheel(f"tensorrt-cu13-{part}", f"tensorrt_cu13_{part}-{VERSION}-{tag}.whl", digest, size)

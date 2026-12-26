@@ -214,10 +214,10 @@ def test_release_macos_intel_script_dry_run_prints_every_step(tmp_path: Path) ->
         "darwin-x86_64-cpu-native",
         "prepare_engine_payload.py --target macos-x86_64-cpu",
         "engine-chunks",
+        "--arch x86_64",
         "LibRaw-0.21.4.tar.gz",
         "--platform macos-x86_64",
         "merge-platform",
-        "beta_update_signing.py statement",
         "skipping upgrade_check.py",
     ):
         assert expected in out, f"missing {expected!r} in dry-run output"
@@ -978,3 +978,155 @@ def test_the_worker_imports_without_apple_silicon_only_modules() -> None:
     assert report["checked"] > 0
     assert report["failed"] == {}, report
     assert result.returncode == 0, result.stderr[-4000:]
+
+
+def test_release_macos_beta_passes_explicit_aarch64_arch_to_build_app_and_honors_cargo_target_dir() -> (
+    None
+):
+    text = (SCRIPTS / "release_macos_beta.sh").read_text(encoding="utf-8")
+    build_app_match = next(
+        (line for line in text.splitlines() if "--arch" in line and "aarch64" in line),
+        None,
+    )
+    assert build_app_match is not None, (
+        "release_macos_beta.sh must pass --arch aarch64 to build-app"
+    )
+    assert "CARGO_TARGET_DIR" in text
+    assert 'ditto "desktop/src-tauri/target/' not in text
+    assert 'ENGINE_CHUNKS_BIN="desktop/src-tauri/target/' not in text
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="executes scripts/release_macos_intel.sh, a macOS-only script",
+)
+def test_release_macos_intel_preflight_rejects_with_portable_zip_when_disabled(
+    tmp_path: Path,
+) -> None:
+    feed = tmp_path / "beta.json"
+    result = subprocess.run(
+        [
+            str(SCRIPTS / "release_macos_intel.sh"),
+            "--dry-run",
+            "--with-portable-zip",
+            "--feed",
+            str(feed),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        env={k: v for k, v in os.environ.items() if k != "LOCALSR_LEADERBOARD_URL"},
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "portable_zip" in result.stderr
+    assert "build_tauri_preview.py" not in result.stdout
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="PlistBuddy and bsdtar run for real")
+def test_release_macos_intel_honors_cargo_target_dir_and_writes_clean_checksums(
+    tmp_path: Path,
+) -> None:
+    verify_prepared = _load_module(
+        "verify_prepared_release", SCRIPTS / "verify_prepared_release.py"
+    )
+    script, env, _log, feed = _fake_intel_release_repo(tmp_path)
+    repo = script.parents[1]
+    # Remove the default target directory's engine-chunks binary so only CARGO_TARGET_DIR works.
+    default_chunks = repo / "desktop/src-tauri/target/release/engine-chunks"
+    default_chunks.unlink()
+    custom_target = tmp_path / "custom-cargo-target"
+    custom_chunks = custom_target / "release" / "engine-chunks"
+    custom_chunks.parent.mkdir(parents=True)
+    stem = "LocalSR-v0.8.0-beta-macOS-x86_64-Labs"
+    out_dir = repo / "build" / "release-0.8.0-beta-x86_64"
+    engine_out = out_dir / "engine"
+    build_app_args = tmp_path / "build-app-args.json"
+    custom_chunks.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, pathlib, sys\n"
+        "cmd = sys.argv[1]\n"
+        f"out_dir = pathlib.Path({str(out_dir)!r})\n"
+        f"engine_out = pathlib.Path({str(engine_out)!r})\n"
+        f"stem = {stem!r}\n"
+        "if cmd == 'build':\n"
+        "    (engine_out / f'{stem}.engine-chunks.json.zst').write_bytes(b'idx')\n"
+        "    (engine_out / f'{stem}.engine-chunks.pack-0001').write_bytes(b'pack')\n"
+        "elif cmd == 'build-app':\n"
+        f"    pathlib.Path({str(build_app_args)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "    (out_dir / f'{stem}.app-chunks.json.zst').write_bytes(b'appidx')\n"
+        "    (out_dir / f'{stem}.app-chunks.pack-0001').write_bytes(b'apppack')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    custom_chunks.chmod(0o755)
+
+    # Extend fake arch so prepare_engine_payload, make_macos_dmg, build_source_bundle and sign create outputs.
+    arch_fake = Path(env["PATH"].split(os.pathsep)[0]) / "arch"
+    arch_fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, pathlib, sys\n"
+        "args = sys.argv[1:]\n"
+        "with open(os.environ['FAKE_LOG'], 'a', encoding='utf-8') as log:\n"
+        "    log.write(json.dumps(args) + '\\n')\n"
+        "rest = args[2:]\n"
+        "def opt(name):\n"
+        "    return rest[rest.index(name) + 1] if name in rest else None\n"
+        "if rest[:1] == ['-c']:\n"
+        "    if 'sysconfig' in rest[1]:\n"
+        "        print(os.environ['FAKE_PLATLIB'])\n"
+        "    sys.exit(0)\n"
+        "script = rest[0] if rest else ''\n"
+        "if script.endswith('make_macos_dmg.py'):\n"
+        "    pathlib.Path(opt('--out')).write_bytes(b'dmg')\n"
+        "elif script.endswith('prepare_engine_payload.py'):\n"
+        "    eout = pathlib.Path(opt('--output'))\n"
+        f"    stem = {stem!r}\n"
+        "    part = f'{stem}.engine.tar.gz.part-0001'\n"
+        "    (eout / part).write_bytes(b'part')\n"
+        "    manifest = {'unpacked_bytes': 10, 'parts': [{'filename': part}]}\n"
+        "    (eout / f'{stem}.engine-payload.json').write_text(json.dumps(manifest))\n"
+        "    (eout / f'{stem}.engine-update.json').write_text('{}')\n"
+        "    (eout / f'{stem}.engine-files.json').write_text('{}')\n"
+        "elif script.endswith('build_source_bundle.py'):\n"
+        "    sout = pathlib.Path(opt('--output'))\n"
+        "    sout.mkdir(parents=True, exist_ok=True)\n"
+        "    (sout / 'manifest.json').write_text('{}')\n"
+        "elif script.endswith('beta_update_signing.py'):\n"
+        "    if rest[1] == 'sign':\n"
+        "        pathlib.Path(rest[2] + '.sig').write_text('sig\\n')\n"
+        "    elif rest[1] == 'merge-platform':\n"
+        "        sys.exit(99)\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    arch_fake.chmod(0o755)
+    ditto_seen = tmp_path / "ditto-src.txt"
+    ditto_fake = Path(env["PATH"].split(os.pathsep)[0]) / "ditto"
+    ditto_fake.write_text(
+        f'#!/usr/bin/env bash\nset -euo pipefail\nif [[ "$1" != "-c" ]]; then echo "$1" >> "{ditto_seen}"; fi\n'
+        + "\n".join(_FAKE_DITTO.splitlines()[2:])
+        + "\n",
+        encoding="utf-8",
+    )
+    ditto_fake.chmod(0o755)
+
+    env["CARGO_TARGET_DIR"] = str(custom_target)
+    env["FAKE_STOP_AT"] = "never.py"
+    result = subprocess.run(
+        ["bash", str(script), "--feed", str(feed)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 99, result.stdout + result.stderr
+    assert str(
+        custom_target / "x86_64-apple-darwin/release/bundle/macos/LocalSR.app"
+    ) in ditto_seen.read_text(encoding="utf-8")
+    recorded_build_app = json.loads(build_app_args.read_text(encoding="utf-8"))
+    assert recorded_build_app[recorded_build_app.index("--arch") + 1] == "x86_64"
+    sums_lines = (out_dir / "SHA256SUMS-x86_64").read_text(encoding="utf-8").splitlines()
+    parsed = verify_prepared.parse_checksums(sums_lines)
+    assert f"{stem}.engine-chunks.pack-0001" in parsed
+    assert f"{stem}.engine.tar.gz.part-0001" in parsed

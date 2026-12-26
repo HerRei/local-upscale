@@ -91,6 +91,8 @@ TEAM_ID="Z2TU844D84"
 IDENTITY="Developer ID Application: Hermes Reisner ($TEAM_ID)"
 PROFILE=LocalSR-Z2TU844D84-notary
 OUT="$PWD/build/release-$VERSION-x86_64"
+TARGET_DIR="${CARGO_TARGET_DIR:-desktop/src-tauri/target}"
+TARGET_DIR="${TARGET_DIR%/}"
 FEED="${FEED_ARG:-${LOCALSR_FEED_PATH:-$PWD/build/release-$VERSION/beta.json}}"
 APP_NAME="LocalSR.app"
 APP="$OUT/$APP_NAME"
@@ -178,6 +180,21 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 step "preflight checks (Intel Mac legacy edition, $TARGET_ID)"
+if [[ "$WITH_PORTABLE_ZIP" == "1" ]]; then
+  python3 - "$TARGET_ID" <<'PY' || exit 1
+import json, pathlib, sys
+target_id = sys.argv[1]
+targets_path = pathlib.Path("ci/tauri-targets.json")
+data = json.loads(targets_path.read_text(encoding="utf-8"))
+entry = next((t for t in data.get("targets", []) if t.get("id") == target_id), None)
+if not entry or entry.get("portable_zip") is not True:
+    print(
+        f"--with-portable-zip requested, but {target_id} does not enable portable_zip in ci/tauri-targets.json",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+PY
+fi
 if [[ "$DRY_RUN" == "1" ]]; then
   echo "+ require committed tree (src desktop packaging scripts protocol pyproject.toml uv.lock requirements/locks/macos-x86_64-cpu.txt LICENSE LICENSE-EXCEPTIONS THIRD_PARTY_NOTICES.md)"
   echo "+ require existing release feed to merge into: $FEED"
@@ -281,9 +298,9 @@ step "build x86_64 worker and app (no edit runtime)"
 run_x86_py scripts/build_tauri_preview.py --target "$RUST_TARGET" --skip-checks --bundles app
 if [[ "$DRY_RUN" == "1" ]]; then
   run_cmd rm -rf "$APP"
-  run_cmd ditto "desktop/src-tauri/target/$RUST_TARGET/release/bundle/macos/$APP_NAME" "$APP"
+  run_cmd ditto "$TARGET_DIR/$RUST_TARGET/release/bundle/macos/$APP_NAME" "$APP"
 else
-  rm -rf "$APP" && ditto "desktop/src-tauri/target/$RUST_TARGET/release/bundle/macos/$APP_NAME" "$APP"
+  rm -rf "$APP" && ditto "$TARGET_DIR/$RUST_TARGET/release/bundle/macos/$APP_NAME" "$APP"
 fi
 run_cmd /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" -c "Set :CFBundleVersion $SHORT_VERSION" "$APP/Contents/Info.plist"
 run_x86_py scripts/verify_codec_allowlist.py --tree "$APP" --output "$OUT/app-policy.json"
@@ -378,7 +395,7 @@ run_x86_py scripts/prepare_engine_payload.py --target "$TARGET_ID" --output "$EN
   --engine "$APP/Contents/Resources/engine" --version "$VERSION" --commit "$COMMIT" \
   --engine-id "$LOCALSR_ENGINE_ID"
 run_cmd cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --features release-tools --bin engine-chunks
-ENGINE_CHUNKS_BIN="desktop/src-tauri/target/release/engine-chunks"
+ENGINE_CHUNKS_BIN="$TARGET_DIR/release/engine-chunks"
 run_cmd "$ENGINE_CHUNKS_BIN" verify-app-archive --archive "$UPDATE" --engine-files "$ENGINE_OUT/$ENGINE_FILES"
 run_cmd "$ENGINE_CHUNKS_BIN" build --engine-dir "$APP/Contents/Resources/engine" \
   --engine-files "$ENGINE_OUT/$ENGINE_FILES" --out-dir "$ENGINE_OUT" --stem "$ENGINE_STEM"
@@ -390,7 +407,7 @@ run_cmd "$ENGINE_CHUNKS_BIN" build-app --app "$APP" --archive "$UPDATE" \
   --engine-files "$ENGINE_OUT/$ENGINE_FILES" --out-dir "$OUT" --stem "$ENGINE_STEM" \
   --version "$VERSION" --channel "beta" --target "$PLATFORM_KEY" \
   --backend "cpu" --kind "native" --engine-id "$LOCALSR_ENGINE_ID" \
-  --executable-relpath "Contents/MacOS/localsr-next"
+  --arch "x86_64" --executable-relpath "Contents/MacOS/localsr-next"
 run_cmd "$ENGINE_CHUNKS_BIN" verify-app --index "$OUT/$APP_CHUNKS" --archive "$UPDATE" \
   --engine-files "$ENGINE_OUT/$ENGINE_FILES" --packs-dir "$OUT" \
   --verify-signing --expected-team-id "$TEAM_ID"
@@ -437,7 +454,7 @@ else
     sums+=(*.app-chunks.pack-*)
     shasum -a 256 "${sums[@]}" > SHA256SUMS-x86_64
   )
-  (cd "$ENGINE_OUT" && shasum -a 256 -- "$ENGINE_MANIFEST" "$ENGINE_UPDATE" "$ENGINE_FILES" "$ENGINE_CHUNKS" ./*.engine-chunks.pack-* ./*.part-* >> "$OUT/SHA256SUMS-x86_64")
+  (cd "$ENGINE_OUT" && shasum -a 256 -- "$ENGINE_MANIFEST" "$ENGINE_UPDATE" "$ENGINE_FILES" "$ENGINE_CHUNKS" *.engine-chunks.pack-* *.part-* >> "$OUT/SHA256SUMS-x86_64")
   python3 - "$OUT" "$VERSION" "$COMMIT" "$LOCALSR_ENGINE_ID" "$HOST_BASE" "$PLATFORM_KEY" "$ENGINE_MANIFEST" "$ENGINE_UPDATE" "$ENGINE_FILES" "$ENGINE_CHUNKS" "$ENGINE_STEM.engine-chunks.pack-" "$APP_CHUNKS" "$ENGINE_STEM.app-chunks.pack-" "$ENTRY_JSON" <<'PY'
 import hashlib, json, os, sys, tarfile
 
@@ -529,7 +546,6 @@ open(entry_out, "a", encoding="utf-8").write("\n")
 PY
 fi
 run_x86_py scripts/beta_update_signing.py merge-platform "$ENTRY_JSON" --feed "$FEED"
-run_x86_py scripts/beta_update_signing.py statement "$FEED"
 
 step "done"
 if [[ "$DRY_RUN" != "1" ]]; then

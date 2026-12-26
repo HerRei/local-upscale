@@ -136,3 +136,30 @@ fn an_installed_list_is_missing_signed_or_invalid() {
         Installed::Invalid
     ));
 }
+
+#[test]
+fn describes_rejects_manifest_whose_version_disagrees_with_signed_list() {
+    let (os, arch) = host();
+    let key = test_signing::public_key();
+    let (bytes, signature) = test_signing::signed_list("gpu", os, arch, "CUDA", &parts(), &files());
+    let list = EngineFileList::verify(&bytes, &signature, &key).unwrap();
+    let matching = ParsedManifest {
+        schema_version: 2,
+        format: "tar.gz.parts".into(),
+        backend: "CUDA".into(),
+        file_count: 1,
+        unpacked_bytes: 6,
+        parts: parts(),
+        version: Some("1.2.3-beta".into()),
+        os: Some(os.into()),
+        arch: Some(arch.into()),
+        protocol_version: Some(PROTOCOL_VERSION),
+        engine_id: Some("gpu".into()),
+    };
+    assert!(list.describes(&matching));
+    let mismatched = ParsedManifest {
+        version: Some("9.9.9-beta".into()),
+        ..matching
+    };
+    assert!(!list.describes(&mismatched));
+}
