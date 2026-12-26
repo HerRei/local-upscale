@@ -68,8 +68,55 @@ def test_rust_crates_notices_complete_and_offline_check_passes() -> None:
         for ref in refs:
             assert ref in license_ids, f"{name} {version} references missing License text #{ref}"
 
+    # Zero generic SPDX fallbacks, truncated Apache stubs, or repository-only attributions.
+    for forbidden in (
+        "SPDX:MIT",
+        "SPDX:Apache-2.0",
+        "SPDX:Zlib",
+        "SPDX:MPL-2.0",
+        "Upstream repository:",
+        "Published crate:",
+    ):
+        assert forbidden not in text, (
+            f"RUST_CRATES_NOTICES.md contains forbidden fallback {forbidden!r}"
+        )
+
+    for bm in re.finditer(
+        r"^### License text #(\d+)\n\nApplies to: [^\n]+\n\n(`{4,})text\n(.*?)\n\2",
+        text,
+        flags=re.MULTILINE | re.DOTALL,
+    ):
+        lic_id, _, body = bm.groups()
+        stripped = body.strip()
+        if stripped.startswith("Apache License"):
+            assert len(stripped) >= 5000, (
+                f"License text #{lic_id} is a truncated Apache stub ({len(stripped)} chars)"
+            )
+            assert "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION" in stripped
+
+    for webview_crate in (
+        "webview2-com 0.39.1",
+        "webview2-com-macros 0.8.1",
+        "webview2-com-sys 0.39.1",
+    ):
+        assert f"- `{webview_crate}`" in text
+        wv_match = re.search(
+            rf"^- `{re.escape(webview_crate)}` .*?: ([^\n]+)$", text, flags=re.MULTILINE
+        )
+        assert wv_match is not None and "Copyright (c) 2021 Bill Avery" in wv_match.group(1)
+
     # Required verbatim copyright, permission, disclaimer, and upstream NOTICE checks.
     for required_snippet in (
+        "Copyright (c) 2021 Bill Avery",
+        "Copyright (c) Steven Sheldon",
+        "Copyright 2026 Mads Marquart",
+        "Copyright (c) 2024 Spxg",
+        "Copyright (c) 2021 Nugine",
+        "Copyright (c) 2017-2021 qDot",
+        "Copyright (c) 2021 Tauri Apps Contributors",
+        "Copyright (c) 2017 Szymon Wieloch",
+        "Copyright (c) 2016 Prevoty, Inc. and jni-rs contributors",
+        "Copyright (C) 2017-2023 Red Hat, Inc.",
         "Copyright (c) 2019 axum Contributors",
         "Copyright (c) 2019 Nathan Fiedler",
         "Copyright (c) 2014 The rusqlite developers",
@@ -106,11 +153,15 @@ def test_generate_rust_crate_notices_deduplicates_and_checks_vendor_dir(tmp_path
         'of this software (the "Software"), to deal in the Software without restriction.\n'
         'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.\n'
     )
-    apache_text = (
-        "Apache License\nVersion 2.0, January 2004\nhttp://www.apache.org/licenses/\n\n"
-        "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n"
-        "Redistribution and reproduction in Source or Object form are permitted "
-        "subject to the conditions and attribution terms of this License.\n"
+    real_ws = json.loads(
+        (ROOT / "packaging" / "third-party" / "rust-workspace-licenses.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    apache_text = next(
+        entry["text"]
+        for entry in real_ws["license_texts"].values()
+        if "Apache License" in entry["text"]
     )
 
     for folder, toml_body, extra_files in (
@@ -133,7 +184,8 @@ def test_generate_rust_crate_notices_deduplicates_and_checks_vendor_dir(tmp_path
         ),
         (
             "delta-0.4.0",
-            '[package]\nname = "delta"\nversion = "0.4.0"\nlicense = "Apache-2.0"\n',
+            '[package]\nname = "delta"\nversion = "0.4.0"\nlicense = "Apache-2.0"\n'
+            'authors = ["Delta Maintainers"]\n',
             {
                 "LICENSE": apache_text,
                 "NOTICE": "Delta includes code Copyright 2023 Upstream Project.\n",
@@ -169,6 +221,66 @@ def test_generate_rust_crate_notices_deduplicates_and_checks_vendor_dir(tmp_path
         encoding="utf-8",
     )
 
+    empty_ws = tmp_path / "empty-workspace-licenses.json"
+    empty_ws.write_text(
+        json.dumps({"schema_version": 1, "license_texts": {}, "crates": {}}), encoding="utf-8"
+    )
+    # Without a workspace-license map entry for subcrate-0.1.0, generation fails closed
+    # instead of emitting a generic SPDX fallback.
+    gen_unmapped = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--lock",
+            str(lock_file),
+            "--vendor-dir",
+            str(vendor_dir),
+            "--workspace-licenses",
+            str(empty_ws),
+            "--output",
+            str(out_file),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert gen_unmapped.returncode != 0
+    assert "generic SPDX fallbacks are forbidden" in gen_unmapped.stderr
+
+    ws_file = tmp_path / "workspace-licenses.json"
+    subcrate_mit = (
+        "MIT License\n\n"
+        "Copyright (c) 2025 Subcrate Maintainer\n\n"
+        "Permission is hereby granted, free of charge, to any person obtaining a copy "
+        'of this software (the "Software"), to deal in the Software without restriction.\n'
+        'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.\n'
+    )
+    ws_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "license_texts": {
+                    "subcrate-mit": {
+                        "filename": "LICENSE",
+                        "source_url": "https://example.invalid/subcrate/LICENSE",
+                        "text": subcrate_mit,
+                    }
+                },
+                "crates": {
+                    "subcrate@0.1.0": {
+                        "repository": "https://example.invalid/subcrate",
+                        "commit": "0123456789abcdef0123456789abcdef01234567",
+                        "copyrights": ["Copyright (c) 2025 Subcrate Maintainer"],
+                        "authors": ["Subcrate Maintainer"],
+                        "license_files": ["subcrate-mit"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
     gen = subprocess.run(
         [
             sys.executable,
@@ -177,6 +289,8 @@ def test_generate_rust_crate_notices_deduplicates_and_checks_vendor_dir(tmp_path
             str(lock_file),
             "--vendor-dir",
             str(vendor_dir),
+            "--workspace-licenses",
+            str(ws_file),
             "--output",
             str(out_file),
         ],
@@ -191,7 +305,8 @@ def test_generate_rust_crate_notices_deduplicates_and_checks_vendor_dir(tmp_path
     assert "`alpha 1.0.0`" in rendered and "`beta 1.0.0`" in rendered
     assert "Copyright (c) 2021 Custom Author" in rendered
     assert "Delta includes code Copyright 2023 Upstream Project." in rendered
-    assert "Subcrate Maintainer" in rendered
+    assert "Copyright (c) 2025 Subcrate Maintainer" in rendered
+    assert "SPDX:" not in rendered
 
     # Full regeneration --check with --vendor-dir passes.
     chk_vendor = subprocess.run(
@@ -203,6 +318,8 @@ def test_generate_rust_crate_notices_deduplicates_and_checks_vendor_dir(tmp_path
             str(lock_file),
             "--vendor-dir",
             str(vendor_dir),
+            "--workspace-licenses",
+            str(ws_file),
             "--output",
             str(out_file),
         ],
@@ -223,6 +340,8 @@ def test_generate_rust_crate_notices_deduplicates_and_checks_vendor_dir(tmp_path
             "--offline",
             "--lock",
             str(lock_file),
+            "--workspace-licenses",
+            str(ws_file),
             "--output",
             str(out_file),
         ],
@@ -233,6 +352,37 @@ def test_generate_rust_crate_notices_deduplicates_and_checks_vendor_dir(tmp_path
         check=False,
     )
     assert chk_offline.returncode == 0, chk_offline.stderr
+
+    # Offline --check rejects a tampered notice containing a generic SPDX fallback.
+    tampered = tmp_path / "TAMPERED_NOTICES.md"
+    tampered.write_text(
+        rendered.replace(
+            "(upstream workspace `LICENSE` @ `0123456789ab`)",
+            "(`SPDX:MIT`)",
+        ),
+        encoding="utf-8",
+    )
+    chk_tampered = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--check",
+            "--offline",
+            "--lock",
+            str(lock_file),
+            "--workspace-licenses",
+            str(ws_file),
+            "--output",
+            str(tampered),
+        ],
+        cwd=ROOT,
+        env=dict(os.environ, CARGO_HOME=str(empty_cargo)),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk_tampered.returncode != 0
+    assert "SPDX fallback" in chk_tampered.stderr
 
     # Adding an uncovered crate to Cargo.lock makes offline --check fail closed.
     lock_file.write_text(
@@ -316,11 +466,28 @@ def test_frontend_runtime_dependencies_have_verbatim_notices() -> None:
         "Copyright (c) 2016-2026 [Svelte Contributors](https://github.com/sveltejs/svelte/graphs/contributors)",
         "Copyright (c) 2017 - Present Tauri Apps Contributors",
         "Copyright (c) Luke Edwards <luke.edwards05@gmail.com> (lukeed.com)",
+        "925494cf31bcd97d3337aacd34e659e80cae7fe2",
+        "Copyright (c) 2016-2024 Rich Harris",
+        "8bb053129bfabe2f6a7d7ed050159d67ebe82829",
+        "Copyright (c) 2016-2023 Rich Harris",
+        "4f08a59ec248121f7002abd02ee7b94e8eda06bc",
         "Copyright 2022 Benjamin McCann",
         "Permission is hereby granted, free of charge, to any person obtaining a copy",
         'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND',
     ):
         assert snippet in section, f"Frontend runtime notice missing snippet: {snippet!r}"
+
+
+def test_gfx906_rocblas_binary_manifest_matches_fedora_pin_license() -> None:
+    manifest = json.loads(
+        (ROOT / "packaging" / "third-party" / "binaries.json").read_text(encoding="utf-8")
+    )
+    pin = json.loads(
+        (ROOT / "packaging" / "linux" / "rocblas-gfx906.json").read_text(encoding="utf-8")
+    )
+    entry = next(e for e in manifest["entries"] if e["id"] == "amd-rocm-rocblas-gfx906-fedora")
+    assert entry["licence"] == "MIT AND BSD-3-Clause"
+    assert entry["licence"] == pin["licence"]
 
 
 def test_hat_face_manual_import_contradiction_removed() -> None:

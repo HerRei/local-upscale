@@ -231,6 +231,10 @@ def prepare(
             shutil.copy2(source, assets / name)
         for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
             shutil.copy2(ROOT / name, layout / name)
+        shutil.copy2(
+            ROOT / "packaging" / "third-party" / "RUST_CRATES_NOTICES.md",
+            layout / "RUST_CRATES_NOTICES.md",
+        )
         # The installers' licence page, with the Microsoft Visual C++ runtime's end-user terms.
         shutil.copy2(ROOT / "packaging/windows/LICENSE-WINDOWS.txt", layout / "LICENSE-WINDOWS.txt")
         if app is not None and engine is not None:

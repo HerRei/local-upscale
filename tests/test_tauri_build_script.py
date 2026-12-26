@@ -435,8 +435,11 @@ def _isolated_bundle_paths(monkeypatch, tmp_path: Path, *, torch_version: str = 
         ("LICENSE", "GNU AFFERO GENERAL PUBLIC LICENSE"),
         ("LICENSE-EXCEPTIONS", "section 7 terms"),
         ("THIRD_PARTY_NOTICES.md", "notices"),
+        ("packaging/third-party/RUST_CRATES_NOTICES.md", "rust notices"),
     ):
-        (tmp_path / name).write_text(text, encoding="utf-8")
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
     config = tmp_path / "bundle.json"
     monkeypatch.setattr(build, "ROOT", tmp_path)
     monkeypatch.setattr(build, "ENGINE_DIR", engine)
@@ -952,6 +955,14 @@ def test_every_package_carries_the_licence_its_exceptions_and_the_notices(
     resources = json.loads(config.read_text(encoding="utf-8"))["bundle"]["resources"]
     for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
         assert resources[(tmp_path / name).as_posix()] == name
+    assert (
+        resources[(tmp_path / "packaging/third-party/RUST_CRATES_NOTICES.md").as_posix()]
+        == "RUST_CRATES_NOTICES.md"
+    )
+
+    (tmp_path / "packaging/third-party/RUST_CRATES_NOTICES.md").unlink()
+    with pytest.raises(SystemExit, match="RUST_CRATES_NOTICES.md"):
+        build.write_bundle_overlay()
 
 
 def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:
@@ -1406,6 +1417,7 @@ def test_linux_appimage_overlay_omits_engine_while_deb_keeps_it(
         "LICENSE",
         "LICENSE-EXCEPTIONS",
         "THIRD_PARTY_NOTICES.md",
+        "RUST_CRATES_NOTICES.md",
     }
 
     build.write_bundle_overlay(include_engine=True)

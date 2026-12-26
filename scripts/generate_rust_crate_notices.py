@@ -16,18 +16,20 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import io
+import json
 import os
 import re
 import sys
 import tarfile
 import tomllib
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CARGO_LOCK = ROOT / "desktop" / "src-tauri" / "Cargo.lock"
 OUTPUT = ROOT / "packaging" / "third-party" / "RUST_CRATES_NOTICES.md"
+WORKSPACE_LICENSES = ROOT / "packaging" / "third-party" / "rust-workspace-licenses.json"
 
 _SKIP_DIRS = frozenset({"tests", "test", "testdata", "fixtures", "benches", "examples"})
 _SKIP_SUFFIXES = (
@@ -78,63 +80,56 @@ _COPYRIGHT_LINE_RE = re.compile(
     r"©\s*\d{4}[^\n]{0,180})"
 )
 
-_STANDARD_MIT_FALLBACK = """MIT License
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+def load_workspace_licenses(
+    path: Path | None,
+) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, object]]]:
+    if path is None:
+        return {}, {}
+    if not path.is_file():
+        raise ValueError(f"missing workspace license map: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("schema_version") != 1:
+        raise ValueError(f"unsupported schema_version in {path}: {data.get('schema_version')!r}")
+    raw_texts = data.get("license_texts")
+    raw_crates = data.get("crates")
+    if not isinstance(raw_texts, dict) or not isinstance(raw_crates, dict):
+        raise ValueError(f"{path} must define 'license_texts' and 'crates' objects")
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+    texts: dict[str, dict[str, str]] = {}
+    for key, entry in raw_texts.items():
+        if not isinstance(entry, dict):
+            raise ValueError(f"{path} license_texts[{key!r}] must be an object")
+        filename = str(entry.get("filename") or "").strip()
+        source_url = str(entry.get("source_url") or "").strip()
+        body = _normalize_text(str(entry.get("text") or ""))
+        if not filename or not source_url or len(body) < 150:
+            raise ValueError(
+                f"{path} license_texts[{key!r}] requires filename, source_url, and full text (>= 150 chars)"
+            )
+        if "apache" in filename.lower() and (
+            len(body) < 9000
+            or "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION" not in body
+        ):
+            raise ValueError(
+                f"{path} license_texts[{key!r}] ({filename}) is a truncated Apache notice stub, not full Apache-2.0"
+            )
+        texts[str(key)] = {"filename": filename, "source_url": source_url, "text": body}
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE."""
-
-_STANDARD_APACHE_FALLBACK = """Apache License, Version 2.0
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License."""
-
-_STANDARD_ZLIB_FALLBACK = """zlib License
-
-This software is provided 'as-is', without any express or implied
-warranty. In no event will the authors be held liable for any damages
-arising from the use of this software.
-
-Permission is granted to anyone to use this software for any purpose,
-including commercial applications, and to alter it and redistribute it
-freely, subject to the following restrictions:
-
-1. The origin of this software must not be misrepresented; you must not
-   claim that you wrote the original software. If you use this software
-   in a product, an acknowledgment in the product documentation would be
-   appreciated but is not required.
-2. Altered source versions must be plainly marked as such, and must not be
-   misrepresented as being the original software.
-3. This notice may not be removed or altered from any source distribution."""
-
-_STANDARD_MPL_FALLBACK = """Mozilla Public License Version 2.0
-
-This Source Code Form is subject to the terms of the Mozilla Public
-License, v. 2.0. If a copy of the MPL was not distributed with this
-file, You can obtain one at https://mozilla.org/MPL/2.0/."""
+    crates: dict[str, dict[str, object]] = {}
+    for crate_key, entry in raw_crates.items():
+        if not isinstance(entry, dict):
+            raise ValueError(f"{path} crates[{crate_key!r}] must be an object")
+        lic_keys = entry.get("license_files") or []
+        if not isinstance(lic_keys, list):
+            raise ValueError(f"{path} crates[{crate_key!r}].license_files must be a list")
+        for lk in lic_keys:
+            if lk not in texts:
+                raise ValueError(
+                    f"{path} crates[{crate_key!r}] references unknown license_texts key {lk!r}"
+                )
+        crates[str(crate_key)] = entry
+    return texts, crates
 
 
 @dataclass(frozen=True)
@@ -436,24 +431,43 @@ def _fence_for(text: str) -> str:
     return "`" * max(4, (max(runs) + 1) if runs else 4)
 
 
-def _fallback_texts_for_spdx(spdx: str) -> list[tuple[str, str]]:
-    upper = spdx.upper()
-    out: list[tuple[str, str]] = []
-    if "MIT" in upper:
-        out.append(("SPDX:MIT", _STANDARD_MIT_FALLBACK))
-    if "APACHE-2.0" in upper:
-        out.append(("SPDX:Apache-2.0", _STANDARD_APACHE_FALLBACK))
-    if "ZLIB" in upper:
-        out.append(("SPDX:Zlib", _STANDARD_ZLIB_FALLBACK))
-    if "MPL-2.0" in upper:
-        out.append(("SPDX:MPL-2.0", _STANDARD_MPL_FALLBACK))
-    if not out:
-        out.append(("SPDX:MIT", _STANDARD_MIT_FALLBACK))
-    return out
+def _merge_unique(primary: tuple[str, ...], extra: list[object]) -> tuple[str, ...]:
+    merged: list[str] = []
+    seen: set[str] = set()
+    for item in (*primary, *(str(x).strip() for x in extra)):
+        if item and item.lower() not in seen:
+            seen.add(item.lower())
+            merged.append(item)
+    return tuple(merged)
 
 
-def render_markdown(rows: list[CrateMetadata]) -> str:
-    rows = sorted(rows, key=lambda r: (r.name.lower(), r.version))
+def render_markdown(
+    rows: list[CrateMetadata],
+    workspace_licenses: tuple[dict[str, dict[str, str]], dict[str, dict[str, object]]]
+    | None = None,
+) -> str:
+    ws_texts, ws_crates = workspace_licenses if workspace_licenses is not None else ({}, {})
+    enriched_rows: list[CrateMetadata] = []
+    ws_entry_by_key: dict[tuple[str, str], dict[str, object]] = {}
+    for r in rows:
+        ws_entry = ws_crates.get(f"{r.name}@{r.version}") or ws_crates.get(r.name)
+        if ws_entry is not None:
+            ws_entry_by_key[(r.name, r.version)] = ws_entry
+            ws_repo = str(ws_entry.get("repository") or "").strip()
+            repo = (
+                ws_repo
+                if ws_repo and (not r.repository or r.repository.startswith("https://crates.io/"))
+                else r.repository
+            )
+            r = replace(
+                r,
+                repository=repo,
+                copyrights=_merge_unique(r.copyrights, list(ws_entry.get("copyrights") or ())),
+                authors=_merge_unique(r.authors, list(ws_entry.get("authors") or ())),
+            )
+        enriched_rows.append(r)
+
+    rows = sorted(enriched_rows, key=lambda r: (r.name.lower(), r.version))
     mpl_rows = [r for r in rows if "MPL" in r.declared_license.upper()]
 
     # Index workspace siblings that share (normalized repository, raw_license_field) and pack LICENSE files.
@@ -468,12 +482,13 @@ def render_markdown(rows: list[CrateMetadata]) -> str:
         ):
             sibling_licenses.setdefault((repo_key, r.raw_license_field), r)
 
-    # Deduplicate license texts across all 586 crates in deterministic crate order.
+    # Deduplicate license texts across all locked crates in deterministic crate order.
     text_to_id: dict[str, int] = {}
     id_to_text: dict[int, str] = {}
     id_to_applies: dict[int, list[str]] = {}
     crate_to_ids: dict[tuple[str, str], list[int]] = {}
     crate_sibling_note: dict[tuple[str, str], str] = {}
+    effective_copyrights: dict[tuple[str, str], tuple[str, ...]] = {}
 
     def register_text(body: str, label: str) -> int:
         norm_body = _normalize_text(body)
@@ -489,9 +504,24 @@ def render_markdown(rows: list[CrateMetadata]) -> str:
     for r in rows:
         key = (r.name, r.version)
         ids: list[int] = []
+        crate_cp = r.copyrights
+        ws_entry = ws_entry_by_key.get(key)
+        ws_lic_keys = list(ws_entry.get("license_files") or ()) if ws_entry is not None else []
         if r.license_files:
             for rel, body in r.license_files:
                 lic_id = register_text(body, f"`{r.name} {r.version}` (`{rel}`)")
+                if lic_id not in ids:
+                    ids.append(lic_id)
+        elif ws_lic_keys:
+            commit_raw = str((ws_entry or {}).get("commit") or "").strip()
+            commit_short = commit_raw[:12] if commit_raw else "upstream"
+            crate_sibling_note[key] = f"upstream workspace license @ `{commit_short}`"
+            for lk in ws_lic_keys:
+                lic_obj = ws_texts[str(lk)]
+                lic_id = register_text(
+                    lic_obj["text"],
+                    f"`{r.name} {r.version}` (upstream workspace `{lic_obj['filename']}` @ `{commit_short}`)",
+                )
                 if lic_id not in ids:
                     ids.append(lic_id)
         else:
@@ -499,6 +529,8 @@ def render_markdown(rows: list[CrateMetadata]) -> str:
             sib = sibling_licenses.get((repo_key, r.raw_license_field))
             if sib is not None:
                 crate_sibling_note[key] = f"workspace license from `{sib.name} {sib.version}`"
+                if not crate_cp and sib.copyrights:
+                    crate_cp = sib.copyrights
                 for rel, body in sib.license_files:
                     lic_id = register_text(
                         body, f"`{r.name} {r.version}` (via `{sib.name} {sib.version}` `{rel}`)"
@@ -506,10 +538,17 @@ def render_markdown(rows: list[CrateMetadata]) -> str:
                     if lic_id not in ids:
                         ids.append(lic_id)
             else:
-                for tag, fallback_body in _fallback_texts_for_spdx(r.declared_license):
-                    lic_id = register_text(fallback_body, f"`{r.name} {r.version}` (`{tag}`)")
-                    if lic_id not in ids:
-                        ids.append(lic_id)
+                raise ValueError(
+                    f"crate {r.name} {r.version} ({r.declared_license}) lacks packaged LICENSE "
+                    "files, a workspace sibling, and an entry in rust-workspace-licenses.json; "
+                    "generic SPDX fallbacks are forbidden"
+                )
+        if not crate_cp and not r.authors:
+            raise ValueError(
+                f"crate {r.name} {r.version} ({r.declared_license}) lacks copyright and author "
+                "attribution; add audited upstream attribution to rust-workspace-licenses.json"
+            )
+        effective_copyrights[key] = crate_cp
         crate_to_ids[key] = ids
 
     lines: list[str] = [
@@ -562,14 +601,11 @@ def render_markdown(rows: list[CrateMetadata]) -> str:
     )
     for r in rows:
         key = (r.name, r.version)
-        if r.copyrights:
-            attrib = "; ".join(r.copyrights)
-        elif r.authors:
-            attrib = "Authors: " + ", ".join(r.authors)
-        elif r.repository and not r.repository.startswith("https://crates.io/"):
-            attrib = f"Upstream repository: {r.repository}"
+        crate_cp = effective_copyrights[key]
+        if crate_cp:
+            attrib = "; ".join(crate_cp)
         else:
-            attrib = f"Published crate: {r.crates_io}"
+            attrib = "Authors: " + ", ".join(r.authors)
         if key in crate_sibling_note:
             attrib = f"{attrib} ({crate_sibling_note[key]})"
         ref_str = ", ".join(f"#{lic_id}" for lic_id in crate_to_ids[key])
@@ -644,10 +680,19 @@ def _locked_external_packages(lock_path: Path) -> list[tuple[str, str]]:
     return sorted(packages, key=lambda item: (item[0].lower(), item[1]))
 
 
-def _verify_rendered_structure(lock_path: Path, output_path: Path) -> list[str]:
+def _verify_rendered_structure(
+    lock_path: Path,
+    output_path: Path,
+    workspace_licenses_path: Path | None = None,
+) -> list[str]:
     errors: list[str] = []
+    if workspace_licenses_path is not None:
+        try:
+            load_workspace_licenses(workspace_licenses_path)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            errors.append(f"invalid workspace license map {workspace_licenses_path}: {exc}")
     if not output_path.is_file():
-        return [f"missing generated Rust crate notices file: {output_path}"]
+        return [*errors, f"missing generated Rust crate notices file: {output_path}"]
 
     text = output_path.read_text(encoding="utf-8")
     expected_pkgs = _locked_external_packages(lock_path)
@@ -699,9 +744,21 @@ def _verify_rendered_structure(lock_path: Path, output_path: Path) -> list[str]:
     valid_ids: dict[str, int] = {}
     for bm in block_matches:
         lic_id, applies_line, _, body = bm.groups()
-        stripped_len = len(body.strip())
+        stripped = body.strip()
+        stripped_len = len(stripped)
         if stripped_len == 0:
             errors.append(f"License text #{lic_id} body is empty")
+        if "SPDX:" in applies_line:
+            errors.append(
+                f"License text #{lic_id} uses forbidden generic SPDX fallback ({applies_line})"
+            )
+        if stripped.startswith("Apache License") and (
+            stripped_len < 5000
+            or "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION" not in stripped
+        ):
+            errors.append(
+                f"License text #{lic_id} is a truncated Apache notice stub ({stripped_len} chars)"
+            )
         valid_ids[lic_id] = stripped_len
         listed_crates = re.findall(r"`([A-Za-z0-9_-]+) ([^` ]+)`", applies_line)
         if not listed_crates:
@@ -739,6 +796,8 @@ def _verify_rendered_structure(lock_path: Path, output_path: Path) -> list[str]:
     for (cname, cver), (attrib_text, refs) in sorted(attrib_map.items()):
         if not attrib_text:
             errors.append(f"empty attribution for {cname} {cver}")
+        elif attrib_text.startswith(("Upstream repository:", "Published crate:")):
+            errors.append(f"{cname} {cver} lacks copyright or author attribution ({attrib_text!r})")
         has_full_license = False
         for ref in refs:
             if ref not in valid_ids:
@@ -793,6 +852,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--lock", type=Path, default=CARGO_LOCK)
     parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--workspace-licenses", type=Path, default=WORKSPACE_LICENSES)
     parser.add_argument("--vendor-dir", type=Path, default=None)
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--check", action="store_true")
@@ -803,7 +863,7 @@ def main(argv: list[str] | None = None) -> int:
     src_roots, cache_roots = _cargo_registry_roots()
 
     if args.check:
-        errors = _verify_rendered_structure(args.lock, args.output)
+        errors = _verify_rendered_structure(args.lock, args.output, args.workspace_licenses)
         if errors:
             for err in errors:
                 print(f"RUST_CRATES_NOTICES check failed: {err}", file=sys.stderr)
@@ -811,14 +871,19 @@ def main(argv: list[str] | None = None) -> int:
         if not args.offline and _all_crates_cached_locally(
             packages, args.vendor_dir, src_roots, cache_roots
         ):
-            rows = _collect_all(
-                packages,
-                vendor_dir=args.vendor_dir,
-                workers=args.workers,
-                src_roots=src_roots,
-                cache_roots=cache_roots,
-            )
-            expected = render_markdown(rows)
+            try:
+                ws = load_workspace_licenses(args.workspace_licenses)
+                rows = _collect_all(
+                    packages,
+                    vendor_dir=args.vendor_dir,
+                    workers=args.workers,
+                    src_roots=src_roots,
+                    cache_roots=cache_roots,
+                )
+                expected = render_markdown(rows, workspace_licenses=ws)
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                print(f"RUST_CRATES_NOTICES check failed: {exc}", file=sys.stderr)
+                return 1
             current = args.output.read_text(encoding="utf-8")
             if current != expected:
                 print(
@@ -838,15 +903,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    rows = _collect_all(
-        packages,
-        vendor_dir=args.vendor_dir,
-        workers=args.workers,
-        src_roots=src_roots,
-        cache_roots=cache_roots,
-    )
+    try:
+        ws = load_workspace_licenses(args.workspace_licenses)
+        rows = _collect_all(
+            packages,
+            vendor_dir=args.vendor_dir,
+            workers=args.workers,
+            src_roots=src_roots,
+            cache_roots=cache_roots,
+        )
+        rendered = render_markdown(rows, workspace_licenses=ws)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"Failed to generate RUST_CRATES_NOTICES.md: {exc}", file=sys.stderr)
+        return 1
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    rendered = render_markdown(rows)
     args.output.write_text(rendered, encoding="utf-8")
     mpl = [r for r in rows if "MPL" in r.declared_license.upper()]
     print(f"Wrote {args.output} ({len(rows)} crates, {len(mpl)} MPL-2.0)")

@@ -91,6 +91,7 @@ def test_a_windows_zip_has_one_folder_with_the_app_its_resources_marker_and_read
         "LICENSE",
         "LICENSE-EXCEPTIONS",
         "THIRD_PARTY_NOTICES.md",
+        "RUST_CRATES_NOTICES.md",
     ):
         assert f"{top}/{name}" in names
     assert "LocalSR-Data" in marker and "Delete this file" in marker
@@ -108,7 +109,9 @@ def test_the_cuda_zip_holds_the_app_without_its_engine_and_says_where_it_comes_f
     shape = portable.check(archive)
     assert not shape["engine_inside"]
     with zipfile.ZipFile(archive) as source:
+        names = set(source.namelist())
         readme = source.read(f"{shape['top_folder']}/README-portable.txt").decode()
+    assert f"{shape['top_folder']}/RUST_CRATES_NOTICES.md" in names
     assert "carries no engine" in readme and "Import engine from" in readme
     assert "Settings > Performance > Engine > Change..." in readme
 

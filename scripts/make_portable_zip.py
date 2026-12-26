@@ -147,6 +147,10 @@ def stage(
             _copy(engine, folder / "engine")
         for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
             _copy(ROOT / name, folder / name)
+        _copy(
+            ROOT / "packaging" / "third-party" / "RUST_CRATES_NOTICES.md",
+            folder / "RUST_CRATES_NOTICES.md",
+        )
         # The installers' licence page: also in every Windows zip, engine or not, because the
         # engine a zip without one downloads carries the same Microsoft runtime files.
         _copy(WINDOWS_LICENCE_TERMS, folder / WINDOWS_LICENCE_TERMS.name)

@@ -929,8 +929,9 @@ def build(arguments: argparse.Namespace) -> dict:
     for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, output / name)
     rust_notices = ROOT / "packaging" / "third-party" / "RUST_CRATES_NOTICES.md"
-    if rust_notices.is_file():
-        shutil.copy2(rust_notices, output / rust_notices.name)
+    if not rust_notices.is_file():
+        raise SystemExit(f"missing required Rust crate notices file: {rust_notices}")
+    shutil.copy2(rust_notices, output / rust_notices.name)
     shutil.copy2(ROOT / "packaging" / "ffmpeg" / "codec-policy.json", output / "codec-policy.json")
     if arguments.environment:
         # The Mac worker is frozen from the release Mac's Python environment rather than

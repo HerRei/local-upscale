@@ -3597,10 +3597,12 @@ and `svelte` `5.60.0` (`MIT`), together with Svelte's locked non-dev JavaScript 
 `@jridgewell/trace-mapping` `0.3.31`, `@sveltejs/acorn-typescript` `1.0.13`, `@types/estree` `1.0.9`,
 `acorn` `8.18.0`, `aria-query` `5.3.1`, `axobject-query` `4.1.0`, `devalue` `6.0.4`, `esrap` `2.4.2`,
 `is-reference` `3.0.3`, `locate-character` `3.0.0`, `magic-string` `0.30.21`, and
-`zimmerframe` `1.1.4`). Their upstream copyright and permission notices are reproduced verbatim
-below (for the Apache-2.0 option on `@tauri-apps/api` `2.13.0` and for `aria-query` `5.3.1` and
-`axobject-query` `4.1.0`, Copyright (c) 2021 A11yance, `Apache-2.0`, see the verbatim Apache
-License, Version 2.0 text reproduced in "BoringSSL Apache-2.0 notice" above).
+`zimmerframe` `1.1.4`). Their upstream copyright and permission notices are reproduced
+below (for packages whose npm tarballs omit a standalone `LICENSE` file, the notice comes
+from the locked upstream release commit or `package.json` metadata; for the Apache-2.0
+option on `@tauri-apps/api` `2.13.0` and for `aria-query` `5.3.1` and `axobject-query` `4.1.0`,
+Copyright (c) 2021 A11yance, `Apache-2.0`, see the verbatim Apache License, Version 2.0 text
+reproduced in "BoringSSL Apache-2.0 notice" above).
 
 ### `svelte` `5.60.0` (MIT)
 
@@ -3641,6 +3643,10 @@ SOFTWARE.
 ```
 
 ### `clsx` `2.1.1` (MIT)
+
+Upstream `license` file at commit `925494cf31bcd97d3337aacd34e659e80cae7fe2`
+(<https://github.com/lukeed/clsx/blob/925494cf31bcd97d3337aacd34e659e80cae7fe2/license>; omitted
+from the published npm tarball via `package.json` `"files"`):
 
 ```text
 MIT License
@@ -3855,11 +3861,68 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### `is-reference` `3.0.3` and `locate-character` `3.0.0` (MIT)
+### `is-reference` `3.0.3` (MIT)
 
-Author: Rich Harris (<https://github.com/Rich-Harris/is-reference>,
-<https://gitlab.com/Rich-Harris/locate-character>), published under the MIT License (`package.json`
-`"license": "MIT"`, governed by the MIT permission and disclaimer terms reproduced above).
+Upstream commit `8bb053129bfabe2f6a7d7ed050159d67ebe82829`
+(<https://github.com/Rich-Harris/is-reference/tree/8bb053129bfabe2f6a7d7ed050159d67ebe82829>;
+`package.json` declares `"author": "Rich Harris"` and `"license": "MIT"`, `README.md` declares
+`## License: MIT`, and no separate `LICENSE` file is present in the upstream repository):
+
+```text
+MIT License
+
+Copyright (c) 2016-2024 Rich Harris
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### `locate-character` `3.0.0` (MIT)
+
+Upstream commit `4f08a59ec248121f7002abd02ee7b94e8eda06bc`
+(<https://github.com/Rich-Harris/locate-character/tree/4f08a59ec248121f7002abd02ee7b94e8eda06bc>,
+`package.json` repository `git+https://gitlab.com/Rich-Harris/locate-character.git`; declares
+`"author": "Rich Harris"` and `"license": "MIT"`, `README.md` declares `## License: MIT`, and no
+separate `LICENSE` file is present in the upstream repository):
+
+```text
+MIT License
+
+Copyright (c) 2016-2023 Rich Harris
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ### `aria-query` `5.3.1` and `axobject-query` `4.1.0` (Apache-2.0)
 

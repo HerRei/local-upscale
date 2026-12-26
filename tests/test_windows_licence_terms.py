@@ -118,10 +118,20 @@ def test_the_nsis_template_turns_the_licence_file_into_an_i_agree_page() -> None
 
 
 def test_installer_smoke_refuses_an_install_without_the_licence_files(tmp_path: Path) -> None:
+    repo_sources = {
+        "LICENSE-WINDOWS.txt": TERMS,
+        "RUST_CRATES_NOTICES.md": ROOT / "packaging/third-party/RUST_CRATES_NOTICES.md",
+    }
     for name in smoke.WINDOWS_LICENCE_FILES:
-        source = TERMS if name == "LICENSE-WINDOWS.txt" else ROOT / name
+        source = repo_sources.get(name, ROOT / name)
         (tmp_path / name).write_bytes(source.read_bytes())
     smoke.check_installed_windows_licences(tmp_path)
+    (tmp_path / "RUST_CRATES_NOTICES.md").unlink()
+    with pytest.raises(RuntimeError, match="RUST_CRATES_NOTICES.md"):
+        smoke.check_installed_windows_licences(tmp_path)
+    (tmp_path / "RUST_CRATES_NOTICES.md").write_bytes(
+        repo_sources["RUST_CRATES_NOTICES.md"].read_bytes()
+    )
     (tmp_path / "LICENSE-WINDOWS.txt").unlink()
     with pytest.raises(RuntimeError, match="LICENSE-WINDOWS.txt"):
         smoke.check_installed_windows_licences(tmp_path)

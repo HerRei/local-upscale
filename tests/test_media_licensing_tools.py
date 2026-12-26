@@ -1628,12 +1628,32 @@ def test_l4_bundled_native_and_rust_crate_notices(tmp_path: Path):
         assert mpl_crate in notices
         assert f"https://crates.io/crates/{mpl_crate}" in notices
 
-    # Source bundle includes RUST_CRATES_NOTICES.md alongside THIRD_PARTY_NOTICES.md.
+    # Source bundle includes RUST_CRATES_NOTICES.md alongside THIRD_PARTY_NOTICES.md,
+    # and fails closed if packaging/third-party/RUST_CRATES_NOTICES.md is absent.
     inventory = tmp_path / "engine"
     _touch(inventory / "localsr-worker")
     output = tmp_path / "bundle"
     build_source_bundle.build(_bundle_arguments(inventory, output))
     assert (output / "RUST_CRATES_NOTICES.md").read_bytes() == crates_doc.read_bytes()
+
+    no_rust_root = tmp_path / "no-rust-root"
+    for rel in (
+        "LICENSE",
+        "LICENSE-EXCEPTIONS",
+        "THIRD_PARTY_NOTICES.md",
+        "packaging/ffmpeg/codec-policy.json",
+        "packaging/extra-sources.json",
+    ):
+        dst = no_rust_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes((ROOT / rel).read_bytes())
+    orig_root = build_source_bundle.ROOT
+    try:
+        build_source_bundle.ROOT = no_rust_root
+        with pytest.raises(SystemExit, match="RUST_CRATES_NOTICES.md"):
+            build_source_bundle.build(_bundle_arguments(inventory, tmp_path / "bundle-no-rust"))
+    finally:
+        build_source_bundle.ROOT = orig_root
 
 
 def test_small_licence_report_fixes():
@@ -1771,6 +1791,7 @@ def test_l7_build_source_bundle_enforces_intel_mac_notices_and_ort_notices(
     for rel in (
         "LICENSE",
         "LICENSE-EXCEPTIONS",
+        "packaging/third-party/RUST_CRATES_NOTICES.md",
         "packaging/ffmpeg/codec-policy.json",
         "packaging/extra-sources.json",
     ):
