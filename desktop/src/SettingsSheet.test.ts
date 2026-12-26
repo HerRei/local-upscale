@@ -1072,7 +1072,7 @@ describe('SettingsSheet', () => {
         expect(recover).toContain(
           `It needs an NVIDIA or AMD graphics card with 6 GB of memory. ${none}`,
         );
-        expect(flash).toContain(`8 GB. ${none}`);
+        expect(flash).toContain(`AMD ROCm. ${none}`);
         expect(expand).toContain(`AI composite. ${none}`);
 
         cleanup();

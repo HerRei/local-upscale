@@ -6785,7 +6785,7 @@ select {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  padding: 10px var(--space-4);
+  padding: 10px var(--space-4) 9px;
   overflow: auto;
   border-right: 1px solid var(--hairline);
 }

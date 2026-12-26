@@ -801,11 +801,12 @@ describe('Lane 552 viewer & scope regressions', () => {
     );
     cleanup();
 
-    // Two photos: a1 exceeds WebP 16383 px at 4x (canStart is false, canPrepare is false),
-    // while a2 has own_settings output_scale: 2 (canStartAll is true, canPrepareAll is false!).
+    // Three photos: a1 exceeds WebP 16383 px at 4x (Skipped; canStart is false, canPrepare is false),
+    // while a2 and a3 have own_settings output_scale: 2 (2 runnable photos -> Upscale all 2).
     const a1 = image('a1', true, 5000, 5000);
     const a2 = image('a2', false, 1000, 1000);
-    const snapBatch = readySnapshot([a1, a2]);
+    const a3 = image('a3', false, 1000, 1000);
+    const snapBatch = readySnapshot([a1, a2, a3]);
     snapBatch.settings.task = 'upscale';
     snapBatch.settings.batch_mode = true;
     snapBatch.settings.output_format = 'webp';
@@ -817,6 +818,11 @@ describe('Lane 552 viewer & scope regressions', () => {
       output_scale: 4,
     };
     a2.own_settings = {
+      ...enhancePart(snapBatch.settings),
+      selected_model_id: 'localsr_quick_x4_v1',
+      output_scale: 2,
+    };
+    a3.own_settings = {
       ...enhancePart(snapBatch.settings),
       selected_model_id: 'localsr_quick_x4_v1',
       output_scale: 2,

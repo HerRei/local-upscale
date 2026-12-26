@@ -3882,7 +3882,7 @@ class WorkerServer:
                 devices = list(raw)
         if len(devices) <= 1:
             return data
-        from localsr.core import hardware
+        import localsr.core.hardware as hardware
 
         choice = hardware.resolve_device_for_family(
             devices,

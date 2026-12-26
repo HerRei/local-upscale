@@ -541,7 +541,7 @@ def test_posix_termination_signal_handler_does_not_deadlock_on_held_locks(monkey
             signal.alarm(0)
             real_signal(signal.SIGALRM, previous)
 
-        assert proc.poll() is not None
+        assert proc.wait(timeout=5) is not None
         assert killed == [(self_pid, signal.SIGTERM)]
         assert handlers[signal.SIGTERM] == signal.SIG_DFL
     finally:

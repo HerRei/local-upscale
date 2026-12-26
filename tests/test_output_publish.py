@@ -1387,11 +1387,9 @@ def test_child_name_rules_follow_the_os(name, posix_ok, windows_ok):
 def test_delete_open_verified_file_refreshes_fat_file_identity_after_write(tmp_path, monkeypatch):
     scratch = tmp_path / ".localsr-job-fat-del"
     scratch.mkdir()
+    dir_id = _platform_dir_identity(scratch)
     if os.name == "posix":
-        dir_id = _identity(scratch)
         _number_files_like_fat(monkeypatch)
-    else:
-        dir_id = output_publish.directory_identity(scratch)
 
     tmp_file, handle = output_publish.open_owned_temporary_verified(
         scratch,

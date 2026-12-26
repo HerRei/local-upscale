@@ -1530,11 +1530,12 @@ def _system_stream_export(
         frame_iter = iter(frames)
         first_frame = next(frame_iter, None)
         if first_frame is None:
-            raise VideoStageError("encode", "the inference pipeline produced no frames")
-        if hasattr(first_frame, "timestamp"):
-            first_origin = first_frame.timestamp
-        frames = itertools.chain((first_frame,), frame_iter)
-        first_frame = None
+            frames = iter(())
+        else:
+            if hasattr(first_frame, "timestamp"):
+                first_origin = first_frame.timestamp
+            frames = itertools.chain((first_frame,), frame_iter)
+            first_frame = None
 
     def available_frames():
         nonlocal stopped, last_end, origin
@@ -1653,7 +1654,7 @@ def _system_stream_export(
         subtitles = Path(subtitle_source) if subtitle_source else None
         remux_subtitles_only = not remux_sound
         keep_priming = normalize_container(container_format) in {"mp4", "mov"}
-        force_transcode = stopped and normalize_container(container_format) not in {"mp4", "mov"}
+        force_transcode = stopped
         from .disk_space import disk_full_from
         from .system_codecs import SystemCodecsError
 

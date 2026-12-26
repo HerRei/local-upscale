@@ -794,6 +794,11 @@
       return (await mediaQueue?.focusSelectedRow()) ?? false;
     }
 
+    const firstActive = (selector: string): HTMLElement | null =>
+      Array.from(document.querySelectorAll<HTMLElement>(selector)).find(
+        (el) => !el.closest('[inert]'),
+      ) ?? null;
+
     if (pane === 'viewer') {
       if (
         (layout.mode === 'single' && page !== 'preview') ||
@@ -804,11 +809,11 @@
       }
       const target =
         mainTab === 'compare'
-          ? (document.querySelector<HTMLElement>('.compare-pane button.done:not(:disabled)') ??
-            document.querySelector<HTMLElement>('.compare-pane button:not(:disabled)') ??
-            document.querySelector<HTMLElement>('.compare-pane .compare-well'))
-          : (document.querySelector<HTMLElement>('.preview-pane button:not(:disabled)') ??
-            document.querySelector<HTMLElement>('.main-area button:not(:disabled)'));
+          ? (firstActive('.compare-pane button.done:not(:disabled)') ??
+            firstActive('.compare-pane button:not(:disabled)') ??
+            firstActive('.compare-pane .compare-well'))
+          : (firstActive('.preview-pane button:not(:disabled)') ??
+            firstActive('.main-area button:not(:disabled)'));
       if (target) {
         target.focus();
         return true;

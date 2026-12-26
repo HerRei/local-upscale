@@ -531,28 +531,29 @@ def _signal_tracked_posix(sig: int) -> None:
     interrupted inside ``Popen.wait()``, ``Popen._waitpid_lock`` is already held
     and a re-entrant wait would deadlock.
     """
-    if _lock.acquire(blocking=False):
-        try:
-            remaining = list(_running)
-        finally:
-            _lock.release()
-    else:
-        remaining = [proc for ref in _snapshot if (proc := ref()) is not None]
-    my_pgid = None
-    with suppress(OSError):
-        my_pgid = os.getpgrp()
-    for process in remaining:
-        if getattr(process, "returncode", None) is not None:
-            continue
-        pid = getattr(process, "pid", None)
-        if not pid:
-            continue
+    if os.name == "posix":
+        if _lock.acquire(blocking=False):
+            try:
+                remaining = list(_running)
+            finally:
+                _lock.release()
+        else:
+            remaining = [proc for ref in _snapshot if (proc := ref()) is not None]
+        my_pgid = None
         with suppress(OSError):
-            pgid = os.getpgid(pid)
-            if pgid == pid and (my_pgid is None or pgid != my_pgid):
-                os.killpg(pgid, sig)
-        with suppress(OSError):
-            os.kill(pid, sig)
+            my_pgid = os.getpgrp()
+        for process in remaining:
+            if getattr(process, "returncode", None) is not None:
+                continue
+            pid = getattr(process, "pid", None)
+            if not pid:
+                continue
+            with suppress(OSError):
+                pgid = os.getpgid(pid)
+                if pgid == pid and (my_pgid is None or pgid != my_pgid):
+                    os.killpg(pgid, sig)
+            with suppress(OSError):
+                os.kill(pid, sig)
 
 
 def stop_all(*, _nonblocking: bool = False) -> None:

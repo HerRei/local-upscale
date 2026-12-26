@@ -144,11 +144,11 @@ def test_a_drive_root_is_unsafe_but_the_hosts_scratch_folder_in_it_is_not():
 def test_verified_output_writer_captures_post_memmap_fat_file_identity_and_cleans_up(
     tmp_path, monkeypatch
 ):
-    from tests.test_output_publish import _identity, _number_files_like_fat
+    from tests.test_output_publish import _number_files_like_fat, _platform_dir_identity
 
     scratch = tmp_path / ".localsr-job-fat-writer"
     scratch.mkdir()
-    dir_id = _identity(scratch)
+    dir_id = _platform_dir_identity(scratch)
     if os.name == "posix":
         _number_files_like_fat(monkeypatch)
 
