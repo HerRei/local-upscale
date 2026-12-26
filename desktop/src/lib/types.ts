@@ -214,6 +214,27 @@ export interface EditReference {
   error: string;
 }
 
+export interface EditUserLora {
+  id: string;
+  name: string;
+  size_bytes: number;
+  weight: number;
+  missing?: boolean;
+}
+
+export type EditUserLoraErrorCode =
+  'wrong_extension' | 'invalid' | 'missing' | 'unreadable' | 'duplicate' | 'over_limit';
+
+export interface EditUserLoraError {
+  code: EditUserLoraErrorCode | string;
+  name: string;
+}
+
+export interface AddEditUserLorasResult {
+  added: EditUserLora[];
+  errors: EditUserLoraError[];
+}
+
 export interface EditKindRule {
   kind: 'remove' | 'restyle' | 'light' | string;
   family: string;
@@ -231,6 +252,7 @@ export interface EditSetup {
   runtime_path: string;
   custom_model?: EditModel | null;
   references?: EditReference[];
+  user_loras?: EditUserLora[];
 }
 
 export type EditPlacement = 'auto' | 'gpu' | 'cpu';
@@ -265,6 +287,8 @@ export interface StartEditInput {
   reference_ids?: string[];
   /** Expand (Labs): pixels to add on each side of the photo. Absent for an ordinary edit. */
   expand?: { left: number; top: number; right: number; bottom: number };
+  /** User-selected LoRA adapters for this edit, in display order. */
+  user_loras?: { id: string; weight: number }[];
 }
 
 export interface CatalogVideoModel {

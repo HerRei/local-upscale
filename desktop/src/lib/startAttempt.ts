@@ -12,6 +12,7 @@ export interface EditStartIdentity {
   thenScale: 2 | 3 | 4 | null;
   referenceIds: string[];
   expand?: { left: number; top: number; right: number; bottom: number } | null;
+  userLoras?: { id: string; weight: number }[];
   textEncoder: EditPlacement;
   vae: EditPlacement;
   vramLimitMb: number;
@@ -104,6 +105,9 @@ export function captureStartIntent(args: CaptureStartIntentArgs): CapturedStartI
             thenScale: edit.thenScale,
             referenceIds: [...edit.referenceIds],
             ...(edit.expand ? { expand: edit.expand } : {}),
+            ...(edit.userLoras?.length
+              ? { userLoras: edit.userLoras.map((lora) => ({ id: lora.id, weight: lora.weight })) }
+              : {}),
             textEncoder: edit.textEncoder,
             vae: edit.vae,
             vramLimitMb: edit.vramLimitMb,

@@ -539,6 +539,14 @@ export const addEditReferences = (paths: string[]): Promise<AddEditReferencesRes
   invoke('add_edit_references', { paths });
 export const removeEditReferences = (ids: string[]): Promise<void> =>
   invoke('remove_edit_references', { ids });
+export async function chooseEditUserLoras(): Promise<import('./types').AddEditUserLorasResult> {
+  if (!isTauri()) return { added: [], errors: [] };
+  return invoke<import('./types').AddEditUserLorasResult>('choose_edit_user_loras');
+}
+export const removeEditUserLora = (id: string): Promise<void> =>
+  invoke('remove_edit_user_lora', { id });
+export const setEditUserLoraWeight = (id: string, weight: number): Promise<void> =>
+  invoke('set_edit_user_lora_weight', { id, weight });
 export const openEditLink = (modelId: string, link: 'license' | 'source'): Promise<void> =>
   invoke('open_edit_link', { modelId, link });
 /** The host's own file dialog for the editing runtime; the host remembers the pick. */

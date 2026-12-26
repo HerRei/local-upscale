@@ -33,6 +33,8 @@
   export let speed: EditSpeed | null = null;
   /** The speed add-on of the chosen model; its steps are what Quick runs. */
   export let addon: EditModel | undefined = undefined;
+  /** Summed file sizes of active user LoRA adapters, for static size recommendations. */
+  export let extraLoraBytes = 0;
   export let capabilities: CapabilityInfo;
   export let updateSettings: (patch: Partial<UiSettings>) => void;
   export let chooseOutput: () => Promise<void>;
@@ -69,6 +71,7 @@
     device,
     expert,
     quick ? addon : undefined,
+    extraLoraBytes,
   );
   $: editSizeShown = editSizeFor(settings.edit_max_dimension, editRecommended, expert);
   $: sizeAssessments = [512, 768, 1024].map((size) =>
@@ -80,6 +83,7 @@
       expert,
       quick ? addon : undefined,
       liveAvailableRam,
+      extraLoraBytes,
     ),
   );
   $: hasPlacement = Boolean(device) && features.includes('edit_placement');

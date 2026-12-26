@@ -176,6 +176,8 @@ class EditJobRequest:
     expand_lora_path: str | None = None
     # The app's photo model for the new area (optional; bicubic without it).
     expand_upscale_model_path: str | None = None
+    # User-selected .safetensors LoRA adapters ({path, weight}); left out when absent/empty.
+    user_loras: list[dict[str, Any]] | None = None
 
     def to_json(self) -> str:
         # An optional field left at None is left out: the schema takes its absence, and
@@ -183,6 +185,8 @@ class EditJobRequest:
         data = {key: value for key, value in asdict(self).items() if value is not None}
         if not self.edit_exact_size:
             data.pop("edit_exact_size", None)
+        if not self.user_loras:
+            data.pop("user_loras", None)
         return json.dumps({"type": "edit_job_request", "data": data})
 
 

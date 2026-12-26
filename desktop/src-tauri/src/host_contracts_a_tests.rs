@@ -446,6 +446,7 @@ fn c9_cpu_ram_and_custom_gguf_refusal_before_start() {
         speed: "full".into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
 
     let err = commands::start_edit_checked(&state, make_input(1024, false))

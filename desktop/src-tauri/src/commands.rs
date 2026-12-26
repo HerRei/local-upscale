@@ -130,7 +130,8 @@ pub async fn preview_edit_memory(
         let Some(id) = input.get("model_id").and_then(Value::as_str) else {
             continue;
         };
-        if id == crate::editing::CUSTOM_EDIT_MODEL_ID {
+        let is_custom = id == crate::editing::CUSTOM_EDIT_MODEL_ID;
+        if is_custom {
             let Some(spec) = crate::editing::find_family_spec(&custom.family) else {
                 continue;
             };
@@ -162,6 +163,7 @@ pub async fn preview_edit_memory(
             }
         }
         expand_preview_input(&state, &mut input)?;
+        user_lora_preview_input(&state, &mut input, is_custom, &models)?;
         inputs.push(input);
     }
     let request_id = Uuid::new_v4().to_string();
@@ -293,6 +295,12 @@ pub(crate) fn start_edit_checked(
     // Open and copy the references before acquiring the scheduler. Queue admission and
     // cleanup share the lock, and the reservation keeps an in-progress copy alive until then.
     let reference_originals = resolve_edit_reference_paths(state, &input.reference_ids, &model)?;
+    let user_lora_entries = resolve_edit_user_loras(state, &input.user_loras, &model)?;
+    let extra_lora_bytes: u64 = user_lora_entries.iter().map(|(_, size)| *size).sum();
+    let user_loras: Vec<crate::protocol::EditLoraSpec> = user_lora_entries
+        .into_iter()
+        .map(|(spec, _)| spec)
+        .collect();
     let snapshot = (!reference_originals.is_empty())
         .then(|| {
             state
@@ -349,13 +357,14 @@ pub(crate) fn start_edit_checked(
             .any(|feature| feature == crate::editing::EDIT_PREVIEW_FEATURE)
     });
     if !has_live_edit_plan {
-        crate::editing::validate_edit_memory(
+        crate::editing::validate_edit_memory_with_loras(
             &model,
             &capabilities,
             &device,
             input.max_dimension,
             edit_allow_any_size,
             edit_allow_over_minimum,
+            extra_lora_bytes,
         )
         .map_err(AppError::Validation)?;
     }
@@ -486,6 +495,7 @@ pub(crate) fn start_edit_checked(
                     mask_paths.get(&media.id).cloned(),
                     reference_paths.to_vec(),
                     input.expand.map(|expand| (expand, expand_lora.as_deref())),
+                    user_loras.clone(),
                 );
                 if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
                     edit.edit_exact_size = has_live_edit_plan;
@@ -798,6 +808,7 @@ pub(crate) fn edit_estimate_items(
         None,
         reference_placeholders,
         input.expand.map(|expand| (expand, None)),
+        Vec::new(),
     );
     Ok(Some((serde_json::to_value(request)?, photos)))
 }
@@ -819,6 +830,7 @@ fn build_edit_request(
     mask_path: Option<String>,
     reference_paths: Vec<String>,
     expand: Option<(crate::editing::ExpandInput, Option<&Path>)>,
+    user_loras: Vec<crate::protocol::EditLoraSpec>,
 ) -> crate::protocol::WorkerJobRequest {
     crate::protocol::WorkerJobRequest::Edit(crate::protocol::EditJobRequest {
         job_id: job_id.to_owned(),
@@ -856,6 +868,7 @@ fn build_edit_request(
             .map(|path| path.to_string_lossy().into_owned()),
         // Resolved when the job is sent (`use_current_programs`), like the add-on.
         expand_upscale_model_path: None,
+        user_loras,
     })
 }
 
@@ -887,6 +900,70 @@ pub(crate) fn expand_preview_input(state: &AppState, input: &mut Value) -> AppRe
         if expanding {
             if let Some(path) = expand_upscale_model_path(state)? {
                 object.insert("expand_upscale_model_path".into(), json!(path));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve host-owned user LoRA ids into validated `{path, filename, size_bytes, weight}`
+/// descriptors for `preview_edit_memory`, stripping any untrusted `user_loras` from the webview.
+fn user_lora_preview_input(
+    state: &AppState,
+    input: &mut Value,
+    is_custom: bool,
+    models: &[crate::editing::EditModel],
+) -> AppResult<()> {
+    let ids: Vec<String> = input
+        .get("user_lora_ids")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let is_kandinsky = !is_custom
+        && input
+            .get("model_id")
+            .and_then(Value::as_str)
+            .and_then(|id| models.iter().find(|model| model.model_id == id))
+            .is_some_and(|model| model.runtime.as_deref() == Some("kandinsky5_i2i"));
+    if let Some(object) = input.as_object_mut() {
+        object.remove("user_lora_ids");
+        object.remove("user_loras");
+        if !ids.is_empty() && !is_kandinsky {
+            let stored = lock(&state.edit_user_loras)?;
+            let mut entries = Vec::new();
+            for id in ids.into_iter().take(crate::editing::MAX_USER_LORAS) {
+                let Some(entry) = stored.iter().find(|item| item.id == id) else {
+                    continue;
+                };
+                if state.grants.check_model_file(&entry.canonical_path).is_err() {
+                    continue;
+                }
+                let size_bytes = fs::metadata(&entry.canonical_path)
+                    .ok()
+                    .filter(|meta| meta.is_file() && meta.len() > 0)
+                    .map(|meta| meta.len());
+                match size_bytes {
+                    Some(size) => entries.push(json!({
+                        "path": entry.path,
+                        "filename": entry.name,
+                        "size_bytes": size,
+                        "weight": entry.weight,
+                    })),
+                    None => entries.push(json!({
+                        "path": entry.path,
+                        "filename": entry.name,
+                        "weight": entry.weight,
+                    })),
+                }
+            }
+            if !entries.is_empty() {
+                object.insert("user_loras".into(), Value::Array(entries));
             }
         }
     }
@@ -961,6 +1038,8 @@ pub(crate) const EDIT_LIGHTNING_FEATURE: &str = "edit_lightning";
 pub(crate) const EDIT_MASK_FEATURE: &str = "edit_mask";
 /// The engine feature for `reference_paths` on an edit request.
 pub(crate) const EDIT_REFERENCES_FEATURE: &str = "edit_references";
+/// The engine feature for `user_loras` on an edit request.
+pub(crate) const EDIT_USER_LORAS_FEATURE: &str = crate::editing::EDIT_USER_LORAS_FEATURE;
 
 const EDIT_PLACEMENT_FEATURE: &str = "edit_placement";
 const EDIT_EXPERT_FEATURE: &str = "edit_expert";
@@ -970,6 +1049,8 @@ const EDIT_EXPAND_UNSUPPORTED: &str = "This engine cannot expand photos. Update 
 const EDIT_MASK_UNSUPPORTED: &str = "This engine cannot run a masked edit. Update LocalSR.";
 const EDIT_REFERENCES_UNSUPPORTED: &str =
     "This engine cannot use reference images. Update LocalSR.";
+const EDIT_USER_LORAS_UNSUPPORTED: &str =
+    "This engine cannot load user LoRAs. Update LocalSR.";
 
 #[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
 pub struct AddEditReferencesResult {
@@ -1200,6 +1281,308 @@ pub async fn choose_edit_references(
     for path in to_probe {
         let _ = worker::send(&state, &worker::media_probe_request(&state, &path));
     }
+    emit_state_changed(&app);
+    Ok(())
+}
+
+fn edit_run_is_active(state: &AppState) -> bool {
+    lock(&state.runtime).is_ok_and(|runtime| {
+        !runtime.active_job_id.is_empty() || !runtime.active_batch_job_ids.is_empty()
+    })
+}
+
+fn clamp_lora_weight(weight: f64) -> AppResult<f64> {
+    if !weight.is_finite()
+        || !(crate::editing::MIN_USER_LORA_WEIGHT..=crate::editing::MAX_USER_LORA_WEIGHT)
+            .contains(&weight)
+    {
+        return Err(AppError::Validation(
+            "LoRA strength must be between 0 and 2.".into(),
+        ));
+    }
+    Ok((weight * 100.0).round() / 100.0)
+}
+
+fn resolve_edit_user_loras(
+    state: &AppState,
+    requested: &[crate::editing::StartEditLoraInput],
+    model: &crate::editing::EditModel,
+) -> AppResult<Vec<(crate::protocol::EditLoraSpec, u64)>> {
+    if requested.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !lock(&state.engine)?
+        .as_ref()
+        .is_some_and(|engine| engine.features.iter().any(|f| f == EDIT_USER_LORAS_FEATURE))
+    {
+        return Err(AppError::Validation(EDIT_USER_LORAS_UNSUPPORTED.into()));
+    }
+    if model.runtime.as_deref() == Some("kandinsky5_i2i") {
+        return Err(AppError::Validation(
+            "LoRAs are unavailable for this model.".into(),
+        ));
+    }
+    if requested.len() > crate::editing::MAX_USER_LORAS {
+        return Err(AppError::Validation(format!(
+            "You can add up to {} LoRAs.",
+            crate::editing::MAX_USER_LORAS
+        )));
+    }
+    let stored = lock(&state.edit_user_loras)?;
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(requested.len());
+    for item in requested {
+        let weight = clamp_lora_weight(item.weight)?;
+        let Some(entry) = stored.iter().find(|candidate| candidate.id == item.id) else {
+            return Err(AppError::Validation(
+                "A chosen LoRA is no longer available. Add it again.".into(),
+            ));
+        };
+        let resolved = state.grants.check_model_file(&entry.canonical_path)?;
+        if !seen.insert(resolved.clone()) {
+            return Err(AppError::Validation(format!(
+                "{} is already added.",
+                entry.name
+            )));
+        }
+        let Ok(mut file) = fs::File::open(&resolved) else {
+            return Err(AppError::Validation(format!(
+                "Can\u{2019}t find {}. Remove it and add it again.",
+                entry.name
+            )));
+        };
+        let Ok(meta) = file.metadata() else {
+            return Err(AppError::Validation(format!(
+                "Can\u{2019}t read {}.",
+                entry.name
+            )));
+        };
+        if !meta.is_file() || meta.len() == 0 || !is_readable_safetensors(&mut file, meta.len()) {
+            return Err(AppError::Validation(format!(
+                "{} isn\u{2019}t a valid LoRA.",
+                entry.name
+            )));
+        }
+        out.push((
+            crate::protocol::EditLoraSpec {
+                path: resolved.to_string_lossy().into_owned(),
+                weight,
+            },
+            meta.len(),
+        ));
+    }
+    Ok(out)
+}
+
+pub(crate) fn add_edit_user_loras_checked(
+    state: &AppState,
+    paths: Vec<PathBuf>,
+) -> AppResult<crate::editing::AddEditUserLorasResult> {
+    crate::updates::ensure_not_installing(state)?;
+    if edit_run_is_active(state) {
+        return Err(AppError::Validation(
+            "Wait for the active edit to finish before changing LoRAs.".into(),
+        ));
+    }
+    let mut stored = lock(&state.edit_user_loras)?;
+    let mut added = Vec::new();
+    let mut errors = Vec::new();
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .filter(|value| !value.is_empty())
+            .unwrap_or("LoRA")
+            .to_owned();
+        if stored.len() >= crate::editing::MAX_USER_LORAS {
+            errors.push(crate::editing::EditUserLoraError {
+                code: "over_limit".into(),
+                name,
+            });
+            continue;
+        }
+        let has_ext = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("safetensors"));
+        if !has_ext {
+            errors.push(crate::editing::EditUserLoraError {
+                code: "wrong_extension".into(),
+                name,
+            });
+            continue;
+        }
+        let Ok(canonical) = fs::canonicalize(&path) else {
+            errors.push(crate::editing::EditUserLoraError {
+                code: "missing".into(),
+                name,
+            });
+            continue;
+        };
+        if !canonical
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("safetensors"))
+        {
+            errors.push(crate::editing::EditUserLoraError {
+                code: "wrong_extension".into(),
+                name,
+            });
+            continue;
+        }
+        if stored
+            .iter()
+            .any(|existing| existing.canonical_path == canonical)
+        {
+            errors.push(crate::editing::EditUserLoraError {
+                code: "duplicate".into(),
+                name,
+            });
+            continue;
+        }
+        let Ok(mut file) = fs::File::open(&canonical) else {
+            errors.push(crate::editing::EditUserLoraError {
+                code: "unreadable".into(),
+                name,
+            });
+            continue;
+        };
+        let Ok(meta) = file.metadata() else {
+            errors.push(crate::editing::EditUserLoraError {
+                code: "unreadable".into(),
+                name,
+            });
+            continue;
+        };
+        if !meta.is_file() {
+            errors.push(crate::editing::EditUserLoraError {
+                code: "unreadable".into(),
+                name,
+            });
+            continue;
+        }
+        let size_bytes = meta.len();
+        if size_bytes == 0 || !is_readable_safetensors(&mut file, size_bytes) {
+            errors.push(crate::editing::EditUserLoraError {
+                code: "invalid".into(),
+                name,
+            });
+            continue;
+        }
+        state.grants.grant_model_file(&canonical);
+        let entry = crate::editing::StoredEditUserLora {
+            id: Uuid::new_v4().to_string(),
+            path: canonical.to_string_lossy().into_owned(),
+            canonical_path: canonical,
+            name,
+            size_bytes,
+            weight: 1.0,
+        };
+        added.push(entry.to_public());
+        stored.push(entry);
+    }
+    Ok(crate::editing::AddEditUserLorasResult { added, errors })
+}
+
+pub(crate) fn remove_edit_user_lora_checked(state: &AppState, id: &str) -> AppResult<()> {
+    if edit_run_is_active(state) {
+        return Err(AppError::Validation(
+            "Wait for the active edit to finish before changing LoRAs.".into(),
+        ));
+    }
+    let mut stored = lock(&state.edit_user_loras)?;
+    stored.retain(|entry| entry.id != id);
+    Ok(())
+}
+
+pub(crate) fn set_edit_user_lora_weight_checked(
+    state: &AppState,
+    id: &str,
+    weight: f64,
+) -> AppResult<()> {
+    if edit_run_is_active(state) {
+        return Err(AppError::Validation(
+            "Wait for the active edit to finish before changing LoRAs.".into(),
+        ));
+    }
+    let clamped = clamp_lora_weight(weight)?;
+    let mut stored = lock(&state.edit_user_loras)?;
+    if let Some(entry) = stored.iter_mut().find(|entry| entry.id == id) {
+        entry.weight = clamped;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn choose_edit_user_loras(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> AppResult<crate::editing::AddEditUserLorasResult> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let Some(_dialog_guard) = state.try_acquire_file_dialog() else {
+        return Ok(crate::editing::AddEditUserLorasResult {
+            added: Vec::new(),
+            errors: Vec::new(),
+        });
+    };
+    let strings = state.native_strings_snapshot();
+    let dialog = app
+        .dialog()
+        .file()
+        .set_title(strings.get("native.dialog.addLorasTitle", "Add LoRAs"))
+        .add_filter(
+            strings.get("native.dialog.loraWeightsFilter", "LoRA weights"),
+            &["safetensors"],
+        );
+    let picked = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_files())
+        .await
+        .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?;
+    let Some(picked) = picked else {
+        return Ok(crate::editing::AddEditUserLorasResult {
+            added: Vec::new(),
+            errors: Vec::new(),
+        });
+    };
+    let mut paths = Vec::with_capacity(picked.len());
+    for entry in picked {
+        paths.push(
+            entry.into_path().map_err(|error| {
+                AppError::Validation(format!("that is not a file path: {error}"))
+            })?,
+        );
+    }
+    let state_arc = state.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        add_edit_user_loras_checked(&state_arc, paths)
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("could not read LoRA files: {error}")))??;
+    if !result.added.is_empty() {
+        emit_state_changed(&app);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn remove_edit_user_lora(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    id: String,
+) -> AppResult<()> {
+    remove_edit_user_lora_checked(&state, &id)?;
+    emit_state_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_edit_user_lora_weight(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    id: String,
+    weight: f64,
+) -> AppResult<()> {
+    set_edit_user_lora_weight_checked(&state, &id, weight)?;
     emit_state_changed(&app);
     Ok(())
 }
@@ -5106,6 +5489,13 @@ fn relocate_portable_request_paths(state: &AppState, request: &mut Value) {
                 relocate(slot);
             }
         }
+        if let Some(loras) = job.get_mut("user_loras").and_then(Value::as_array_mut) {
+            for item in loras.iter_mut().filter_map(Value::as_object_mut) {
+                if let Some(slot) = item.get_mut("path") {
+                    relocate(slot);
+                }
+            }
+        }
     };
     if request["type"] == "image_batch_request" {
         if let Some(jobs) = request["data"]
@@ -5176,6 +5566,13 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
                 && !has(EDIT_REFERENCES_FEATURE)
             {
                 return Some(EDIT_REFERENCES_UNSUPPORTED);
+            }
+            if data["user_loras"]
+                .as_array()
+                .is_some_and(|loras| !loras.is_empty())
+                && !has(EDIT_USER_LORAS_FEATURE)
+            {
+                return Some(EDIT_USER_LORAS_UNSUPPORTED);
             }
             if data["expand"].is_object() && !has(EDIT_EXPAND_FEATURE) {
                 return Some(EDIT_EXPAND_UNSUPPORTED);
@@ -5361,6 +5758,13 @@ fn request_model_paths(request: &Value) -> Vec<PathBuf> {
             .as_object()
             .into_iter()
             .flat_map(|files| files.values()),
+    )
+    .chain(
+        data["user_loras"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| &entry["path"]),
     )
     .filter_map(Value::as_str)
     .filter(|path| !path.is_empty())

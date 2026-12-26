@@ -486,11 +486,31 @@ def _check_reference_paths(reference_paths: Any) -> None:
             raise InvalidRequest(str(error)) from None
 
 
+def _check_user_loras(user_loras: Any) -> None:
+    if user_loras is None:
+        return
+    if not isinstance(user_loras, list):
+        raise InvalidRequest('The edit job request has an invalid "user_loras".')
+    for item in user_loras:
+        if not isinstance(item, dict):
+            raise InvalidRequest('The edit job request has an invalid "user_loras" entry.')
+        path = item.get("path")
+        if not isinstance(path, str) or not path.strip() or "\0" in path:
+            raise InvalidRequest('The edit job request has an invalid "user_loras" path.')
+        if Path(path).suffix.lower() != ".safetensors":
+            raise InvalidRequest("User LoRA files must use the .safetensors format.")
+        try:
+            require_ordinary_source(path)
+        except ValueError as error:
+            raise InvalidRequest(str(error)) from None
+
+
 def validate_edit_job(data: Any) -> None:
     _validate_object(data, _EDIT_JOB_SPEC, "edit job request")
     _check_paths(data["image_path"], data["output_path"])
     _check_mask_path(data.get("mask_path"), "edit job request")
     _check_reference_paths(data.get("reference_paths"))
+    _check_user_loras(data.get("user_loras"))
     if data.get("expand") is not None and not data.get("expand_lora_path"):
         raise InvalidRequest(
             'The edit job request has "expand" but no "expand_lora_path" (the Expand add-on).'

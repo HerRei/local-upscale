@@ -252,6 +252,7 @@ export interface BuildEditStartInputOptions {
   editAllowOverMinimum?: boolean;
   referenceIds?: string[];
   expand?: { left: number; top: number; right: number; bottom: number };
+  userLoras?: { id: string; weight: number }[];
   askOutputDirectory?: string;
   launchIds?: string[];
 }
@@ -295,6 +296,7 @@ export function buildEditStartInput(
       : {}),
     ...(options.referenceIds?.length ? { reference_ids: options.referenceIds } : {}),
     ...(options.expand ? { expand: options.expand } : {}),
+    ...(options.userLoras?.length ? { user_loras: options.userLoras } : {}),
   };
 }
 
