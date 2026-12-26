@@ -21,6 +21,26 @@ describe('backend text in German', () => {
       'Untertitel, die MP4 nicht speichern kann, wurden weggelassen.',
     ],
     [
+      'Bitmap subtitles cannot be stored in WebM and were omitted.',
+      'Bild-Untertitel lassen sich in WebM nicht speichern und wurden weggelassen.',
+    ],
+    [
+      'Subtitles could not be encoded by the selected video encoder and were omitted.',
+      'Untertitel konnten vom gewählten Videoencoder nicht kodiert werden und wurden weggelassen.',
+    ],
+    [
+      'Subtitles could not be carried on this system-codec export route and were omitted.',
+      'Untertitel konnten auf diesem System-Codec-Exportweg nicht übernommen werden und wurden weggelassen.',
+    ],
+    [
+      'The 6-channel audio was mixed down to stereo on this export route.',
+      'Der 6-Kanal-Ton wurde auf diesem Exportweg auf Stereo heruntergemischt.',
+    ],
+    [
+      'The 8-channel audio was mixed down to 5.1 on this export route.',
+      'Der 8-Kanal-Ton wurde auf diesem Exportweg auf 5.1 heruntergemischt.',
+    ],
+    [
       'The disk ran out of room while the sound and captions were added, so the video was saved without them. Adding them needs about 1.2 GB more free space.',
       'Beim Hinzufügen von Ton und Untertiteln war der Datenträger voll, daher wurde das Video ohne sie gespeichert. Dafür werden etwa 1.2 GB mehr freier Speicher benötigt.',
     ],
