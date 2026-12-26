@@ -400,3 +400,8 @@ rewrite_binaries
 
 # torch_import's loader wrapper hands a module its own loader back; the import system reads it.
 __loader__
+
+# Dormant <48 px small-face routing counters on FaceReport and VideoFaceRestorer (tested in
+# test_faces_geometry.py and test_faces_tracking.py; read by the small-face blind-test harness).
+small_restored
+small_faces_restored

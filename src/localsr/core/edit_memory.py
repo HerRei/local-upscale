@@ -133,6 +133,7 @@ def runs_on_cpu(model: dict) -> bool:
 
 # The engine feature that says an edit asked for the CPU runs a ``cpu_fallback`` bundle there.
 CPU_FALLBACK_FEATURE = "edit_cpu_fallback"
+EDIT_USER_LORAS_FEATURE = "edit_user_loras"
 # The automatic size of an edit on the CPU route: at 512 px one edit takes minutes on the CPU,
 # and each larger size about doubles that. A larger size chosen by hand still runs.
 CPU_FALLBACK_AUTO_EDGE = 512

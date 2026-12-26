@@ -24,7 +24,7 @@ os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.52")
 
 from localsr import __version__
 from localsr.core.disk_space import failure_fields, require_video_room
-from localsr.core.edit_memory import CPU_FALLBACK_FEATURE
+from localsr.core.edit_memory import CPU_FALLBACK_FEATURE, EDIT_USER_LORAS_FEATURE
 from localsr.core.edition import missing_features
 from localsr.core.eta import RemainingTime
 from localsr.core.image_formats import FITS_FEATURE, is_video_input
@@ -401,7 +401,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         # fill the new area. Listed always; the host offers it only when the user turned it on.
         "edit_expand",
         # `user_loras` on an edit_job_request: user-selected .safetensors LoRA adapters.
-        "edit_user_loras",
+        EDIT_USER_LORAS_FEATURE,
         # An edit_job_request on device "cpu" runs a catalog `cpu_fallback` bundle (FLUX.2 klein
         # 4B) on the CPU backend: the editor of a computer with no GPU that can edit.
         CPU_FALLBACK_FEATURE,

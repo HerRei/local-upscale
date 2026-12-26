@@ -47,6 +47,9 @@ from localsr.core.edit_memory import (
     with_expand_photo_model,
     with_user_loras,
 )
+from localsr.core.edit_memory import (
+    EDIT_USER_LORAS_FEATURE as EDIT_USER_LORAS_FEATURE,
+)
 from localsr.core.face_compositing import load_mask
 from localsr.core.image_formats import (
     PILLOW_INPUT_FORMATS,
@@ -89,7 +92,6 @@ STEP_MODEL_KIND = "step_model"
 # "full" runs the bundle's own steps and guidance; "lightning" adds the family's 4-step
 # LoRA from the catalog and runs its steps and guidance instead.
 EDIT_SPEEDS = ("full", "lightning")
-EDIT_USER_LORAS_FEATURE = "edit_user_loras"
 MAX_USER_LORAS = 6
 MIN_USER_LORA_WEIGHT = 0.0
 MAX_USER_LORA_WEIGHT = 2.0
