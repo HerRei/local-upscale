@@ -49,6 +49,7 @@ jobs:
             -config-file .github/actionlint.yaml \
             .github/workflows/*.yml
           "$RUNNER_TEMP/venv/bin/python" scripts/check_beta_readiness.py
+          "$RUNNER_TEMP/venv/bin/python" scripts/generate_rust_crate_notices.py --check
           "$RUNNER_TEMP/venv/bin/python" -m ruff check src tests scripts
           "$RUNNER_TEMP/venv/bin/python" -m ruff format --check src tests scripts
           "$RUNNER_TEMP/venv/bin/python" -m vulture src scripts packaging ci/vulture_whitelist.py \

@@ -38,7 +38,7 @@ def test_both_catalogs_list_mage_in_labs_with_mit_attribution() -> None:
         assert mage["support_tier"] == "labs", path
         assert mage["license_name"] == "MIT", path
         assert mage["attribution_required"] is True, path
-        assert mage["commercial_use_allowed"] is True, path
+        assert mage["commercial_use_allowed"] is False, path
         assert mage["terms_acceptance_required"] is False, path
 
 
@@ -48,6 +48,7 @@ def test_the_generator_writes_the_same_labs_entry() -> None:
     entry = after.split("models.append", 1)[0]
     assert '"support_tier": "labs"' in entry
     assert '"attribution_required": True' in entry
+    assert '"commercial_use_allowed": False' in entry
     # The description is the catalog's, split over source lines.
     description = _mage(CATALOGS[0])["description"]
     joined = "".join(part for part in entry.split('"')[1::2])

@@ -53,7 +53,7 @@
       "status": "manual-pass",
       "blocking": true,
       "scope": "models",
-      "summary": "Every catalog download names its author, source and license. NomosWebPhoto and HFA2k download under the author's CC BY 4.0 terms with attribution; the two HAT face checkpoints require a verified user import; no weights are bundled.",
+      "summary": "Every catalog download names its author, source and license. NomosWebPhoto and HFA2k download under the author's CC BY 4.0 terms with attribution; the two HAT face checkpoints were removed in 0.7.0 and are ignored by the application; no weights are bundled.",
       "next_action": "Keep the notices in sync with the catalog.",
       "evidence": "docs/model-licenses.md"
     },

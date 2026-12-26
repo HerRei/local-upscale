@@ -251,6 +251,13 @@
   MOV and Apple ProRes 422 HQ once a user FFmpeg is selected in Settings › Storage, and Windows
   Media Foundation MP4 exports stream the picture and mux the AAC soundtrack afterwards on trimmed
   and HDR jobs.
+- **Lossless embedded-audio passthrough.** When exporting video through an external FFmpeg or
+  8-bit system codecs with audio clean-up off, embedded audio tracks supported by native players
+  in the target container (such as AAC, MP3, ALAC, AC-3 and E-AC-3 in MP4 or MOV, PCM in MOV, or
+  supported tracks in MKV, including trimmed clips) are stream-copied unchanged (`-c:a copy` /
+  per-track packet copy) instead of re-encoded. On multi-track sources with mixed formats,
+  compatible tracks stay copied in their original order while tracks incompatible with MP4 native
+  playback, such as FLAC or Opus, are transcoded.
 - **Video previews play from a 10 s window.** Finished-video and source previews that the viewer
   cannot open directly now convert a 10-second window instead of copying the whole clip (#269).
 - **Repeat edits are faster.** Editing the same photo again with the same prompt skips the text

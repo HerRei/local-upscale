@@ -150,16 +150,16 @@ More on the [phone app page](https://localsr.com/phone/). The source is in
 There is no account, and your images and videos are never uploaded.
 
 A fresh install starts with a short setup, and nothing goes over the network before
-you finish it. Its first page has three switches: automatic update checks, an
-anonymous update count and crash reports. All three start on; you can switch each one
-off there or later in Settings.
+you finish it. Its first page presents three enabled-by-default switches: automatic
+update checks, an anonymous update count and crash reports. You can switch each one
+off there before finishing setup, or later in Settings.
 
 - **Update check:** at launch, LocalSR reads its update feed (for the beta,
   `localsr.com/updates/beta.json`). Updates come from GitHub Releases, and the app
   checks their signature before it replaces anything.
-- **Anonymous count:** after a check, at most once a day, the app sends its version,
+- **Anonymous count:** after a check, the app sends at most one successful count per UTC day with its version,
   platform and channel to my Mac mini at `macmini-ci.tail34a4e0.ts.net`, without an
-  install ID or cookies.
+  install ID or cookies (failed attempts may retry on a later check that day).
 - **Crash reports:** stored only on your computer and never sent by themselves. A
   report holds the app and system versions, the device kind, the running task and
   model, and redacted error details. You can read it and choose to open a GitHub
@@ -167,8 +167,9 @@ off there or later in Settings.
 - **Benchmark leaderboard:** only in builds that have one. Nothing is sent until you load
   the public board or choose *Share result* in the Benchmark panel; after you have loaded
   it once, it loads again when you open the panel. Sharing sends that run's benchmark
-  result (scores, times, device, preset and model speeds). The server keeps no IP address
-  and no cookie.
+  result (scores, times, device, preset and model speeds) without your IP address. The
+  server writes no persistent IP address, cookie or request log, holding IPv4 addresses or
+  IPv6 network prefixes only in memory (1-hour window) to rate-limit abuse.
 
 The Microsoft Store edition neither checks for updates nor sends the count. Models
 download from their authors on GitHub or Hugging Face when you choose them, and the
