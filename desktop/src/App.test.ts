@@ -25184,6 +25184,101 @@ describe('Square request answers', () => {
       await user.click(within(ask).getByRole('button', { name: /^Download .+, then preview$/ }));
       await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(1));
     });
+
+    it('keeps Preview on as a stable close toggle when an open square needs or runs a download, and auto-renders on completion', async () => {
+      const snapshot = squareSnapshot([image('photo', true)]);
+      const current = structuredClone(snapshot);
+      let finish: () => void = () => undefined;
+      api.downloadModel.mockImplementation(
+        (modelId: string) =>
+          new Promise<undefined>((resolve) => {
+            finish = () => {
+              current.catalog.models.find((model) => model.model_id === modelId)!.installed = true;
+              resolve(undefined);
+            };
+          }),
+      );
+      const user = await mountWith(snapshot);
+      api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+      await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+      await screen.findByRole('group', { name: 'Preview square controls' });
+
+      // Model becomes uninstalled while the square is open (e.g. switched to an uninstalled model).
+      current.catalog.models.forEach((model) => (model.installed = false));
+      stateChanged();
+
+      const inlineDl = await screen.findByRole('button', { name: /^Download \d+(?:\.\d+)? [A-Z]+$/ });
+      const footBtn = document.querySelector('.foot-preview-btn') as HTMLButtonElement;
+      expect(footBtn?.textContent?.trim()).toBe('Preview on');
+      expect(footBtn?.getAttribute('aria-pressed')).toBe('true');
+
+      // Clicking the inline Download button starts downloading while keeping Preview on in the footer.
+      api.requestPatchPreview.mockClear();
+      await user.click(inlineDl);
+      await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(1));
+      expect(
+        (document.querySelector('.foot-preview-btn') as HTMLButtonElement | null)?.textContent?.trim(),
+      ).toBe('Preview on');
+      expect(
+        document.querySelector('[role="progressbar"][aria-label="Preview download progress"]'),
+      ).toBeTruthy();
+
+      // Finishing the download automatically sends a forced preview request.
+      finish();
+      stateChanged();
+      await waitFor(() =>
+        expect(
+          api.requestPatchPreview.mock.calls.some(
+            ([req]) =>
+              (req as { mediaId: string; force: boolean }).mediaId === 'photo' &&
+              (req as { force: boolean }).force === true,
+          ),
+        ).toBe(true),
+      );
+
+      // Clicking Preview on closes the square cleanly.
+      await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+      await waitFor(() =>
+        expect(screen.queryByRole('group', { name: 'Preview square controls' })).toBeNull(),
+      );
+    });
+  });
+
+  it('persists preview_patch_size from the square size menu and re-requests the resized crop', async () => {
+    const bigPhoto = { ...image('photo', true), width: 1200, height: 900 };
+    const snapshot = squareSnapshot([bigPhoto]);
+    const current = structuredClone(snapshot);
+    const user = await mountWith(snapshot);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.setPreference.mockImplementation(async (name: string, value: unknown) => {
+      (current.settings as unknown as Record<string, unknown>)[name] = value;
+      stateChanged();
+    });
+
+    await user.click(document.querySelector('.foot-preview-btn') as HTMLButtonElement);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+    expect(api.requestPatchPreview.mock.calls.at(-1)![0]).toMatchObject({
+      mediaId: 'photo',
+      region: expect.objectContaining({ width: 384, height: 384 }),
+    });
+
+    api.requestPatchPreview.mockClear();
+    await user.click(screen.getByRole('button', { name: 'Preview size, 384 pixels' }));
+    await user.click(screen.getByRole('menuitemradio', { name: /512 px/ }));
+    expect(api.setPreference).toHaveBeenCalledWith('preview_patch_size', 512);
+
+    await waitFor(() =>
+      expect(
+        api.requestPatchPreview.mock.calls.some(
+          ([req]) =>
+            (req as { region: { width: number; height: number }; force: boolean }).region.width ===
+              512 &&
+            (req as { region: { width: number; height: number }; force: boolean }).region.height ===
+              512 &&
+            (req as { force: boolean }).force === true,
+        ),
+      ).toBe(true),
+    );
   });
 
   it('asks again for an answer that was dropped while the plan was worked out again', async () => {

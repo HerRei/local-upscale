@@ -34,11 +34,15 @@
   import { isPlayableSequence, isSequenceProxyReady } from './lib/previewSquare';
   import { sequenceFps } from './lib/videoSection';
   import {
+    PATCH_SIZE,
     centreRegion,
     clampPatchPan,
+    normalizePatchSize,
     patchPanBounds,
     pickPatchRegion,
     placeRegion,
+    resizePatchRegion,
+    sideFor,
     snapRegion,
     type PatchPlanEntry,
   } from './lib/previewPatch';
@@ -111,6 +115,7 @@
     MediaItem,
     PatchRegion,
     PatchState,
+    PreviewPatchSize,
     SequenceProxyStatus,
     UiSettings,
     VideoComparisonSources,
@@ -206,6 +211,22 @@
   export let patchDownloadProgress: {
     phase: 'downloading' | 'verifying' | 'preparing';
     percent: number;
+    started?: boolean;
+    current?: number;
+    total?: number;
+  } | null = null;
+  export let patchPreferredSize: PreviewPatchSize = PATCH_SIZE;
+  export let patchMemoryLimitedSize: PreviewPatchSize | null = null;
+  export let onSelectPatchSize: (size: PreviewPatchSize) => void = () => {};
+  export let patchKandinskyTileScale: number | null = null;
+  export let patchPendingDownload: {
+    targetsCount: number;
+    fileCount: number;
+    onlyTaef1: boolean;
+    resumable: boolean;
+    singleName: string;
+    sizeLabel: string;
+    tooltip: string;
   } | null = null;
   export let offline = false;
   export let patchEstimateSeconds = 0;
@@ -884,12 +905,29 @@
   ) {
     setPatchShown(false);
   }
+  $: normalizedPatchPreferredSize = normalizePatchSize(patchPreferredSize);
+  $: effectivePatchSize =
+    patchMemoryLimitedSize !== null && patchMemoryLimitedSize < normalizedPatchPreferredSize
+      ? normalizePatchSize(patchMemoryLimitedSize)
+      : normalizedPatchPreferredSize;
   // A remembered "on" has no position yet for a file opened later.
   $: if (patchOffered && patchShown && selectedMedia && !patchPositions[selectedMedia.id]) {
     const first = startingPatchPosition(selectedMedia);
     if (first) {
       patchPositions = { ...patchPositions, [selectedMedia.id]: first };
       patchMoved(selectedMedia.id, first);
+    }
+  }
+  $: if (selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0) {
+    const currentRegion = patchPositions[selectedMedia.id];
+    if (currentRegion) {
+      const image = { width: selectedMedia.width, height: selectedMedia.height };
+      const expectedSide = sideFor(image, effectivePatchSize);
+      if (currentRegion.width !== expectedSide || currentRegion.height !== expectedSide) {
+        const resized = resizePatchRegion(currentRegion, effectivePatchSize, image);
+        patchPositions = { ...patchPositions, [selectedMedia.id]: resized };
+        patchMoved(selectedMedia.id, resized);
+      }
     }
   }
 
@@ -923,7 +961,9 @@
     if (media.width <= 0 || media.height <= 0) return null;
     const image = { width: media.width, height: media.height };
     const pixels = sourcePixels(media);
-    return pixels ? pickPatchRegion(pixels, image) : centreRegion(image);
+    return pixels
+      ? pickPatchRegion(pixels, image, effectivePatchSize)
+      : centreRegion(image, effectivePatchSize);
   }
 
   function movePatchTo(region: PatchRegion): void {
@@ -1030,11 +1070,11 @@
     let region: PatchRegion | null = patchPositions[selectedMedia.id] ?? null;
     const image = { width: selectedMedia.width, height: selectedMedia.height };
     if (point) {
-      region = placeRegion(point, image);
+      region = placeRegion(point, image, effectivePatchSize);
       patchPositions = { ...patchPositions, [selectedMedia.id]: region };
       patchMoved(selectedMedia.id, region);
     } else if (region) {
-      region = snapRegion(region, image);
+      region = snapRegion(region, image, effectivePatchSize);
     } else {
       region = startingPatchPosition(selectedMedia);
       if (region) {
@@ -1135,10 +1175,14 @@
   /** Shows the patch with this step's chip pressed (the fix popover's link or Remove objects' Preview). */
   export function showPatchStep(key: string, point?: { x: number; y: number } | null): void {
     if (point && selectedMedia?.width && selectedMedia?.height) {
-      const region = placeRegion(point, {
-        width: selectedMedia.width,
-        height: selectedMedia.height,
-      });
+      const region = placeRegion(
+        point,
+        {
+          width: selectedMedia.width,
+          height: selectedMedia.height,
+        },
+        effectivePatchSize,
+      );
       patchPositions = { ...patchPositions, [selectedMedia.id]: region };
       patchMoved(selectedMedia.id, region);
     }
@@ -2331,7 +2375,11 @@
     const point = sourcePointAt(start.x, start.y, { x: start.panX, y: start.panY });
     if (!point) return;
     patchLayer?.moveTo(
-      placeRegion(point, { width: selectedMedia.width, height: selectedMedia.height }),
+      placeRegion(
+        point,
+        { width: selectedMedia.width, height: selectedMedia.height },
+        effectivePatchSize,
+      ),
     );
   }
 
@@ -2485,8 +2533,9 @@
     }
     if (!patchPressed && !patchOffered) return false;
     if (patchPressed) closeByUser();
-    else if (patchNeedsDownload && onPatchDownloadAsk) onPatchDownloadAsk();
-    else if (patchNeedsDownload && onPatchDownloadAndPreview) {
+    else if (patchNeedsDownload && !patchDownloadProgress && onPatchDownloadAsk)
+      onPatchDownloadAsk();
+    else if (patchNeedsDownload && !patchDownloadProgress && onPatchDownloadAndPreview) {
       if (!offline) onPatchDownloadAndPreview();
     } else showPatch();
     event.preventDefault();
@@ -3059,6 +3108,24 @@
         painting={paintsHere}
         keyInViewer={focusInViewer}
         downloadProgress={patchDownloadProgress}
+        preferredSize={normalizedPatchPreferredSize}
+        memoryLimitedSize={patchMemoryLimitedSize}
+        onSelectSize={onSelectPatchSize}
+        kandinskyTileScale={patchKandinskyTileScale}
+        pendingDownload={patchPendingDownload ??
+          (patchNeedsDownload
+            ? {
+                targetsCount: 1,
+                fileCount: 1,
+                onlyTaef1: false,
+                resumable: false,
+                singleName: '',
+                sizeLabel: patchDownloadSize,
+                tooltip: '',
+              }
+            : null)}
+        {offline}
+        onDownload={() => onPatchDownloadAndPreview?.()}
         expectedSeconds={patchEstimateSeconds}
         emptyReason={patchEmptyReason || undefined}
         backTo={patchBackTo}
@@ -3076,7 +3143,8 @@
 
   {#snippet patchButton()}
     {#if patchOffered && !hidePatchToggle}
-      {@const dlAction = patchNeedsDownload && !patchBlocked}
+      {@const dlAction =
+        !patchPressed && patchNeedsDownload && !patchBlocked && !patchDownloadProgress}
       <button
         type="button"
         class="patch-toggle"

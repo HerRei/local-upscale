@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   PATCH_SIZE,
+  PREVIEW_PATCH_SIZES,
   frameOnScreen,
+  kandinskyTileCountFor,
   matchedSteps,
   movePatch,
+  normalizePatchSize,
   patchAnswer,
   patchPanBounds,
   patchStepDone,
@@ -11,9 +14,11 @@ import {
   patchRequestKey,
   pickPatchRegion,
   placeRegion,
+  resizePatchRegion,
   runningText,
   shownStep,
   sideComplete,
+  sideFor,
   sideMark,
   snapRegion,
 } from './previewPatch';
@@ -682,5 +687,73 @@ describe('patchAnswer and patchStepDone', () => {
     expect(patchStepDone(ready, 'p1', { ...region, y: 0 }, 1)).toBe(false);
     expect(patchStepDone({ ...ready, region: null }, 'p1', region, 1)).toBe(false);
     expect(patchStepDone(undefined, 'p1', region, 1)).toBe(false);
+  });
+});
+
+describe('configurable preview patch sizes and TAEF1 step matching (0.8.1)', () => {
+  it('normalizes preview patch size presets with 384 fallback for unknown values', () => {
+    expect(PREVIEW_PATCH_SIZES).toEqual([192, 256, 384, 512, 768]);
+    for (const valid of PREVIEW_PATCH_SIZES) {
+      expect(normalizePatchSize(valid)).toBe(valid);
+    }
+    expect(normalizePatchSize(undefined)).toBe(PATCH_SIZE);
+    expect(normalizePatchSize(null)).toBe(384);
+    expect(normalizePatchSize(1024)).toBe(384);
+    expect(normalizePatchSize('512')).toBe(384);
+    expect(normalizePatchSize(-64)).toBe(384);
+  });
+
+  it('clamps sideFor and resizes regions around their current centre with 16 px snapping', () => {
+    const big = { width: 2000, height: 1500 };
+    expect(sideFor(big, 768)).toBe(768);
+    expect(sideFor({ width: 480, height: 640 }, 768)).toBe(480);
+
+    // Centre of (800, 560, 384, 384) is (992, 752) -> growing to 512 places top-left at (736, 496).
+    const grown = resizePatchRegion({ x: 800, y: 560, width: 384, height: 384 }, 512, big);
+    expect(grown).toEqual({ x: 736, y: 496, width: 512, height: 512 });
+
+    // Shrinking back to 192 around (992, 752) places top-left at (896, 656).
+    const shrunk = resizePatchRegion(grown, 192, big);
+    expect(shrunk).toEqual({ x: 896, y: 656, width: 192, height: 192 });
+
+    // Near bottom-right corner, growing to 768 clamps inside image bounds cleanly.
+    const corner = resizePatchRegion({ x: 1808, y: 1312, width: 192, height: 192 }, 768, big);
+    expect(corner.width).toBe(768);
+    expect(corner.height).toBe(768);
+    expect(corner.x + corner.width).toBeLessThanOrEqual(big.width);
+    expect(corner.y + corner.height).toBeLessThanOrEqual(big.height);
+    expect(corner.x % 16).toBe(0);
+    expect(corner.y % 16).toBe(0);
+  });
+
+  it('computes Kandinsky ImageSR 4B output tile counts across sizes and scales', () => {
+    const big = { width: 2400, height: 1800 };
+    // At 4× (256 source-px tile, +64 px padding): 192 -> 256 crop = 1 tile; 256 & 384 -> 4 tiles; 512 -> 9; 768 -> 16.
+    expect(kandinskyTileCountFor(192, big, 4)).toBe(1);
+    expect(kandinskyTileCountFor(256, big, 4)).toBe(4);
+    expect(kandinskyTileCountFor(384, big, 4)).toBe(4);
+    expect(kandinskyTileCountFor(512, big, 4)).toBe(9);
+    expect(kandinskyTileCountFor(768, big, 4)).toBe(16);
+    // At 2× (512 source-px tile): 192..384 fit 1 tile; 512..768 use 4 tiles.
+    expect(kandinskyTileCountFor(384, big, 2)).toBe(1);
+    expect(kandinskyTileCountFor(512, big, 2)).toBe(4);
+    expect(kandinskyTileCountFor(768, big, 2)).toBe(4);
+  });
+
+  it('preserves a missing taef1 preview-decoder step on a Kandinsky upscale entry and names it in sideMark', () => {
+    const taef1State: PatchState = {
+      state: 'ready',
+      media_id: 'p1',
+      region: { x: 0, y: 0, width: 384, height: 384 },
+      estimate_seconds: 0,
+      error: '',
+      steps: [step({ kind: 'upscale', model_id: 'taef1', state: 'missing' })],
+    };
+    const matched = matchedSteps(taef1State, [
+      { key: 'upscale', name: '4×', modelId: 'kandinsky_imagesr_2_q8', modelName: 'Kandinsky ImageSR 2.0' },
+    ]);
+    expect(matched[0].state).toBe('missing');
+    expect(matched[0].model_id).toBe('taef1');
+    expect(sideMark(taef1State, false)).toBe('Fast preview decoder is not downloaded.');
   });
 });

@@ -6,6 +6,7 @@ import { plainError } from './plainError';
 import { patchAnswer } from './previewPatch';
 import {
   PreviewSquare,
+  bundleUsesTaef1,
   draftSettingsFor,
   followAutopilotSuggestionPick,
   footPreviewTitleFor,
@@ -16,6 +17,7 @@ import {
   isSectionSequence,
   isSquareDisabled,
   isSquareOffered,
+  memoryLimitedPatchSizeFor,
   patchActiveAnswerFor,
   patchBBundleFor,
   patchBModelFor,
@@ -29,6 +31,7 @@ import {
   patchMissingStageFor,
   patchMissingStepIdFor,
   patchMissingTargetFor,
+  patchPendingDownloads,
   patchRowLabel,
   patchSlotStageFor,
   patchStageLimitFor,
@@ -1358,7 +1361,7 @@ describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
         patchNeedsDownload: true,
         patchDownloadSize: '120 MB',
       }),
-    ).toBe('Downloads the missing models (120 MB), then previews one square (P)');
+    ).toBe('Close the one-square preview (P or Esc)');
 
     expect(
       footPreviewTitleFor({
@@ -1586,5 +1589,192 @@ describe('PreviewSquare S43 foot preview and preview-menu derivations', () => {
     expect(unknownResult.targets.map((t) => t.model_id)).toEqual(['unknown_m']);
     expect(unknownResult.unknownSize).toBe(true);
     expect(unknownResult.sizeLabel).toBe('');
+  });
+
+  it('tracks TAEF1 fast preview decoder in patchPendingDownloads and steps down generative preview size under tight live memory', () => {
+    const snap = demoSnapshot();
+    const taef1Entry: CatalogModel = {
+      ...snap.catalog.models[0],
+      model_id: 'taef1',
+      name: 'TAEF1 Preview Decoder',
+      filename: 'taef1.safetensors',
+      size_bytes: 9_848_636,
+      sha256: 'sha-taef1',
+      download_url: 'https://example.test/taef1',
+      commercial_use_allowed: true,
+      automated_download_allowed: true,
+      terms_acceptance_required: false,
+      installed: false,
+    };
+    const baseBundle: CatalogVideoModel = {
+      model_id: 'kandinsky_imagesr_2_q8',
+      name: 'Kandinsky ImageSR 2.0 — Q8',
+      description: '',
+      family: 'kandinsky_imagesr_2',
+      engine_kind: 'kandinsky_sr',
+      files: [],
+      scales: [2, 4],
+      parameters: ['creativity', 'fast_preview_decoder'],
+      license_name: 'MIT',
+      license_url: '',
+      author: 'ai-forever',
+      source_url: '',
+      min_unified_memory_gb: 16,
+      min_vram_gb: 8,
+      temporal_window: 1,
+      temporal_overlap: 0,
+      commercial_use_allowed: true,
+      automated_download_allowed: true,
+      terms_acceptance_required: false,
+      engine_id: 'localsr.kandinsky',
+      support_tier: 'supported',
+      total_size_bytes: 5_100_000_000,
+      installed: true,
+    };
+    const installedQ8: CatalogVideoModel = baseBundle;
+    const installedInt8: CatalogVideoModel = {
+      ...baseBundle,
+      model_id: 'kandinsky_imagesr_2_int8',
+      parameters: ['creativity'],
+    };
+    const flash: CatalogVideoModel = {
+      ...baseBundle,
+      model_id: 'kandinsky_imagesr_2_flash_q8',
+      family: 'kandinsky_imagesr_2_flash',
+    };
+    const snapWithTaef1 = {
+      ...snap,
+      catalog: {
+        ...snap.catalog,
+        photo_models: [installedQ8, installedInt8, flash],
+        step_downloads: [taef1Entry],
+      },
+    };
+    expect(
+      bundleUsesTaef1('kandinsky_imagesr_2_q8', snapWithTaef1, { fast_preview_decoder: true }),
+    ).toBe(true);
+    expect(
+      bundleUsesTaef1('kandinsky_imagesr_2_q8', snapWithTaef1, { fast_preview_decoder: false }),
+    ).toBe(false);
+    expect(
+      bundleUsesTaef1('kandinsky_imagesr_2_int8', snapWithTaef1, { fast_preview_decoder: true }),
+    ).toBe(false);
+
+    const q8Plan: PlanStage[] = [
+      {
+        kind: 'upscale',
+        role: 'primary',
+        label: 'Upscale ×4',
+        photoModel: installedQ8,
+        installed: true,
+        canDownload: true,
+        needsFile: false,
+        sizeBytes: 0,
+      },
+    ];
+    const onlyTaef1 = patchPendingDownloads({
+      plan: q8Plan,
+      snapshot: snapWithTaef1,
+      primaryParams: { fast_preview_decoder: true },
+    });
+    expect(onlyTaef1.targets.map((t) => t.model_id)).toEqual(['taef1']);
+    expect(onlyTaef1.onlyTaef1).toBe(true);
+    expect(onlyTaef1.fileCount).toBe(1);
+    expect(onlyTaef1.sizeLabel).toBe('10 MB');
+
+    // Flash 4× on tight MPS memory steps down from 768 px to a smaller safe preset.
+    const GIB = 1024 ** 3;
+    const tightCaps = {
+      ...snap.capabilities,
+      system_ram_total: 16 * GIB,
+      system_ram_available: 7.4 * GIB,
+      devices: [
+        {
+          id: 'mps',
+          type: 'mps',
+          name: 'Apple M1 Pro',
+          total_memory: 16 * GIB,
+          free_memory: 7.4 * GIB,
+          supports_fp16: true,
+          is_integrated: true,
+          recommended_tile_sizes: [256],
+          neural_engine: true,
+        },
+      ],
+    };
+    const stepped = memoryLimitedPatchSizeFor({
+      preferredSize: 768,
+      imageWidth: 3000,
+      imageHeight: 2000,
+      outputScale: 4,
+      deviceId: 'mps',
+      capabilities: tightCaps,
+      liveAvailableRam: 7.4 * GIB,
+      models: [flash],
+    });
+    expect(stepped).toBeLessThan(768);
+    expect([192, 256, 384, 512]).toContain(stepped);
+
+    // Plenty of memory keeps 768 px untouched.
+    const roomyCaps = {
+      ...tightCaps,
+      system_ram_available: 24 * GIB,
+      devices: [{ ...tightCaps.devices[0], total_memory: 32 * GIB, free_memory: 24 * GIB }],
+    };
+    expect(
+      memoryLimitedPatchSizeFor({
+        preferredSize: 768,
+        imageWidth: 3000,
+        imageHeight: 2000,
+        outputScale: 4,
+        deviceId: 'mps',
+        capabilities: roomyCaps,
+        liveAvailableRam: 24 * GIB,
+        models: [flash],
+      }),
+    ).toBe(768);
+  });
+
+  it('forces an immediate preview run without 400 ms debounce when a missing dependency finishes installing', () => {
+    vi.useFakeTimers();
+    const isTauriSpy = vi.spyOn(api, 'isTauri').mockReturnValue(true);
+    const reqSpy = vi.spyOn(api, 'requestPatchPreview').mockResolvedValue(undefined);
+    try {
+      const square = new PreviewSquare({
+        isOpen: () => true,
+        patchState: () => undefined,
+        setPending: () => {},
+        setErrors: () => {},
+        onWantedKeyChange: () => {},
+        onAnsweredKeyChange: () => {},
+        onSettleTimersChange: () => {},
+      });
+      const baseSnap = demoSnapshot();
+      const request: PatchWanted = {
+        mediaId: 'm1',
+        slot: 'a',
+        region: { x: 160, y: 96, width: 384, height: 384 },
+        input: buildStartInput(baseSnap.settings, {
+          mediaIds: ['m1'],
+          task: 'upscale',
+          batchMode: false,
+          hasAudio: false,
+        }),
+      };
+
+      // Initial open while uninstalled ('10': Kandinsky installed, taef1 missing) sends initial check.
+      square.syncPatch('a', request, '10');
+      expect(reqSpy).toHaveBeenCalledTimes(1);
+      reqSpy.mockClear();
+
+      // External / inline download finishes ('10' -> '11') at the exact same place: fires immediately with force=true!
+      square.syncPatch('a', request, '11');
+      expect(reqSpy).toHaveBeenCalledTimes(1);
+      expect(reqSpy.mock.calls[0][0].force).toBe(true);
+    } finally {
+      isTauriSpy.mockRestore();
+      reqSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

@@ -999,6 +999,12 @@ pub struct UiSettings {
     /// The preview patch was turned on once, so it stays on.
     #[serde(default)]
     pub preview_patch_shown: bool,
+    /// Preferred preview square side in source pixels (`192`, `256`, `384`, `512` or `768`).
+    #[serde(
+        default = "default_preview_patch_size",
+        deserialize_with = "deserialize_preview_patch_size"
+    )]
+    pub preview_patch_size: u32,
     /// Suggestions (Settings › Labs): `Check this photo` and the plan it suggests. Off until
     /// the user turns it on.
     #[serde(default)]
@@ -1253,6 +1259,27 @@ fn default_preview_patch() -> String {
     "auto".into()
 }
 
+pub(crate) const DEFAULT_PREVIEW_PATCH_SIZE: u32 = 384;
+
+pub(crate) fn is_valid_preview_patch_size(size: u32) -> bool {
+    matches!(size, 192 | 256 | 384 | 512 | 768)
+}
+
+fn default_preview_patch_size() -> u32 {
+    DEFAULT_PREVIEW_PATCH_SIZE
+}
+
+fn deserialize_preview_patch_size<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| is_valid_preview_patch_size(n))
+        .unwrap_or_else(default_preview_patch_size))
+}
+
 fn deserialize_preview_patch<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
@@ -1393,6 +1420,7 @@ impl Default for UiSettings {
             recipe_recent: Vec::new(),
             preview_patch: default_preview_patch(),
             preview_patch_shown: false,
+            preview_patch_size: default_preview_patch_size(),
             suggestions: false,
             photo_recover: false,
             photo_flash: false,

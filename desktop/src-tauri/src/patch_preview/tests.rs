@@ -1078,7 +1078,7 @@ fn an_untimed_photo_bundle_waits_for_a_click() {
         let database = lock(&harness_b.state.database).unwrap();
         database.record_patch_seconds(NOISE, "cpu", 1.0).unwrap();
         database
-            .record_patch_seconds(&timing_key(KANDINSKY, 2), "cpu", 3.0)
+            .record_patch_seconds(&timing_key(KANDINSKY, 2, 384), "cpu", 3.0)
             .unwrap();
     }
     request_checked(&harness_b.state, harness_b.ask("a", input_b.clone())).unwrap();
@@ -1089,7 +1089,7 @@ fn an_untimed_photo_bundle_waits_for_a_click() {
         let database = lock(&harness_c.state.database).unwrap();
         database.record_patch_seconds(NOISE, "cpu", 1.0).unwrap();
         database
-            .record_patch_seconds(&timing_key(KANDINSKY, 2), "cpu", 30.0)
+            .record_patch_seconds(&timing_key(KANDINSKY, 2, 384), "cpu", 30.0)
             .unwrap();
     }
     request_checked(&harness_c.state, harness_c.ask("a", input_c)).unwrap();
@@ -1099,9 +1099,13 @@ fn an_untimed_photo_bundle_waits_for_a_click() {
 
 #[test]
 fn a_photo_bundle_is_timed_per_mode_and_a_new_creativity_runs_it_again() {
-    assert_eq!(timing_key(KANDINSKY, 1), format!("{KANDINSKY}@x1"));
-    assert_eq!(timing_key(KANDINSKY, 3), format!("{KANDINSKY}@x4"));
-    assert_eq!(timing_key(UPSCALER, 2), UPSCALER);
+    assert_eq!(timing_key(KANDINSKY, 1, 384), format!("{KANDINSKY}@x1"));
+    assert_eq!(timing_key(KANDINSKY, 3, 384), format!("{KANDINSKY}@x4"));
+    assert_eq!(
+        timing_key(KANDINSKY, 4, 512),
+        format!("{KANDINSKY}@x4@512px")
+    );
+    assert_eq!(timing_key(UPSCALER, 2, 384), UPSCALER);
     let harness = Harness::new();
     let mut input = with_kandinsky(&harness, true);
     {
@@ -1109,10 +1113,10 @@ fn a_photo_bundle_is_timed_per_mode_and_a_new_creativity_runs_it_again() {
         database.record_patch_seconds(NOISE, "cpu", 0.5).unwrap();
         // 2 s for its one tile at x2, 8 s for its four at x4.
         database
-            .record_patch_seconds(&timing_key(KANDINSKY, 2), "cpu", 2.0)
+            .record_patch_seconds(&timing_key(KANDINSKY, 2, 384), "cpu", 2.0)
             .unwrap();
         database
-            .record_patch_seconds(&timing_key(KANDINSKY, 4), "cpu", 8.0)
+            .record_patch_seconds(&timing_key(KANDINSKY, 4, 384), "cpu", 8.0)
             .unwrap();
     }
     request_checked(&harness.state, harness.ask("a", input.clone())).unwrap();
@@ -1123,7 +1127,7 @@ fn a_photo_bundle_is_timed_per_mode_and_a_new_creativity_runs_it_again() {
     assert_eq!(
         lock(&harness.state.database)
             .unwrap()
-            .patch_seconds(&timing_key(KANDINSKY, 2), "cpu")
+            .patch_seconds(&timing_key(KANDINSKY, 2, 384), "cpu")
             .unwrap(),
         Some(3.0)
     );
@@ -1931,4 +1935,112 @@ fn truncated_prefix_without_primary_sends_output_scale_one() {
     let steps = harness.patch("a").steps;
     assert_eq!(steps[1].state, "missing");
     assert_eq!(steps[1].model_id, "ddcolor_modelscope");
+}
+
+#[test]
+fn configurable_patch_sizes_up_to_768_are_accepted_and_stepped_down_region_updates_snapshot() {
+    let harness = Harness::new();
+    let mut ask = harness.ask("a", input());
+    ask.region = PatchRegion {
+        x: 64,
+        y: 64,
+        width: 768,
+        height: 768,
+    };
+    ask.force = true;
+    request_checked(&harness.state, ask).unwrap();
+    let sent = harness.messages().pop().unwrap();
+    assert_eq!(sent["data"]["region"]["width"], 768);
+    assert_eq!(sent["data"]["region"]["height"], 768);
+
+    let patch_id = lock(&harness.state.patch).unwrap().a.patch_id.clone();
+    apply_message(
+        &harness.state,
+        &WorkerEnvelope {
+            message_type: "patch_completed".into(),
+            data: json!({
+                "patch_id": patch_id,
+                "elapsed_seconds": 1.2,
+                "stale": false,
+                "region": { "x": 256, "y": 256, "width": 384, "height": 384 }
+            }),
+        },
+    )
+    .unwrap();
+    let patch = harness.patch("a");
+    assert_eq!(patch.state, "ready");
+    assert_eq!(
+        patch.region,
+        Some(PatchRegion {
+            x: 256,
+            y: 256,
+            width: 384,
+            height: 384,
+        })
+    );
+
+    let mut oversized = harness.ask("a", input());
+    oversized.region.width = 800;
+    oversized.region.height = 800;
+    assert!(request_checked(&harness.state, oversized).is_err());
+}
+
+#[test]
+fn fast_preview_decoder_marks_taef1_missing_when_kandinsky_is_installed_without_taef1() {
+    let harness = Harness::new();
+    {
+        let mut engine = lock(&harness.state.engine).unwrap();
+        engine
+            .as_mut()
+            .unwrap()
+            .features
+            .push("image_kandinsky_sr".into());
+        let mut catalog = lock(&harness.state.catalog).unwrap();
+        let bundle = catalog
+            .photo_models
+            .iter_mut()
+            .find(|m| m.model_id == KANDINSKY)
+            .unwrap();
+        bundle.installed = true;
+        bundle.installed_path = Some(harness._directory.path().to_string_lossy().into_owned());
+        if let Some(taef1) = catalog
+            .step_downloads
+            .iter_mut()
+            .find(|m| m.model_id == "taef1")
+        {
+            taef1.installed = false;
+        }
+    }
+    let mut ask_input = input();
+    ask_input.model_id = KANDINSKY.into();
+    let mut params = serde_json::Map::new();
+    params.insert("fast_preview_decoder".into(), json!(true));
+    ask_input.primary_params = Some(params);
+
+    let mut ask = harness.ask("a", ask_input.clone());
+    ask.force = true;
+    request_checked(&harness.state, ask).unwrap();
+    let steps = harness.patch("a").steps;
+    assert_eq!(steps[0].state, "waiting");
+    assert_eq!(steps[1].state, "missing");
+    assert_eq!(steps[1].model_id, "taef1");
+    let sent = harness.messages().pop().unwrap();
+    assert_eq!(sent["data"]["stages"].as_array().unwrap().len(), 1);
+
+    // Once taef1 is installed, the primary Kandinsky stage runs too.
+    {
+        let mut catalog = lock(&harness.state.catalog).unwrap();
+        let taef1 = catalog
+            .step_downloads
+            .iter_mut()
+            .find(|m| m.model_id == "taef1")
+            .unwrap();
+        taef1.installed = true;
+    }
+    let mut ready_ask = harness.ask("a", ask_input);
+    ready_ask.force = true;
+    request_checked(&harness.state, ready_ask).unwrap();
+    assert!(harness.patch("a").steps.iter().all(|s| s.state != "missing"));
+    let sent = harness.messages().pop().unwrap();
+    assert_eq!(sent["data"]["stages"].as_array().unwrap().len(), 2);
 }

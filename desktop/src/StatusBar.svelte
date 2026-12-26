@@ -493,7 +493,7 @@
     : isRunning && !view.sectionOn
       ? (view.addLabel.pair ? 1 : 0) + (view.canCancelSelectedImage ? 1 : 0) + 1
       : view.preparing
-        ? 1 + (view.sectionOn ? 1 : 0)
+        ? 1 + (view.sectionOn || (Boolean(view.patchOn) && !view.resultActionsVisible) ? 1 : 0)
         : (view.scopeChoice ? (view.offerEditRest ? 2 : 1) : 0) +
           (view.sectionOn || (hasPreview && !view.resultActionsVisible) ? 1 : 0);
 
@@ -562,7 +562,7 @@
         title: $t('statusBar.useAsInputTitle'),
         onSelect: () => void actions.useResultAsInput(),
       });
-      if (!view.sectionOn && !isRunning && !view.preparing && hasPreview) {
+      if (!view.sectionOn && !isRunning && (!view.preparing || view.patchOn) && hasPreview) {
         if (view.bothPreviewsOffered && !view.anyPreviewOn) {
           items.push({
             id: 'preview-square',
@@ -772,7 +772,7 @@
           ? $t('statusBar.action.cancelling')
           : $t('statusBar.action.cancelDownload', { count: cancellableDownloadCount })}
       </button>{/if}
-    {#if view.sectionOn || (!isRunning && !view.preparing && hasPreview && !view.resultActionsVisible)}
+    {#if view.sectionOn || (!isRunning && (!view.preparing || view.patchOn) && hasPreview && !view.resultActionsVisible)}
       <span class="pop-anchor" bind:this={anchor}>
         <button
           bind:this={button}

@@ -13,11 +13,14 @@ import {
   type StageTarget,
 } from './plan';
 import {
+  PREVIEW_PATCH_SIZES,
   isPatchPlanStage,
+  normalizePatchSize,
   patchRequestKey,
   patchStepDone,
   type PatchPlanEntry,
 } from './previewPatch';
+import { FAST_PREVIEW_DECODER_PARAM, FLASH_FAMILY, RECOVER_ENGINE_KIND } from './photoBundles';
 import { buildStartInput } from './startInput';
 import { preparingNote } from './startReasons';
 import type {
@@ -33,6 +36,7 @@ import type {
   PatchRegion,
   PatchReplace,
   PatchState,
+  PreviewPatchSize,
   StartBatchInput,
   TaskKind,
   UiSettings,
@@ -143,12 +147,19 @@ export function patchMissingTargetFor(
   );
 }
 
+export const TAEF1_MODEL_ID = 'taef1';
+
 export interface PatchPendingDownloads {
   targets: StageTarget[];
   bytes: number;
   unknownSize: boolean;
   sizeLabel: string;
   hasManualOrTermsMissing: boolean;
+  fileCount: number;
+  onlyTaef1: boolean;
+  resumable: boolean;
+  singleName: string;
+  tooltip: string;
 }
 
 function downloadFileKey(file: {
@@ -159,15 +170,40 @@ function downloadFileKey(file: {
   return file.sha256 || file.filename || file.download_url || '';
 }
 
+export function bundleUsesTaef1(
+  modelId: string | undefined,
+  snapshot: Pick<AppSnapshot, 'catalog'> | null | undefined,
+  primaryParams: Readonly<Record<string, unknown>> | null | undefined,
+): boolean {
+  if (!modelId || !snapshot || primaryParams?.[FAST_PREVIEW_DECODER_PARAM] !== true) return false;
+  const bundle = (snapshot.catalog.photo_models ?? []).find((entry) => entry.model_id === modelId);
+  return Boolean(bundle?.parameters?.includes(FAST_PREVIEW_DECODER_PARAM));
+}
+
+function targetDisplayName(
+  target: StageTarget,
+  snapshot: Pick<AppSnapshot, 'catalog' | 'edit'> | null | undefined,
+): string {
+  if (target.model_id === TAEF1_MODEL_ID) return '';
+  if (snapshot) {
+    const named = modelDisplayName(snapshot, target.model_id, true);
+    if (named && named !== 'a model') return named;
+  }
+  return 'display_name' in target && target.display_name
+    ? target.display_name
+    : target.name.split(' — ')[0];
+}
+
 /**
  * Combined remaining download targets and bytes for a square preview:
- * covers slot A's non-video-only stages (primary + step downloads), slot B (`patchBPick` or
- * `suggestionPick`), and any host-reported missing step models; deduplicates models and shared
- * bundle files; subtracts resumable partial bytes already kept on disk.
+ * covers slot A's non-video-only stages (primary + step downloads + optional TAEF1 preview decoder),
+ * slot B (`patchBPick` or `suggestionPick`), and any host-reported missing step models;
+ * deduplicates models and shared bundle files; subtracts resumable partial bytes kept on disk.
  */
 export function patchPendingDownloads(input: {
   plan: readonly PlanStage[];
   snapshot: Pick<AppSnapshot, 'catalog' | 'edit'> | null | undefined;
+  primaryParams?: Readonly<Record<string, unknown>> | null;
   patchBPick?: PatchReplace | null;
   suggestionPick?: SuggestionPick | null;
   patchAnswerA?: PatchState | null;
@@ -195,16 +231,34 @@ export function patchPendingDownloads(input: {
     candidates.push(target);
   };
 
+  const taef1Entry = (input.snapshot?.catalog.step_downloads ?? []).find(
+    (entry) => entry.model_id === TAEF1_MODEL_ID,
+  );
+  let wantsTaef1 = false;
+
   for (const stage of input.plan) {
     if (!isPatchPlanStage(stage)) continue;
     if (stage.needsFile) hasManualOrTermsMissing = true;
     consider(stagePrimaryTarget(stage));
     for (const file of stage.downloads ?? []) consider(file);
+    if (
+      stage.role === 'primary' &&
+      stage.photoModel &&
+      bundleUsesTaef1(stage.photoModel.model_id, input.snapshot, input.primaryParams)
+    ) {
+      wantsTaef1 = true;
+    }
   }
 
   if (input.snapshot) {
     if (input.patchBPick?.model_id) {
       consider(findDownloadModel(input.snapshot, input.patchBPick.model_id));
+      if (
+        input.patchBPick.fix === 'upscale' &&
+        bundleUsesTaef1(input.patchBPick.model_id, input.snapshot, input.primaryParams)
+      ) {
+        wantsTaef1 = true;
+      }
     }
     if (input.suggestionPick) {
       const change = input.suggestionPick.change;
@@ -216,6 +270,7 @@ export function patchPendingDownloads(input: {
       ];
       for (const id of ids) {
         if (id) consider(findDownloadModel(input.snapshot, id));
+        if (bundleUsesTaef1(id, input.snapshot, input.primaryParams)) wantsTaef1 = true;
       }
     }
     for (const answer of [input.patchAnswerA, input.patchAnswerB]) {
@@ -227,58 +282,198 @@ export function patchPendingDownloads(input: {
     }
   }
 
+  if (wantsTaef1 && taef1Entry) {
+    consider(taef1Entry);
+  }
+
   if (candidates.length === 0) {
-    return { targets: [], bytes: 0, unknownSize: false, sizeLabel: '', hasManualOrTermsMissing };
+    return {
+      targets: [],
+      bytes: 0,
+      unknownSize: false,
+      sizeLabel: '',
+      hasManualOrTermsMissing,
+      fileCount: 0,
+      onlyTaef1: false,
+      resumable: false,
+      singleName: '',
+      tooltip: '',
+    };
   }
 
   const seenMissingFiles = new Set<string>();
   let bytes = 0;
   let unknownSize = false;
+  let unkeyedFileCount = 0;
+  let resumable = false;
+  const tooltipParts: string[] = [];
 
   for (const target of candidates) {
+    const labelName =
+      target.model_id === TAEF1_MODEL_ID ? 'TAEF1' : targetDisplayName(target, input.snapshot);
     if ('total_size_bytes' in target) {
       const total = target.total_size_bytes || 0;
       const baseMissing = target.missing_size_bytes ?? total;
       if (total <= 0) {
         unknownSize = true;
+        unkeyedFileCount += 1;
+        if (labelName) tooltipParts.push(labelName);
         continue;
       }
       const alreadyInstalled = Math.max(0, total - baseMissing);
       let overlap = 0;
+      let hadFiles = false;
       for (const file of target.files ?? []) {
         const key = downloadFileKey(file);
         if (!key) continue;
+        hadFiles = true;
         if (seenMissingFiles.has(key)) {
           overlap += file.size_bytes || 0;
         } else if (alreadyInstalled === 0 || (file.size_bytes || 0) > alreadyInstalled) {
           seenMissingFiles.add(key);
         }
       }
+      if (!hadFiles) unkeyedFileCount += 1;
       const marginal = Math.max(0, baseMissing - overlap);
       const partialKept = Math.max(0, Math.max(0, kept[target.model_id] ?? 0) - alreadyInstalled);
-      bytes += Math.max(0, marginal - partialKept);
+      if (partialKept > 0) resumable = true;
+      const rem = Math.max(0, marginal - partialKept);
+      bytes += rem;
+      if (labelName) tooltipParts.push(rem > 0 ? `${labelName} (${formatBytes(rem)})` : labelName);
     } else {
       const size = target.size_bytes || 0;
       if (size <= 0) {
         unknownSize = true;
+        unkeyedFileCount += 1;
+        if (labelName) tooltipParts.push(labelName);
         continue;
       }
       const key = downloadFileKey(target);
       if (key && seenMissingFiles.has(key)) continue;
       if (key) seenMissingFiles.add(key);
+      else unkeyedFileCount += 1;
       const partialKept = Math.max(0, kept[target.model_id] ?? 0);
-      bytes += Math.max(0, size - partialKept);
+      if (partialKept > 0) resumable = true;
+      const rem = Math.max(0, size - partialKept);
+      bytes += rem;
+      if (labelName) tooltipParts.push(rem > 0 ? `${labelName} (${formatBytes(rem)})` : labelName);
     }
   }
 
   const isUnknown = unknownSize || bytes <= 0;
+  const fileCount = Math.max(1, seenMissingFiles.size + unkeyedFileCount);
+  const onlyTaef1 = candidates.length === 1 && candidates[0].model_id === TAEF1_MODEL_ID;
+  const singleName =
+    candidates.length === 1 && !onlyTaef1 ? targetDisplayName(candidates[0], input.snapshot) : '';
   return {
     targets: candidates,
     bytes,
     unknownSize: isUnknown,
     sizeLabel: isUnknown ? '' : formatBytes(bytes),
     hasManualOrTermsMissing,
+    fileCount,
+    onlyTaef1,
+    resumable,
+    singleName,
+    tooltip: tooltipParts.join(', '),
   };
+}
+
+const GIB = 1024 ** 3;
+const PATCH_PADDING_PX = 32;
+
+/**
+ * Largest safe preview patch preset (`<= preferredSize`) when a whole-crop generative model's
+ * memory requirement exceeds known live free memory on the active device; returns `preferredSize`
+ * when no reduction is required or live telemetry is unavailable.
+ */
+export function memoryLimitedPatchSizeFor(input: {
+  preferredSize: number;
+  imageWidth: number;
+  imageHeight: number;
+  outputScale: number;
+  precision?: string;
+  deviceId: string;
+  capabilities?: Pick<CapabilityInfo, 'devices' | 'system_ram_total' | 'system_ram_available'> | null;
+  liveAvailableRam?: number;
+  models: readonly (CatalogVideoModel | undefined)[];
+}): PreviewPatchSize {
+  const preferred = normalizePatchSize(input.preferredSize);
+  const bundles = input.models.filter((m): m is CatalogVideoModel => Boolean(m));
+  if (!bundles.length || !input.capabilities) return preferred;
+  const device = input.capabilities.devices.find((entry) => entry.id === input.deviceId);
+  const backend = device?.type.toLowerCase() ?? '';
+  if (backend !== 'mps' && backend !== 'cuda' && backend !== 'rocm') return preferred;
+  const hostFree =
+    (input.liveAvailableRam ?? 0) > 0
+      ? input.liveAvailableRam!
+      : (input.capabilities.system_ram_available ?? 0);
+  const gpuFree =
+    backend === 'mps'
+      ? Math.min(device?.free_memory || hostFree, hostFree || device?.free_memory || 0)
+      : (device?.free_memory ?? 0);
+  if (!(gpuFree > 0)) return preferred;
+
+  const fitsAtSide = (bundle: CatalogVideoModel, candidateSide: number): boolean => {
+    const clampedSide = Math.max(
+      1,
+      Math.min(candidateSide, Math.max(1, input.imageWidth), Math.max(1, input.imageHeight)),
+    );
+    const cropW = Math.min(Math.max(1, input.imageWidth), clampedSide + 2 * PATCH_PADDING_PX);
+    const cropH = Math.min(Math.max(1, input.imageHeight), clampedSide + 2 * PATCH_PADDING_PX);
+    const scales = bundle.scales ?? [4];
+    const factor =
+      input.outputScale <= 1 && scales.includes(1)
+        ? 1
+        : input.outputScale <= 2 && scales.includes(2)
+          ? 2
+          : Math.max(...scales);
+    const outW = cropW * factor;
+    const outH = cropH * factor;
+    if (bundle.family === FLASH_FAMILY) {
+      const padSide = (n: number) => n + Math.max(496 - n, (16 - (n % 16)) % 16);
+      const pixels = padSide(outW) * padSide(outH);
+      const fixed = (input.precision === 'fp32' && backend !== 'mps' ? 2 : 1) * 4.04 * GIB;
+      let need = fixed + Math.max(278 * pixels, 1.25 * GIB) + 1.5 * GIB;
+      if (backend === 'rocm') need = Math.max(need, 9.75 * GIB + fixed - 4.04 * GIB);
+      if (backend === 'mps') need += 64 * pixels;
+      return gpuFree >= need;
+    }
+    if (bundle.engine_kind === 'vosr') {
+      const pixels = Math.ceil(outW / 16) * 16 * Math.ceil(outH / 16) * 16;
+      if (backend === 'mps') {
+        const minMapped = 2.75 * GIB + 80 * pixels;
+        return gpuFree >= minMapped;
+      }
+      const extra = Math.max(0, pixels - 4096 * 4096);
+      const minGpu = (backend === 'rocm' ? 2.0 : 1.3) * GIB + 4 * extra;
+      if (gpuFree < minGpu) return false;
+      const residentGpu = (backend === 'rocm' ? 6.0 : 5.15) * GIB + 64 * extra;
+      if (gpuFree >= residentGpu) return true;
+      return !(hostFree > 0) || hostFree >= 8 * GIB + 80 * extra;
+    }
+    if (bundle.engine_kind === RECOVER_ENGINE_KIND) {
+      const pixels = Math.max(512 * 512, outW * outH);
+      const base = backend === 'mps' ? 5.0 * GIB : backend === 'rocm' ? 3.8 * GIB : 3.3 * GIB;
+      const perMp = backend === 'mps' ? 2.3 * GIB : backend === 'rocm' ? 0.85 * GIB : 1.1 * GIB;
+      const reserve = backend === 'mps' ? 1.0 * GIB : 0.5 * GIB;
+      return gpuFree - reserve >= base + (perMp * Math.min(pixels, 512 * 512)) / 1_000_000;
+    }
+    return true;
+  };
+
+  // Only step down when a smaller preset genuinely fits whereas the larger one does not.
+  const smallest = PREVIEW_PATCH_SIZES[0];
+  if (!bundles.every((bundle) => fitsAtSide(bundle, smallest))) {
+    return preferred;
+  }
+  const descending = [...PREVIEW_PATCH_SIZES].reverse().filter((size) => size <= preferred);
+  for (const candidate of descending) {
+    if (bundles.every((bundle) => fitsAtSide(bundle, candidate))) {
+      return candidate;
+    }
+  }
+  return preferred;
 }
 
 export function patchDownloadSizeFor(
@@ -812,14 +1007,16 @@ export function isFootPreviewDisabled(input: {
   squareDisabled: boolean;
   sectionDisabled: boolean;
   patchNeedsDownload?: boolean;
+  patchDownloading?: boolean;
   offline?: boolean;
 }): boolean {
   return input.anyPreviewOn
-    ? Boolean(input.patchOn && input.patchNeedsDownload && input.offline)
+    ? false
     : input.bothPreviewsOffered
       ? (input.patchJobBusy && input.otherJobBusy) || Boolean(input.previewMediaReason)
       : input.squareOffered
-        ? input.squareDisabled || Boolean(input.patchNeedsDownload && input.offline)
+        ? input.squareDisabled ||
+          Boolean(input.patchNeedsDownload && !input.patchDownloading && input.offline)
         : input.sectionDisabled;
 }
 
@@ -841,6 +1038,7 @@ export function footPreviewTitleFor(
     sectionDisabled: boolean;
     sectionDisabledReason: string;
     patchNeedsDownload?: boolean;
+    patchDownloading?: boolean;
     patchDownloadSize?: string;
     offline?: boolean;
   },
@@ -865,7 +1063,6 @@ export function footPreviewTitleFor(
     return '';
   }
   if (input.anyPreviewOn) {
-    if (input.patchOn && input.patchNeedsDownload) return downloadTitle();
     return input.patchOn
       ? tr('viewer.patch.closeSquareTitle')
       : tr('viewer.patch.closePreviewTitle');
@@ -883,7 +1080,7 @@ export function footPreviewTitleFor(
             : input.patchSequence
               ? tr('viewer.patch.playbackCopyReady')
               : tr('viewer.patch.chooseSizeOrTool')
-        : input.patchNeedsDownload
+        : input.patchNeedsDownload && !input.patchDownloading
           ? downloadTitle()
           : input.selectedMediaKind === 'video'
             ? tr('viewer.patch.dragSquareVideo')
@@ -939,6 +1136,8 @@ export class PreviewSquare {
   };
   private patchPending: Record<PatchSlot, boolean> = { a: false, b: false };
   private readonly patchDragSent: Record<PatchSlot, number> = { a: 0, b: 0 };
+  private readonly patchHadMissing: Record<PatchSlot, boolean> = { a: false, b: false };
+  private readonly patchMissingTargetKey: Record<PatchSlot, string> = { a: '', b: '' };
 
   constructor(private readonly bindings: PreviewSquareBindings) {}
 
@@ -998,6 +1197,8 @@ export class PreviewSquare {
       before.media_id === request.mediaId &&
       before.region?.x === request.region.x &&
       before.region?.y === request.region.y &&
+      before.region?.width === request.region.width &&
+      before.region?.height === request.region.height &&
       before.steps.some((step) => step.url !== ''),
     );
     api
@@ -1074,11 +1275,22 @@ export class PreviewSquare {
       }
       this.patchKeys[slot] = '';
       this.patchPlaces[slot] = '';
+      this.patchHadMissing[slot] = false;
+      this.patchMissingTargetKey[slot] = '';
       return;
     }
     this.patchWantedKey[slot] = patchRequestKey(request);
     this.bindings.onWantedKeyChange();
     this.markPatchPending(slot);
+    const targetIdentity = `${request.mediaId}|${request.input.model_id ?? ''}|${request.input.video_model_id ?? ''}|${request.replace?.model_id ?? ''}|${request.alternative ?? ''}`;
+    const hasMissing = installed.includes('0');
+    const becameInstalled =
+      this.patchHadMissing[slot] &&
+      !hasMissing &&
+      installed !== '' &&
+      this.patchMissingTargetKey[slot] === targetIdentity;
+    this.patchHadMissing[slot] = hasMissing;
+    this.patchMissingTargetKey[slot] = targetIdentity;
     const key = `${patchRequestKey(request)}|${installed}`;
     if (key === this.patchKeys[slot]) return;
     if (request.stageLimit != null) {
@@ -1086,7 +1298,8 @@ export class PreviewSquare {
       // once the photo has been analysed (the step is done), so the model runs no more.
       if (!dragReady) return;
       this.patchKeys[slot] = key;
-      this.patchPlaces[slot] = `${request.mediaId}|${request.region.x}|${request.region.y}`;
+      this.patchPlaces[slot] =
+        `${request.mediaId}|${request.frameIndex ?? -1}|${request.region.x}|${request.region.y}|${request.region.width}|${request.region.height}`;
       if (this.patchTimers[slot]) clearTimeout(this.patchTimers[slot]);
       const wait = Math.max(0, PATCH_DRAG_INTERVAL - (Date.now() - this.patchDragSent[slot]));
       const fire = (): void => {
@@ -1101,11 +1314,11 @@ export class PreviewSquare {
       return;
     }
     this.patchKeys[slot] = key;
-    const place = `${request.mediaId}|${request.frameIndex ?? -1}|${request.region.x}|${request.region.y}`;
+    const place = `${request.mediaId}|${request.frameIndex ?? -1}|${request.region.x}|${request.region.y}|${request.region.width}|${request.region.height}`;
     if (this.patchTimers[slot]) clearTimeout(this.patchTimers[slot]);
     const redo = this.patchRedo[slot];
-    if (place !== this.patchPlaces[slot] || renewed) {
-      // Opening, deliberately moving the square, or seeking to a new video frame auto-updates immediately.
+    if (place !== this.patchPlaces[slot] || renewed || becameInstalled) {
+      // Opening, resizing, moving the square, seeking a frame, or finishing a required download runs immediately.
       this.patchPlaces[slot] = place;
       this.sendPatch(request, true);
     } else if (redo) {

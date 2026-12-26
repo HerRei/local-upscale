@@ -8,6 +8,7 @@
   import ThemePicker from './ThemePicker.svelte';
   import {
     activeLocale,
+    formatNumber,
     isMachineTranslatedLocale,
     isPseudoLocaleEnabled,
     localeOptionLabel,
@@ -109,6 +110,7 @@
       | NonNullable<UiSettings['contrast']>
       | NonNullable<UiSettings['viewer_background']>
       | NonNullable<UiSettings['preview_patch']>
+      | NonNullable<UiSettings['preview_patch_size']>
       | NonNullable<UiSettings['accent']>
       | NonNullable<UiSettings['accent_custom']>
       | NonNullable<UiSettings['interface_font']>
@@ -803,6 +805,44 @@
             >
               <option value="auto">{$t('settings.general.previewPatch.auto')}</option>
               <option value="manual">{$t('settings.general.previewPatch.manual')}</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-label" for="settings-preview-patch-size">
+              {$t('settings.general.previewPatchSize.label')}
+            </label>
+            <p class="setting-desc" id="settings-preview-patch-size-desc">
+              {$t('settings.general.previewPatchSize.desc')}
+            </p>
+          </div>
+          <div class="setting-control">
+            <select
+              id="settings-preview-patch-size"
+              aria-describedby="settings-preview-patch-size-desc"
+              value={settings.preview_patch_size === 192 ||
+              settings.preview_patch_size === 256 ||
+              settings.preview_patch_size === 512 ||
+              settings.preview_patch_size === 768
+                ? settings.preview_patch_size
+                : 384}
+              on:change={(event) =>
+                savePreference(
+                  'preview_patch_size',
+                  Number(event.currentTarget.value) as NonNullable<
+                    UiSettings['preview_patch_size']
+                  >,
+                )}
+            >
+              {#each [192, 256, 384, 512, 768] as sizeOpt (sizeOpt)}
+                <option value={sizeOpt}>
+                  {$t('settings.general.previewPatchSize.px', {
+                    size: formatNumber(sizeOpt, { useGrouping: false }),
+                  })}
+                </option>
+              {/each}
             </select>
           </div>
         </div>
@@ -1863,8 +1903,7 @@
               </label>
               <p class="setting-desc" id="settings-photo-recover-desc">
                 {$t('settings.labs.photoRecover.desc')}
-                {photoRecoverNeeds}{#if !labsGpuHere}
-                  {$t('settings.labs.noGpuHere')}{/if}
+                {photoRecoverNeeds}{#if !labsGpuHere}{' '}{$t('settings.labs.noGpuHere')}{/if}
               </p>
             </div>
             <input
@@ -1976,8 +2015,7 @@
                 {$t('settings.labs.expand.label')}
               </label>
               <p class="setting-desc" id="settings-expand-desc">
-                {$t('settings.labs.expand.desc')}{#if !labsGpuHere}
-                  {$t('settings.labs.noGpuHere')}{/if}
+                {$t('settings.labs.expand.desc')}{#if !labsGpuHere}{' '}{$t('settings.labs.noGpuHere')}{/if}
               </p>
             </div>
             <input

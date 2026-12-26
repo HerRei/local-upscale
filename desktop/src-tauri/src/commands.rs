@@ -3250,6 +3250,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.confirm_trash_output = current.confirm_trash_output;
     incoming.preview_patch = current.preview_patch.clone();
     incoming.preview_patch_shown = current.preview_patch_shown;
+    incoming.preview_patch_size = current.preview_patch_size;
     incoming.suggestions = current.suggestions;
     incoming.photo_recover = current.photo_recover;
     incoming.photo_flash = current.photo_flash;
@@ -3492,6 +3493,18 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
                 settings.preview_patch_shown = value.as_bool().ok_or_else(|| {
                     AppError::Validation("preview_patch_shown must be true or false".into())
                 })?;
+            }
+            "preview_patch_size" => {
+                let size = value
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&n| crate::types::is_valid_preview_patch_size(n))
+                    .ok_or_else(|| {
+                        AppError::Validation(
+                            "preview_patch_size must be 192, 256, 384, 512 or 768".into(),
+                        )
+                    })?;
+                settings.preview_patch_size = size;
             }
             "suggestions" => settings.suggestions = bool_value()?,
             "photo_recover" => settings.photo_recover = bool_value()?,
@@ -12080,6 +12093,9 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
     ) {
         return Err(AppError::Validation("unknown preview patch setting".into()));
     }
+    if !crate::types::is_valid_preview_patch_size(settings.preview_patch_size) {
+        return Err(AppError::Validation("unknown preview patch size".into()));
+    }
     if !crate::speed_modes::is_known(settings.speed_mode.as_deref()) {
         return Err(AppError::Validation("unknown speed setting".into()));
     }
@@ -14780,6 +14796,8 @@ fn refuse_finish_steps_on_preserved_hdr(
     Ok(())
 }
 
+pub(crate) const TAEF1_MODEL_ID: &str = "taef1";
+
 pub(crate) fn patch_plan(
     state: &AppState,
     mut input: StartBatchInput,
@@ -14895,6 +14913,34 @@ pub(crate) fn patch_plan(
             "the preview patch needs an image or video plan".into(),
         ));
     };
+    if !*skip_upscale
+        && input
+            .primary_params
+            .as_ref()
+            .and_then(|params| params.get("fast_preview_decoder"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        let catalog = lock(&state.catalog)?;
+        let supports_taef1 = catalog.photo_models.iter().any(|bundle| {
+            bundle.model_id == *model_id
+                && bundle
+                    .parameters
+                    .iter()
+                    .any(|param| param == "fast_preview_decoder")
+        });
+        let taef1_missing = catalog
+            .step_downloads
+            .iter()
+            .find(|entry| entry.model_id == TAEF1_MODEL_ID)
+            .is_some_and(|entry| !entry.installed);
+        if supports_taef1
+            && taef1_missing
+            && !missing.iter().any(|entry| entry == TAEF1_MODEL_ID)
+        {
+            missing.push(TAEF1_MODEL_ID.to_owned());
+        }
+    }
     Ok(PatchPlan {
         stages: image_pipeline_stages(
             preprocess,

@@ -251,8 +251,8 @@ describe('PreviewPatch', () => {
     };
     await rerender({ plan: multiPlan, patch: stoppedOnMissing });
     expect(frame.querySelector('img')).toBeNull();
-    expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('is not downloaded.');
+    expect(screen.getByRole('button', { name: 'Download' })).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('2×');
 
     // Once all steps complete, the progress bar is gone and only the final step image is shown.
     const finished: PatchState = {
@@ -914,6 +914,7 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
       'Drag handle to move preview square',
       'Original',
       'Result',
+      'Preview size, 256 pixels',
       'Close preview',
     ]);
     await fireEvent.keyDown(window, { key: 'x' });
@@ -1012,7 +1013,8 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
     }
   });
 
-  it('shows status text instead of a download pill when a model is missing, and shows download progress over the original', async () => {
+  it('renders a consistent inline download CTA, TAEF1 fast-decoder state, offline lock, and Progress bar across download phases', async () => {
+    const onDownload = vi.fn();
     const missingPatch: PatchState = {
       media_id: 'm1',
       state: 'ready',
@@ -1036,28 +1038,254 @@ describe('Patch pill: Move, On/Off and Space (GUI check 18 Dec, item 5)', () => 
     const plan = [
       { key: 'upscale', name: '4×', modelId: 'localsr_quick_x4_v1', modelName: 'Quick ×4' },
     ];
-    const { rerender } = renderPatch({ plan, patch: missingPatch });
+    const { container, rerender } = renderPatch({
+      plan,
+      patch: missingPatch,
+      pendingDownload: {
+        targetsCount: 1,
+        fileCount: 1,
+        onlyTaef1: false,
+        resumable: false,
+        singleName: 'Quick ×4',
+        sizeLabel: '14 MB',
+        tooltip: 'Quick ×4 (14 MB)',
+      },
+      onDownload,
+    });
 
-    // No download pill button in the square; reuses sideNotDownloaded status text.
-    expect(screen.queryByRole('button', { name: /Download/i })).toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('Quick ×4 is not downloaded.');
+    // Original | Result stays mounted in place with descriptive disabled titles.
+    const originalRadio = screen.getByRole('radio', { name: 'Original' }) as HTMLButtonElement;
+    const resultRadio = screen.getByRole('radio', { name: 'Result' }) as HTMLButtonElement;
+    expect(originalRadio.disabled).toBe(true);
+    expect(resultRadio.disabled).toBe(true);
+    expect(originalRadio.title).toBe('Showing original.');
+    expect(resultRadio.title).toBe('Download needed to preview.');
 
-    // While downloading, shows "Downloading · {{percent}}%" over the original.
+    // Inline status pill shows model name + one-click Download CTA.
+    expect(screen.getByRole('status').textContent).toContain('Quick ×4');
+    const dlBtn = screen.getByRole('button', { name: 'Download 14 MB' }) as HTMLButtonElement;
+    expect(dlBtn.disabled).toBe(false);
+    await fireEvent.click(dlBtn);
+    expect(onDownload).toHaveBeenCalledTimes(1);
+
+    // Resumable partial download switches CTA to Resume; offline prefixes Offline and disables CTA.
+    await rerender({
+      plan,
+      patch: missingPatch,
+      offline: true,
+      pendingDownload: {
+        targetsCount: 1,
+        fileCount: 1,
+        onlyTaef1: false,
+        resumable: true,
+        singleName: 'Quick ×4',
+        sizeLabel: '8 MB',
+        tooltip: 'Quick ×4 (8 MB)',
+      },
+      onDownload,
+    });
+    expect(screen.getByRole('status').textContent).toContain('Offline: Quick ×4');
+    const resumeBtn = screen.getByRole('button', { name: 'Resume 8 MB' }) as HTMLButtonElement;
+    expect(resumeBtn.disabled).toBe(true);
+    expect(resultRadio.title).toBe('Connect to download the preview files.');
+
+    // Kandinsky installed with only TAEF1 missing names Fast preview decoder and explains TAEF1.
+    await rerender({
+      plan: [
+        {
+          key: 'upscale',
+          name: '4×',
+          modelId: 'kandinsky_imagesr_2_q8',
+          modelName: 'Kandinsky ImageSR 2.0',
+        },
+      ],
+      patch: {
+        ...missingPatch,
+        steps: [{ ...missingPatch.steps[0], model_id: 'taef1' }],
+      },
+      offline: false,
+      pendingDownload: {
+        targetsCount: 1,
+        fileCount: 1,
+        onlyTaef1: true,
+        resumable: false,
+        singleName: '',
+        sizeLabel: '9.8 MB',
+        tooltip: 'TAEF1 (9.8 MB)',
+      },
+      onDownload,
+    });
+    expect(screen.getByRole('status').textContent).toContain('Fast preview decoder');
+    expect(screen.getByRole('button', { name: 'Download 9.8 MB' })).toBeTruthy();
+    expect(container.querySelector('.patch-status-text')?.getAttribute('title')).toContain(
+      'Exports use the full decoder.',
+    );
+
+    // Starting download (before first bytes) -> indeterminate Progress + Starting download…
+    await rerender({
+      plan,
+      patch: missingPatch,
+      downloadProgress: { phase: 'downloading', percent: 0, started: false, current: 1, total: 2 },
+    });
+    expect(screen.getByTestId('patch-frame').querySelector('img')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('Starting download…');
+    expect(
+      container
+        .querySelector('[role="progressbar"][aria-label="Preview download progress"]')
+        ?.hasAttribute('aria-valuenow'),
+    ).toBe(false);
+
+    // Multi-file downloading: determinate Progress with file count and percentage.
     await rerender({
       plan,
       patch: donePatch(),
-      downloadProgress: { phase: 'downloading', percent: 42 },
+      downloadProgress: { phase: 'downloading', percent: 42, started: true, current: 2, total: 3 },
     });
     expect(screen.getByTestId('patch-frame').querySelector('img')).toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('Downloading · 42%');
+    expect(screen.getByRole('status').textContent).toContain('Downloading 2 of 3 (42%)');
+    expect(
+      container
+        .querySelector('[role="progressbar"][aria-label="Preview download progress"]')
+        ?.getAttribute('aria-valuenow'),
+    ).toBe('42');
 
-    // During verification, shows existing verification text.
+    // Verification & preparing phases.
     await rerender({
       plan,
       patch: missingPatch,
       downloadProgress: { phase: 'verifying', percent: 100 },
     });
     expect(screen.getByRole('status').textContent).toContain('Verifying…');
+
+    await rerender({
+      plan,
+      patch: missingPatch,
+      downloadProgress: { phase: 'preparing', percent: 68 },
+    });
+    expect(screen.getByRole('status').textContent).toContain('Preparing (68%)');
+  });
+
+  it('keeps side A inspectable while side B downloads during an A/B model comparison', async () => {
+    const bMissing: PatchState = {
+      media_id: 'm1',
+      state: 'ready',
+      region: REGION,
+      estimate_seconds: 0,
+      error: '',
+      steps: [
+        {
+          kind: 'upscale',
+          fix: '',
+          model_id: 'hat_s_x4',
+          state: 'missing',
+          url: '',
+          width: 0,
+          height: 0,
+          seconds: 0,
+          note: '',
+        },
+      ],
+    };
+    renderPatch({
+      patch: donePatch(),
+      patchB: bMissing,
+      compare: {
+        kind: 'model',
+        aName: 'Quick ×4',
+        bName: 'HAT-S ×4',
+        fix: 'upscale',
+        modelId: 'hat_s_x4',
+      },
+      side: 'a',
+      downloadProgress: { phase: 'downloading', percent: 55, started: true },
+    });
+
+    // Side A is ready: its result stays visible and Original | Result stays enabled.
+    expect(screen.getByTestId('patch-frame').querySelector('img')?.getAttribute('src')).toBe(
+      'data:image/png;base64,AAAA',
+    );
+    expect((screen.getByRole('radio', { name: 'Result' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // Flipping to side B shows the live download progress over the original.
+    await fireEvent.click(screen.getByRole('button', { name: /HAT-S ×4/ }));
+    expect(screen.getByTestId('patch-frame').querySelector('img')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('Downloading');
+    expect(screen.getByRole('status').textContent).toContain('55%');
+  });
+
+  it('selects preview patch sizes, lists Kandinsky 4B tile counts, and surfaces image and memory limits', async () => {
+    const onSelectSize = vi.fn();
+    const onClose = vi.fn();
+    const region384 = { x: 256, y: 256, width: 384, height: 384 };
+    const { container, rerender } = renderPatch({
+      media: { id: 'm1', width: 2400, height: 1800 },
+      region: region384,
+      patch: { ...donePatch(), region: region384 },
+      preferredSize: 384,
+      kandinskyTileScale: 4,
+      onSelectSize,
+      onClose,
+    });
+
+    const sizeBtn = screen.getByRole('button', { name: 'Preview size, 384 pixels' });
+    expect(sizeBtn.textContent?.trim()).toBe('384');
+    await fireEvent.click(sizeBtn);
+
+    const menu = screen.getByRole('menu', { name: 'Preview size' });
+    const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+    expect(items.map((el) => el.dataset.patchSize)).toEqual(['192', '256', '384', '512', '768']);
+    expect(items[0].textContent?.replace(/\s+/g, ' ').trim()).toContain('192 px 1 tile');
+    expect(items[2].getAttribute('aria-checked')).toBe('true');
+    expect(items[2].textContent?.replace(/\s+/g, ' ').trim()).toContain('384 px 4 tiles');
+    expect(items[4].textContent?.replace(/\s+/g, ' ').trim()).toContain('768 px 16 tiles');
+
+    // Escape closes the size menu without closing the preview square.
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: 'Preview size' })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Selecting 192 px emits onSelectSize(192) and closes the menu.
+    await fireEvent.click(sizeBtn);
+    await fireEvent.click(screen.getByRole('menuitemradio', { name: /192 px/ }));
+    expect(onSelectSize).toHaveBeenCalledWith(192);
+    expect(screen.queryByRole('menu', { name: 'Preview size' })).toBeNull();
+
+    // Small image clamping: 300 × 240 photo with preferred 512 px displays 240 and notes image limit.
+    const smallRegion = { x: 32, y: 0, width: 240, height: 240 };
+    await rerender({
+      media: { id: 'small', width: 300, height: 240 },
+      region: smallRegion,
+      patch: { ...donePatch(), media_id: 'small', region: smallRegion },
+      preferredSize: 512,
+      kandinskyTileScale: null,
+      onSelectSize,
+    });
+    const clampedBtn = screen.getByRole('button', { name: 'Preview size, 240 pixels' });
+    expect(clampedBtn.getAttribute('title')).toContain('Limited by image size (preferred: 512 px)');
+    await fireEvent.click(clampedBtn);
+    expect(container.querySelector('.patch-size-footer')?.textContent).toContain(
+      'Using 240 px for this image.',
+    );
+    await fireEvent.keyDown(window, { key: 'Escape' });
+
+    // Memory step-down: preferred 768 px stepped down to 512 px marks button and shows idle notice.
+    const memRegion = { x: 256, y: 256, width: 512, height: 512 };
+    await rerender({
+      media: { id: 'm2', width: 2400, height: 1800 },
+      region: memRegion,
+      patch: { ...donePatch(), media_id: 'm2', region: memRegion },
+      preferredSize: 768,
+      memoryLimitedSize: 512,
+      kandinskyTileScale: null,
+      onSelectSize,
+    });
+    const memBtn = screen.getByRole('button', { name: 'Preview size, 512 pixels' });
+    expect(memBtn.classList.contains('memory-limited')).toBe(true);
+    expect(screen.getByRole('status').textContent).toContain(
+      'Preview reduced to 512 px to fit memory.',
+    );
   });
 
   it('uses a segmented Original | Result radiogroup instead of an On/Off switch', async () => {

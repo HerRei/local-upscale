@@ -1871,4 +1871,55 @@ describe('SettingsSheet', () => {
       (screen.getByLabelText('Font') as HTMLSelectElement).getAttribute('aria-describedby'),
     ).toContain('settings-interface-font-labs-desc');
   });
+
+  it('offers Preview size presets in General and persists preview_patch_size', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'general' });
+    const select = screen.getByLabelText('Preview size') as HTMLSelectElement;
+    expect(select.value).toBe('384');
+    expect([...select.options].map((opt) => [opt.value, opt.textContent?.trim()])).toEqual([
+      ['192', '192 px'],
+      ['256', '256 px'],
+      ['384', '384 px'],
+      ['512', '512 px'],
+      ['768', '768 px'],
+    ]);
+    await user.selectOptions(select, '512');
+    expect(props.setPreference).toHaveBeenCalledWith('preview_patch_size', 512);
+  });
+
+  it('keeps an explicit space before the no-GPU suffix in Labs descriptions across locales (T36)', () => {
+    const restorePlatform = withPlatform('Linux x86_64', 'Mozilla/5.0 (X11; Linux x86_64)');
+    setLocalePreference('de');
+    try {
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['image_seedvr2_recover_labs', 'edit_expand'],
+        model_formats: [],
+        video_engines: [],
+      };
+      const cpuOnly: CapabilityInfo = {
+        ...snapshot.capabilities,
+        devices: snapshot.capabilities.devices.filter((d) => d.type === 'cpu'),
+      };
+      renderSheet({
+        section: 'labs',
+        snapshot,
+        capabilities: cpuOnly,
+      });
+      const recoverDesc = document.getElementById('settings-photo-recover-desc');
+      const expandDesc = document.getElementById('settings-expand-desc');
+      expect(recoverDesc?.textContent).toContain('. Dieser Computer');
+      expect(recoverDesc?.textContent).not.toContain('.Dieser Computer');
+      expect(expandDesc?.textContent).toContain('. Dieser Computer');
+      expect(expandDesc?.textContent).not.toContain('.Dieser Computer');
+    } finally {
+      restorePlatform();
+      setLocalePreference('en');
+    }
+  });
 });

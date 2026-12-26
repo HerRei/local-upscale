@@ -2018,4 +2018,80 @@ describe('Fast preview decoder switch', () => {
     expect(screen.getByRole('radiogroup', { name: 'Creativity' })).toBeTruthy();
     expect(screen.queryByRole('switch', { name: 'Fast preview decoder' })).toBeNull();
   });
+
+  it('shows Requires a 10 MB download under Fast preview decoder when enabled without taef1 installed', async () => {
+    const { snapshot, view } = makeView(
+      {},
+      { task: 'upscale', content: 'photo', primary_params: { fast_preview_decoder: true } },
+    );
+    const photoModel = (snapshot.catalog.photo_models ?? []).find(
+      (model) => model.model_id === 'kandinsky_imagesr_2_q8',
+    )!;
+    const stages: PlanStage[] = [
+      {
+        role: 'primary',
+        kind: 'upscale',
+        label: 'Upscale',
+        photoModel,
+        installed: true,
+        canDownload: true,
+        needsFile: false,
+        sizeBytes: 0,
+      },
+    ];
+    const missingTaef1Snap: AppSnapshot = {
+      ...snapshot,
+      catalog: {
+        ...snapshot.catalog,
+        step_downloads: [
+          ...(snapshot.catalog.step_downloads ?? []).filter((d) => d.model_id !== 'taef1'),
+          {
+            ...snapshot.catalog.models[0],
+            model_id: 'taef1',
+            name: 'TAEF1 Preview Decoder',
+            filename: 'taef1.safetensors',
+            size_bytes: 9_848_636,
+            sha256: 'sha-taef1',
+            download_url: 'https://example.test/taef1',
+            commercial_use_allowed: true,
+            automated_download_allowed: true,
+            terms_acceptance_required: false,
+            installed: false,
+          },
+        ],
+      },
+    };
+    const { rerender } = render(
+      EnhancePanel,
+      panelProps({
+        ...view,
+        snapshot: missingTaef1Snap,
+        chosenPhotoModel: photoModel,
+        plan: stages,
+        planState: { status: 'ready', stages },
+      }),
+    );
+    expect(screen.getByText('Requires a 10 MB download')).toBeTruthy();
+
+    // Once taef1 is installed, the note disappears.
+    const installedTaef1Snap: AppSnapshot = {
+      ...missingTaef1Snap,
+      catalog: {
+        ...missingTaef1Snap.catalog,
+        step_downloads: missingTaef1Snap.catalog.step_downloads?.map((d) =>
+          d.model_id === 'taef1' ? { ...d, installed: true } : d,
+        ),
+      },
+    };
+    await rerender(
+      panelProps({
+        ...view,
+        snapshot: installedTaef1Snap,
+        chosenPhotoModel: photoModel,
+        plan: stages,
+        planState: { status: 'ready', stages },
+      }).props,
+    );
+    expect(screen.queryByText(/Requires a .* download/)).toBeNull();
+  });
 });

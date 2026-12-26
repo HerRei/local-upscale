@@ -403,6 +403,7 @@ export type PreferenceName =
   | 'interface_scale'
   | 'preview_patch'
   | 'preview_patch_shown'
+  | 'preview_patch_size'
   | 'suggestions'
   | 'photo_recover'
   | 'photo_flash'
@@ -427,6 +428,7 @@ export const setPreference = (
     | NonNullable<UiSettings['contrast']>
     | NonNullable<UiSettings['viewer_background']>
     | NonNullable<UiSettings['preview_patch']>
+    | NonNullable<UiSettings['preview_patch_size']>
     | NonNullable<UiSettings['accent']>
     | NonNullable<UiSettings['accent_custom']>
     | NonNullable<UiSettings['stopped_job_result']>

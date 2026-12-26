@@ -27,8 +27,8 @@ const AUTO_SECONDS: f64 = 5.0;
 /// Source pixels around the region the engine works on, so the borders of the picture sent
 /// are the picture's own pixels.
 const PADDING: u32 = 32;
-/// The longest side of a region (the window sends 384).
-const MAX_REGION_SIDE: u32 = 384;
+/// The longest side of a region (`192` to `768` source px).
+const MAX_REGION_SIDE: u32 = 768;
 /// The plan stage kind of Low light.
 const LOWLIGHT_STEP: &str = "lowlight";
 /// How many of Low light's analyses of whole photos the engine keeps
@@ -68,6 +68,8 @@ pub struct SlotBook {
     analysis: String,
     /// The scale the slot's square is made at: a photo bundle's time is kept per mode.
     output_scale: u32,
+    /// The longest side of the slot's requested square, so timings differ across preview sizes.
+    region_side: u32,
     /// Reflections' tiles under the square (`tile_keys`) and how many of them the run works
     /// out; empty without Reflections.
     tiles: Vec<String>,
@@ -383,8 +385,8 @@ fn apply_replace(input: &mut StartBatchInput, replace: &PatchReplace) {
 /// and None is refused. `estimate` is the predicted seconds of the steps that would run.
 /// Under what a step's patch time is kept: the model, and for a photo bundle (Kandinsky
 /// ImageSR) also its mode, x1, x2 or x4: its square is one tile at x1 and x2 and four at x4.
-fn timing_key(model_id: &str, output_scale: u32) -> String {
-    match crate::catalog::photo_bundle_scales(model_id) {
+fn timing_key(model_id: &str, output_scale: u32, region_side: u32) -> String {
+    let base = match crate::catalog::photo_bundle_scales(model_id) {
         Some(scales) => {
             let factor = if output_scale <= 1 && scales.contains(&1) {
                 1
@@ -396,6 +398,11 @@ fn timing_key(model_id: &str, output_scale: u32) -> String {
             format!("{model_id}@x{factor}")
         }
         None => model_id.to_owned(),
+    };
+    if region_side == 0 || region_side == crate::types::DEFAULT_PREVIEW_PATCH_SIZE {
+        base
+    } else {
+        format!("{base}@{region_side}px")
     }
 }
 
@@ -697,6 +704,9 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         precision,
     } = patch_plan(state, input.clone(), &media)?;
     let registry = crate::steps::registry();
+    let taef1_missing = missing
+        .iter()
+        .any(|id| id == crate::commands::TAEF1_MODEL_ID);
     let first_missing = stages.iter().position(|stage| {
         let skipped_in_patch = stage
             .step
@@ -704,16 +714,18 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
             .or(stage.kind.as_deref())
             .and_then(|id| registry.step(id))
             .is_some_and(|step| step.mask_edits_detection || step.output_alpha);
-        !skipped_in_patch
-            && stage
-                .model_id
-                .as_ref()
-                .is_some_and(|id| missing.contains(id))
+        let model_missing = stage
+            .model_id
+            .as_ref()
+            .is_some_and(|id| missing.contains(id));
+        let decoder_missing = taef1_missing && stage.role.as_deref() == Some("primary");
+        !skipped_in_patch && (model_missing || decoder_missing)
     });
     let mut runnable = first_missing.unwrap_or(stages.len());
     if let Some(limit) = ask.stage_limit {
         runnable = runnable.min(limit);
     }
+    let region_side = ask.region.width.max(ask.region.height);
     let context = format!(
         "{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}",
         media.path,
@@ -766,17 +778,32 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
     let template: Vec<PatchStep> = stages
         .iter()
         .enumerate()
-        .map(|(index, stage)| PatchStep {
-            kind: stage.kind.clone().unwrap_or_default(),
-            fix: stage.fix.clone().unwrap_or_default(),
-            model_id: stage.model_id.clone().unwrap_or_default(),
-            state: if first_missing == Some(index) {
-                "missing"
+        .map(|(index, stage)| {
+            let model_missing = stage
+                .model_id
+                .as_ref()
+                .is_some_and(|id| missing.contains(id));
+            let step_model_id = if first_missing == Some(index)
+                && !model_missing
+                && taef1_missing
+                && stage.role.as_deref() == Some("primary")
+            {
+                crate::commands::TAEF1_MODEL_ID.to_owned()
             } else {
-                "waiting"
+                stage.model_id.clone().unwrap_or_default()
+            };
+            PatchStep {
+                kind: stage.kind.clone().unwrap_or_default(),
+                fix: stage.fix.clone().unwrap_or_default(),
+                model_id: step_model_id,
+                state: if first_missing == Some(index) {
+                    "missing"
+                } else {
+                    "waiting"
+                }
+                .into(),
+                ..Default::default()
             }
-            .into(),
-            ..Default::default()
         })
         .collect();
 
@@ -870,7 +897,10 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                 }
             } else {
                 database
-                    .patch_seconds(&timing_key(&step.model_id, output_scale), &device)?
+                    .patch_seconds(
+                        &timing_key(&step.model_id, output_scale, region_side),
+                        &device,
+                    )?
                     .unwrap_or(0.0)
             };
         }
@@ -886,7 +916,10 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
             if (step.kind == "video_ai"
                 || crate::catalog::photo_bundle_scales(&step.model_id).is_some())
                 && database
-                    .patch_seconds(&timing_key(&step.model_id, output_scale), &device)?
+                    .patch_seconds(
+                        &timing_key(&step.model_id, output_scale, region_side),
+                        &device,
+                    )?
                     .is_none()
             {
                 untimed = true;
@@ -1074,6 +1107,7 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         slot_book.ran_from = shown;
         slot_book.analysis = analysis;
         slot_book.output_scale = output_scale;
+        slot_book.region_side = region_side;
         slot_book.tiles = tiles;
         slot_book.tiles_to_run = tiles_to_run;
         slot_book.remove_timing = remove_timing;
@@ -1140,6 +1174,12 @@ pub(crate) fn apply_message(
         }
         "patch_completed" => {
             book.slot(slot).running = false;
+            if let Some(stepped_region) = data
+                .get("region")
+                .and_then(|raw| serde_json::from_value::<PatchRegion>(raw.clone()).ok())
+            {
+                patch.region = Some(stepped_region);
+            }
             // The engine stopped before a Reflections step whose tiles it no longer holds (its
             // idle release drops them without a message) and was not allowed to run them: the
             // host forgets the tiles it believed held, so the next request waits for the click.
@@ -1239,10 +1279,19 @@ fn apply_done(state: &Arc<AppState>, patch_id: &str, data: &Value) -> AppResult<
                 tiles,
                 remove,
                 slot_book.output_scale,
+                slot_book.region_side,
             )
         })
     };
-    let Some((Some((model_id, kind)), device, analysis, tiles, remove, output_scale)) = known
+    let Some((
+        Some((model_id, kind)),
+        device,
+        analysis,
+        tiles,
+        remove,
+        output_scale,
+        region_side,
+    )) = known
     else {
         return Ok(());
     };
@@ -1270,7 +1319,7 @@ fn apply_done(state: &Arc<AppState>, patch_id: &str, data: &Value) -> AppResult<
         }
     } else if !cached && note.is_empty() {
         lock(&state.database)?.record_patch_seconds(
-            &timing_key(&model_id, output_scale),
+            &timing_key(&model_id, output_scale, region_side),
             &device,
             elapsed,
         )?;
