@@ -27,6 +27,7 @@ function extractEmbeddedPayload(html: string): {
   version: string;
   enSha256: string;
   startHereAreas: string[];
+  locales: Array<{ id: string; label: string }>;
   en: Record<string, string>;
   context: Record<string, string>;
   catalogs: Record<string, Record<string, string>>;
@@ -101,13 +102,14 @@ describe('shared i18n checking rules (i18n-rules.mjs)', () => {
     expect(reordered.warnings).toEqual([]);
   });
 
-  it('resolves CLDR plural categories for zh-CN, de, and ru and enforces completeness', () => {
+  it('resolves CLDR plural categories for zh-CN, ja, de, and ru and enforces completeness', () => {
     expect(getPluralCategories('zh-CN')).toEqual(['other']);
+    expect(getPluralCategories('ja')).toEqual(['other']);
     expect(getPluralCategories('de')).toEqual(['one', 'other']);
     expect(getPluralCategories('ru')).toEqual(['one', 'few', 'many', 'other']);
     expect(getPluralCategories('not a valid tag !!!')).toBeNull();
 
-    // zh-CN only needs _other: translating _other is complete.
+    // zh-CN and ja only need _other: translating _other is complete.
     const zhOk = checkTranslationEntry(
       sampleEn,
       pluralBases,
@@ -117,6 +119,15 @@ describe('shared i18n checking rules (i18n-rules.mjs)', () => {
       { 'items.count_other': '{{count}} 项' },
     );
     expect(zhOk.errors).toEqual([]);
+    const jaOk = checkTranslationEntry(
+      sampleEn,
+      pluralBases,
+      'ja',
+      'items.count_other',
+      '{{count}} 件',
+      { 'items.count_other': '{{count}} 件' },
+    );
+    expect(jaOk.errors).toEqual([]);
 
     // de requires both _one and _other: filling only _one flags missing _other.
     const dePartialCatalog = { 'items.count_one': '{{count}} Objekt' };
@@ -263,6 +274,11 @@ describe('translate page generator and stale-page check', () => {
     expect(Object.keys(payload.en).sort()).toEqual(Object.keys(en).sort());
     expect(payload.enSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(payload.startHereAreas).toEqual([...START_HERE_AREAS]);
+    expect(payload.locales.slice(0, 3)).toEqual([
+      { id: 'zh-CN', label: 'Simplified Chinese (简体中文, zh-CN)' },
+      { id: 'de', label: 'German (Deutsch, de)' },
+      { id: 'ja', label: 'Japanese (日本語, ja)' },
+    ]);
     expect(htmlA).toContain(
       `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">`,
     );
@@ -402,6 +418,26 @@ describe('translate page generator and stale-page check', () => {
         ].join('\n'),
       );
 
+      expect(checkI18nCatalogs(desktopDir).errors).toEqual([]);
+
+      const jaDraft: Record<string, string> = {
+        'settings.title': '設定',
+        'common.close': '閉じる',
+        'settings.storage.dataFolder.freeSpace': 'このドライブの空き容量: {{size}}',
+        'app.clearList.title_other': 'リストから全 {{count}} 件をクリアしますか？',
+        'app.clearList.title_one': 'should be omitted for ja',
+      };
+      const jaExportedObj = buildExportCatalog(subsetEn, 'ja', jaDraft);
+      expect(Object.keys(jaExportedObj)).toEqual([
+        'app.clearList.title_other',
+        'common.close',
+        'settings.storage.dataFolder.freeSpace',
+        'settings.title',
+      ]);
+      writeFileSync(
+        join(desktopDir, 'src/locales/ja.json'),
+        formatExportCatalog(subsetEn, 'ja', jaDraft),
+      );
       expect(checkI18nCatalogs(desktopDir).errors).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });

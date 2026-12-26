@@ -3950,7 +3950,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             "language" => {
                 let language = value
                     .as_str()
-                    .filter(|s| matches!(*s, "system" | "en" | "zh-CN" | "de"))
+                    .filter(|s| matches!(*s, "system" | "en" | "zh-CN" | "de" | "ja"))
                     .ok_or_else(|| AppError::Validation("unknown language".into()))?;
                 settings.language = language.into();
             }
@@ -12648,7 +12648,10 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
     ) {
         return Err(AppError::Validation("unknown folder frames setting".into()));
     }
-    if !matches!(settings.language.as_str(), "system" | "en" | "zh-CN" | "de") {
+    if !matches!(
+        settings.language.as_str(),
+        "system" | "en" | "zh-CN" | "de" | "ja"
+    ) {
         return Err(AppError::Validation("unknown language".into()));
     }
     if !settings.task.is_empty()

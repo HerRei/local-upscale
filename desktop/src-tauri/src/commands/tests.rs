@@ -935,6 +935,9 @@ fn set_preference_round_trips_all_keys_rejects_bad_input_and_rolls_back_on_error
     assert_eq!(saved.interface_scale, 125);
     assert_eq!(saved.language, "zh-CN");
 
+    apply_preference(&state, "language", &serde_json::json!("ja")).unwrap();
+    assert_eq!(crate::settings::load(&state.paths).0.language, "ja");
+
     apply_preference(&state, "stopped_job_result", &serde_json::json!("discard")).unwrap();
     assert_eq!(
         crate::settings::load(&state.paths).0.stopped_job_result,

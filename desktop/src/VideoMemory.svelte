@@ -21,8 +21,8 @@
   /** A card's or a Mac's memory as the rest of the window gives it: whole GB. */
   const capacity = (bytes: number) =>
     `${formatNumber(Math.round(bytes / 1024 ** 3), { useGrouping: false })} GB`;
-  // Chinese runs sentences together after 。; the other languages put a space between them.
-  $: gap = $activeLocale === 'zh-CN' ? '' : ' ';
+  // Chinese and Japanese run sentences together after 。; the other languages put a space between them.
+  $: gap = $activeLocale === 'zh-CN' || $activeLocale === 'ja' ? '' : ' ';
   /** `Requested output: {{size}}.` around the size, which the panel sets in bold. */
   $: requested = $t('videoMemory.requestedOutput', { size: '\u0000' }).split('\u0000');
   $: shared = device?.id.startsWith('mps');

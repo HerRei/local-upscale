@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
-import { expect, it, vi } from 'vitest';
-import { translate } from './i18n';
-import { sectionActionFor } from './statusBar';
+import { afterEach, expect, it, vi } from 'vitest';
+import { resetLocaleForTests, setLocalePreference, translate } from './i18n';
+import { sectionActionFor, type StatusBarActions, type StatusBarView } from './statusBar';
 import type { SectionPhase } from './videoSection';
 import App from '../App.svelte';
+import StatusBar from '../StatusBar.svelte';
 import appSource from '../App.svelte?raw';
 import * as api from './api';
 import { demoSnapshot } from './demo';
+
+afterEach(() => resetLocaleForTests());
 
 it('keeps the preview-menu window listener in App and binds the status bar to it', () => {
   const windowListener = appSource.match(/<svelte:window\b[^>]*>/)?.[0];
@@ -305,4 +308,148 @@ it('drives the foot preview button state machine and square menu item across all
     disabled: true,
     title: 'Connect to the internet to download the required models.',
   });
+});
+
+it('strips SOV download title suffixes when dlPrefix is empty in StatusBar', () => {
+  setLocalePreference('de');
+  const snapshot = demoSnapshot();
+  const noop = async () => {};
+  const view = {
+    runtime: { ...snapshot.runtime, active_job_id: 'job-1', worker: 'ready', progress: 0.5 },
+    settings: snapshot.settings,
+    booting: false,
+    cancelling: false,
+    saving: false,
+    savingShown: false,
+    optimisticRun: false,
+    optimisticRunCount: 0,
+    startingEngine: false,
+    showJobProgress: true,
+    showProgressNumbers: false,
+    selectedIsSaving: false,
+    activeStepTitle: '',
+    downloadStatus: {
+      count: 1,
+      title: 'SPAN wird heruntergeladen',
+      detail: '42%',
+      percent: 42,
+      resuming: false,
+      preparingOnly: false,
+    },
+    preparing: false,
+    downloadFailureLine: null,
+    effectiveStatusTitle: 'Verarbeitung',
+    queuedCount: 0,
+    activityDetail: 'Bild wird skaliert',
+    downloadedNote: '',
+    visibleStoppedNote: '',
+    idleSummary: '',
+    runningStatusDetail: '',
+    effectiveStatusDetail: '',
+    downloadDetailText: '',
+    folderScanNote: '',
+    resumedQueueNote: '',
+    addNote: '',
+    skippedUnreadableNote: '',
+    allBlockedNote: '',
+    savedCopyNote: '',
+    hardwareNote: '',
+    hardwareHint: null,
+    queueEta: null,
+    nextQueueEstimate: null,
+    shownEta: { current: null, queue: null, next: null },
+    livePreviewWarning: '',
+    retryingEngine: false,
+    resultActionsVisible: false,
+    selectedOutputName: '',
+    resultActions: { reveal: 'Show', open: 'Open' },
+    canSaveResultAs: false,
+    savingResultCopy: false,
+    queueStuck: false,
+    addLabel: { pair: false },
+    addSingleDisabled: false,
+    addSingleTitle: '',
+    canAddMore: false,
+    addMoreTitle: '',
+    canCancelSelectedImage: false,
+    cancellingImage: false,
+    selectedIsRunning: true,
+    selectedMedia: undefined,
+    inflightJobCount: 1,
+    preparingCancelled: false,
+    activeDownloads: [],
+    preparingPendingIds: [],
+    cancellingDownloads: false,
+    squareOffered: false,
+    sectionOffer: false,
+    sectionOn: false,
+    sectionState: { kind: 'ready', seconds: null },
+    anyPreviewOn: false,
+    bothPreviewsOffered: false,
+    footPreviewDisabled: false,
+    footPreviewTitle: '',
+    squareDisabled: false,
+    squareDisabledReason: '',
+    sectionDisabled: false,
+    sectionDisabledReason: '',
+    scopeChoice: false,
+    canStartOne: false,
+    canPrepareOne: false,
+    oneTitle: '',
+    startBlockReason: '',
+    offerEditRest: false,
+    canStartAll: false,
+    canPrepareAll: false,
+    allTitle: '',
+    allBlockReason: '',
+    downloads: { models: [], totalBytes: 0, missing: false },
+    allPhrase: '',
+    canStartRest: false,
+    editBatchLeft: [],
+    canPrepare: false,
+    singleHint: '',
+    startVerb: 'Start',
+    startAfterOffer: false,
+    batchLabel: false,
+    queueSelection: [],
+    startAfterDownload: '',
+    canStart: false,
+  } as unknown as StatusBarView;
+  const actions = {
+    openDownloadLibrary: () => {},
+    revealSavedCopy: noop,
+    openDownloadPage: noop,
+    retryEngine: noop,
+    revealResult: noop,
+    openResult: noop,
+    saveResultAs: noop,
+    useResultAsInput: noop,
+    addToQueue: noop,
+    cancelSelectedImage: noop,
+    cancelWork: noop,
+    cancelPreparation: noop,
+    cancelAllDownloads: noop,
+    clickFootPreview: noop,
+    startSection: noop,
+    stopSection: noop,
+    openSquarePreview: noop,
+    openSectionPreview: noop,
+    startScope: noop,
+    startEditRest: noop,
+    prepareAndStart: noop,
+    armStartAfterDownload: noop,
+  } as unknown as StatusBarActions;
+
+  const { container } = render(StatusBar, {
+    props: {
+      view,
+      actions,
+      anchor: undefined,
+      button: undefined,
+      previewMenuOpen: false,
+    },
+  });
+  const text = container.textContent ?? '';
+  expect(text).toContain('Außerdem wird SPAN heruntergeladen · 42%');
+  expect(text).not.toContain('SPAN wird heruntergeladen heruntergeladen');
 });

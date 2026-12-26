@@ -1257,6 +1257,13 @@ mod tests {
         let restored: UiSettings =
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(restored.language, "de");
+        let ja_settings = UiSettings {
+            language: "ja".into(),
+            ..restored
+        };
+        let restored_ja: UiSettings =
+            serde_json::from_str(&serde_json::to_string(&ja_settings).unwrap()).unwrap();
+        assert_eq!(restored_ja.language, "ja");
         let unknown: UiSettings = serde_json::from_str(r#"{"language":"klingon"}"#).unwrap();
         assert_eq!(unknown.language, "system");
     }

@@ -27,9 +27,13 @@ export function isCompleteTitle(title: string, tr: Translator = translate): bool
 export function isStoppedKeptTitle(title: string, tr: Translator = translate): boolean {
   if (title.startsWith('Stopped, kept ')) return true;
   const sample = tr('statusBar.status.stoppedKept', { part: '\u0000' });
-  const [prefix, suffix] = sample.split('\u0000');
-  if (!prefix) return false;
-  return title.startsWith(prefix) && (!suffix || title.endsWith(suffix));
+  const [prefix = '', suffix = ''] = sample.split('\u0000');
+  if (!prefix && !suffix) return false;
+  return (
+    title.startsWith(prefix) &&
+    title.endsWith(suffix) &&
+    title.length >= prefix.length + suffix.length
+  );
 }
 
 export function isCouldNotFinishTitle(title: string, tr: Translator = translate): boolean {

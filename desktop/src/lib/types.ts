@@ -840,7 +840,7 @@ export interface RecipeStage {
 
 export type OutputLocation = 'folder' | 'beside' | 'ask';
 
-export type LanguageSetting = 'system' | 'en' | 'zh-CN' | 'de';
+export type LanguageSetting = 'system' | 'en' | 'zh-CN' | 'de' | 'ja';
 
 export type PreviewPatchSize = 192 | 256 | 384 | 512 | 768;
 

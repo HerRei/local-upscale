@@ -8,6 +8,7 @@ import { START_HERE_AREAS, compareKeys } from './i18n-rules.mjs';
 const LOCALE_LABELS = {
   'zh-CN': 'Simplified Chinese (简体中文, zh-CN)',
   de: 'German (Deutsch, de)',
+  ja: 'Japanese (日本語, ja)',
 };
 
 /**
@@ -96,10 +97,10 @@ function collectEmbeddedData(desktopRoot) {
     )
     .sort(compareKeys);
 
-  // Order zh-CN first (default), then de, then any other shipped catalog A-Z.
+  // Order zh-CN first (default), then de, then ja, then any other shipped catalog A-Z.
   /** @type {string[]} */
   const localeOrder = [];
-  for (const preferred of ['zh-CN', 'de']) {
+  for (const preferred of ['zh-CN', 'de', 'ja']) {
     if (targetFiles.includes(`${preferred}.json`)) {
       localeOrder.push(preferred);
     }

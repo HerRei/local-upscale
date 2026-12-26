@@ -836,3 +836,10 @@ it('names the model of the step that runs, not the upscaler after it (A2-08)', (
   snapshot.runtime.job_steps = [step('fbcnn_color', 'deblock', 'running')];
   expect(status.runningStepModelName(snapshot, job)).toBe('');
 });
+
+it('matches SOV stopped-kept titles when the placeholder starts the template', () => {
+  const sovTr = (key: string, params?: Record<string, string | number>) =>
+    key === 'statusBar.status.stoppedKept' ? `${params?.part ?? ''} を保持して停止` : key;
+  expect(status.isStoppedKeptTitle('3 秒 を保持して停止', sovTr as typeof translate)).toBe(true);
+  expect(status.isStoppedKeptTitle('完了', sovTr as typeof translate)).toBe(false);
+});

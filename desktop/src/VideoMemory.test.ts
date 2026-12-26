@@ -172,6 +172,17 @@ it('zh-CN automatic panel: no ASCII full stop after the size (GUI campaign B11)'
   expect(text).toMatch(/目标输出：7680 × 4320 · 4×。处理/);
 });
 
+it('ja: omits ASCII space gap between concatenated sentences', () => {
+  setLocalePreference('ja');
+  render(VideoMemory, {
+    model: { engine_kind: 'flashvsr', temporal_window: 37, temporal_overlap: 8 },
+    device: { id: 'cuda:0', total_memory: 16 * 1024 ** 3 } as never,
+    outputDimensions: '7680 × 4320 · 4×',
+  });
+  const text = document.querySelector('.memory-panel')?.textContent ?? '';
+  expect(text).not.toMatch(/×\.\s+Large|×。\s+/);
+});
+
 it.each(['cpu', 'xpu:0', 'directml:0'])(
   'says SeedVR2 cannot run on %s instead of showing a plan',
   (id) => {

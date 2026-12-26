@@ -212,4 +212,61 @@ describe('appearance', () => {
       theme.dispose();
     }
   });
+
+  it('uses Japanese CJK font fallbacks in order for :lang(ja) across all font presets without SC fonts', () => {
+    const media = mockQuery(false);
+    const theme = createThemeController(media);
+    const css = readFileSync(resolve(__dirname, '../styles.css'), 'utf8');
+    const styleEl = document.createElement('style');
+    styleEl.textContent = css;
+    document.head.appendChild(styleEl);
+    const previousLang = document.documentElement.lang;
+
+    try {
+      document.documentElement.lang = 'ja';
+      const jaOrder = [
+        'Hiragino Sans',
+        'Hiragino Kaku Gothic ProN',
+        'Yu Gothic UI',
+        'Meiryo',
+        'Noto Sans CJK JP',
+        'Noto Sans JP',
+        'Source Han Sans JP',
+        'IPAPGothic',
+        'system-ui',
+        'sans-serif',
+      ];
+      const scFonts = ['PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC'];
+      const checkJaStack = (expectedPrimary: string) => {
+        const computed = getComputedStyle(document.documentElement);
+        const stack = computed.getPropertyValue('--font-ui').trim() || computed.fontFamily;
+        expect(stack).toContain(expectedPrimary);
+        let cursor = -1;
+        for (const family of jaOrder) {
+          const idx = stack.indexOf(family);
+          expect(
+            idx,
+            `${expectedPrimary} (:lang(ja)) missing ${family} in ${stack}`,
+          ).toBeGreaterThan(cursor);
+          cursor = idx;
+        }
+        for (const sc of scFonts) {
+          expect(stack, `${expectedPrimary} (:lang(ja)) must not include ${sc}`).not.toContain(sc);
+        }
+      };
+
+      theme.apply({ appearance: 'dark', colour_blind_palette: false, interface_font: 'plex' });
+      checkJaStack('IBM Plex Sans Var');
+
+      theme.apply({ appearance: 'dark', colour_blind_palette: false, interface_font: 'legible' });
+      checkJaStack('Atkinson Hyperlegible Next Var');
+
+      theme.apply({ appearance: 'dark', colour_blind_palette: false, interface_font: 'lexend' });
+      checkJaStack('Lexend Var');
+    } finally {
+      document.documentElement.lang = previousLang;
+      styleEl.remove();
+      theme.dispose();
+    }
+  });
 });
