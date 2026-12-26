@@ -76,11 +76,6 @@ Real-ESRGAN, SwinIR, NAFNet, SCUNet, FBCNN and DDColor, and each model shows its
 size, licence and source before you download it. The
 [model guide](docs/models/README.md) describes them.
 
-<!-- release-candidate -->
-v0.8.0-beta is in preparation; the downloads below are still v0.7.4-beta.
-[Draft release notes](docs/releases/v0.8.0-beta.md).
-<!-- /release-candidate -->
-
 ## Runs on
 
 - **Mac:** Apple Silicon (M1 or newer) with macOS 14 or later. Models run on the Neural
@@ -100,11 +95,11 @@ engine for it. [Platforms and hardware](docs/platforms.md) has the details.
 The [download page](https://localsr.com/download/) and
 [GitHub Releases](https://github.com/HerRei/local-upscale/releases) have the same files.
 
-- **macOS v0.7.4-beta:** Apple Silicon (M1 or newer) and macOS 14 or later. Signed
+- **macOS v0.8.0-beta:** Apple Silicon (M1 or newer) and macOS 14 or later. Signed
   and notarized, and it updates itself.
-- **Windows v0.7.4-beta:** Windows 10 or 11 on x86-64. The installer is unsigned,
+- **Windows v0.8.0-beta:** Windows 10 or 11 on x86-64. The installer is unsigned,
   so SmartScreen warns first: choose **More info**, then **Run anyway**.
-- **Linux v0.7.4-beta:** an x86-64 AppImage, or a .deb for Ubuntu 22.04+ and
+- **Linux v0.8.0-beta:** an x86-64 AppImage, or a .deb for Ubuntu 22.04+ and
   Debian 12+.
 
 On a Mac you can also install it with [Homebrew](https://brew.sh/):

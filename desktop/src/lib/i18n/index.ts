@@ -10,7 +10,6 @@ import {
   selectableLocales,
   type ActiveLocale,
   type Catalog,
-  type LocaleOption,
   type LocalePreference,
   type MessageKey,
 } from './catalogs';
@@ -162,7 +161,6 @@ export {
   setLocalePreference,
   type ActiveLocale,
   type Catalog,
-  type LocaleOption,
   type LocalePreference,
   type MessageKey,
 };

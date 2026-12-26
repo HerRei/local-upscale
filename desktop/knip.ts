@@ -24,6 +24,7 @@ const config: KnipConfig = {
   // Shared types and defaults composed inside their own module stay exported.
   ignoreExportsUsedInFile: true,
   // Peer of @axe-core/playwright, pinned beside it; the window audit never imports it directly.
+  ignore: ['perf/window/**', 'realapp/smoke.mjs'],
   ignoreDependencies: ['axe-core'],
   ignoreIssues: {
     'src/**/*.svelte': ['exports'],

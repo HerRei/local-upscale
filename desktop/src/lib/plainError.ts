@@ -15,7 +15,7 @@ export interface PlainError {
   details: string;
 }
 
-export const UNKNOWN_FAILURE = 'LocalSR could not finish this.';
+const UNKNOWN_FAILURE = 'LocalSR could not finish this.';
 
 const CODED_BACKEND_ERROR_KEYS: readonly MessageKey[] = [
   'errors.host.chooseAtLeastOneMedia',

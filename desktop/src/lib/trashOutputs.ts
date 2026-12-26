@@ -17,8 +17,8 @@ export interface TrashErrorState {
 
 export const TRASH_STATUS_MS = 6_000;
 
-export const TRASH_IN_INPUTS_REASON = 'This file is also in Inputs. Remove it there first.';
-export const TRASH_IN_QUEUE_REASON = 'A job in the queue uses this file.';
+const TRASH_IN_INPUTS_REASON = 'This file is also in Inputs. Remove it there first.';
+const TRASH_IN_QUEUE_REASON = 'A job in the queue uses this file.';
 
 const ACTIVE_JOB_STATUSES = new Set(['queued', 'starting', 'running', 'cancelling']);
 

@@ -7,7 +7,7 @@ import { STEPS, type StepDefinition } from './steps';
 import { deinterlaceName, scanChoice } from './stepRows';
 import type { FixKind, InterpolationTarget, MediaItem, UiSettings } from './types';
 
-export const PLAN_FIX_NAMES: Record<Exclude<FixKind, 'faces'>, string> = {
+const PLAN_FIX_NAMES: Record<Exclude<FixKind, 'faces'>, string> = {
   blur: 'Blur',
   jpeg: 'JPEG',
   noise: 'Noise',
