@@ -2,7 +2,51 @@
 
 ## [0.8.1-beta] - Unreleased
 
-- Dependency updates.
+### New
+
+- **Japanese interface (`ja`).** Settings › General › Language adds a Japanese translation
+  (`日本語（機械翻訳）`) covering all 4,306 interface, Model library, Benchmark and error strings,
+  with native Japanese CJK font stacks on macOS, Windows and Linux, automatic system language
+  detection on first launch, and full support in the offline translation editor
+  (`translate/LocalSR-translate.html`).
+- **Multiple user LoRAs and custom `MOSS-Image` support in Edit (#279).** The Edit panel adds a
+  **LoRAs** row (**Add…**) that loads up to six local `.safetensors` adapters at once with
+  per-adapter strength (`0.00` to `2.00`) and live unified-memory and VRAM budgeting across
+  `FLUX.2 klein`, `Qwen Image Edit`, `MOSS-Image` and custom GGUF edit models. **Use your own edit
+  model** adds the `moss-image` family (`Qwen3.5-9B` external `tokenizer.json`, vision projector,
+  `--flow-shift 5` and optional edit adapter).
+- **Configurable preview patch sizes, inline download banner and `Original | A | B` switch.**
+  Choose interactive preview patch sizes from `192 px` to `768 px` in Settings › General or from
+  the preview size chip (showing Kandinsky tile counts and stepping down automatically when free
+  memory is tight). When a preview needs model files or the optional MIT-licensed **TAEF1** fast
+  preview decoder (`9.8 MB`) that are not yet downloaded, the patch shows an inline download action
+  and progress bar, and a single `Original | A | B` control switches views on the patch.
+- **Subtitle preservation, `5.1`/`7.1` surround audio and 10-bit HEVC lossless audio passthrough.**
+  Video exports remux text and bitmap subtitle streams across MP4, MOV, MKV and WebM (converting
+  text subtitles to WebVTT for WebM, trimming subtitles on clip ranges, and noting when a target
+  container omits bitmap subtitles). Multichannel `5.1` and `7.1` audio is preserved across macOS
+  and Windows Media Foundation (`pcm_s16le` for `7.1` in MOV and bitrate negotiation for `5.1`
+  AAC), and 10-bit HEVC `_MasterSoundtrack` exports copy untouched compressed AAC, FLAC, Opus and
+  ALAC packets without re-encoding.
+- **Batch caching for `Recover` and optional Intel NPU INT8 PULSE.** `Recover` (SeedVR2-3B) keeps
+  its weights loaded across consecutive photos in a batch (saving about 26 s per photo after the
+  first) and releases them before any other model stage loads. Added an opt-in INT8 OpenVINO path
+  (`LOCALSR_NPU_INT8=1`) for `PULSE` upscalers on Intel Core Ultra NPUs.
+
+### Fixed and changed
+
+- Unified macOS obtainable-memory reading and a RAM-scaled swap ceiling (`3/8` of physical memory,
+  clamped to `2–24 GiB`) across photo, video and edit admission.
+- Windows DirectML speed verdicts and crash reports record persistent adapter identity (`LUID` /
+  PCI device IDs) so driver updates or multi-GPU reordering do not reuse stale verdicts.
+- CLI `--halo` enforces each model's recommended minimum tile overlap instead of allowing zero-halo
+  seams on large receptive-field models.
+- `UiSettings` preserves unknown keys and future custom-theme fields on save so downgrading from a
+  newer release does not erase newer settings.
+- Archived internal design notes and scratch assets out of the public source tree, and updated
+  Tauri (`2.13.1`), `rusqlite` (`0.43.0`), `jsonschema` (`0.65.0`), `tokio` (`1.54.2`), `vite`
+  (`8.4.4`), `vitest` (`5.1.2`), `svelte-check` (`4.8.1`), `pyobjc-framework-coreml` (`13.0`) and
+  `actions/setup-node` (`7.2.0`) with refreshed third-party crate notices.
 
 ## [0.8.0-beta] - 2026-12-26
 
