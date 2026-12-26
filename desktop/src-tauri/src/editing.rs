@@ -3,7 +3,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -1347,7 +1347,7 @@ pub fn verify_custom_edit_load(runtime: &Path, custom: &CustomEditModel) -> Resu
         }
     }
 
-    let mut command = Command::new(runtime);
+    let mut command = crate::host_open::host_command(runtime);
     command.args([
         "-M",
         "img_gen",

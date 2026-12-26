@@ -4702,3 +4702,350 @@ fn the_tensorrt_pack_needs_a_fast_fp16_card_and_never_comes_to_the_cuda_12_editi
     assert!(!nvidia_pack_hardware_for(&[device("cuda", false)], "cuda"));
     assert!(!nvidia_pack_hardware_for(&[device("rocm", true)], "rocm"));
 }
+
+#[test]
+fn import_schema1_refuses_downgrade_and_checks_signatures_before_manifest_metadata() {
+    let (config, _, manifest_bytes, part_name, part_bytes, engine, _) =
+        host_fixture_engine_files("http://127.0.0.1:1");
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let os = host_test_os();
+
+    // First verify that an unsigned/forged schema-2 manifest with wrong OS fails on
+    // signature verification before trusting or reporting manifest OS metadata.
+    let unsigned_dir = root.path().join("unsigned");
+    fs::create_dir_all(&unsigned_dir).unwrap();
+    let forged_manifest = unsigned_dir.join("forged.engine-payload.json");
+    fs::write(
+        &forged_manifest,
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": 2,
+            "format": "tar.gz.parts",
+            "backend": host_test_backend().to_ascii_uppercase(),
+            "version": "9.9.9-beta",
+            "os": if os == "windows" { "linux" } else { "windows" },
+            "arch": "x86_64",
+            "protocol_version": PROTOCOL_VERSION,
+            "engine_id": "forged-engine-id",
+            "file_count": 2,
+            "unpacked_bytes": 20,
+            "parts": [{
+                "filename": part_name,
+                "size": part_bytes.len(),
+                "sha256": engine.parts[0].sha256,
+            }],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let forged_err = import_engine_for(
+        &state,
+        None,
+        &config,
+        &forged_manifest,
+        "0.5.1-beta",
+        os,
+        "x86_64",
+        |_| Ok(()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        forged_err.contains("signature") || forged_err.contains(".sig"),
+        "expected signature error before trusting metadata, got: {forged_err}"
+    );
+
+    // Install a newer engine (2.0.0-beta) for the same backend, then try to import a
+    // validly-signed schema-1 .engine-update.json whose signed file list is 1.2.3-beta.
+    let newer_id = format!("{}-{}-newer", os, host_test_backend());
+    let newer_dir = paths
+        .next_root
+        .join("engines")
+        .join(&newer_id)
+        .join("engine");
+    fs::create_dir_all(&newer_dir).unwrap();
+    fs::write(newer_dir.join(worker_executable_name_for_os(os)), b"newer").unwrap();
+    let newer_files = vec![engine_payload::InstalledEngineFile {
+        path: worker_executable_name_for_os(os).into(),
+        size: 5,
+        sha256: sha256_hex(b"newer"),
+    }];
+    let newer_meta = EngineMeta {
+        id: newer_id.clone(),
+        backend: host_test_backend().into(),
+        os: os.into(),
+        arch: "x86_64".into(),
+        protocol_version: PROTOCOL_VERSION,
+        handshake_passed: true,
+        verified_install: true,
+        version: "2.0.0-beta".into(),
+        files: newer_files.clone(),
+    };
+    write_engine_meta(&paths.next_root, &newer_meta).unwrap();
+    crate::engine_files::test_signing::write_list_on(
+        &paths.next_root,
+        &newer_id,
+        &newer_files,
+        os,
+        "x86_64",
+    );
+    fs::write(paths.next_root.join("active-engine.txt"), &newer_id).unwrap();
+
+    let import_dir = root.path().join("schema1-downgrade");
+    fs::create_dir_all(&import_dir).unwrap();
+    let s1_manifest = import_dir.join("LocalSR-old.engine-update.json");
+    fs::write(&s1_manifest, &manifest_bytes).unwrap();
+    fs::write(
+        import_dir.join("LocalSR-old.engine-update.json.sig"),
+        &engine.manifest.signature,
+    )
+    .unwrap();
+    fs::write(import_dir.join(&part_name), &part_bytes).unwrap();
+    fs::write(
+        import_dir.join(format!("{part_name}.sig")),
+        &engine.parts[0].signature,
+    )
+    .unwrap();
+    write_import_list(&s1_manifest, host_test_engine_id(), os);
+
+    let downgrade = import_engine_for(
+        &state,
+        None,
+        &config,
+        &s1_manifest,
+        "2.0.0-beta",
+        os,
+        "x86_64",
+        |_| Ok(()),
+    );
+    assert!(
+        downgrade.is_err(),
+        "schema-1 offline import must not bypass downgrade protection"
+    );
+    assert_eq!(
+        fs::read_to_string(paths.next_root.join("active-engine.txt")).unwrap(),
+        newer_id
+    );
+}
+
+#[test]
+fn use_engine_prefers_catalog_id_else_highest_semver_over_lexical_id() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let (mut config, ..) = host_fixture_engine_files("http://127.0.0.1:1");
+    config.engine_id.clear();
+    let os = host_test_os();
+    let backend = host_test_backend();
+
+    let install_fake = |id: &str, version: &str| {
+        let dir = paths.next_root.join("engines").join(id).join("engine");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(worker_executable_name_for_os(os)),
+            version.as_bytes(),
+        )
+        .unwrap();
+        let files = vec![engine_payload::InstalledEngineFile {
+            path: worker_executable_name_for_os(os).into(),
+            size: version.len() as u64,
+            sha256: sha256_hex(version.as_bytes()),
+        }];
+        let meta = EngineMeta {
+            id: id.into(),
+            backend: backend.into(),
+            os: os.into(),
+            arch: "x86_64".into(),
+            protocol_version: PROTOCOL_VERSION,
+            handshake_passed: true,
+            verified_install: true,
+            version: version.into(),
+            files: files.clone(),
+        };
+        write_engine_meta(&paths.next_root, &meta).unwrap();
+        crate::engine_files::test_signing::write_list_on(
+            &paths.next_root,
+            id,
+            &files,
+            os,
+            "x86_64",
+        );
+    };
+
+    // Older release has an ID that sorts lexically BEFORE the newer release's ID.
+    let older_id = format!("{os}-x86_64-{backend}-000older");
+    let newer_id = format!("{os}-x86_64-{backend}-zzznewer");
+    install_fake(&older_id, "0.7.4-beta");
+    install_fake(&newer_id, "0.8.0-beta");
+
+    use_engine_for(&state, None, &config, backend, os, "x86_64", |_| Ok(())).unwrap();
+    assert_eq!(
+        fs::read_to_string(paths.next_root.join("active-engine.txt")).unwrap(),
+        newer_id
+    );
+
+    // When the active channel's signed catalog names a specific installed engine_id, it wins.
+    let (_, _, _, _, _, engine_upd, _) = host_fixture_engine_files("http://127.0.0.1:1");
+    state.engines.set_catalog_for_channel(
+        "beta",
+        vec![VerifiedCatalogEntry {
+            backend: backend.into(),
+            engine_id: older_id.clone(),
+            version: "0.7.4-beta".into(),
+            size: 100,
+            manifest_url: "https://example.invalid/manifest.json".into(),
+            engine: engine_upd,
+        }],
+    );
+    use_engine_for(&state, None, &config, backend, os, "x86_64", |_| Ok(())).unwrap();
+    assert_eq!(
+        fs::read_to_string(paths.next_root.join("active-engine.txt")).unwrap(),
+        older_id
+    );
+}
+
+#[test]
+fn changing_update_channel_clears_cached_engine_and_mlx_catalogs() {
+    let (config, _, _, _, _, _, contract) = host_fixture_engine_files("http://127.0.0.1:1");
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths).unwrap());
+    let entries = parse_feed_engines_for(
+        &feed_json_with_host_backend("0.3.7-beta", &contract),
+        &config,
+        "beta",
+        "0.3.7-beta",
+        host_test_os(),
+        "x86_64",
+    )
+    .unwrap();
+    *lock(&state.engines.catalog).unwrap() = entries;
+    let fake_dl = DownloadFile {
+        name: "mlx.json".into(),
+        url: "https://example.invalid/mlx.json".into(),
+        size: 10,
+        sha256: "a".repeat(64),
+        signature: "sig".into(),
+    };
+    *lock(&state.engines.mlx_catalog).unwrap() = Some(VerifiedMlxCatalogEntry {
+        component_id: "mlx-beta".into(),
+        version: "0.3.7-beta".into(),
+        size: 20,
+        component: MlxComponentUpdate {
+            id: "mlx-beta".into(),
+            manifest: fake_dl.clone(),
+            archive: fake_dl,
+        },
+    });
+
+    updates::set_update_channel_checked(&state, "stable").unwrap();
+    assert!(lock(&state.engines.catalog).unwrap().is_empty());
+    assert!(lock(&state.engines.mlx_catalog).unwrap().is_none());
+}
+
+#[test]
+fn commit_installed_engine_refuses_when_app_update_is_busy_or_installing() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let id = "gpu";
+    let meta = write_replacement_fixture(&paths.next_root, id, b"new");
+    let staged = updates::stage_engine_with(
+        &paths.next_root,
+        id,
+        |destination| {
+            fs::create_dir(destination)?;
+            fs::write(destination.join(worker_executable_name()), b"new")?;
+            Ok((
+                meta.files.clone(),
+                crate::engine_files::test_signing::list_of(id, &meta.files.clone()),
+            ))
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    state.updates.installing.store(true, Ordering::SeqCst);
+    let res = commit_installed_engine(&state, None, staged, &meta);
+    state.updates.installing.store(false, Ordering::SeqCst);
+    assert!(
+        res.is_err(),
+        "commit_installed_engine must refuse when an app update is running"
+    );
+}
+
+#[test]
+fn exclusive_busy_guards_and_active_cuda12_nvidia_pack_guard() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+
+    // Mutual exclusion between app update and engine operations under busy_gate.
+    {
+        let _u = updates::acquire_update_exclusive_owned(&state).unwrap();
+        assert!(updates::acquire_engine_exclusive(&state).is_err());
+        assert!(updates::acquire_update_exclusive(&state).is_err());
+    }
+    {
+        let _e = updates::acquire_engine_exclusive(&state).unwrap();
+        assert!(updates::acquire_update_exclusive(&state).is_err());
+        assert!(updates::acquire_update_exclusive_owned(&state).is_err());
+    }
+
+    // Channel-mismatched cached catalog entries are rejected even without set_update_channel_checked.
+    let (config, _, _, _, _, _, contract) = host_fixture_engine_files("http://127.0.0.1:1");
+    let entries = parse_feed_engines_for(
+        &feed_json_with_host_backend("0.3.7-beta", &contract),
+        &config,
+        "beta",
+        "0.3.7-beta",
+        host_test_os(),
+        "x86_64",
+    )
+    .unwrap();
+    state.engines.set_catalog_for_channel("beta", entries);
+    assert_eq!(state.engines.catalog_for_channel("beta").len(), 1);
+    assert!(state.engines.catalog_for_channel("stable").is_empty());
+
+    // Active cuda12 installed engine disables CUDA 13 TensorRT pack even on a non-cuda12 build.
+    lock(&state.capabilities).unwrap().devices = vec![crate::types::DeviceInfo {
+        id: "cuda:0".into(),
+        device_type: "cuda".into(),
+        supports_fp16: true,
+        ..Default::default()
+    }];
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let cuda12_id = "linux-x86_64-cuda12-legacy-test";
+    let dir = paths
+        .next_root
+        .join("engines")
+        .join(cuda12_id)
+        .join("engine");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(worker_executable_name_for_os(os)), b"cuda12").unwrap();
+    let files = vec![engine_payload::InstalledEngineFile {
+        path: worker_executable_name_for_os(os).into(),
+        size: 6,
+        sha256: sha256_hex(b"cuda12"),
+    }];
+    let meta = EngineMeta {
+        id: cuda12_id.into(),
+        backend: "cuda12".into(),
+        os: os.into(),
+        arch: arch.into(),
+        protocol_version: PROTOCOL_VERSION,
+        handshake_passed: true,
+        verified_install: true,
+        version: "0.8.0-beta".into(),
+        files: files.clone(),
+    };
+    write_engine_meta(&paths.next_root, &meta).unwrap();
+    crate::engine_files::test_signing::write_list_on(&paths.next_root, cuda12_id, &files, os, arch);
+    fs::write(paths.next_root.join("active-engine.txt"), cuda12_id).unwrap();
+    assert_eq!(active_nvidia_pack_backend(&state), "cuda12");
+    assert_eq!(
+        nvidia_pack_hardware_in(&state).unwrap(),
+        (false, "cuda12".to_owned())
+    );
+}

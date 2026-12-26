@@ -688,9 +688,8 @@ def add_platforms(
     return signatures
 
 
-def add_statements(feed: Path, sign: Callable[[Path], None] = sign_artifact) -> list[str]:
-    """Sign both release statements of every feed entry that lacks either; returns their keys."""
-    data = json.loads(feed.read_text(encoding="utf-8"))
+def _add_statements_to_data(data: dict, sign: Callable[[Path], None] = sign_artifact) -> list[str]:
+    """Sign both release statements in memory for every feed entry lacking either."""
     added = []
     with tempfile.TemporaryDirectory(prefix="localsr-signing-") as temporary:
         for key, entry in data["platforms"].items():
@@ -709,11 +708,23 @@ def add_statements(feed: Path, sign: Callable[[Path], None] = sign_artifact) -> 
                     raise ValueError(f"{key} has no engine package to sign a statement for")
                 _sign_statement(contract, data["version"], key, Path(temporary), sign)
                 added.append(key)
+    return added
+
+
+def add_statements(feed: Path, sign: Callable[[Path], None] = sign_artifact) -> list[str]:
+    """Sign both release statements of every feed entry that lacks either; returns their keys."""
+    data = json.loads(feed.read_text(encoding="utf-8"))
+    added = _add_statements_to_data(data, sign=sign)
     _write_feed(feed, data)
     return added
 
 
-def merge_platform_entry(feed: Path, entry_file: Path) -> str:
+def merge_platform_entry(
+    feed: Path,
+    entry_file: Path,
+    *,
+    sign: Callable[[Path], None] | None = None,
+) -> str:
     """Merge one platform entry JSON into an existing release feed without overwriting others."""
     if not feed.is_file():
         raise ValueError(f"{feed} is missing: refusing to overwrite or fabricate a release feed")
@@ -738,6 +749,8 @@ def merge_platform_entry(feed: Path, entry_file: Path) -> str:
     ):
         raise ValueError(f"platform entry for {target_key!r} is missing url or signature")
     platforms[target_key] = entry
+    if sign is not None:
+        _add_statements_to_data(data, sign=sign)
     _write_feed(feed, data)
     return target_key
 
@@ -751,7 +764,7 @@ def merge_platform(
     sign: Callable[[Path], None] = sign_artifact,
 ) -> list[str]:
     """Merge a single signed platform entry (e.g. Intel Mac Labs) into an existing feed
-    without overwriting other platforms, and sign its release statements."""
+    without overwriting other platforms, and sign its release statements atomically."""
     if not feed.is_file():
         raise ValueError(f"{feed} is missing: run release_macos_beta.sh for this release first")
     data = json.loads(feed.read_text(encoding="utf-8"))
@@ -760,9 +773,10 @@ def merge_platform(
         "platforms", {}
     ):
         raise ValueError(f"{feed} is not the macOS feed of version {expected_version}")
-    data["platforms"][platform_key_name] = entry
+    data["platforms"][platform_key_name] = json.loads(json.dumps(entry))
+    added = _add_statements_to_data(data, sign=sign)
     _write_feed(feed, data)
-    return add_statements(feed, sign=sign)
+    return added
 
 
 def main() -> None:
@@ -787,7 +801,7 @@ def main() -> None:
     if args.action == "merge-platform":
         if args.artifact is None or not args.artifact.is_file() or not args.feed:
             parser.error("merge-platform requires an entry JSON file and --feed")
-        merged_key = merge_platform_entry(args.feed, args.artifact)
+        merged_key = merge_platform_entry(args.feed, args.artifact, sign=sign_artifact)
         print(json.dumps({"feed": str(args.feed), "merged": merged_key}))
         return
     if args.action == "platforms":

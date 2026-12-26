@@ -8,7 +8,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -74,8 +74,11 @@ pub struct EngineControl {
     pub cancel: AtomicBool,
     status: Mutex<EngineDownloadStatus>,
     catalog: Mutex<Vec<VerifiedCatalogEntry>>,
+    catalog_channel: Mutex<Option<String>>,
     catalog_error: Mutex<Option<String>>,
     mlx_catalog: Mutex<Option<VerifiedMlxCatalogEntry>>,
+    mlx_catalog_channel: Mutex<Option<String>>,
+    pub(crate) channel_generation: AtomicU64,
     mlx_status: Mutex<MlxDownloadStatus>,
     /// Why the last feed read could not give an installed engine its signed file list, by
     /// engine id; the Engine dialog shows it on that engine's row.
@@ -95,6 +98,84 @@ impl EngineControl {
             status.stage = "idle".into();
         }
         status
+    }
+
+    pub(crate) fn clear_for_channel_change(&self, chosen: &str) {
+        self.channel_generation.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut catalog) = self.catalog.lock() {
+            catalog.clear();
+        }
+        if let Ok(mut ch) = self.catalog_channel.lock() {
+            *ch = Some(chosen.to_owned());
+        }
+        if let Ok(mut err) = self.catalog_error.lock() {
+            *err = None;
+        }
+        if let Ok(mut mlx) = self.mlx_catalog.lock() {
+            *mlx = None;
+        }
+        if let Ok(mut ch) = self.mlx_catalog_channel.lock() {
+            *ch = Some(chosen.to_owned());
+        }
+    }
+
+    pub(crate) fn catalog_for_channel(&self, active_channel: &str) -> Vec<VerifiedCatalogEntry> {
+        let matches_channel = self
+            .catalog_channel
+            .lock()
+            .ok()
+            .is_some_and(|ch| ch.as_deref().unwrap_or("beta") == active_channel);
+        if !matches_channel {
+            return Vec::new();
+        }
+        self.catalog
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_catalog_for_channel(
+        &self,
+        feed_channel: &str,
+        entries: Vec<VerifiedCatalogEntry>,
+    ) {
+        if let Ok(mut ch) = self.catalog_channel.lock() {
+            *ch = Some(feed_channel.to_owned());
+        }
+        if let Ok(mut catalog) = self.catalog.lock() {
+            *catalog = entries;
+        }
+        if let Ok(mut err) = self.catalog_error.lock() {
+            *err = None;
+        }
+    }
+
+    pub(crate) fn mlx_catalog_for_channel(
+        &self,
+        active_channel: &str,
+    ) -> Option<VerifiedMlxCatalogEntry> {
+        let matches_channel = self
+            .mlx_catalog_channel
+            .lock()
+            .ok()
+            .is_some_and(|ch| ch.as_deref().unwrap_or("beta") == active_channel);
+        if !matches_channel {
+            return None;
+        }
+        self.mlx_catalog.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    pub(crate) fn set_mlx_catalog_for_channel(
+        &self,
+        feed_channel: &str,
+        entry: Option<VerifiedMlxCatalogEntry>,
+    ) {
+        if let Ok(mut ch) = self.mlx_catalog_channel.lock() {
+            *ch = Some(feed_channel.to_owned());
+        }
+        if let Ok(mut slot) = self.mlx_catalog.lock() {
+            *slot = entry;
+        }
     }
 }
 
@@ -386,29 +467,30 @@ pub(crate) fn update_catalog_from_feed(
         std::env::consts::ARCH,
     ) {
         Ok(entries) => {
-            if let Ok(mut catalog) = state.engines.catalog.lock() {
-                *catalog = entries.clone();
-            }
-            if let Ok(mut err) = state.engines.catalog_error.lock() {
-                *err = None;
-            }
-            if let Ok(mlx_entry) = parse_feed_mlx_component_for(
-                raw_json,
-                config,
-                feed_channel,
-                installed_version,
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-            ) {
-                if let Ok(mut slot) = state.engines.mlx_catalog.lock() {
-                    *slot = mlx_entry;
+            if channel(state) == feed_channel {
+                state
+                    .engines
+                    .set_catalog_for_channel(feed_channel, entries.clone());
+                if let Ok(mlx_entry) = parse_feed_mlx_component_for(
+                    raw_json,
+                    config,
+                    feed_channel,
+                    installed_version,
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                ) {
+                    state
+                        .engines
+                        .set_mlx_catalog_for_channel(feed_channel, mlx_entry);
                 }
             }
             Some(entries)
         }
         Err(error) => {
-            if let Ok(mut err) = state.engines.catalog_error.lock() {
-                *err = Some(error.to_string());
+            if channel(state) == feed_channel {
+                if let Ok(mut err) = state.engines.catalog_error.lock() {
+                    *err = Some(error.to_string());
+                }
             }
             None
         }
@@ -645,29 +727,24 @@ pub(crate) fn snapshot_for(
                 },
             )
         });
-    let catalog_entries = state
+    let catalog_entries: Vec<EngineCatalogEntry> = state
         .engines
-        .catalog
-        .lock()
-        .map(|guard| {
-            guard
+        .catalog_for_channel(&channel(state))
+        .iter()
+        .filter(|entry| host.allows_backend(&entry.backend))
+        .map(|entry| EngineCatalogEntry {
+            backend: entry.backend.clone(),
+            engine_id: entry.engine_id.clone(),
+            version: entry.version.clone(),
+            size: entry.size,
+            manifest_url: entry.manifest_url.clone(),
+            parts_count: entry.engine.parts.len(),
+            installed: installed
                 .iter()
-                .filter(|entry| host.allows_backend(&entry.backend))
-                .map(|entry| EngineCatalogEntry {
-                    backend: entry.backend.clone(),
-                    engine_id: entry.engine_id.clone(),
-                    version: entry.version.clone(),
-                    size: entry.size,
-                    manifest_url: entry.manifest_url.clone(),
-                    parts_count: entry.engine.parts.len(),
-                    installed: installed
-                        .iter()
-                        .any(|item| item.id == entry.engine_id && item.usable()),
-                    active: active_engine_id == entry.engine_id,
-                })
-                .collect()
+                .any(|item| item.id == entry.engine_id && item.usable()),
+            active: active_engine_id == entry.engine_id,
         })
-        .unwrap_or_default();
+        .collect();
     let catalog_error = state
         .engines
         .catalog_error
@@ -960,6 +1037,7 @@ pub(crate) async fn refresh_engine_catalog_in(
     let chosen_channel = feed_channel
         .map(str::to_owned)
         .unwrap_or_else(|| channel(state));
+    let gen_before = state.engines.channel_generation.load(Ordering::SeqCst);
     let feed_json = fetch_feed_json(config, &chosen_channel).await?;
     let parsed = parse_feed_engines_for(
         &feed_json,
@@ -969,19 +1047,26 @@ pub(crate) async fn refresh_engine_catalog_in(
         std::env::consts::OS,
         std::env::consts::ARCH,
     )?;
-    *lock(&state.engines.catalog)? = parsed.clone();
-    *lock(&state.engines.catalog_error)? = None;
-    if let Ok(mlx_entry) = parse_feed_mlx_component_for(
-        &feed_json,
-        config,
-        &chosen_channel,
-        installed_version,
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-    ) {
-        *lock(&state.engines.mlx_catalog)? = mlx_entry;
+    if state.engines.channel_generation.load(Ordering::SeqCst) == gen_before
+        && channel(state) == chosen_channel
+    {
+        state
+            .engines
+            .set_catalog_for_channel(&chosen_channel, parsed.clone());
+        if let Ok(mlx_entry) = parse_feed_mlx_component_for(
+            &feed_json,
+            config,
+            &chosen_channel,
+            installed_version,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        ) {
+            state
+                .engines
+                .set_mlx_catalog_for_channel(&chosen_channel, mlx_entry);
+        }
+        anchor_from_catalog(state, app, config, &parsed).await;
     }
-    anchor_from_catalog(state, app, config, &parsed).await;
     let snapshot = snapshot_for(
         state,
         config,
@@ -1041,7 +1126,7 @@ pub(crate) async fn install_engine_for(
         return Err(invalid("Choose update privacy settings first"));
     }
     ensure_no_running_jobs(state)?;
-    let _busy = acquire(&state.engines.busy)?;
+    let _busy = updates::acquire_engine_exclusive(state)?;
     state.engines.cancel.store(false, Ordering::SeqCst);
 
     gpu_notice::ensure_engine_supported(backend)?;
@@ -1051,20 +1136,27 @@ pub(crate) async fn install_engine_for(
         )));
     }
 
+    let install_channel = channel(state);
+    let gen_before = state.engines.channel_generation.load(Ordering::SeqCst);
     let entry = {
-        let existing = lock(&state.engines.catalog)?
-            .iter()
-            .find(|item| item.backend == backend)
-            .cloned();
+        let existing = state
+            .engines
+            .catalog_for_channel(&install_channel)
+            .into_iter()
+            .find(|item| item.backend == backend);
         match existing {
             Some(entry) => entry,
             None => {
-                let feed_channel = channel(state);
-                let feed_json = fetch_feed_json(config, &feed_channel).await?;
+                let feed_json = fetch_feed_json(config, &install_channel).await?;
+                if state.engines.channel_generation.load(Ordering::SeqCst) != gen_before
+                    || channel(state) != install_channel
+                {
+                    return Err(invalid("Update channel changed during engine installation"));
+                }
                 let parsed = parse_feed_engines_for(
                     &feed_json,
                     config,
-                    &feed_channel,
+                    &install_channel,
                     installed_version,
                     os,
                     arch,
@@ -1076,8 +1168,9 @@ pub(crate) async fn install_engine_for(
                     .ok_or_else(|| {
                         invalid(format!("No {backend} engine package found in the feed"))
                     })?;
-                *lock(&state.engines.catalog)? = parsed;
-                *lock(&state.engines.catalog_error)? = None;
+                state
+                    .engines
+                    .set_catalog_for_channel(&install_channel, parsed);
                 found
             }
         }
@@ -1308,7 +1401,17 @@ pub(crate) async fn install_engine_for(
         let os_owned = os.to_string();
         let arch_owned = arch.to_string();
         let version_owned = entry.version;
+        let expected_channel = install_channel;
         tauri::async_runtime::spawn_blocking(move || -> AppResult<()> {
+            if state_for_commit
+                .engines
+                .channel_generation
+                .load(Ordering::SeqCst)
+                != gen_before
+                || channel(&state_for_commit) != expected_channel
+            {
+                return Err(invalid("Update channel changed during engine installation"));
+            }
             recover_before_staging(&state_for_commit, &engine_id_for_install)?;
             let staged = if built_with_delta {
                 let build_dir = cache_dir_clone.join("delta-build").join("engine");
@@ -1445,7 +1548,7 @@ pub(crate) fn use_engine_for(
 ) -> AppResult<()> {
     ensure_not_managed_or_busy(state)?;
     gpu_notice::ensure_engine_supported(backend)?;
-    let _busy = acquire(&state.engines.busy)?;
+    let _busy = updates::acquire_engine_exclusive(state)?;
     let _scheduler = lock(&state.scheduler)?;
     ensure_no_running_jobs(state)?;
     let engine_files = lock(&state.worker.engine_files)?;
@@ -1458,9 +1561,29 @@ pub(crate) fn use_engine_for(
     let installed =
         list_installed_engines_for(&state.paths, config, bundled_path.as_deref(), os, arch);
 
-    let chosen = installed
-        .iter()
-        .find(|item| item.backend == backend && !item.bundled && item.usable())
+    let catalog_engine_id = state
+        .engines
+        .catalog_for_channel(&channel(state))
+        .into_iter()
+        .find(|entry| entry.backend == backend)
+        .map(|entry| entry.engine_id);
+    let non_bundled_usable = || {
+        installed
+            .iter()
+            .filter(|item| item.backend == backend && !item.bundled && item.usable())
+    };
+    let chosen = catalog_engine_id
+        .as_deref()
+        .and_then(|cid| non_bundled_usable().find(|item| item.id == cid))
+        .or_else(|| {
+            non_bundled_usable().max_by(|a, b| {
+                let ver_a = read_engine_meta(&state.paths.next_root, &a.id)
+                    .and_then(|meta| semver::Version::parse(meta.version.trim()).ok());
+                let ver_b = read_engine_meta(&state.paths.next_root, &b.id)
+                    .and_then(|meta| semver::Version::parse(meta.version.trim()).ok());
+                ver_a.cmp(&ver_b).then_with(|| a.id.cmp(&b.id))
+            })
+        })
         .or_else(|| {
             installed
                 .iter()
@@ -1529,7 +1652,7 @@ pub(crate) fn remove_engine_in(
     id: &str,
 ) -> AppResult<()> {
     ensure_not_managed_or_busy(state)?;
-    let _busy = acquire(&state.engines.busy)?;
+    let _busy = updates::acquire_engine_exclusive(state)?;
     let _scheduler = lock(&state.scheduler)?;
     ensure_no_running_jobs(state)?;
 
@@ -1607,7 +1730,7 @@ pub(crate) fn verify_engine_for(
     arch: &str,
 ) -> AppResult<()> {
     ensure_not_managed_or_busy(state)?;
-    let _busy = acquire(&state.engines.busy)?;
+    let _busy = updates::acquire_engine_exclusive(state)?;
     let _scheduler = lock(&state.scheduler)?;
     ensure_no_running_jobs(state)?;
     if id == "bundled" || !safe_id(id) {
@@ -2072,6 +2195,9 @@ pub(crate) fn recover_engine_files_at_startup(state: &AppState) {
         return;
     };
     recover_interrupted_engine_installs(&state.paths.next_root);
+    let Ok(_gate) = lock(&state.updates.busy_gate) else {
+        return;
+    };
     if let (Ok(_engines), Ok(_updates)) =
         (acquire(&state.engines.busy), acquire(&state.updates.busy))
     {
@@ -2130,6 +2256,7 @@ fn commit_installed_engine_with(
     restart: Option<&dyn Fn() -> AppResult<()>>,
 ) -> AppResult<()> {
     let _scheduler = lock(&state.scheduler)?;
+    ensure_not_managed_or_busy(state)?;
     ensure_no_running_jobs(state)?;
     // Windows cannot rename a folder whose worker or libraries are in use, so a
     // worker started from the target stops before the swap. Deciding under
@@ -2262,7 +2389,7 @@ pub(crate) fn import_engine_for(
 ) -> AppResult<EngineMeta> {
     ensure_not_managed_or_busy(state)?;
     ensure_no_running_jobs(state)?;
-    let _busy = acquire(&state.engines.busy)?;
+    let _busy = updates::acquire_engine_exclusive(state)?;
 
     let meta_fs = fs::symlink_metadata(manifest_path)
         .map_err(|_| invalid("The selected engine manifest does not exist"))?;
@@ -2279,6 +2406,16 @@ pub(crate) fn import_engine_for(
     let parsed =
         engine_payload::parse_manifest(&manifest_bytes).map_err(|e| invalid(e.to_string()))?;
     let backend = normalized_manifest_backend(&parsed.backend)?;
+    let catalog_snapshot = state.engines.catalog_for_channel(&channel(state));
+    let (catalog_id, list) = verify_imported_files(
+        manifest_path,
+        &manifest_bytes,
+        &parsed,
+        source_dir,
+        &config.public_key,
+        &catalog_snapshot,
+        &backend,
+    )?;
     gpu_notice::ensure_engine_supported(&backend)?;
     if !backend_supported_on_os(os, arch, &backend) {
         return Err(invalid(format!(
@@ -2303,38 +2440,9 @@ pub(crate) fn import_engine_for(
                 "This engine package uses an incompatible worker protocol version",
             ));
         }
-        let imported_version = parsed
-            .version
-            .as_deref()
-            .ok_or_else(|| invalid("Engine payload manifest is missing a version"))
-            .and_then(|v| semver::Version::parse(v).map_err(|e| invalid(e.to_string())))?;
-        let bundled_path = state
-            .bundled_engine_path
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone());
-        ensure_import_not_older(
-            &state.paths,
-            config,
-            bundled_path.as_deref(),
-            &backend,
-            os,
-            arch,
-            &imported_version,
-            installed_version,
-        )?;
-    }
-    let catalog_snapshot = lock(&state.engines.catalog)?.clone();
-    let (catalog_id, list) = verify_imported_files(
-        manifest_path,
-        &manifest_bytes,
-        &parsed,
-        source_dir,
-        &config.public_key,
-        &catalog_snapshot,
-        &backend,
-    )?;
-    if parsed.schema_version == 2 {
+        if parsed.version.is_none() {
+            return Err(invalid("Engine payload manifest is missing a version"));
+        }
         if let (Some(cid), Some(mid)) = (&catalog_id, &parsed.engine_id) {
             if cid != mid {
                 return Err(invalid(
@@ -2343,9 +2451,13 @@ pub(crate) fn import_engine_for(
             }
         }
     }
-    // The signed list names the engine; the manifest and a matching catalog entry agree.
+    // The signed list names the engine and version; the manifest and a matching catalog entry agree.
     let engine_id = list.engine_id.clone();
     if catalog_id.as_ref().is_some_and(|cid| *cid != engine_id)
+        || !parsed
+            .version
+            .as_deref()
+            .is_none_or(|version| version == list.version)
         || !list.names(&engine_id, os, arch)
         || !list.describes(&parsed)
     {
@@ -2353,10 +2465,24 @@ pub(crate) fn import_engine_for(
             "The engine file list does not belong to this engine package or host",
         ));
     }
-    let version_str = parsed
-        .version
-        .clone()
-        .unwrap_or_else(|| list.version.clone());
+    let imported_version =
+        semver::Version::parse(list.version.trim()).map_err(|e| invalid(e.to_string()))?;
+    let bundled_path = state
+        .bundled_engine_path
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    ensure_import_not_older(
+        &state.paths,
+        config,
+        bundled_path.as_deref(),
+        &backend,
+        os,
+        arch,
+        &imported_version,
+        installed_version,
+    )?;
+    let version_str = list.version.clone();
 
     let source_dir_owned = source_dir.to_path_buf();
     let manifest_bytes_owned = manifest_bytes;
@@ -2509,7 +2635,7 @@ pub(crate) async fn anchor_installed_engines(
                 .or_else(|| infer_backend_from_id(&id))
                 .unwrap_or_default();
             if let (Ok(_busy), Ok(_engine_files)) = (
-                acquire(&state.engines.busy),
+                updates::acquire_engine_exclusive(state),
                 lock(&state.worker.engine_files),
             ) {
                 updates::mark_engine_without_list_for_reinstall(
@@ -2568,7 +2694,7 @@ pub(crate) async fn anchor_installed_engines(
         let handshake = handshake.clone();
         // Hashing runs off the async threads, under the lock a worker start takes.
         let checked = tauri::async_runtime::spawn_blocking(move || -> AppResult<()> {
-            let _busy = acquire(&state_for_check.engines.busy)?;
+            let _busy = updates::acquire_engine_exclusive(&state_for_check)?;
             let _engine_files = lock(&state_for_check.worker.engine_files)?;
             updates::anchor_installed_engine(
                 &state_for_check.paths.next_root,
@@ -3176,12 +3302,7 @@ fn mlx_component_snapshot_for(
     }
     let installed_info =
         read_verified_installed_mlx(&state.paths.next_root, &config.public_key, os, arch);
-    let catalog_entry = state
-        .engines
-        .mlx_catalog
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone());
+    let catalog_entry = state.engines.mlx_catalog_for_channel(&channel(state));
     let status = state
         .engines
         .mlx_status
@@ -3415,7 +3536,7 @@ pub(crate) fn install_mlx_component_from_dir_for(
     }
     ensure_not_managed_or_busy(state)?;
     ensure_no_running_jobs(state)?;
-    let _busy = acquire(&state.engines.busy)?;
+    let _busy = updates::acquire_engine_exclusive(state)?;
     state.engines.cancel.store(false, Ordering::SeqCst);
 
     let meta_fs = fs::symlink_metadata(manifest_path)
@@ -3502,20 +3623,26 @@ async fn install_mlx_component_with(
         return Err(invalid("Choose update privacy settings first"));
     }
     ensure_no_running_jobs(state)?;
-    let _busy = acquire(&state.engines.busy)?;
+    let _busy = updates::acquire_engine_exclusive(state)?;
     state.engines.cancel.store(false, Ordering::SeqCst);
 
+    let install_channel = channel(state);
+    let gen_before = state.engines.channel_generation.load(Ordering::SeqCst);
     let entry = {
-        let existing = lock(&state.engines.mlx_catalog)?.clone();
+        let existing = state.engines.mlx_catalog_for_channel(&install_channel);
         match existing {
             Some(entry) => entry,
             None => {
-                let feed_channel = channel(state);
-                let feed_json = fetch_feed_json(config, &feed_channel).await?;
+                let feed_json = fetch_feed_json(config, &install_channel).await?;
+                if state.engines.channel_generation.load(Ordering::SeqCst) != gen_before
+                    || channel(state) != install_channel
+                {
+                    return Err(invalid("Update channel changed during MLX installation"));
+                }
                 let parsed = parse_feed_mlx_component_for(
                     &feed_json,
                     config,
-                    &feed_channel,
+                    &install_channel,
                     installed_version,
                     os,
                     arch,
@@ -3523,7 +3650,9 @@ async fn install_mlx_component_with(
                 .ok_or_else(|| {
                     invalid("No signed MLX component package was found in the update feed")
                 })?;
-                *lock(&state.engines.mlx_catalog)? = Some(parsed.clone());
+                state
+                    .engines
+                    .set_mlx_catalog_for_channel(&install_channel, Some(parsed.clone()));
                 parsed
             }
         }
@@ -3636,7 +3765,17 @@ async fn install_mlx_component_with(
         let archive_path = cache_dir.join(&component.archive.name);
         let state_for_commit = state.clone();
         let restart_for_commit = restart.clone();
+        let expected_channel = install_channel;
         let runtime_dir = tauri::async_runtime::spawn_blocking(move || -> AppResult<PathBuf> {
+            if state_for_commit
+                .engines
+                .channel_generation
+                .load(Ordering::SeqCst)
+                != gen_before
+                || channel(&state_for_commit) != expected_channel
+            {
+                return Err(invalid("Update channel changed during MLX installation"));
+            }
             commit_mlx_component_with(
                 &state_for_commit,
                 &verified,
@@ -3715,7 +3854,7 @@ fn remove_mlx_component_with(
     restart: Option<&dyn Fn() -> AppResult<()>>,
 ) -> AppResult<()> {
     ensure_not_managed_or_busy(state)?;
-    let _busy = acquire(&state.engines.busy)?;
+    let _busy = updates::acquire_engine_exclusive(state)?;
     let _scheduler = lock(&state.scheduler)?;
     ensure_no_running_jobs(state)?;
     let engine_files = lock(&state.worker.engine_files)?;
@@ -3869,14 +4008,46 @@ fn check_nvidia_pack_output(output: std::process::Output) -> AppResult<Vec<u8>> 
     Ok(output.stdout)
 }
 
-/// A CUDA card with fast FP16 that the TensorRT pack's CUDA 13 wheels can run with this
-/// build's engine: never in the CUDA 12 (Legacy) edition, whose PyTorch is built for CUDA 12.
-fn nvidia_pack_hardware(devices: &[crate::types::DeviceInfo]) -> bool {
-    nvidia_pack_hardware_for(devices, option_env!("LOCALSR_UPDATE_BACKEND").unwrap_or(""))
+/// Active inference backend for the TensorRT pack eligibility check: prefers the running
+/// worker's installed engine metadata, falling back to `snapshot_for`'s resolved active backend.
+pub(crate) fn active_nvidia_pack_backend(state: &AppState) -> String {
+    let config = UpdateConfig::load();
+    if let Some(id) = worker::last_run_engine_id(state) {
+        if let Some(backend) = read_engine_meta(&state.paths.next_root, &id)
+            .filter(|meta| meta.id == id)
+            .map(|meta| meta.backend)
+            .or_else(|| {
+                (id == config.engine_id && !config.backend.is_empty())
+                    .then(|| config.backend.clone())
+            })
+            .or_else(|| infer_backend_from_id(&id))
+        {
+            return backend;
+        }
+    }
+    if let Ok(run) = state.worker.verified_run.lock() {
+        if run.is_some() {
+            return effective_bundled_backend(&config);
+        }
+    }
+    snapshot_for(
+        state,
+        &config,
+        gpu_notice::engine_recommendation_now().clone(),
+    )
+    .active_backend
 }
 
-fn nvidia_pack_hardware_for(devices: &[crate::types::DeviceInfo], edition_backend: &str) -> bool {
-    edition_backend != gpu_notice::CUDA12_BACKEND
+/// A CUDA card with fast FP16 that the TensorRT pack's CUDA 13 wheels can run with the
+/// active engine: never when the active chosen backend is CUDA 12 (Legacy).
+fn nvidia_pack_hardware_in(state: &AppState) -> AppResult<(bool, String)> {
+    let active_backend = active_nvidia_pack_backend(state);
+    let supported = nvidia_pack_hardware_for(&lock(&state.capabilities)?.devices, &active_backend);
+    Ok((supported, active_backend))
+}
+
+fn nvidia_pack_hardware_for(devices: &[crate::types::DeviceInfo], active_backend: &str) -> bool {
+    active_backend != gpu_notice::CUDA12_BACKEND
         && devices
             .iter()
             .any(|device| device.device_type == "cuda" && device.supports_fp16)
@@ -3890,7 +4061,7 @@ pub async fn nvidia_pack_status(
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let present = state.paths.next_root.join("nvidia-pack").exists();
-        let cuda = nvidia_pack_hardware(&lock(&state.capabilities)?.devices);
+        let (cuda, active_backend) = nvidia_pack_hardware_in(&state)?;
         if !present && !cuda {
             return Ok(serde_json::json!({
                 "supported": false, "present": false, "installed": false,
@@ -3902,7 +4073,7 @@ pub async fn nvidia_pack_status(
         let mut status: serde_json::Value =
             serde_json::from_slice(&check_nvidia_pack_output(output)?)
                 .map_err(|e| invalid(e.to_string()))?;
-        if crate::distribution::managed_by_store() {
+        if crate::distribution::managed_by_store() || active_backend == gpu_notice::CUDA12_BACKEND {
             status["supported"] = serde_json::Value::Bool(false);
         }
         Ok(status)
@@ -4041,11 +4212,11 @@ pub async fn change_nvidia_pack(
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         ensure_not_managed_or_busy(&state)?;
-        let _busy = acquire(&state.engines.busy)?;
+        let _busy = updates::acquire_engine_exclusive(&state)?;
         state.engines.cancel.store(false, Ordering::SeqCst);
         if action == "install" {
             ensure_no_running_jobs(&state)?;
-            if !nvidia_pack_hardware(&lock(&state.capabilities)?.devices) {
+            if !nvidia_pack_hardware_in(&state)?.0 {
                 return Err(invalid("NVIDIA CUDA hardware is required"));
             }
             let mut last_emit: Option<std::time::Instant> = None;

@@ -47,6 +47,10 @@ pub(crate) fn without_bundle_entries(
     let mut changed = false;
     let mut cleaned = Vec::new();
     for (key, value) in environment {
+        if key == "GST_REGISTRY_1_0" && crate::appimage_gstreamer::is_injected_registry(&value) {
+            changed = true;
+            continue;
+        }
         let entries: Vec<&[u8]> = value.as_bytes().split(|byte| *byte == b':').collect();
         if !entries.iter().any(|entry| inside(entry)) {
             cleaned.push((key, value));
@@ -368,6 +372,50 @@ mod tests {
             }
         }
         assert!(offenders.is_empty(), "{offenders:#?}");
+    }
+
+    #[test]
+    fn without_bundle_entries_strips_injected_gst_registry_and_keeps_user_gst_registry() {
+        let injected = pairs(&[
+            ("PATH", "/usr/bin"),
+            (
+                "GST_REGISTRY_1_0",
+                "/home/user/.cache/LocalSR/gstreamer-1.0/registry.x86_64.bin",
+            ),
+        ]);
+        let cleaned = without_bundle_entries(injected, Path::new("/tmp/.mount_Ab12")).unwrap();
+        assert_eq!(cleaned, pairs(&[("PATH", "/usr/bin")]));
+
+        let user_custom = pairs(&[
+            ("PATH", "/tmp/.mount_Ab12/usr/bin:/usr/bin"),
+            ("GST_REGISTRY_1_0", "/tmp/my-custom-registry.bin"),
+        ]);
+        let cleaned_custom =
+            without_bundle_entries(user_custom, Path::new("/tmp/.mount_Ab12")).unwrap();
+        assert_eq!(
+            cleaned_custom,
+            pairs(&[
+                ("PATH", "/usr/bin"),
+                ("GST_REGISTRY_1_0", "/tmp/my-custom-registry.bin"),
+            ])
+        );
+    }
+
+    #[test]
+    fn update_and_edit_probes_use_host_command() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for (file, forbidden) in [
+            ("updates.rs", "Command::new(restored)"),
+            ("updates.rs", "Command::new(executable)"),
+            ("update_storage.rs", "Command::new(executable)"),
+            ("editing.rs", "Command::new(runtime)"),
+        ] {
+            let text = std::fs::read_to_string(src.join(file)).unwrap();
+            assert!(
+                !text.contains(forbidden),
+                "{file} still bypasses host_command with `{forbidden}`"
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]

@@ -2741,6 +2741,14 @@ def test_macos_app_bundle_chunk_store_build_verify_and_feed_gate(
     else:
         (mac / mac_files["app_chunks"]).write_bytes(b"synthetic-app-chunks")
         (mac / f"{mac_files['app_chunks_pack_prefix']}0001").write_bytes(b"synthetic-pack")
+        if os.name == "nt":
+            fake_verifier = tmp_path / "fake-app-chunks.cmd"
+            fake_verifier.write_text("@exit /b 0\r\n", encoding="utf-8")
+        else:
+            fake_verifier = tmp_path / "fake-app-chunks"
+            fake_verifier.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_verifier.chmod(0o755)
+        monkeypatch.setenv("LOCALSR_ENGINE_CHUNKS_BIN", str(fake_verifier))
 
     app_chunks_path = mac / mac_files["app_chunks"]
     fake_sign(app_chunks_path)
@@ -3773,3 +3781,130 @@ def test_verify_prepared_release_fails_when_the_intel_source_bundle_is_missing(
     )
     with pytest.raises(ValueError, match="macOS x86_64 source"):
         verify_prepared.verify(out, manifest_path, COMMIT, previous_engine_files=prev_list)
+
+
+def test_merge_platform_leaves_feed_untouched_when_statement_signing_fails(
+    tmp_path: Path,
+) -> None:
+    downloads = platform_downloads(tmp_path)
+    feed_path = tmp_path / "beta.json"
+    mac_feed(tmp_path)
+    update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    before_text = feed_path.read_text(encoding="utf-8")
+    before = json.loads(before_text)
+    intel_target = release_targets.target("macos-x86_64-cpu")
+    intel_files = release_targets.update_files(intel_target, "1.2.3-beta")
+    intel_entry = json.loads(json.dumps(before["platforms"]["darwin-aarch64-mps-native"]))
+    intel_entry["url"] = (
+        f"https://github.com/HerRei/local-upscale/releases/download/v1.2.3-beta/"
+        f"{intel_files['update_package']}"
+    )
+    contract = intel_entry["localsr"]
+    contract["backend"] = "cpu"
+    contract["engine_id"] = release_targets.engine_id(intel_target, COMMIT)
+    contract["engine"]["id"] = contract["engine_id"]
+    for field in ("statement", "statement_signature", "statement_v2", "statement_v2_signature"):
+        contract.pop(field, None)
+
+    calls = 0
+
+    def fail_on_second_statement(path: Path) -> None:
+        nonlocal calls
+        calls += 1
+        if calls >= 2:
+            raise RuntimeError("keychain unavailable during statement_v2")
+        fake_sign(path)
+
+    with pytest.raises(RuntimeError, match="statement_v2"):
+        update_signing.merge_platform(
+            feed_path,
+            "darwin-x86_64-cpu-native",
+            json.loads(json.dumps(intel_entry)),
+            release_version="1.2.3-beta",
+            sign=fail_on_second_statement,
+        )
+    assert feed_path.read_text(encoding="utf-8") == before_text
+
+    entry_file = tmp_path / "intel-entry.json"
+    entry_file.write_text(
+        json.dumps(
+            {
+                "version": "1.2.3-beta",
+                "target": "darwin-x86_64-cpu-native",
+                "entry": intel_entry,
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls = 0
+    with pytest.raises(RuntimeError, match="statement_v2"):
+        update_signing.merge_platform_entry(feed_path, entry_file, sign=fail_on_second_statement)
+    assert feed_path.read_text(encoding="utf-8") == before_text
+
+
+def test_last_published_release_compares_numeric_prerelease_identifiers_as_integers(
+    tmp_path: Path,
+) -> None:
+    assert (
+        verify_prepared.last_published_release(
+            "0.8.0-beta.10",
+            ["0.8.0-beta.9", "0.8.0-beta.8", "0.8.0-beta.1"],
+        )
+        == "0.8.0-beta.9"
+    )
+    assert (
+        verify_prepared.last_published_release(
+            "0.8.0",
+            ["0.8.0-beta.2", "0.8.0-beta.10", "0.7.9"],
+        )
+        == "0.8.0-beta.10"
+    )
+    list_file = tmp_path / "previous-engine-files.txt"
+    list_file.write_text(
+        "# Releases: 0.8.0-beta.1\nlocalsr-worker.exe\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"0\.8\.0-beta\.9"):
+        verify_prepared.check_previous_engine_files(
+            "0.8.0-beta.10",
+            list_path=list_file,
+            older_releases=("0.8.0-beta.1", "0.8.0-beta.8", "0.8.0-beta.9"),
+        )
+
+
+def test_verify_feed_requires_engine_chunks_binary_when_require_app_chunks_set(
+    tmp_path: Path, monkeypatch
+) -> None:
+    downloads = platform_downloads(tmp_path)
+    feed_path = tmp_path / "beta.json"
+    mac, _ = mac_feed(tmp_path)
+    update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    mac_target = release_targets.target("macos-arm64-mps")
+    mac_files = release_targets.update_files(mac_target, "1.2.3-beta")
+    app_chunks_path = mac / mac_files["app_chunks"]
+    app_chunks_path.write_bytes(b"synthetic-app-chunks")
+    fake_sign(app_chunks_path)
+    pack_name = f"{mac_files['app_chunks_pack_prefix']}0001"
+    (mac / pack_name).write_bytes(b"synthetic-pack")
+    feed = json.loads(feed_path.read_text(encoding="utf-8"))
+    mac_contract = feed["platforms"]["darwin-aarch64-mps-native"]["localsr"]
+    host = feed["platforms"]["darwin-aarch64-mps-native"]["url"].rsplit("/", 1)[0]
+    mac_contract["app_chunks"] = {
+        "name": mac_files["app_chunks"],
+        "url": f"{host}/{mac_files['app_chunks']}",
+        "size": app_chunks_path.stat().st_size,
+        "sha256": hashlib.sha256(app_chunks_path.read_bytes()).hexdigest(),
+        "signature": app_chunks_path.with_name(app_chunks_path.name + ".sig").read_text(),
+    }
+    mac_contract["app_packs"] = [{"name": pack_name, "url": f"{host}/{pack_name}"}]
+    feed_path.write_text(json.dumps(feed), encoding="utf-8")
+
+    monkeypatch.setenv("LOCALSR_REQUIRE_APP_CHUNKS", "1")
+    monkeypatch.delenv("LOCALSR_REQUIRE_ENGINE_CHUNKS", raising=False)
+    monkeypatch.setattr(verify_prepared, "_find_engine_chunks_binary", lambda: None)
+    with pytest.raises(ValueError, match="verifier binary is required"):
+        verify_feed(feed_path, [downloads, mac])

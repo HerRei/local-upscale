@@ -68,10 +68,22 @@ pub(crate) fn signed_list(
     parts: &[crate::engine_payload::ManifestPart],
     files: &[crate::engine_payload::InstalledEngineFile],
 ) -> (Vec<u8>, String) {
+    signed_list_versioned(id, "1.2.3-beta", os, arch, backend, parts, files)
+}
+
+pub(crate) fn signed_list_versioned(
+    id: &str,
+    version: &str,
+    os: &str,
+    arch: &str,
+    backend: &str,
+    parts: &[crate::engine_payload::ManifestPart],
+    files: &[crate::engine_payload::InstalledEngineFile],
+) -> (Vec<u8>, String) {
     let document = serde_json::json!({
         "schema_version": 1,
         "engine_id": id,
-        "version": "1.2.3-beta",
+        "version": version,
         "os": os,
         "arch": arch,
         "backend": backend,
@@ -307,7 +319,16 @@ pub(crate) fn package_list_from(
         });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    let (bytes, signature) = signed_list(id, os, arch, &parsed.backend, &parsed.parts, &files);
+    let version = parsed.version.as_deref().unwrap_or("1.2.3-beta");
+    let (bytes, signature) = signed_list_versioned(
+        id,
+        version,
+        os,
+        arch,
+        &parsed.backend,
+        &parsed.parts,
+        &files,
+    );
     let file = crate::updates::DownloadFile {
         name: name.into(),
         url: format!("{base_url}/{name}"),

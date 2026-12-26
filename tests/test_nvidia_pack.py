@@ -384,3 +384,32 @@ def test_engine_disk_cache_is_trimmed_to_the_newest_engines(tmp_path):
     kept = sorted(path.name for path in engines.glob("*.engine"))
     assert kept == [f"{index:03}.engine" for index in range(5, limit + 5)]
     assert (engines / "notes.txt").exists()
+
+
+def test_platform_wheels_rejects_cuda12_via_importlib_metadata_when_torch_unimported(
+    monkeypatch,
+):
+    import importlib.metadata
+    import platform
+    import sys
+
+    monkeypatch.setattr(sys, "version_info", (3, 11, 9, "final", 0))
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda pkg: "2.6.0+cu126" if pkg == "torch" else "0.0",
+    )
+    assert nvidia_pack.platform_wheels() == ()
+
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda pkg: "2.15.0+cu132" if pkg == "torch" else "0.0",
+    )
+    wheels = nvidia_pack.platform_wheels()
+    assert len(wheels) == 2
+    assert all("tensorrt_cu13_" in w.filename for w in wheels)
