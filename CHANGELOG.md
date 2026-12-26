@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.7.5-beta] - Unreleased
+
+- Compare: fix the WebKit video sync failures that keep CI red (#237)
+- Runtime updates: the 8 Rust updates from #229, with rfd 0.18 and the new tray icon calls (#238)
+- Bump cookie (#213)
+- Bump filelock (#215)
+- Bump the runtime group across 1 directory with 7 updates (#211)
+- Bump actions/upload-artifact (#102)
+- UI tests: fix two timing-dependent tests (#188)
+- Bump the runtime group across 1 directory with 5 updates (#217)
+- Preview crops: trace what happens to them, and recover from the failures we can see (#230) (#239)
+- Bump the security group across 1 directory with 2 updates (#139)
+- Bump ruff (#168)
+- LocalSR 0.7.3-beta (#240)
+- Mark LocalSR v0.7.3-beta published (#241)
+- Disk space on macOS: count purgeable space, and no master for streamed video (#235) (#242)
+- LocalSR 0.7.4-beta (#244)
+- Mark LocalSR v0.7.4-beta published (#245)
+- Contact and security address: switch to me@hermesreisner.com (#246)
+- Run Dependabot auto-merge on pull_request (#250)
+
 ## [0.7.4-beta] - 2026-12-11
 
 - **Free disk space on macOS matches Finder (#235).** LocalSR counted only the space that is

@@ -32,7 +32,7 @@ const editStepModels = editEntries.filter((model) => model.kind === 'step_model'
 
 export function demoSnapshot(): AppSnapshot {
   return {
-    app_version: '0.7.4-beta',
+    app_version: '0.7.5-beta',
     protocol_version: 1,
     catalog,
     media: [],
