@@ -5434,12 +5434,23 @@ class WorkerServer:
                 raise ValueError(
                     "The Faces model must keep the size and the three colour channels."
                 )
+            from localsr.core import face_detection
             from localsr.core.video_pipeline import VideoFacesConfig
 
+            small_face_path = face_detection.small_face_model_path(
+                store=None, cancel_event=self.cancel_event, allow_download=True
+            )
+            small_face_info = (
+                self.model_adapter.inspect(str(small_face_path))
+                if small_face_path is not None
+                else None
+            )
             faces_config = VideoFacesConfig(
                 model_path=faces_stage.model_path,
                 model_info=faces_info,
                 strength=float(faces_stage.params.get("strength", 1.0)),
+                small_model_path=str(small_face_path) if small_face_path is not None else None,
+                small_model_info=small_face_info,
             )
 
         config = VideoJobConfig(

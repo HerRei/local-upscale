@@ -118,7 +118,42 @@ def _footprint(matrix: np.ndarray, size: int, width: int, height: int) -> tuple[
     return max(0, x0), max(0, y0), min(width, x1), min(height, y1)
 
 
-def align_face(photo: np.ndarray, five: np.ndarray, *, size: int = SIZE) -> AlignedFace | None:
+def source_landmarks(
+    five: np.ndarray,
+    photo_shape: tuple[int, int],
+    source_shape: tuple[int, int],
+) -> np.ndarray:
+    """Map five landmarks from ``photo_shape`` (height, width) to ``source_shape`` pixel centres."""
+    if photo_shape == source_shape:
+        return np.asarray(five, dtype=np.float32)
+    out_h, out_w = photo_shape
+    src_h, src_w = source_shape
+    pts = np.asarray(five, dtype=np.float64)
+    scale = np.array([src_w / out_w, src_h / out_h], dtype=np.float64)
+    return ((pts + 0.5) * scale - 0.5).astype(np.float32)
+
+
+def source_eye_distance(
+    five: np.ndarray,
+    photo_shape: tuple[int, int],
+    source_shape: tuple[int, int] | None = None,
+) -> float:
+    """Eye distance in ``source_shape`` pixels (or ``photo_shape`` when no source size differs)."""
+    pts = (
+        np.asarray(five, dtype=np.float32)
+        if source_shape is None or source_shape == photo_shape
+        else source_landmarks(five, photo_shape, source_shape)
+    )
+    return float(np.linalg.norm(pts[1] - pts[0]))
+
+
+def align_face(
+    photo: np.ndarray,
+    five: np.ndarray,
+    *,
+    size: int = SIZE,
+    centred_shrink: bool = False,
+) -> AlignedFace | None:
     """The 512 px crop of a face in a float32 RGB photo (0..1), or None when the five points
     cannot be fitted."""
     import cv2
@@ -139,12 +174,14 @@ def align_face(photo: np.ndarray, five: np.ndarray, *, size: int = SIZE) -> Alig
         new_w = max(1, round(region.shape[1] / scale))
         new_h = max(1, round(region.shape[0] / scale))
         region = cv2.resize(region, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        kx = new_w / (x1 - x0)
+        ky = new_h / (y1 - y0)
+        ox = 0.5 * kx - 0.5 if centred_shrink else 0.0
+        oy = 0.5 * ky - 0.5 if centred_shrink else 0.0
         # The same shrink as a similarity transform of the photo.
         to_region = _compose(
             to_region,
-            np.array(
-                [[new_w / (x1 - x0), 0.0, 0.0], [0.0, new_h / (y1 - y0), 0.0]], dtype=np.float64
-            ),
+            np.array([[kx, 0.0, ox], [0.0, ky, oy]], dtype=np.float64),
         )
     # photo -> crop, seen from the (shrunk) region.
     matrix_region = _compose(cv2.invertAffineTransform(to_region), matrix)

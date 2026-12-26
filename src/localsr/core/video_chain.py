@@ -82,6 +82,7 @@ class StreamFrame:
     analysis: AnalysisFrame | None = None
     tensor: torch.Tensor | None = None
     out_chw: np.ndarray | None = None
+    faces_source_rgb: np.ndarray | None = None
 
     def with_pixels(self, rgb: np.ndarray) -> StreamFrame:
         return replace(self, frame=self.frame.with_pixels(rgb), tensor=None, out_chw=None)
@@ -821,7 +822,16 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
                     raise
             if ctx.config.primary_strength < 1.0:
                 out_chw = mix_with_input(ctx.config.primary_strength, tensor, out_chw)
-            yield replace(item, out_chw=out_chw)
+            faces_source_rgb = None
+            if (
+                ctx.config.faces is not None
+                and ctx.config.faces.small_model_path
+                and not ctx.preserve_hdr
+            ):
+                faces_source_rgb = np.ascontiguousarray(
+                    tensor.detach().cpu().float().permute(1, 2, 0).numpy()
+                )
+            yield replace(item, out_chw=out_chw, faces_source_rgb=faces_source_rgb)
 
     return _stage
 
@@ -1019,7 +1029,7 @@ def _faces_stage(ctx: VideoChainContext) -> VideoStreamStage:
     def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
         from . import face_detection
         from .faces.model import torch_restorer
-        from .faces.restore import FaceSettings
+        from .faces.restore import MIN_SOURCE_EYE_DISTANCE, FaceSettings
         from .faces.video import VideoFaceRestorer
 
         restorer: VideoFaceRestorer | None = None
@@ -1034,13 +1044,27 @@ def _faces_stage(ctx: VideoChainContext) -> VideoStreamStage:
                     )
                     landmarker = face_detection.landmarker_for(bundle)
                 module, device, precision = ctx.engine.loaded_model(faces.model_path)
-                restorer = VideoFaceRestorer(
-                    landmarker,
-                    torch_restorer(module, device, precision, batch=1),
-                    FaceSettings(strength=faces.strength),
-                    fps=ctx.fps,
-                    detect_every=faces.detect_every,
-                )
+                if faces.small_model_path:
+                    s_mod, s_dev, s_prec = ctx.engine.loaded_model(faces.small_model_path)
+                    restorer = VideoFaceRestorer(
+                        landmarker,
+                        torch_restorer(module, device, precision, batch=1),
+                        FaceSettings(
+                            strength=faces.strength,
+                            min_source_eye_distance=MIN_SOURCE_EYE_DISTANCE,
+                        ),
+                        small_restore=torch_restorer(s_mod, s_dev, s_prec, batch=1),
+                        fps=ctx.fps,
+                        detect_every=faces.detect_every,
+                    )
+                else:
+                    restorer = VideoFaceRestorer(
+                        landmarker,
+                        torch_restorer(module, device, precision, batch=1),
+                        FaceSettings(strength=faces.strength),
+                        fps=ctx.fps,
+                        detect_every=faces.detect_every,
+                    )
             return restorer
 
         def _rebuild_faces() -> None:
@@ -1058,10 +1082,15 @@ def _faces_stage(ctx: VideoChainContext) -> VideoStreamStage:
             source = (
                 rgb.astype(np.float32, copy=False) if is_float else rgb.astype(np.float32) / 255.0
             )
+            pre_upscale = item.faces_source_rgb
+            if pre_upscale is not None:
+                item = replace(item, faces_source_rgb=None)
 
-            def _run_faces(_source=source):
+            def _run_faces(_source=source, _pre=pre_upscale):
                 active_restorer = _ensure_restorer()
                 ctx.engine.switch_model(faces.model_path)
+                if _pre is not None:
+                    return active_restorer.process(_source, source_frame=_pre)
                 return active_restorer.process(_source)
 
             restored = _run_gpu_unit(ctx, _run_faces, rebuild=_rebuild_faces)

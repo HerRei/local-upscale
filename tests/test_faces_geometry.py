@@ -321,3 +321,153 @@ def test_each_face_is_a_square_painted_once_it_is_pasted_back():
     (corner,) = [item for item in seen if item[0] == "completed" and item[1][2:] == (width, height)]
     _phase, (left, top, right, bottom), pixels, _done, _total = corner
     np.testing.assert_allclose(pixels, shown[top:bottom, left:right], atol=1e-5)
+
+
+# ----- <48 px source-eye-distance routing and original-pixel crop seam -----------------------
+
+
+def test_source_landmarks_follow_pixel_centres_and_measure_source_eye_distance():
+    five_src = _five((120.0, 95.0), 30.0 / align.TEMPLATE_EYE_DISTANCE, 14.0)
+    # 4x upscale: pixel centre q in source sits at (q + 0.5) * 4 - 0.5 in the upscaled photo.
+    five_up = (five_src + 0.5) * 4.0 - 0.5
+    recovered = align.source_landmarks(five_up, (800, 1200), (200, 300))
+    np.testing.assert_allclose(recovered, five_src, atol=1e-4)
+    assert align.source_eye_distance(five_up, (800, 1200), (200, 300)) == pytest.approx(
+        30.0, rel=1e-5
+    )
+
+
+def test_centred_shrink_aligns_upscaled_and_source_crops_across_shrink_above():
+    """At 47.5 px source eye distance upscaled 4x (190 px > 1.5 * 125.92 = 188.88 px), the
+    upscaled crop crosses SHRINK_ABOVE while the source crop does not; centred_shrink keeps the
+    two aligned to within a twentieth of a crop pixel."""
+    import cv2
+
+    rng = np.random.default_rng(7)
+    raw = cv2.GaussianBlur(rng.standard_normal((260, 260, 3)).astype(np.float32), (0, 0), 4.0)
+    source = np.clip(0.5 + 0.15 * raw / raw.std(), 0.0, 1.0).astype(np.float32)
+    upscaled = cv2.resize(source, (1040, 1040), interpolation=cv2.INTER_CUBIC).clip(0.0, 1.0)
+    five_src = _five((130.0, 130.0), 47.5 / align.TEMPLATE_EYE_DISTANCE, -8.0)
+    five_up = (five_src + 0.5) * 4.0 - 0.5
+
+    crop_a = align.align_face(source, five_src, centred_shrink=True)
+    crop_b = align.align_face(upscaled, five_up, centred_shrink=True)
+    assert crop_a is not None and crop_b is not None
+    # Least-squares sub-pixel shift estimate on the inner crop gradients.
+    luma = np.array([0.299, 0.587, 0.114], dtype=np.float64)
+    a = cv2.GaussianBlur(crop_a.crop.astype(np.float64) @ luma, (0, 0), 3.0)
+    b = cv2.GaussianBlur(crop_b.crop.astype(np.float64) @ luma, (0, 0), 3.0)
+    gy, gx = np.gradient(0.5 * (a + b))
+    inner = (slice(80, -80), slice(80, -80))
+    design = np.stack([gx[inner].ravel(), gy[inner].ravel(), np.ones(gx[inner].size)], axis=1)
+    dx, dy = -np.linalg.lstsq(design, (a[inner] - b[inner]).ravel(), rcond=None)[0][:2]
+    assert max(abs(float(dx)), abs(float(dy))) < 0.05
+
+
+def test_size_routing_feeds_source_pixels_below_48px_and_upscaled_pixels_from_48px_up():
+    """On a 4x upscaled photo with a 30 px background face and a 64 px foreground face:
+    - dormant (small_restore=None) sends both to ``restore`` on the upscaled photo, bit-identical;
+    - active routing sends the 30 px face's original-pixel crop A to ``small_restore`` (pasted
+      against B onto the upscaled photo) and the 64 px face's upscaled crop B to ``restore``."""
+    import cv2
+
+    from localsr.core.faces.restore import SMALL_EYE_DISTANCE
+
+    assert SMALL_EYE_DISTANCE == 48.0
+    source = _photo(225, 400, seed=11)
+    # Stamp distinct high-frequency markers into source vs upscaled so we can tell A from B.
+    upscaled = cv2.resize(source, (1600, 900), interpolation=cv2.INTER_CUBIC).clip(0.0, 1.0)
+    # Put an upscaler-only stripe across the small face's eyes in `upscaled` (not in `source`).
+    five_small_src = _five((110.0, 110.0), 30.0 / align.TEMPLATE_EYE_DISTANCE, 0.0)
+    five_large_src = _five((290.0, 110.0), 64.0 / align.TEMPLATE_EYE_DISTANCE, 0.0)
+    five_small_up = (five_small_src + 0.5) * 4.0 - 0.5
+    five_large_up = (five_large_src + 0.5) * 4.0 - 0.5
+    upscaled_corrupted = upscaled.copy()
+    ex, ey = int(round(float(five_small_up[0, 0]))), int(round(float(five_small_up[0, 1])))
+    upscaled_corrupted[ey - 6 : ey + 6, ex - 16 : ex + 16] = 0.05
+
+    faces = [_face(five_small_up), _face(five_large_up)]
+    large_seen: list[np.ndarray] = []
+    small_seen: list[np.ndarray] = []
+    texture = (0.06 * np.sign(np.sin(np.arange(512) * 1.5))[None, :, None]).astype(np.float32)
+
+    def large_model(crops: np.ndarray) -> np.ndarray:
+        large_seen.append(crops.copy())
+        return crops + texture
+
+    def small_model(crops: np.ndarray) -> np.ndarray:
+        small_seen.append(crops.copy())
+        return crops
+
+    # Dormant: passing source_photo without small_restore is bit-for-bit identical to today.
+    baseline, base_rep = restore_faces(upscaled_corrupted, faces, large_model, FaceSettings())
+    large_seen.clear()
+    dormant, dorm_rep = restore_faces(
+        upscaled_corrupted, faces, large_model, FaceSettings(), source_photo=source
+    )
+    assert np.array_equal(dormant, baseline)
+    assert dorm_rep.small_restored == 0 and base_rep.restored == 2
+
+    # Active: 64 px face goes to large_model on B; 30 px face goes to small_model on A.
+    large_seen.clear()
+    routed, report = restore_faces(
+        upscaled_corrupted,
+        faces,
+        large_model,
+        FaceSettings(min_source_eye_distance=16.0),
+        source_photo=source,
+        small_restore=small_model,
+    )
+    assert (report.restored, report.small_restored) == (2, 1)
+    assert len(large_seen) == 1 and large_seen[0].shape == (1, 512, 512, 3)
+    assert len(small_seen) == 1 and small_seen[0].shape == (1, 512, 512, 3)
+    expected_a = align.align_face(source, five_small_src, centred_shrink=True)
+    assert expected_a is not None
+    np.testing.assert_allclose(small_seen[0][0], expected_a.crop, atol=1e-6)
+    # Because small_model returned clean A (without the dark upscaler stripe in B), pasting
+    # A - B removes the upscaler's dark eye stripe toward the clean source!
+    err_before = float(
+        np.abs(
+            upscaled_corrupted[ey - 6 : ey + 6, ex - 16 : ex + 16]
+            - upscaled[ey - 6 : ey + 6, ex - 16 : ex + 16]
+        ).mean()
+    )
+    err_after = float(
+        np.abs(
+            routed[ey - 6 : ey + 6, ex - 16 : ex + 16]
+            - upscaled[ey - 6 : ey + 6, ex - 16 : ex + 16]
+        ).mean()
+    )
+    assert err_after < 0.35 * err_before
+    # Meanwhile the >=48 px foreground face matches the standard upscaled-pixel S1 route bit for bit.
+    np.testing.assert_array_equal(routed[:, 800:], baseline[:, 800:])
+
+
+def test_min_source_eye_distance_skips_tiny_source_specks_enlarged_by_upscaler():
+    """An 8 px source face becomes 32 px after 4x upscaling (>= 20 px output floor), so
+    min_source_eye_distance=16.0 leaves it to the upscaler alone instead of hallucinating."""
+    source = _photo(200, 300, seed=5)
+    upscaled = _photo(800, 1200, seed=6)
+    tiny_src = _five((150.0, 100.0), 8.0 / align.TEMPLATE_EYE_DISTANCE, 0.0)
+    tiny_up = (tiny_src + 0.5) * 4.0 - 0.5
+    face = _face(tiny_up)
+    assert face.eye_distance == pytest.approx(32.0, abs=0.1)
+
+    called = 0
+
+    def fail_if_called(crops: np.ndarray) -> np.ndarray:
+        nonlocal called
+        called += 1
+        return crops + 0.2
+
+    out, report = restore_faces(
+        upscaled,
+        [face],
+        fail_if_called,
+        FaceSettings(min_source_eye_distance=16.0),
+        source_photo=source,
+        small_restore=fail_if_called,
+    )
+    assert called == 0
+    assert (report.found, report.restored, report.too_small) == (1, 0, 1)
+    assert np.array_equal(out, upscaled)
